@@ -1,0 +1,106 @@
+import LuttyCore
+import SwiftUI
+
+struct StyleBrushCanvas: View {
+    let pictureFrame: CGRect
+    let brush: StyleBrushSettings
+    let onStroke: (StyleBrushStroke) -> Void
+
+    @StateObject private var interaction = Interaction()
+
+    init(pictureFrame: CGRect, brush: StyleBrushSettings, onStroke: @escaping (StyleBrushStroke) -> Void) {
+        self.pictureFrame = pictureFrame
+        self.brush = brush
+        self.onStroke = onStroke
+    }
+
+    var body: some View {
+        if brush.enabled, pictureFrame.width > 0, pictureFrame.height > 0 {
+            Canvas { canvas, size in
+                let shortSide = min(size.width, size.height)
+                let radius = (interaction.activeBrush?.radius ?? brush.radius) * shortSide
+                let color: Color = (interaction.activeBrush?.erases ?? brush.erases) ? .orange : .cyan
+                let points = interaction.points.map {
+                    CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height)
+                }
+                if let first = points.first {
+                    if points.count == 1 {
+                        canvas.fill(Path(ellipseIn: cursorFrame(at: first, radius: radius)), with: .color(color.opacity(0.28)))
+                    } else {
+                        var path = Path()
+                        path.addLines(points)
+                        canvas.stroke(path, with: .color(color.opacity(0.28)),
+                                      style: StrokeStyle(lineWidth: radius * 2, lineCap: .round, lineJoin: .round))
+                    }
+                }
+                if let cursor = interaction.cursor {
+                    let border = Path(ellipseIn: cursorFrame(at: cursor, radius: radius))
+                    canvas.stroke(border, with: .color(.black.opacity(0.8)), lineWidth: 3)
+                    canvas.stroke(border, with: .color(color), lineWidth: 1.5)
+                }
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location): interaction.cursor = location
+                case .ended: interaction.cursor = nil
+                }
+            }
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { value in
+                    if interaction.activeBrush == nil {
+                        interaction.activeBrush = brush
+                        addPoint(value.startLocation)
+                    }
+                    addPoint(value.location)
+                    interaction.cursor = value.location
+                }
+                .onEnded { value in
+                    let settings = interaction.activeBrush ?? brush
+                    if interaction.points.isEmpty { addPoint(value.startLocation) }
+                    addPoint(value.location)
+                    let points = interaction.points
+                    interaction.clearStroke()
+                    guard !points.isEmpty else { return }
+                    onStroke(StyleBrushStroke(points: points, radius: settings.radius,
+                                              hardness: settings.hardness, erases: settings.erases))
+                })
+            .onDisappear { interaction.clear() }
+            .frame(width: pictureFrame.width, height: pictureFrame.height)
+            .clipped()
+            .position(x: pictureFrame.midX, y: pictureFrame.midY)
+            .accessibilityLabel(brush.erases ? "Erase style mask" : "Paint style mask")
+        }
+    }
+
+    private func cursorFrame(at point: CGPoint, radius: CGFloat) -> CGRect {
+        CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
+    }
+
+    private func addPoint(_ location: CGPoint) {
+        let x = max(0, min(1, location.x / pictureFrame.width))
+        let y = max(0, min(1, 1 - location.y / pictureFrame.height))
+        if let last = interaction.points.last {
+            let dx = (x - last.x) * pictureFrame.width
+            let dy = (y - last.y) * pictureFrame.height
+            guard dx * dx + dy * dy >= 1 else { return }
+        }
+        interaction.points.append(StyleMaskPoint(x: x, y: y))
+    }
+
+    private final class Interaction: ObservableObject {
+        @Published var points: [StyleMaskPoint] = []
+        @Published var cursor: CGPoint?
+        var activeBrush: StyleBrushSettings?
+
+        func clearStroke() {
+            points.removeAll(keepingCapacity: true)
+            activeBrush = nil
+        }
+
+        func clear() {
+            clearStroke()
+            cursor = nil
+        }
+    }
+}

@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Black-box tests for the versioned Lutty command contract."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SAMPLES = ROOT / "Samples"
+PHOTO = SAMPLES / "Media/Sony-a7IV.ARW"
+CHART = SAMPLES / "Media/SLog3-Cine-MovingChart.mp4"
+WARM = SAMPLES / "Looks/Warm.cube"
+COOL = SAMPLES / "Looks/Cool.cube"
+
+
+class Pending(Exception):
+    pass
+
+
+class CLI:
+    def __init__(self, binary, workspace):
+        self.binary = binary
+        self.workspace = workspace
+
+    def call(self, *args, expected=None, without_workspace=False, stdin=None, env_overrides=None):
+        prefix = [self.binary, "--json"]
+        if not without_workspace:
+            prefix += ["--workspace", self.workspace]
+        environment = dict(os.environ, LUTTY_CACHE_DIR=str(self.workspace.parent / "previews"))
+        if env_overrides:
+            environment.update(env_overrides)
+        process = subprocess.run([*prefix, *map(str, args)], input=stdin, capture_output=True, text=True, timeout=90, env=environment)
+        try:
+            envelope = json.loads(process.stdout)
+        except ValueError as error:
+            raise AssertionError(f"{args}: invalid JSON: {process.stdout} {process.stderr}") from error
+        assert envelope["version"] == 1, envelope
+        if expected:
+            code, status = expected
+            assert process.returncode == status and not envelope["ok"], (args, process.returncode, envelope)
+            assert envelope["error"]["code"] == code, envelope
+            return envelope["error"]["message"]
+        if process.returncode == 3 and envelope.get("error", {}).get("code") == "E_NOT_IMPLEMENTED":
+            raise Pending(envelope["error"]["message"])
+        assert process.returncode == 0 and envelope["ok"], (args, envelope, process.stderr)
+        return envelope["result"]
+
+
+def probe(path):
+    result = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                      "-show_streams", "-of", "json", str(path)], timeout=20)
+    return json.loads(result)["streams"][0]
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
+def contract(cli, root):
+    inventory = cli.call("capabilities", without_workspace=True)
+    commands = {entry["command"]: entry for entry in inventory["commands"]}
+    assert len(commands) == len(inventory["commands"])
+    assert {entry["status"] for entry in commands.values()} <= {"ready", "partial", "planned"}
+    assert {"media open", "look preview", "grade auto", "picture crop", "transport scrub",
+            "export run", "ui screenshot"} <= commands.keys()
+    for entry in inventory["commands"]:
+        result = subprocess.run([cli.binary, *entry["command"].split(), "--help"], capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout.strip() == entry["usage"], entry
+    cli.call("media", "open", expected=("E_USAGE", 2))
+    cli.call("workspace", "status", expected=("E_WORKSPACE", 1))
+    cli.call("workspace", "init")
+    cli.call("workspace", "init", expected=("E_EXISTS", 1))
+    cli.call("view", "pan", "nan", "0", expected=("E_USAGE", 2))
+    baseline = digest(cli.workspace)
+    if commands["workspace recent"]["status"] == "planned":
+        cli.call("workspace", "recent", expected=("E_NOT_IMPLEMENTED", 3))
+        assert digest(cli.workspace) == baseline
+
+
+def media(cli, root):
+    cli.call("workspace", "init")
+    folder = root / "footage with spaces"
+    folder.mkdir()
+    clip = shutil.copy(CHART, folder / "a.mp4")
+    photo = shutil.copy(PHOTO, folder / "b.ARW")
+    bins = [folder / part for part in ("sub", ".hidden", "Lutty Export", "export", "export-batch")]
+    for path in bins:
+        path.mkdir()
+        shutil.copy(CHART, path / "skip.mp4")
+    assert cli.call("media", "open", folder)["count"] == 2
+    view = cli.call("media", "open", folder, "--recursive")
+    assert [p["name"] for p in view["items"]] == ["a.mp4", "b.ARW", "skip.mp4"], view
+    assert cli.call("media", "list", "--kind", "still", "--search", "B.")["count"] == 1
+    assert cli.call("media", "filter", "--kind", "still")["count"] == 1
+    assert cli.call("media", "move", "next")["current"] == str(photo)
+    cli.call("media", "filter", "--kind", "all", "--sort", "name")
+    assert cli.call("media", "select", clip, "--extend")["current"] == str(clip)
+    assert set(cli.call("workspace", "status")["selected"]) == {str(clip), str(photo)}
+    assert cli.call("media", "info")["duration"] == 4
+    cli.call("media", "drop", CHART, WARM)
+    assert cli.call("media", "info")["dropped"]
+    assert cli.call("grade", "show")["look"] == str(WARM)
+    assert cli.call("grade", "show")["input"] == "slog3Cine"
+    assert cli.call("media", "add", CHART)["count"] == 4
+    Path(photo).unlink()
+    assert cli.call("media", "info", photo)["missing"]
+
+
+def concurrent(cli, root):
+    cli.call("workspace", "init")
+    cases = [root / f"{index}.mp4" for index in range(8)]
+    for case in cases:
+        shutil.copy(CHART, case)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda path: cli.call("media", "add", path), cases))
+    assert cli.call("media", "list")["count"] == len(cases)
+
+
+def setup(cli):
+    cli.call("workspace", "init")
+    cli.call("media", "open", SAMPLES / "Media")
+    cli.call("look", "import", SAMPLES / "Looks")
+    cli.call("media", "select", CHART)
+
+
+def grade_and_view(cli, root):
+    setup(cli)
+    assert cli.call("look", "list", "--search", "oo")[0]["title"] == "Cool"
+    assert cli.call("style", "inspect", "Warm")["path"] == str(WARM)
+    assert cli.call("style", "inspect", "mono")["title"] == "Mono"
+    assert cli.call("view", "page", "styles")["page"] == "looks"
+    bad = root / "bad.cube"
+    bad.write_text("LUT_3D_SIZE 3\n0 0 0\n")
+    assert cli.call("look", "import", bad)[0]["status"] == "unsupported"
+    cli.call("look", "select", "bad", expected=("E_LOOK", 1))
+    cli.call("look", "select", "Warm", "--strength", 0.85)
+    cli.call("grade", "input", "slog3-cine")
+    cli.call("grade", "auto", "off")
+    cli.call("picture", "crop", "--aspect", "1:1")
+    original = digest(cli.workspace)
+    warm, cool, normalized, zero = [root / (name + ".png") for name in ("warm", "cool", "base", "zero")]
+    assert cli.call("look", "preview", "Warm", warm)["width"] == 360
+    cli.call("look", "preview", "Cool", cool)
+    cli.call("look", "compare", "normalized", normalized)
+    cli.call("look", "preview", "Warm", zero, "--strength", 0)
+    assert len({digest(warm), digest(cool), digest(normalized)}) == 3
+    assert digest(zero) == digest(normalized)
+    assert digest(cli.workspace) == original
+    cli.call("look", "preview", "Warm", warm, expected=("E_EXISTS", 1))
+    cli.call("look", "preview", "Warm", root / "thumb.png", "--long-edge", 160)
+    assert probe(root / "thumb.png")["width"] == 160
+    for page in ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings"]:
+        assert cli.call("view", "page", page)["page"] == page
+        assert cli.call("grade", "show")["crop"] == "1:1"
+    workflow_key = '{"key":"9","command":true}'
+    assert cli.call("ui", "action", "key", "--value", workflow_key)["state"]["page"] == "workflows"
+    import_key = '{"key":"i","command":true,"shift":true}'
+    assert cli.call("ui", "action", "key", "--value", import_key)["state"]["shortcutAction"] == "importMedia"
+    render = root / "viewer.png"
+    assert cli.call("view", "render", render, "--width", 640, "--height", 480)["height"] == 480
+    cli.call("view", "zoom", 3)
+    cli.call("view", "pan", 120, -80)
+    moved = root / "viewer-panned.png"
+    cli.call("view", "render", moved, "--width", 640, "--height", 480)
+    assert digest(render) != digest(moved)
+    assert cli.call("view", "zoom", "fit")["pan"] == [0, 0]
+    cli.call("look", "remove", "Warm")
+    assert cli.call("grade", "show").get("look") is None
+
+
+def batch_apply(cli, root):
+    setup(cli)
+    cli.call("media", "select", PHOTO, CHART)
+    cli.call("picture", "crop", "--aspect", "9:16")
+    cli.call("look", "select", "Warm", "--strength", 0.5)
+    baseline = digest(cli.workspace)
+    assert len(cli.call("look", "apply", "--scope", "selection", "--dry-run")["targets"]) == 2
+    assert digest(cli.workspace) == baseline
+    cli.call("look", "apply", "--scope", "selection", "--include-input")
+    still = cli.call("grade", "show", "--file", PHOTO)
+    assert still["crop"] == "original" and still["input"] == "display" and still["look"] == str(WARM)
+    assert cli.call("grade", "show", "--file", CHART)["crop"] == "9:16"
+    cli.call("media", "filter", "--kind", "video")
+    assert cli.call("look", "apply", "--scope", "filtered")["targets"] == [str(CHART)]
+    assert digest(PHOTO).hex() == "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c"
+
+
+def transport(cli, root):
+    setup(cli)
+    assert cli.call("transport", "status")["fps"] == 24
+    assert abs(cli.call("transport", "seek", 1.75)["time"] - 1.75) < 0.05
+    png = root / "scrub.png"
+    assert abs(cli.call("transport", "scrub", 2, png)["time"] - 2) < 0.05
+    assert png.is_file()
+    assert abs(cli.call("transport", "step", -1)["time"] - (2 - 1 / 24)) < 0.003
+    for rate in (0.1, 0.33, 1, 1.5, 2, 3):
+        cli.call("transport", "seek", 0.25)
+        cli.call("transport", "speed", rate)
+        playback = cli.call("transport", "play", "--seconds", 0.8 if rate == 0.1 else 0.35)
+        assert playback["speed"] == rate and playback["muted"] == (rate != 1)
+        times = playback["times"]
+        assert len(times) >= 2 and times[-1] > times[0] and times == sorted(times), playback
+    assert cli.call("transport", "pause")["playing"] is False
+
+
+def exports(cli, root):
+    setup(cli)
+    cli.call("look", "select", "Cool")
+    cli.call("media", "select", PHOTO, CHART)
+    cli.call("look", "apply", "--scope", "selection")
+    directory = root / "exports"
+    preset_ids = {p["id"] for p in cli.call("export", "presets", without_workspace=True)}
+    assert {"instagram-feed", "instagram-story", "youtube-1080p", "youtube-4k", "whatsapp",
+            "high-def-image", "high-def-video", "custom"} <= preset_ids
+    assert cli.call("export", "preset", "instagram-reel", without_workspace=True)["height"] == 1920
+    dry = cli.call("export", "plan", directory, "--preset", "high-def-image", "--scope", "selection")
+    assert {Path(job["output"]).suffix for job in dry["jobs"]} == {".tiff", ".jpg"}
+    assert dry["skipped"] == [str(CHART)] and not directory.exists()
+    result = cli.call("export", "run", directory, "--scope", "selection")
+    assert not result["failures"] and len(result["jobs"]) == 2
+    outputs = {Path(job["output"]).suffix: Path(job["output"]) for job in result["jobs"]}
+    assert probe(outputs[".jpg"])["width"] == 7008
+    video = probe(outputs[".mp4"])
+    assert video["codec_name"] == "h264" and video["color_space"] == "bt709"
+    assert abs(float(video["duration"]) - 3) < 0.1
+    before = digest(outputs[".mp4"])
+    again = cli.call("export", "run", directory)["jobs"][0]
+    assert Path(again["output"]).stem.endswith("-1") and digest(outputs[".mp4"]) == before
+    assert len(cli.call("export", "queue")) == 3
+    corrupted = root / "broken.mp4"
+    corrupted.write_bytes(b"broken")
+    cli.call("media", "add", corrupted)
+    cli.call("media", "select", corrupted, PHOTO)
+    partial = cli.call("export", "run", directory, "--scope", "selection")
+    assert [job["status"] for job in partial["jobs"]] == ["failed", "done"]
+    assert not Path(partial["jobs"][0]["output"]).exists()
+    direct = root / "direct.jpg"
+    cli.call("frame", PHOTO, direct, "--lut", WARM, without_workspace=True)
+    assert probe(direct)["width"] == 7008
+
+
+def bundled_examples(cli, root):
+    cli.call("workspace", "init")
+    folder = SAMPLES / "Extra"
+    listing = cli.call("media", "open", folder)
+    assert {item["name"] for item in listing["items"]} == {
+        "Lavender-Rec709.mp4", "Lavender-SLog3-Cine-Derived.mp4", "Sony-RX100V-Flower.ARW"
+    }
+    derived = folder / "Lavender-SLog3-Cine-Derived.mp4"
+    cli.call("media", "select", derived)
+    assert cli.call("grade", "show")["input"] == "slog3Cine"
+    assert "10" in probe(derived)["pix_fmt"]
+    result = cli.call("transport", "scrub", 0.75, root / "lavender.png")
+    assert abs(result["time"] - 0.75) < 0.1
+    cli.call("media", "select", folder / "Sony-RX100V-Flower.ARW")
+    preview = root / "flower.jpg"
+    cli.call("look", "compare", "normalized", preview)
+    assert probe(preview)["width"] >= 4000
+
+
+def generation_contract(cli, root):
+    env = {"OPENROUTER_API_KEY": "", "LUTTY_GENERATION_DIR": str(root / "generation")}
+
+    def generate(*args, **kwargs):
+        return cli.call("generate", *args, without_workspace=True, env_overrides=env, **kwargs)
+
+    cli.call("workspace", "init")
+    assert cli.call("view", "page", "generation")["page"] == "generation"
+    assert any(action["id"] == "generationTab" and action["bindings"] == ["⌘7"]
+               for action in cli.call("shortcuts", "list", without_workspace=True)["actions"])
+    assert generate("jobs") == {"jobs": []}
+    generate("submit", "missing.json", expected=("E_USAGE", 2))
+    generate("submit", "missing.json", "--max-cost-usd", "0.2x", expected=("E_USAGE", 2))
+    generate("models", "--kind", "invalid", expected=("E_USAGE", 2))
+    generate("status", "bad-job-id", expected=("E_USAGE", 2))
+    generate("status", "00000000-0000-0000-0000-000000000000", expected=("E_GENERATION", 1))
+    generate("download", "00000000-0000-0000-0000-000000000000", "--import", expected=("E_USAGE", 2))
+    malformed = root / "request.json"
+    malformed.write_text(json.dumps({"modelID": "sample/model", "kind": "image", "prompt": "Headless fixture",
+                                    "references": [{"file": "https://example.test/reference.png"}]}))
+    generate("plan", malformed, expected=("E_USAGE", 2))
+    updated = generate("budget", "--per-job-usd", "0.35", "--period-usd", "2.50", "--period-days", "7")
+    assert updated == {"perJobUSD": 0.35, "periodUSD": 2.50, "periodDays": 7}
+    assert generate("budget") == updated
+    assert generate("budget", "--per-job-usd", "off") == {"periodUSD": 2.50, "periodDays": 7}
+
+
+def visual(cli, root, app):
+    outputs = {}
+    bundled = app / "Contents/Resources/Samples"
+    files = {
+        "media": bundled / "Extra/Lavender-Rec709.mp4",
+        "looks": bundled / "Media/Sony-a7IV.ARW",
+        "picture": bundled / "Extra/Lavender-SLog3-Cine-Derived.mp4",
+        "text": bundled / "Extra/Lavender-Rec709.mp4",
+        "export": bundled / "Extra/Lavender-Rec709.mp4",
+        "batch": bundled / "Extra/Lavender-Rec709.mp4",
+        "generation": None,
+        "automation": None,
+        "workflows": None,
+        "settings": bundled / "Extra/Lavender-Rec709.mp4",
+    }
+    for page, source in files.items():
+        png = root / f"{page}.png"
+        arguments = ["--app", app, "--page", page, "--backend", "content"]
+        if source:
+            arguments += ["--file", source, "--look", bundled / "Looks/Warm.cube"]
+        if source and page not in ("looks", "settings"):
+            arguments += ["--time", "1.5"]
+        result = cli.call("ui", "screenshot", png, *arguments, without_workspace=True)
+        assert result["page"] == page and png.is_file()
+        size = probe(png)
+        assert size["width"] >= 820 and size["height"] >= 570, (page, size)
+        outputs[page] = digest(png)
+    assert len(set(outputs.values())) == len(files)
+    cool = root / "looks-cool.png"
+    cli.call("ui", "screenshot", cool, "--app", app, "--page", "looks", "--file", files["looks"],
+             "--look", bundled / "Looks/Cool.cube", "--backend", "content", without_workspace=True)
+    assert digest(cool) != outputs["looks"]
+
+
+PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
+             generation_contract]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=("prototype", "full", "visual"), default="prototype")
+    parser.add_argument("--with-ui", action="store_true",
+                        help="Include the native GUI tests in the full suite. Opens app windows.")
+    parser.add_argument("--match", help="Run scenarios whose name contains this string.")
+    parser.add_argument("--cli", type=Path)
+    parser.add_argument("--app", type=Path, default=ROOT / "dist/Lutty.app")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist/cli-visual")
+    options = parser.parse_args()
+    if options.cli is None:
+        subprocess.run(["swift", "build", "--product", "lutty-cli"], cwd=ROOT, check=True)
+        status = subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=ROOT, text=True)
+        options.cli = Path(status.strip()) / "lutty-cli"
+    if not PHOTO.is_file():
+        parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
+    if not shutil.which("ffprobe") or (options.suite == "full" and not shutil.which("ffmpeg")):
+        parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the full suite fixtures.")
+    cases = [(case.__name__, case) for case in PROTOTYPE]
+    if options.suite == "full":
+        from cli_acceptance import scenarios
+        cases += scenarios()
+        if options.with_ui:
+            cases.append(("visual", lambda cli, root: visual(cli, root, options.app.resolve())))
+    if options.suite == "visual":
+        cases = [("visual", lambda cli, root: visual(cli, root, options.app.resolve()))]
+
+    if options.match:
+        cases = [(name, case) for name, case in cases if options.match in name]
+        if not cases:
+            parser.error("No test scenarios matched.")
+    failures = pending = 0
+    for name, case in cases:
+        with tempfile.TemporaryDirectory(prefix="lutty-cli-test-") as work:
+            root = Path(work)
+            cli = CLI(options.cli.resolve(), root / "workspace.json")
+            try:
+                case(cli, root)
+                if name == "visual":
+                    options.output.mkdir(parents=True, exist_ok=True)
+                    for image in root.glob("*.png"):
+                        shutil.copy(image, options.output / image.name)
+                print(f"PASS {name}", flush=True)
+            except Pending as error:
+                pending += 1
+                print(f"PENDING {name} ({error})", flush=True)
+            except (AssertionError, KeyError, IndexError, OSError, subprocess.SubprocessError) as error:
+                failures += 1
+                print(f"FAIL {name} ({error})", file=sys.stderr, flush=True)
+    print(f"{len(cases) - pending - failures} passed, {pending} pending, {failures} failed")
+    return 1 if failures or pending else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

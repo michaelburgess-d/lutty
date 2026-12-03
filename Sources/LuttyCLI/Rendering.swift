@@ -1,0 +1,329 @@
+import AVFoundation
+import CoreImage
+import CoreVideo
+import Foundation
+import LuttyCore
+
+struct Render {
+    let engine = GradeEngine()
+
+    func prepare(_ grade: Grade, source: String) async throws -> Grade {
+        try await engine.preparedGrade(for: URL(fileURLWithPath: source), with: grade)
+    }
+
+    struct Frame {
+        let image: CIImage
+        let time: Double?
+        var isGap = false
+    }
+
+    func frame(_ path: String, at time: Double?, grade: Grade, scrub: Bool = false) async throws -> Frame {
+        let source = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw CLIError.failed("E_MEDIA", "Source file is missing.")
+        }
+        guard MediaFiles.isMedia(source) else { throw CLIError.failed("E_MEDIA", "Unsupported source file.") }
+        if GradeEngine.isVideo(source) {
+            if grade.timeline.changesPlayback {
+                let frame = try await engine.editedVideoFrame(from: source, at: time ?? 0, with: grade)
+                return Frame(image: frame.image, time: frame.time, isGap: frame.isGap)
+            }
+            if let time {
+                if scrub {
+                    let result = try await VideoScrubber(source: source, input: grade.input).frame(at: time, precision: .exact)
+                    return Frame(image: result.image, time: result.time)
+                }
+                let timeline = try await VideoFrameTimeline.load(from: source)
+                let result = try await timeline.frame(at: time, input: grade.input)
+                return Frame(image: result.image, time: result.time)
+            }
+            let first = try await engine.videoFrame(from: source, at: 0, input: grade.input)
+            return Frame(image: first.image, time: first.time)
+        }
+        if time != nil { throw CLIError.usage("A frame time requires a video.") }
+        return Frame(image: try engine.openStill(source), time: nil)
+    }
+
+    func graded(_ frame: Frame, with grade: Grade, includeText: Bool = true) -> CIImage {
+        var result = grade
+        if frame.isGap {
+            result = Grade()
+            result.crop = grade.crop
+            result.cropRectangle = grade.cropRectangle
+            result.textOverlays = grade.textOverlays
+        }
+        return engine.render(frame.image, with: result, at: frame.time, includeText: includeText)
+    }
+
+    func write(_ image: CIImage, to path: String) throws {
+        let url = URL(fileURLWithPath: path)
+        let extensionName = url.pathExtension.lowercased()
+        try Self.requireNewFile(url)
+        let staging = url.deletingLastPathComponent().appending(path: ".lutty-\(UUID().uuidString).\(extensionName)")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        switch extensionName {
+        case "jpg", "jpeg":
+            try engine.context.writeJPEGRepresentation(of: image, to: staging, colorSpace: GradeEngine.sRGB)
+        case "png":
+            try engine.context.writePNGRepresentation(of: image, to: staging, format: .RGBA8,
+                                                      colorSpace: GradeEngine.sRGB)
+        default: throw CLIError.usage("Use a .jpg, .jpeg, or .png output path.")
+        }
+        try FileManager.default.moveItem(at: staging, to: url)
+    }
+
+    static func requireNewFile(_ url: URL) throws {
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            throw CLIError.failed("E_EXISTS", "Output already exists at \(url.path).")
+        }
+    }
+
+    func stillResult(_ image: CIImage, file: String, time: Double?) -> [String: Any] {
+        ["output": file, "width": Int(image.extent.width), "height": Int(image.extent.height),
+         "time": time.map { $0 as Any } ?? NSNull()]
+    }
+}
+
+enum Playback {
+    struct Result: Codable {
+        let speed: Double
+        let muted: Bool
+        let times: [Double]
+        let position: Double
+    }
+
+    @MainActor
+    static func play(_ source: URL, from start: Double, rate: Double, seconds: Double,
+                     timeline edits: TimelineEdits = TimelineEdits()) async throws -> Result {
+        guard start.isFinite, rate.isFinite, rate != 0, seconds.isFinite, seconds > 0 else {
+            throw CLIError.failed("E_PLAYBACK", "Playback needs a finite time, nonzero speed, and positive duration.")
+        }
+        if edits.changesPlayback {
+            return try await playEdited(source, from: start, rate: rate, seconds: seconds, edits: edits)
+        }
+        var times: [Double] = []
+        var position = start
+        do {
+            let timeline = try await VideoFrameTimeline.load(from: source)
+            let first = try await timeline.steppedTime(from: 0, by: 0)
+            let last = try await timeline.steppedTime(from: timeline.duration, by: 0)
+            let start = min(max(start, first), last)
+            position = start
+            let boundary = rate < 0 ? first : last
+            let remaining: Double
+            if abs(rate) <= 3, start != boundary {
+                remaining = try await native(source, from: start, rate: rate, seconds: seconds,
+                                             boundary: boundary, timeline: timeline, times: &times, position: &position)
+            } else {
+                remaining = seconds
+            }
+            if remaining > 0 {
+                position = try await stepped(source, from: position, rate: rate, seconds: remaining,
+                                             fps: timeline.fps, boundary: boundary, times: &times)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as CLIError {
+            throw error
+        } catch {
+            throw CLIError.failed("E_PLAYBACK", error.localizedDescription)
+        }
+        guard !times.isEmpty else { throw CLIError.failed("E_PLAYBACK", "The player delivered no frames.") }
+        return Result(speed: rate, muted: rate != 1, times: times, position: position)
+    }
+
+    private static func playEdited(_ source: URL, from start: Double, rate: Double, seconds: Double,
+                                   edits: TimelineEdits) async throws -> Result {
+        let info = try await GradeEngine.videoInfo(source)
+        let duration = edits.duration(sourceDuration: info.duration)
+        let origin = min(duration, max(0, start))
+        let boundary = rate < 0 ? 0 : duration
+        let fps = min(30, info.fps)
+        let scrubber = VideoScrubber(source: source, longEdge: 640)
+        let began = ContinuousClock.now
+        var times: [Double] = []
+        var position = origin
+        for frame in 0...Int(ceil(seconds * fps)) {
+            let elapsed = min(seconds, Double(frame) / fps)
+            try await Task.sleep(until: began.advanced(by: .seconds(elapsed)), clock: .continuous)
+            position = min(duration, max(0, origin + rate * elapsed))
+            if let sourceTime = edits.sourceTime(at: position, sourceDuration: info.duration) {
+                _ = try await scrubber.frame(at: sourceTime, precision: .exact)
+            }
+            _ = append(position, rate: rate, to: &times)
+            if reached(position, boundary, rate: rate) { break }
+        }
+        return Result(speed: rate, muted: rate != 1, times: times, position: position)
+    }
+
+    @MainActor
+    private static func native(_ source: URL, from start: Double, rate: Double, seconds: Double,
+                               boundary: Double, timeline: VideoFrameTimeline, times: inout [Double],
+                               position: inout Double) async throws -> Double {
+        let item = AVPlayerItem(url: try await MediaFormats.prepareVideo(source))
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: GradeEngine.videoPixelSettings)
+        item.add(output)
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = rate != 1
+        player.automaticallyWaitsToMinimizeStalling = false
+        defer { player.pause() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while item.status != .failed && (item.status != .readyToPlay || player.status != .readyToPlay)
+                && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        guard item.status == .readyToPlay, player.status == .readyToPlay else {
+            if rate < 0 { return seconds }
+            let reason = item.error ?? player.error
+            throw CLIError.failed("E_PLAYBACK", reason?.localizedDescription ?? "Video did not become ready.")
+        }
+        if rate < 0, !(rate < -1 ? item.canPlayFastReverse : item.canPlayReverse) { return seconds }
+        if start > 0 {
+            let seeked = await player.seek(to: CMTime(seconds: start, preferredTimescale: 1_000_000_000),
+                                           toleranceBefore: .zero, toleranceAfter: .zero)
+            if !seeked {
+                try Task.checkCancellation()
+                if rate < 0 { return seconds }
+                throw CLIError.failed("E_PLAYBACK", "Could not reach the requested time.")
+            }
+        }
+        if rate > 0 {
+            // Preroll is optional, but give video output a chance to prime before timing the sample.
+            let timeout = Task {
+                try await Task.sleep(for: .milliseconds(500))
+                player.cancelPendingPrerolls()
+            }
+            _ = await player.preroll(atRate: Float(rate))
+            timeout.cancel()
+            try Task.checkCancellation()
+        }
+        player.playImmediately(atRate: Float(rate))
+        defer {
+            let cursor = player.currentTime().seconds
+            if cursor.isFinite { position = min(max(start, boundary), max(min(start, boundary), cursor)) }
+        }
+        let started = ContinuousClock.now
+        var firstFrame: ContinuousClock.Instant?
+        var lastFrame = started
+        while true {
+            let now = ContinuousClock.now
+            let when = output.itemTime(forHostTime: CACurrentMediaTime())
+            let cursor = when.isNumeric ? when : player.currentTime()
+            var time = CMTime.invalid
+            if output.hasNewPixelBuffer(forItemTime: cursor),
+               output.copyPixelBuffer(forItemTime: cursor, itemTimeForDisplay: &time) != nil, time.isNumeric {
+                let sample = try await timeline.steppedTime(from: time.seconds, by: 0)
+                if append(sample, rate: rate, to: &times) {
+                    if firstFrame == nil { firstFrame = now }
+                    lastFrame = now
+                    if reached(sample, boundary, rate: rate) { return 0 }
+                }
+            }
+            if firstFrame != nil, player.rate == 0, reached(player.currentTime().seconds, boundary, rate: rate) {
+                return 0
+            }
+
+            let elapsed = firstFrame.map { $0.duration(to: now) / .seconds(1) } ?? 0
+            if rate < 0 && lastFrame.duration(to: now) >= .milliseconds(250) {
+                return times.count < 2 ? seconds : max(0, seconds - elapsed)
+            }
+            if elapsed >= seconds {
+                return rate < 0 && times.count == 1 ? seconds : 0
+            }
+            if firstFrame == nil && started.duration(to: now) >= .milliseconds(750) {
+                return 0
+            }
+            try await Task.sleep(for: .milliseconds(8))
+        }
+    }
+
+    private static func stepped(_ source: URL, from start: Double, rate: Double, seconds: Double,
+                                fps: Double, boundary: Double, times: inout [Double]) async throws -> Double {
+        let scrubber = VideoScrubber(source: source, longEdge: 640)
+        let first = try await scrubber.frame(at: start, precision: .exact)
+        _ = append(first.time, rate: rate, to: &times)
+        if reached(first.time, boundary, rate: rate) { return boundary }
+
+        var position = start
+        let interval = 1 / min(fps, 30)
+        let started = ContinuousClock.now
+        while true {
+            let elapsed = started.duration(to: .now) / .seconds(1)
+            if elapsed >= seconds { return position }
+            let tick = min(seconds, (floor(elapsed / interval) + 1) * interval)
+            try await Task.sleep(until: started.advanced(by: .seconds(tick)), clock: .continuous)
+            let target = start + rate * tick
+            let clamped = rate < 0 ? max(boundary, target) : min(boundary, target)
+            let frame = try await scrubber.frame(at: clamped, precision: .exact)
+            _ = append(frame.time, rate: rate, to: &times)
+            position = clamped
+            if reached(frame.time, boundary, rate: rate) { return boundary }
+            if tick == seconds { return position }
+        }
+    }
+
+    @discardableResult
+    private static func append(_ time: Double, rate: Double, to times: inout [Double]) -> Bool {
+        if let previous = times.last, !reached(time, previous, rate: rate, strictly: true) { return false }
+        times.append(time)
+        return true
+    }
+
+    private static func reached(_ time: Double, _ boundary: Double, rate: Double, strictly: Bool = false) -> Bool {
+        let difference = (time - boundary) * (rate < 0 ? -1 : 1)
+        return strictly ? difference > 0 : difference >= 0
+    }
+}
+
+struct Preset: Codable {
+    let id: String
+    let title: String
+    let still: [String]
+    let video: [String]
+    let width: Int?
+    let height: Int?
+    let aspect: String
+    let fps: [Int]?
+    let audioKbps: Int?
+    let location: String
+    let status: String
+
+    init(_ id: String, _ title: String, still: [String] = [], video: [String] = [],
+         width: Int? = nil, height: Int? = nil, aspect: String = "original", fps: [Int]? = nil,
+         audioKbps: Int? = nil, location: String = "omit", status: String = "ready") {
+        self.id = id
+        self.title = title
+        self.still = still
+        self.video = video
+        self.width = width
+        self.height = height
+        self.aspect = aspect
+        self.fps = fps
+        self.audioKbps = audioKbps
+        self.location = location
+        self.status = status
+    }
+
+    static let all: [Preset] = [
+        .init("prototype", "Prototype", still: ["jpg"], video: ["mp4"], status: "ready"),
+        .init("instagram-feed", "Instagram Feed", still: ["jpg"], video: ["mp4"], width: 1080, height: 1350,
+              aspect: "4:5", fps: [30], audioKbps: 160),
+        .init("instagram-story", "Instagram Story / Reel", still: ["jpg"], video: ["mp4"], width: 1080,
+              height: 1920, aspect: "9:16", fps: [30], audioKbps: 160),
+        .init("youtube-1080p", "YouTube 1080p", video: ["mp4"], width: 1920, height: 1080,
+              aspect: "16:9", fps: [24, 25, 30], audioKbps: 320),
+        .init("youtube-4k", "YouTube 4K", video: ["mp4"], width: 3840, height: 2160,
+              aspect: "16:9", fps: [24, 25, 30, 50, 60], audioKbps: 320),
+        .init("whatsapp", "WhatsApp", still: ["jpg"], video: ["mp4"], audioKbps: 96),
+        .init("whatsapp-480p", "WhatsApp 480p", video: ["mp4"], width: 854, height: 480, fps: [24, 25, 30], audioKbps: 64),
+        .init("high-def-image", "High-def image", still: ["tiff", "jpg"], location: "include"),
+        .init("high-def-video", "High-def video", video: ["mov"], location: "include"),
+        .init("custom", "Custom", still: ["jpg"], video: ["mp4"]),
+    ]
+
+    static func named(_ id: String?) throws -> Preset {
+        let id = id == "instagram-reel" ? "instagram-story" : id ?? "prototype"
+        guard let preset = all.first(where: { $0.id == id }) else { throw CLIError.usage("Unknown preset \(id).") }
+        return preset
+    }
+}

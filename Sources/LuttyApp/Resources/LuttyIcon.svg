@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Lutty</title>
+  <defs>
+    <linearGradient id="tile" x2=".8" y2="1">
+      <stop stop-color="#36353d"/><stop offset="1" stop-color="#17181c"/>
+    </linearGradient>
+  </defs>
+  <rect x="26" y="26" width="460" height="460" rx="106" fill="url(#tile)" stroke="#45454c" stroke-width="4"/>
+  <!-- A folded L with a warm exposure edge and a violet shadow face. -->
+  <path d="M119 146 201 107 201 286 119 330Z" fill="#b39aca"/>
+  <path d="M119 330 201 286 400 234 319 318 157 364Q119 375 119 330Z" fill="#e6e1da"/>
+  <path d="M157 364 319 318 400 234 400 266 327 347 165 393Q130 401 120 360Q135 372 157 364Z" fill="#c99761"/>
+</svg>

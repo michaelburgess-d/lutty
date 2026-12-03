@@ -1,0 +1,102 @@
+import LuttyCore
+import SwiftUI
+
+extension FrameCrop {
+    var displayName: String {
+        switch self {
+        case .original: "Original"
+        case .square: "Square"
+        case .portrait: "Social portrait"
+        case .classicPortrait: "Classic portrait"
+        case .photoPortrait: "Photo portrait"
+        case .vertical: "Vertical video"
+        case .classic: "Classic frame"
+        case .photo: "35 mm photo"
+        case .wide: "Widescreen"
+        case .panorama: "Panorama"
+        case .cinema: "Cinema scope"
+        }
+    }
+}
+
+struct PicturePanel: View {
+    @ObservedObject var workspace: Workspace
+    @AppStorage("LuttyPictureShowPresets") private var showPresets = true
+    @AppStorage("LuttyPictureShowAdjustments") private var showAdjustments = true
+
+    var body: some View {
+        InspectorSection(title: "Crop Presets", symbol: "crop", expanded: $showPresets) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 4), spacing: 7) {
+                ForEach(FrameCrop.allCases) { preset in
+                    let selected = workspace.activeCropPreset == preset
+                    Button { workspace.setCropPreset(preset) } label: {
+                        VStack(spacing: 4) {
+                            aspectIcon(preset)
+                                .frame(height: 20)
+                            Text(preset == .square ? "Square" : preset.rawValue)
+                                .font(.caption2.weight(selected ? .semibold : .regular))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 49)
+                        .background(selected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.10)))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(preset.displayName)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .optionTooltip(preset.displayName, detail: preset.ratio == nil
+                        ? "Reset to the source frame and drag freely."
+                        : "\(preset.rawValue) aspect ratio. Drag the handles to resize while keeping this ratio.")
+                }
+            }
+            .disabled(workspace.selection == nil)
+            if workspace.cropEditing {
+                HStack {
+                    LuttyIconButton(title: "Cancel Crop", systemImage: "xmark", shortcut: .cancelCrop, action: workspace.cancelCrop)
+                    LuttyIconButton(title: "Apply Crop", systemImage: "checkmark", shortcut: .commitCrop, prominent: true,
+                                    action: workspace.finishCrop)
+                }
+            } else {
+                LuttyIconButton(title: "Edit Crop", systemImage: "crop", shortcut: .crop, action: workspace.beginCrop)
+                    .disabled(workspace.sourceSize == .zero)
+            }
+        }
+        InspectorSection(title: "Picture Controls", symbol: "slider.horizontal.3", expanded: $showAdjustments) {
+            HStack {
+                Text("Zoom")
+                Spacer()
+                Text(workspace.zoom, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            HStack {
+                Slider(value: $workspace.zoom, in: min(1, workspace.zoom)...8) { Text("Zoom") }
+                    .sliderReset("Zoom", value: $workspace.zoom, to: 1)
+                    .labelsHidden()
+                LuttyIconButton(title: "Fit Preview", systemImage: "arrow.up.left.and.arrow.down.right", shortcut: .zoomFit,
+                                action: workspace.fit)
+            }
+            .disabled(workspace.cropEditing || workspace.selection == nil)
+
+            PictureAdjustmentControls(adjustments: $workspace.grade.picture,
+                                      onEditingChanged: workspace.automation.sliderEditing)
+                .disabled(workspace.selection == nil)
+        }
+    }
+
+    @ViewBuilder
+    private func aspectIcon(_ preset: FrameCrop) -> some View {
+        if let ratio = preset.ratio {
+            RoundedRectangle(cornerRadius: 2)
+                .strokeBorder(lineWidth: 1.5)
+                .frame(width: min(27, 19 * ratio), height: min(19, 27 / ratio))
+        } else {
+            Image(systemName: "viewfinder").font(.system(size: 18))
+        }
+    }
+}

@@ -1,0 +1,669 @@
+import CoreImage
+import Foundation
+import LuttyCore
+
+struct WorkspaceOperation {
+    let command: Invocation
+    var state: WorkspaceState
+    var manifestFiles: [String]?
+
+    private var id: String { command.command.id }
+    private var args: [String] { command.arguments }
+
+    func run() async throws -> (Any, WorkspaceState?) {
+        var operation = self
+        return try await operation.execute()
+    }
+
+    private mutating func execute() async throws -> (Any, WorkspaceState?) {
+        switch id {
+        case "workspace defaults", "workspace recent", "workspace relink", "debug info":
+            return try AdditionalCommands.workspace(command, state: &state)
+        case "workspace status":
+            return (try json(state), nil)
+        case "media open", "media add", "media drop", "media filter", "media select", "media move":
+            return try changeMedia()
+        case "media list":
+            var filter = state.filter
+            try filter.update(command)
+            return (try listing(filter), nil)
+        case "media mark":
+            let name = try command.choice(args[0], from: MediaMark.allCases.map(\.rawValue), label: "mark")
+            let files = try state.scope(command["scope"] ?? "current")
+            guard let mark = MediaMark(rawValue: name) else { throw CLIError.usage("Enter a supported mark.") }
+            state.setMark(mark, files: files)
+            return (["mark": name, "files": files], state)
+        case "media poster":
+            let file = try state.item(command["file"])
+            let edge = try command.integer(command["long-edge"] ?? "320", in: 1...4096, label: "long edge")
+            let image = try await PreviewMedia.poster(from: URL(fileURLWithPath: file), longEdge: edge)
+            let output = WorkspaceState.path(args[0])
+            let render = Render()
+            try render.write(image.image, to: output)
+            return (render.stillResult(image.image, file: output, time: image.time), nil)
+        case "media info":
+            let file = try state.item(args.first)
+            var info = try mediaInfo(file)
+            let url = URL(fileURLWithPath: file)
+            if info["missing"] as? Bool != true {
+                let probe = try await MediaFormats.probe(url)
+                info["format"] = try json(probe)
+                if let duration = probe.duration { info["duration"] = duration }
+                if let fps = probe.fps { info["fps"] = fps }
+            }
+            return (info, nil)
+        case "look list":
+            let builtIn = StockLook.allCases.map { Look(path: $0.rawValue, title: $0.title, status: "ready",
+                                                        reason: nil, role: "creative") }
+            let looks = (state.looks + builtIn).filter { look in
+                guard let search = command["search"], !search.isEmpty else { return true }
+                return look.title.localizedCaseInsensitiveContains(search) ||
+                    URL(fileURLWithPath: look.path).lastPathComponent.localizedCaseInsensitiveContains(search)
+            }
+            return (try json(looks), nil)
+        case "look inspect":
+            if let stock = StockLook(rawValue: args[0]) {
+                return (try json(Look(path: stock.rawValue, title: stock.title, status: "ready", reason: nil,
+                                      role: "creative")), nil)
+            }
+            return (try json(state.look(args[0])), nil)
+        case "look import", "look remove", "look select", "look apply", "grade show",
+             "grade input", "grade auto", "picture crop":
+            return try changeGrade()
+        case "edit recipe":
+            guard args.isEmpty || command["recipe-file"] == nil else {
+                throw CLIError.usage("Use either an inline recipe or --recipe-file.")
+            }
+            guard let encoded = try args.first ?? BatchInput.jsonOption(command, name: "recipe") else {
+                throw CLIError.usage("Provide a JSON recipe or --recipe-file.")
+            }
+            let recipe = try EditRecipe(encoded, groups: command["groups"], state: state)
+            let files = try state.scope(command["scope"] ?? "current")
+            var edits: [Decision] = []
+            for file in files {
+                let edit = try recipe.apply(to: state.decision(file), state: state)
+                state.decisions[file] = edit
+                edits.append(edit)
+            }
+            return (["files": files, "edits": try json(edits)], state)
+        case "automation preview", "automation apply":
+            return try await AutomationCommands.run(command, state: state, selectedFiles: manifestFiles,
+                                                     preview: id == "automation preview")
+        case "edit reset":
+            let file = try state.item(command["file"])
+            var reset = Decision(file: file)
+            reset.auto = AutoMode.off.rawValue
+            state.decisions[file] = reset
+            if file == state.current {
+                state.transport.time = 0
+                state.transport.playing = false
+            }
+            return (try json(reset), state)
+        case "recipe save":
+            let file = try state.item()
+            let groups = try EditRecipe.groups(command["groups"], fallback: [.styles, .picture])
+            var original = state.decision(file)
+            original.inputLut = nil
+            if !groups.contains(.styles) {
+                original.look = nil
+                original.styleLayers = nil
+            }
+            var grade = try original.grade(library: state.styleURLs)
+            if let key = original.look, let style = grade.look, style.kind != .stock { grade.layerStyles[key] = style }
+            let recipe = try PortableEditRecipe(name: args[0], grade: grade, groups: groups)
+            let output = URL(fileURLWithPath: WorkspaceState.path(args[1]))
+            try Render.requireNewFile(output)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(recipe).write(to: output, options: .withoutOverwriting)
+            return (["output": output.path, "recipe": try json(recipe)], nil)
+        case "timeline list", "timeline split", "timeline delete", "timeline reset":
+            return try await editTimeline()
+        case "picture nudge":
+            return try await nudgeCrop()
+        case "grade analyze":
+            let file = URL(fileURLWithPath: try state.item(command["file"]))
+            return (try json(await GradeEngine().analyze(source: file, with: state.decision(file.path).grade(library: state.styleURLs))), nil)
+        case "look thumbnails":
+            return (try await thumbnails(), nil)
+        case "cache stats":
+            return (try json(cache().stats()), nil)
+        case "cache clear":
+            return (try json(cache().clear()), nil)
+        case "cache benchmark":
+            let file = URL(fileURLWithPath: try state.item(command["file"]))
+            let runs = try command.integer(command["runs"] ?? "10", in: 1...100, label: "runs")
+            let result = try await PreviewCache.benchmark(source: file, runs: runs)
+            return (["sampleCount": result.runs, "residentSwitchP95Milliseconds": result.residentSwitchP95Milliseconds,
+                     "details": try json(result)], nil)
+        case "export frame":
+            let source = try state.video()
+            let cursor = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") } ?? state.transport.time
+            let output = URL(fileURLWithPath: WorkspaceState.path(args[0]))
+            try Render.requireNewFile(output)
+            let render = Render()
+            let grade = try state.decision(source.path).grade(library: state.styleURLs)
+            let captured = try await render.engine.captureVideoFrame(from: source, at: cursor, with: grade)
+            try render.engine.writeCapturedFrame(captured.image, to: output)
+            return (render.stillResult(captured.image, file: output.path, time: captured.time), nil)
+        case "export preview":
+            return (try await exportPreview(), nil)
+        case "look preview", "look compare", "view render":
+            return (try await renderFrame(), nil)
+        case "view page", "view zoom", "view pan", "view status":
+            return try changeView()
+        case "transport status", "transport seek", "transport scrub", "transport step",
+             "transport speed", "transport play", "transport pause":
+            return try await transport()
+        case "export plan", "export run", "export batch", "export queue", "automation run":
+            return try await export()
+        case "export cancel":
+            return (try json(ExportQueue.cancel(args[0], state: &state)), state)
+        case "export retry":
+            return (try json(ExportQueue.retry(args[0], state: &state)), state)
+        default:
+            throw CLIError.pending(id.replacingOccurrences(of: " ", with: "."))
+        }
+    }
+
+    private func mediaInfo(_ file: String) throws -> [String: Any] {
+        let url = URL(fileURLWithPath: file)
+        return ["path": file, "name": url.lastPathComponent, "kind": GradeEngine.isVideo(url) ? "video" : "still",
+                "selected": state.selected.contains(file), "dropped": state.dropped.contains(file),
+                "missing": !FileManager.default.fileExists(atPath: file),
+                "input": state.decision(file).input, "edited": state.decisions[file] != nil, "mark": state.mark(for: file).rawValue]
+    }
+
+    private func listing(_ filter: WorkspaceState.Filter? = nil) throws -> [String: Any] {
+        let items = state.filtered(using: filter)
+        return ["folder": state.folder.map { $0 as Any } ?? NSNull(), "count": items.count,
+                "current": state.current.map { $0 as Any } ?? NSNull(), "items": try items.map(mediaInfo)]
+    }
+
+    private mutating func changeMedia() throws -> (Any, WorkspaceState?) {
+        switch id {
+        case "media open": try state.open(args[0], recursive: command["recursive"] != nil)
+        case "media add", "media drop": try state.add(args, drop: id == "media drop")
+        case "media filter": try state.filter.update(command)
+        case "media select": try state.select(args.map { try state.item($0) }, extend: command["extend"] != nil)
+        case "media move":
+            let direction = try command.choice(args[0], from: ["previous", "next"], label: "direction")
+            let files = state.filtered()
+            guard !files.isEmpty else { throw CLIError.failed("E_MEDIA", "The filter contains no media.") }
+            let current = state.current.flatMap { files.firstIndex(of: $0) }
+            let index = current.map { min(files.count - 1, max(0, $0 + (direction == "next" ? 1 : -1))) } ?? 0
+            state.select([files[index]], extend: command["extend"] != nil)
+        default: break
+        }
+        return (try listing(), state)
+    }
+
+    private mutating func changeGrade() throws -> (Any, WorkspaceState?) {
+        switch id {
+        case "look import":
+            let role = try command.choice(command["role"] ?? "creative", from: ["creative", "input"], label: "role")
+            let gamut = try command["gamut"].map {
+                try command.choice($0, from: ["slog3-cine", "slog3-gamut3"], label: "gamut")
+            }
+            if role == "input", gamut == nil { throw CLIError.usage("Confirm the input gamut with --gamut.") }
+            return (try json(state.importLooks(args, role: role, gamut: gamut)), state)
+        case "look remove":
+            let look = try state.look(args[0])
+            state.looks.removeAll { $0.path == look.path }
+            for file in state.decisions.keys {
+                if state.decisions[file]?.look == look.path { state.decisions[file]?.look = nil }
+                if state.decisions[file]?.inputLut == look.path { state.decisions[file]?.inputLut = nil }
+                if var layers = state.decisions[file]?.styleLayers {
+                    for index in layers.indices where layers[index].styleKey == look.path { layers[index].styleKey = nil }
+                    state.decisions[file]?.styleLayers = layers
+                }
+            }
+            return (["removed": look.path], state)
+        case "look apply":
+            let source = state.decision(try state.item())
+            let targets = try state.scope(command["scope"] ?? "current")
+            let include = command["include-input"] != nil
+            let changes = targets.filter {
+                include && GradeEngine.isVideo(URL(fileURLWithPath: $0)) && (state.decision($0).input != source.input || state.decision($0).inputLut != source.inputLut)
+            }
+            let changedInputs = Set(changes)
+            if command["dry-run"] != nil {
+                return (["targets": targets, "inputChanges": changes], nil)
+            }
+            for file in targets {
+                var target = state.decision(file)
+                target.look = source.look
+                target.strength = source.strength
+                target.styleLayers = source.styleLayers
+                target.auto = source.auto
+                if changedInputs.contains(file) { target.input = source.input; target.inputLut = source.inputLut }
+                state.decisions[file] = target
+            }
+            return (["targets": targets, "inputChanges": changes], state)
+        default: break
+        }
+        let file = try state.item(command["file"])
+        var grade = state.decision(file)
+        switch id {
+        case "grade show": return (try json(grade), nil)
+        case "look select":
+            grade.look = try state.creative(args[0])
+            if let strength = command["strength"] { grade.strength = try parseStrength(strength) }
+        case "grade input":
+            let profile = try command.choice(args[0], from: ["display", "slog3-cine", "slog3-gamut3"], label: "input")
+            if profile != "display", !GradeEngine.isVideo(URL(fileURLWithPath: file)) {
+                throw CLIError.usage("S-Log3 input requires a video.")
+            }
+            if let lut = command["lut"] {
+                let selected = try state.look(lut)
+                guard selected.status != "unsupported", selected.role == "input", selected.gamut == profile else {
+                    throw CLIError.failed("E_LOOK", "Import the input style with the matching gamut first.")
+                }
+                grade.inputLut = selected.path
+            } else { grade.inputLut = nil }
+            grade.input = profile == "display" ? "display" : profile == "slog3-cine" ? "slog3Cine" : "slog3Gamut3"
+        case "grade auto":
+            let mode = try command.choice(args[0], from: ["off", "default", "auto", "color", "tone"], label: "Auto mode")
+            grade.auto = mode
+        case "picture crop":
+            if command["aspect"] == nil && command["rect"] == nil { return (try json(grade), nil) }
+            let aspect = try command.choice(command["aspect"] ?? "free",
+                                           from: ["original", "free"] + FrameCrop.allCases.compactMap { $0.ratio == nil ? nil : $0.rawValue }, label: "aspect")
+            if let rect = command["rect"] {
+                let values = rect.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+                guard rect.split(separator: ",", omittingEmptySubsequences: false).count == 4, values.count == 4,
+                      CropGeometry.isValid(CGRect(x: values[0], y: values[1], width: values[2], height: values[3])) else {
+                    throw CLIError.usage("Crop rectangle needs X,Y,W,H within 0...1 and positive dimensions.")
+                }
+                grade.rectangle = values
+            } else {
+                grade.rectangle = nil
+            }
+            grade.crop = aspect
+        default: break
+        }
+        state.decisions[file] = grade
+        return (try json(grade), state)
+    }
+
+    private mutating func nudgeCrop() async throws -> (Any, WorkspaceState?) {
+        let file = try state.item()
+        var decision = state.decision(file)
+        let grade = try decision.grade(library: state.styleURLs)
+        let image = try await Render().frame(file, at: nil, grade: grade).image
+        let size = image.extent.size
+        let edge = try command.choice(args[0], from: ["whole", "left", "right", "top", "bottom"], label: "edge")
+        let edges: [String: CropGeometry.Edges] = ["left": .left, "right": .right, "top": .top, "bottom": .bottom]
+        let dx = try command.integer(command["dx"] ?? "0", in: -100_000...100_000, label: "dx")
+        let dy = try command.integer(command["dy"] ?? "0", in: -100_000...100_000, label: "dy")
+        let updated = CropGeometry.adjust(grade.normalizedCrop(for: size), edges: edges[edge] ?? [],
+            delta: CGSize(width: Double(dx) / size.width, height: Double(dy) / size.height),
+            minimum: CGSize(width: 1 / size.width, height: 1 / size.height))
+        decision.rectangle = [updated.minX, updated.minY, updated.width, updated.height]
+        state.decisions[file] = decision
+        return (try json(decision), state)
+    }
+
+    private func parseStrength(_ value: String) throws -> Double {
+        try command.number(value, in: 0...1, label: "strength")
+    }
+
+    private func renderFrame() async throws -> [String: Any] {
+        let file = try state.item()
+        let render = Render()
+        var grade = try state.decision(file).grade(library: state.styleURLs)
+        let output: String
+        if id == "look preview" {
+            var decision = state.decision(file)
+            decision.look = try state.creative(args[0])
+            grade = try decision.grade(library: state.styleURLs)
+            if let strength = command["strength"] { grade.strength = try parseStrength(strength) }
+            output = WorkspaceState.path(args[1])
+        } else if id == "look compare" {
+            _ = try command.choice(args[0], from: ["creative", "normalized"], label: "compare mode")
+            grade.look = nil
+            grade.styleLayers = []
+            if args[0] == "normalized" { grade.autoMode = .off; grade.autoAdjustment = nil }
+            output = WorkspaceState.path(args[1])
+        } else {
+            output = WorkspaceState.path(args[0])
+        }
+        let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
+            ?? (GradeEngine.isVideo(URL(fileURLWithPath: file)) ? state.transport.time : nil)
+        grade = try await render.prepare(grade, source: file)
+        let frame = try await render.frame(file, at: time, grade: grade)
+        var image = render.graded(frame, with: grade)
+        if id == "view render" {
+            let w = try command.integer(command["width"] ?? "960", in: 1...4096, label: "width")
+            let h = try command.integer(command["height"] ?? "540", in: 1...4096, label: "height")
+            let zoom = state.view.zoomMode == "actual" ? min(8, max(image.extent.width / Double(w), image.extent.height / Double(h))) : state.view.zoom
+            image = render.engine.viewport(image, size: CGSize(width: w, height: h), zoom: zoom,
+                                           pan: CGSize(width: state.view.pan[0], height: state.view.pan[1]))
+        } else if let value = command["long-edge"] {
+            let edge = try command.integer(value, in: 1...4096, label: "long edge")
+            let scale = min(1, Double(edge) / max(image.extent.width, image.extent.height))
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                .cropped(to: CGRect(x: 0, y: 0, width: floor(image.extent.width * scale),
+                                    height: floor(image.extent.height * scale)))
+        }
+        try render.write(image, to: output)
+        return render.stillResult(image, file: output, time: frame.time)
+    }
+
+    private mutating func changeView() throws -> (Any, WorkspaceState?) {
+        switch id {
+        case "view status": return (try json(state.view), nil)
+        case "view page":
+            let page = args[0] == "styles" ? "looks" : args[0]
+            state.view.page = try command.choice(page, from: ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings"], label: "page")
+        case "view zoom":
+            switch args[0] {
+            case "fit", "actual", "toggle":
+                state.view.zoomMode = args[0] == "toggle" ? (state.view.zoomMode == "actual" ? "fit" : "actual") : args[0]
+                state.view.zoom = 1
+                state.view.pan = [0, 0]
+            default:
+                state.view.zoom = try command.number(args[0], in: 1...8, label: "zoom")
+                state.view.zoomMode = "factor"
+            }
+        case "view pan":
+            state.view.pan = try args.map { try command.number($0, in: -20_000...20_000, label: "pan") }
+        default: break
+        }
+        return (try json(state.view), state)
+    }
+
+    private mutating func editTimeline() async throws -> (Any, WorkspaceState?) {
+        let video = try state.video()
+        let sourceDuration = try await GradeEngine.videoInfo(video).duration
+        var decision = state.decision(video.path)
+        var timeline = decision.timeline ?? TimelineEdits()
+        var newSection: UUID?
+        switch id {
+        case "timeline split":
+            let time = try command.number(args[0], in: 0...timeline.duration(sourceDuration: sourceDuration), label: "time")
+            let frames = try await VideoFrameTimeline.load(from: video)
+            guard let snapped = try await frames.nearestCut(to: time, edits: timeline, sourceDuration: sourceDuration),
+                  let split = timeline.split(at: snapped, sourceDuration: sourceDuration) else {
+                throw CLIError.usage("Split inside a playable section.")
+            }
+            newSection = split
+        case "timeline delete":
+            guard let segment = UUID(uuidString: args[0]) else { throw CLIError.usage("Use the section ID from timeline list.") }
+            timeline.rippleDelete = command["keep-gap"] == nil
+            guard timeline.delete(segmentID: segment, sourceDuration: sourceDuration) else {
+                throw CLIError.usage("The section cannot be deleted. Keep at least one playable section.")
+            }
+        case "timeline reset": timeline.reset()
+        default: break
+        }
+        let duration = timeline.duration(sourceDuration: sourceDuration)
+        let segments: [[String: Any]] = timeline.segments(sourceDuration: sourceDuration).map {
+            ["id": $0.id.uuidString, "start": $0.start, "end": $0.end, "sourceStart": $0.sourceStart,
+             "sourceEnd": $0.sourceEnd, "isGap": $0.isGap]
+        }
+        var result: [String: Any] = ["duration": duration, "sourceDuration": sourceDuration, "segments": segments]
+        if let newSection { result["splitID"] = newSection.uuidString }
+        guard id != "timeline list" else { return (result, nil) }
+        decision.timeline = timeline
+        state.decisions[video.path] = decision
+        state.transport.time = min(state.transport.time, duration)
+        return (result, state)
+    }
+
+    private mutating func transport() async throws -> (Any, WorkspaceState?) {
+        switch id {
+        case "transport status":
+            var result = try json(state.transport) as! [String: Any]
+            if let selected = state.current, GradeEngine.isVideo(URL(fileURLWithPath: selected)) {
+                let info = try await GradeEngine.videoInfo(URL(fileURLWithPath: selected))
+                result["duration"] = state.decision(selected).timeline?.duration(sourceDuration: info.duration) ?? info.duration
+                result["fps"] = info.fps
+            }
+            return (result, nil)
+        case "transport speed":
+            _ = try state.video()
+            let speed = try command.number(args[0], in: -8...8, label: "speed")
+            guard (PlaybackRates.forward + [4, 8]).contains(abs(speed)) else {
+                throw CLIError.usage("Use 0.1, 0.33, 1, 1.5, 2, or 3 for forward playback. Reverse and 4×/8× are planned.")
+            }
+            state.transport.speed = speed
+        case "transport pause":
+            state.transport.playing = false
+        case "transport play":
+            let video = try state.video()
+            let seconds = try command.number(command["seconds"] ?? "0.35", in: 0.15...30, label: "seconds")
+            let result = try await Playback.play(video, from: state.transport.time,
+                                                 rate: state.transport.speed, seconds: seconds,
+                                                 timeline: state.decision(video.path).timeline ?? TimelineEdits())
+            state.transport.time = result.position
+            state.transport.playing = false
+            return (try json(result), state)
+        default:
+            let file = try state.video()
+            let info = try await GradeEngine.videoInfo(file)
+            let render = Render()
+            let grade = try state.decision(file.path).grade(library: state.styleURLs)
+            let duration = grade.timeline.duration(sourceDuration: info.duration)
+            let time: Double
+            if id == "transport step" {
+                let steps = try command.integer(args[0], in: -10_000...10_000, label: "frames")
+                if grade.timeline.changesPlayback {
+                    time = min(duration, max(0, state.transport.time + Double(steps) / info.fps))
+                } else {
+                    let timeline = try await VideoFrameTimeline.load(from: file)
+                    time = try await timeline.steppedTime(from: state.transport.time, by: steps)
+                }
+            } else {
+                time = try command.number(args[0], in: 0...duration, label: "time")
+            }
+            let frame = try await render.frame(file.path, at: time, grade: grade, scrub: true)
+            state.transport.time = frame.time ?? time
+            state.transport.playing = false
+            var status: [String: Any] = ["time": state.transport.time, "duration": duration, "speed": state.transport.speed]
+            if id == "transport scrub", args.count == 2 {
+                let output = WorkspaceState.path(args[1])
+                let readyGrade = try await render.prepare(grade, source: file.path)
+                let graded = render.graded(frame, with: readyGrade)
+                try render.write(graded, to: output)
+                status["output"] = output
+            }
+            return (status, state)
+        }
+        return (try json(state.transport), state)
+    }
+
+    private func cache() -> PreviewCache {
+        if let directory = ProcessInfo.processInfo.environment["LUTTY_CACHE_DIR"] {
+            return PreviewCache(directory: URL(fileURLWithPath: directory))
+        }
+        return PreviewCache()
+    }
+
+    private func thumbnails() async throws -> [String: Any] {
+        let file = try state.item()
+        let render = Render()
+        let grade = try await render.prepare(state.decision(file).grade(library: state.styleURLs), source: file)
+        let edge = try command.integer(command["long-edge"] ?? "160", in: 1...4096, label: "long edge")
+        let playbackTime = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
+        let frame = try await render.frame(file, at: playbackTime, grade: grade)
+        let directory = URL(fileURLWithPath: WorkspaceState.path(args[0]), isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let native = StockLook.allCases.map { ($0.rawValue, Cube(stock: $0)) }
+        let imported = try state.looks.filter { $0.role != "input" && $0.status != "unsupported" }.map {
+            ($0.path, try Cube(file: URL(fileURLWithPath: $0.path), library: state.styleURLs))
+        }
+        var items: [[String: Any]] = []
+        for (index, item) in (native + imported).enumerated() {
+            var thumbnailGrade = grade
+            thumbnailGrade.look = item.1
+            let image = render.graded(frame, with: thumbnailGrade)
+            let scale = min(1, Double(edge) / max(image.extent.width, image.extent.height))
+            let sized = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let target = sized.cropped(to: CGRect(x: 0, y: 0,
+                                                      width: max(1, floor(sized.extent.width)),
+                                                      height: max(1, floor(sized.extent.height))))
+            let output = directory.appending(path: "style-\(index + 1).png")
+            try render.write(target, to: output.path)
+            items.append(["look": item.0, "title": item.1.title, "output": output.path])
+        }
+        return ["items": items, "time": frame.time.map { $0 as Any } ?? NSNull()]
+    }
+
+    private func exportPreview() async throws -> [String: Any] {
+        let file = URL(fileURLWithPath: try state.item())
+        let preset = try Preset.named(command["preset"])
+        let render = Render()
+        let grade = try await render.prepare(state.decision(file.path).grade(library: state.styleURLs), source: file.path)
+        let time = GradeEngine.isVideo(file) ? state.transport.time : nil
+        let frame = try await render.frame(file.path, at: time, grade: grade)
+        let output = WorkspaceState.path(args[0])
+        let frameImage: CIImage
+        var padding = false
+        if preset.id == "prototype" {
+            frameImage = render.graded(frame, with: grade)
+        } else {
+            let settings = try exportSettings().mapValues { String(describing: $0) }
+            let formats = try ProductionExport.outputExtensions(source: file, preset: preset.id, settings: settings)
+            guard let ext = formats.first else { throw CLIError.usage("Choose a preset that supports this media.") }
+            let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
+            let plan = try await ProductionExport.plan(source: file, grade: grade, destination: URL(fileURLWithPath: output).appendingPathExtension(ext),
+                                                       preset: preset.id, aspect: aspect, settings: settings)
+            padding = abs(plan.crop.width / plan.crop.height - Double(plan.width) / Double(plan.height)) > 0.005
+            var previewGrade = frame.isGap ? Grade() : grade
+            previewGrade.textOverlays = grade.textOverlays
+            frameImage = ProductionExport.renderPreview(frame.image, plan: plan, grade: previewGrade,
+                                                       engine: render.engine, time: frame.time)
+        }
+        try render.write(frameImage, to: output)
+        var result = render.stillResult(frameImage, file: output, time: frame.time)
+        result["padding"] = padding
+        return result
+    }
+
+    private func exportSettings() throws -> [String: Any] {
+        guard let value = try BatchInput.jsonOption(command, name: "settings") else { return [:] }
+        guard let settings = (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? [String: Any] else {
+            throw CLIError.usage("--settings takes a JSON object.")
+        }
+        return settings
+    }
+
+    private mutating func export() async throws -> (Any, WorkspaceState?) {
+        if id == "export queue" { return (try json(state.jobs), nil) }
+        let automationRun = id == "automation run"
+        let batch = id == "export batch" || automationRun
+        let preset = try Preset.named(command["preset"] ?? (batch ? "custom" : nil))
+        let planning = id == "export plan" || command["dry-run"] != nil
+        guard !planning || command["enqueue"] == nil else {
+            throw CLIError.usage("Choose either --dry-run or --enqueue.")
+        }
+        let files = try manifestFiles ??
+            state.scope(command["scope"] ?? (batch ? "selection" : "current"))
+        let hasRecipe = command["recipe"] != nil || command["recipe-file"] != nil
+        let portable = automationRun && command["saved"] == nil ? args.first : command["workflow-file"]
+        let saved = automationRun && command["saved"] != nil ? args.first : command["workflow"]
+        guard [portable != nil, saved != nil, hasRecipe].filter({ $0 }).count <= 1 else {
+            throw CLIError.usage("Choose one recipe or workflow for the batch.")
+        }
+        if command["library"] != nil, saved == nil {
+            throw CLIError.usage("--library needs --saved or --workflow.")
+        }
+        guard command["groups"] == nil || hasRecipe else {
+            throw CLIError.usage("--groups requires a recipe.")
+        }
+        let recipeInput = try BatchInput.jsonOption(command, name: "recipe")
+        let recipe = try recipeInput.map { try EditRecipe($0, groups: command["groups"], state: state) }
+        let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
+        let location = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
+        let settings = try exportSettings()
+        let directoryArgument = automationRun ? args.dropFirst().first : args.first
+        let chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
+        let stringSettings = settings.mapValues { String(describing: $0) }
+        var names = ExportNames(jobs: state.jobs)
+        let library = state.styleURLs
+        let automation = try (saved ?? portable).map { reference in
+            let workflow = try AutomationCommands.resolve(reference, saved: saved != nil, libraryPath: command["library"])
+            return try AutomationCommands.Replay(workflow: workflow, library: library)
+        }
+        let libraryPaths = library.map(\.path)
+        var jobs: [WorkspaceState.Job] = []
+        var skipped: [String] = []
+        var workflowSkipped: [[String: String]] = []
+        for file in files {
+            let input = URL(fileURLWithPath: file)
+            var info = stat()
+            if batch, !MediaFiles.isMedia(input) || stat(file, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
+                || !FileManager.default.isReadableFile(atPath: file) {
+                skipped.append(file)
+                if automation != nil {
+                    workflowSkipped.append(["file": file, "error": "The source is unavailable or its format is unsupported."])
+                }
+                continue
+            }
+            let destination = chosenDirectory ?? input.deletingLastPathComponent()
+                .appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
+            let original = state.decision(file)
+            let formats = preset.id == "prototype" ? (GradeEngine.isVideo(input) ? preset.video : preset.still)
+                : try ProductionExport.outputExtensions(source: input, preset: preset.id, settings: stringSettings)
+            guard !formats.isEmpty else {
+                skipped.append(file)
+                if automation != nil {
+                    workflowSkipped.append(["file": file, "error": "The export preset does not support this asset."])
+                }
+                continue
+            }
+            let decision: Decision
+            if let automation {
+                do { decision = try await automation.apply(to: original, file: file) }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    skipped.append(file)
+                    workflowSkipped.append(["file": file, "error": error.localizedDescription])
+                    continue
+                }
+            } else {
+                decision = try recipe?.apply(to: original, state: state) ?? original
+            }
+            for ext in formats {
+                let stem = input.deletingPathExtension().lastPathComponent + "__" + preset.id
+                let output = names.allocate(destination.appending(path: "\(stem).\(ext)"))
+                jobs.append(.init(file: file, output: output.path, status: "waiting",
+                                  recipe: ExportRecipe(preset: preset.id, aspect: aspect, location: location,
+                                                       settings: stringSettings, decision: decision, library: libraryPaths)))
+            }
+        }
+        if planning {
+            var details: [[String: Any]] = []
+            if preset.id != "prototype" {
+                for job in jobs {
+                    do {
+                        let decision = job.recipe?.decision ?? state.decision(job.file)
+                        let plan = try await ProductionExport.plan(source: URL(fileURLWithPath: job.file),
+                            grade: decision.grade(library: library), destination: URL(fileURLWithPath: job.output),
+                            preset: preset.id, aspect: aspect, settings: stringSettings)
+                        details.append(["output": job.output, "plan": try json(plan)])
+                    } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
+                }
+            }
+            var result: [String: Any] = ["preset": try json(preset), "jobs": try json(jobs), "aspect": aspect,
+                                         "location": location, "settings": settings, "skipped": skipped, "details": details]
+            if let automation {
+                result["workflow"] = AutomationCommands.describe(automation.workflow)
+                result["workflowSkipped"] = workflowSkipped
+            }
+            return (result, nil)
+        }
+        if preset.id == "prototype" && location != "omit" { throw CLIError.pending("export.metadata.location") }
+        if preset.id == "prototype" && !settings.isEmpty { throw CLIError.pending("export.settings") }
+        let folders = Set(jobs.map { URL(fileURLWithPath: $0.output).deletingLastPathComponent() })
+        for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        state.jobs += jobs
+        var result: [String: Any] = ["jobs": try json(jobs), "failures": 0, "skipped": skipped]
+        if let automation {
+            result["workflow"] = AutomationCommands.describe(automation.workflow)
+            result["workflowSkipped"] = workflowSkipped
+        }
+        return (result, state)
+    }
+}

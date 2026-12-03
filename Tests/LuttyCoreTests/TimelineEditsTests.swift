@@ -1,0 +1,110 @@
+import AVFoundation
+import Foundation
+import Testing
+@testable import LuttyCore
+
+@Test func timelineSplitsMapToSourceAfterRippleDeletion() throws {
+    let sourceDuration = 12.0
+    var edits = TimelineEdits()
+    #expect(edits.rippleDelete)
+    let splitAtThree = edits.split(at: 3, sourceDuration: sourceDuration)
+    let middle = try #require(splitAtThree)
+    let splitAtSeven = edits.split(at: 7, sourceDuration: sourceDuration)
+    let last = try #require(splitAtSeven)
+
+    let deleted = edits.delete(segmentID: middle, sourceDuration: sourceDuration)
+    #expect(deleted)
+    #expect(edits.segments(sourceDuration: sourceDuration).last?.id == last)
+    #expect(edits.duration(sourceDuration: sourceDuration) == 8)
+    #expect(edits.sourceTime(at: 3, sourceDuration: sourceDuration) == 7)
+    #expect(edits.sourceTime(at: 8, sourceDuration: sourceDuration) == 12)
+    #expect(edits.editedTime(forSourceTime: 8, sourceDuration: sourceDuration) == 4)
+    #expect(edits.editedTime(forSourceTime: 4, sourceDuration: sourceDuration) == nil)
+    let existingCut = edits.split(at: 3, sourceDuration: sourceDuration)
+    #expect(existingCut == nil)
+
+    let splitAfterRipple = edits.split(at: 4, sourceDuration: sourceDuration)
+    let next = try #require(splitAfterRipple)
+    #expect(edits.segments(sourceDuration: sourceDuration).last?.sourceStart == 8)
+    #expect(edits.segments(sourceDuration: sourceDuration).last?.id == next)
+    let encoded = try JSONEncoder().encode(edits)
+    #expect(try JSONDecoder().decode(TimelineEdits.self, from: encoded) == edits)
+}
+
+@Test func timelineCanKeepAndThenCloseAGap() throws {
+    let sourceDuration = 12.0
+    var edits = TimelineEdits()
+    let splitAtThree = edits.split(at: 3, sourceDuration: sourceDuration)
+    let middle = try #require(splitAtThree)
+    edits.split(at: 7, sourceDuration: sourceDuration)
+    edits.rippleDelete = false
+
+    let gapCreated = edits.delete(segmentID: middle, sourceDuration: sourceDuration)
+    #expect(gapCreated)
+    #expect(edits.duration(sourceDuration: sourceDuration) == 12)
+    #expect(edits.isGap(at: 3, sourceDuration: sourceDuration))
+    #expect(edits.sourceTime(at: 5, sourceDuration: sourceDuration) == nil)
+    #expect(edits.sourceTime(at: 7, sourceDuration: sourceDuration) == 7)
+    let splitInGap = edits.split(at: 5, sourceDuration: sourceDuration)
+    #expect(splitInGap == nil)
+    let gapDeletedWithoutRipple = edits.delete(segmentID: middle, sourceDuration: sourceDuration)
+    #expect(!gapDeletedWithoutRipple)
+
+    edits.rippleDelete = true
+    let gapClosed = edits.delete(segmentID: middle, sourceDuration: sourceDuration)
+    #expect(gapClosed)
+    #expect(edits.duration(sourceDuration: sourceDuration) == 8)
+    edits.reset()
+    #expect(edits == TimelineEdits())
+}
+
+@Test func composedVideoKeepsNonRippleTrailingGap() async throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let file = root.appending(path: "Samples/Extra/Lavender-Rec709.mp4")
+    let original = AVURLAsset(url: file)
+    let sourceDuration = try await original.load(.duration).seconds
+    var edits = TimelineEdits()
+    edits.rippleDelete = false
+    let split = edits.split(at: sourceDuration / 2, sourceDuration: sourceDuration)
+    let last = try #require(split)
+    let gapCreated = edits.delete(segmentID: last, sourceDuration: sourceDuration)
+    #expect(gapCreated)
+    #expect(edits.isGap(at: sourceDuration, sourceDuration: sourceDuration))
+
+    let withGap = try await edits.asset(from: file)
+    let gapDuration = try await withGap.load(.duration).seconds
+    #expect(abs(gapDuration - sourceDuration) < 0.001)
+
+    edits.rippleDelete = true
+    let gapClosed = edits.delete(segmentID: last, sourceDuration: sourceDuration)
+    #expect(gapClosed)
+    let shortened = try await edits.asset(from: file)
+    let shortenedDuration = try await shortened.load(.duration).seconds
+    #expect(abs(shortenedDuration - sourceDuration / 2) < 0.001)
+}
+
+@Test func cachedSegmentLookupPreservesCutAndEndBoundaries() {
+    var edits = TimelineEdits()
+    for time in [1.0, 2, 3, 4] {
+        let split = edits.split(at: time, sourceDuration: 5)
+        #expect(split != nil)
+    }
+    let original = edits.segments(sourceDuration: 5)
+    let removed = edits.delete(segmentID: original[1].id, sourceDuration: 5)
+    #expect(removed)
+    edits.rippleDelete = false
+    let createdGap = edits.delete(segmentID: original[3].id, sourceDuration: 5)
+    #expect(createdGap)
+    let segments = edits.segments(sourceDuration: 5)
+    for segment in segments {
+        #expect(TimelineSegment.containing(segment.start, in: segments) == segment)
+        #expect(TimelineSegment.containing(segment.end.nextDown, in: segments) == segment)
+    }
+    #expect(segments.last?.id == original.last?.id)
+    #expect(TimelineSegment.containing(4, in: segments) == segments.last)
+    for time in [-1.0, 4.nextUp, .infinity, .nan] {
+        #expect(TimelineSegment.containing(time, in: segments) == nil)
+    }
+    #expect(TimelineSegment.containing(0, in: []) == nil)
+}

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="560" viewBox="0 0 900 560">
+  <defs>
+    <radialGradient id="field" cx="90%" cy="15%" r="65%" gradientTransform="translate(0 -.08) scale(1 1.5)">
+      <stop stop-color="#b78d62" stop-opacity=".19"/>
+      <stop offset="1" stop-color="#b78d62" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="900" height="560" fill="url(#field)"/>
+    <g transform="translate(605 92) rotate(-11)" fill="none" stroke="#b78d62">
+      <path d="M36 31H297V230H36Z M56 50H277V209H56Z" stroke-width="3" stroke-opacity=".3"/>
+      <path d="M57 0v28 M0 54h28 M276 0v28 M302 54h29 M57 232v28 M0 208h28 M276 232v28 M301 208h30"
+            stroke-width="3" stroke-opacity=".50"/>
+      <path d="M61 55H272V204H61Z" fill="#b78d62" fill-opacity=".063" stroke="none"/>
+      <path d="M132 191V77H247L132 191Z M247 191H132" stroke-width="3" stroke-opacity=".19"/>
+    </g>
+</svg>

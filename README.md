@@ -1,0 +1,65 @@
+# Lutty
+
+Lutty is a native macOS editor for styling stills and video. The SwiftUI app and command-line tool share the same Core Image grading and AVFoundation export pipeline. [DESIGN.md](DESIGN.md) describes the workflow.
+
+## Install on macOS
+
+Lutty runs on Apple silicon and Intel Macs with macOS 14 or later. Quit Lutty before updating.
+
+```sh
+installer=$(mktemp -t lutty-install)
+curl --fail --silent --show-error --location "https://github.com/michaelburgess-d/lutty/releases/latest/download/install.sh" --output "$installer" && sudo /bin/bash "$installer"
+rm -f "$installer"
+```
+
+The installer verifies the release archive's SHA-256 checksum, signs Lutty ad hoc on your Mac, and installs it in `/Applications`. Open Lutty from Applications when the script finishes. [GitHub releases](https://github.com/michaelburgess-d/lutty/releases)
+
+## Build from source
+
+Requires macOS 14 or later and a Swift 6 toolchain. The package script uses `rsvg-convert` from librsvg to build the icon and empty-viewer artwork. The app uses an ad hoc signature for local use.
+
+```sh
+./Scripts/fetch-samples.sh
+./Scripts/build-app.sh
+open dist/Lutty.app
+```
+
+Maintainers can publish from a clean commit already pushed to GitHub with `./release.sh vMAJOR.MINOR.PATCH`. The script requires an authenticated `gh` CLI and publishes the universal app ZIP, its checksum, and the installer.
+
+Lutty starts in **Media**, where you can open a folder, add individual files with ⇧⌘I, or pick an example. The top of the right rail begins with **Batch** and **AI Generation**, followed by the editing tabs. **Automation**, **Workflows**, and **Settings** are at the bottom. Import styles in **Styles**, or drop media and styles into the window. Styles include built-in looks, LUTs, and the supported subset of Lightroom, RawTherapee, and darktable presets. The style tiles apply each look to a shared sample scene so you can compare their color and contrast. Hover to preview that style on your own media after the delay in Settings → Tools. Use the grave accent key to compare. **Auto** analyzes each still or samples the clip once.
+
+Choose **Import from Photos** in Media or Batch to add photos and clips from the system picker. Lutty copies the selected representations into its local library. Use **Save to Photos** on a compatible completed export to add a new asset to Apple Photos.
+
+Open **Automation** with ⌘8. Select a source, press **Record**, and edit it across the app. Pause from any tab, then inspect, remove, reorder, or record more steps at an insertion point. Save a named workflow or export it as JSON. Preview or apply it to other assets, or open **Workflows** with ⌘9 to edit a saved workflow or send it to Batch. The **Jobs** icon shows active and recent work. Open it to inspect progress, cancel local work, or stop monitoring a remote generation.
+
+Open **AI Generation** with ⌘7. Connect an OpenRouter key stored in macOS Keychain, choose Image, Video, or SVG, then pick an available model. **From gopass** checks `lutty/openrouter-api-key` first, then `openrouter/api-key`. Use **Budget** to set local spending limits. **Review Cost** shows the provider, approved price limit and any references before you submit. Resume video jobs or open results from the right-hand panel. Settings and job history are shared with the generation CLI, which receives its credential through `OPENROUTER_API_KEY`. [CLI generation commands](CLI.md#openrouter-generation)
+
+Click or drag the compact playhead to scrub. The speed slider snaps to 0.1×, 0.33×, 1×, 1.5×, 2×, and 3×. Use J/K/L for reverse, pause, and forward playback, Shift-J/L for faster stepped playback, and comma or period to step a frame.
+
+Opening **Picture** enters crop editing. Choose an aspect tile, then drag a corner, an edge, or the crop itself. Press Return to apply or Escape to discard. Use 1 to fit, 2 for actual size, and 0 to toggle. Picture also has digital exposure, brilliance, contrast, highlights and shadows, saturation, warmth, noise reduction, sharpness, and vignette. In **Styles**, click a tile to use that style alone, or double-click to toggle it in a stack. Each added tile shows its strength. Use the layer slider or scroll over a tile to adjust it. The catalog includes Photo, Artistic, and Cinematic collections. Layers can be ordered, masked with a brush, saved to a named recipe, and given glow or film grain.
+
+On the video timeline, right-click the section strip to cut at that point or use the scissors at the playhead. Double-click a section to delete it, or select it and press Delete. Ripple delete closes the gap by default. Turn it off to leave black video and silence. Scroll vertically over the video to step through playback speeds. In **Text**, choose a preset for a title, caption, or watermark. Pick a font or alignment from the icon controls, then select and drag the overlay in the preview. Drag a resize handle to scale proportionally. Hold Shift to resize the axes independently. Each overlay row has its own delete button. Grab Frame saves or copies the current graded frame at full resolution.
+
+In **Export**, pick a preset and optionally fit the file to a target size. WhatsApp 480p offers a smaller video option. Custom supports JPEG, transparent PNG, and TIFF for stills, and MP4, MOV, and MKV with H.264 or HEVC for video. ProRes uses MOV. Install FFmpeg and FFprobe for MKV, and configure their paths under Settings → Tools if needed. Files save to `export/` beside the source by default. In **Batch**, select files or picks from the preview grid, apply a recipe or shared settings, and export to `export-batch/` beside each source. Quick Export reuses the last export setup, and completed jobs can be revealed in Finder. Undo, Redo, History, and Reset Edits sit next to Settings at the bottom of the right rail. Hold an arrow to open history, or use the scope menu to apply an edit from the current tab. Each slider also has an inline reset for its own value. The inner Settings rail opens Keyboard, Tools, and Appearance, including the Art toggle.
+
+## Command line
+
+```sh
+swift run lutty-cli export Samples/Media/Sony-a7IV.ARW /tmp/lutty-photo.jpg --lut Samples/Looks/Warm.cube
+swift run lutty-cli export Samples/Media/SLog3-Cine-MovingChart.mp4 /tmp/lutty-video.mp4 --slog3 --lut Samples/Looks/Cool.cube
+```
+
+Use `frame` with a JPEG or PNG destination to save a graded frame. The direct `export` command is the legacy JPEG or three-second silent-video path. Use a workspace and `export run --preset` for full-length video with audio and named export settings.
+
+## Samples
+
+- **Sony a7 IV ARW** — camera-original, 14-bit compressed, CC0, from [raw.pixls.us](https://raw.pixls.us/). The fetch script downloads and verifies the original against the archive's SHA-256.
+- **S-Log3 / S-Gamut3.Cine moving chart** — a generated CC0 fixture with 10-bit HEVC, neutral patches, color patches, a luminance ramp, and a moving marker. Its encoded channels follow the [Sony technical summary](https://www.sony.jp/ls-camera/knowledge/pdf/TechnicalSummary_for_S-Gamut3Cine_S-Gamut3_S-Log3_V1_00.pdf). It exercises log grading and video transport. Camera-original XAVC and Sony metadata compatibility still need camera samples.
+- **Lavender videos and Sony RX100 V RAW** — three extra CC0 fixtures in the Examples tray. The 10-bit lavender log sample is derived from SDR footage. [Sources and license details](Samples/Extra/README.md)
+- **Warm and Cool** — generated CC0 creative 3D LUTs.
+
+Regenerate the chart and LUTs with `python3 Scripts/generate-samples.py`. This requires FFmpeg with libx265. The macOS app ships without FFmpeg. The generated fixtures are dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+
+## CLI integration testing
+
+[CLI.md](CLI.md) documents the versioned workspace workflow, command capability inventory, acceptance suites, and optional native screenshots. Build the app and CLI with `Scripts/build-app.sh`. The CLI tests run headlessly unless you opt into native visual coverage.

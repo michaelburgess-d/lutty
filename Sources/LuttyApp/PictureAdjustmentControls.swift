@@ -1,0 +1,64 @@
+import LuttyCore
+import SwiftUI
+
+struct PictureAdjustmentControls: View {
+    @Binding var adjustments: PictureAdjustments
+    var onEditingChanged: (Bool) -> Void = { _ in }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Tone and Detail").font(.subheadline.weight(.semibold))
+                Spacer()
+                LuttyIconButton(title: "Reset Picture Adjustments", systemImage: "arrow.counterclockwise") {
+                    adjustments = PictureAdjustments()
+                }
+                    .disabled(adjustments == PictureAdjustments())
+            }
+
+            slider("Exposure / ISO", value: $adjustments.exposure, range: -4...4, step: 0.1,
+                   readout: exposureReadout,
+                   detail: "Adjust digital exposure in stops. ISO is an equivalent relative to ISO 100.")
+            slider("Brilliance", value: $adjustments.brilliance,
+                   detail: "Lift midtones and soften bright areas.")
+            slider("Contrast", value: $adjustments.contrast,
+                   detail: "Change the separation between dark and light tones.")
+            slider("Highlights", value: $adjustments.highlights,
+                   detail: "Adjust the brightest tones.")
+            slider("Shadows", value: $adjustments.shadows,
+                   detail: "Adjust the darkest tones.")
+            slider("Saturation", value: $adjustments.saturation,
+                   detail: "Change the intensity of colors.")
+            slider("Warmth", value: $adjustments.warmth,
+                   detail: "Shift the color balance toward blue or amber.")
+            slider("Noise Reduction", value: $adjustments.noiseReduction, range: 0...1,
+                   detail: "Smooth grain and color noise.")
+            slider("Sharpness", value: $adjustments.sharpness, range: 0...1,
+                   detail: "Bring out fine edges and detail.")
+            slider("Vignette", value: $adjustments.vignette, range: 0...1,
+                   detail: "Darken the picture toward its edges.")
+        }
+    }
+
+    private var exposureReadout: String {
+        let stops = adjustments.exposure.formatted(.number.sign(strategy: .always(includingZero: false))
+            .precision(.fractionLength(1)))
+        return "\(stops) EV · ISO \(adjustments.isoEquivalent)"
+    }
+
+    private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double> = -1...1, step: Double = 0.01,
+                        readout: String? = nil, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Text(title).font(.caption)
+                Spacer()
+                Text(readout ?? value.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: step, label: { Text(title) }, onEditingChanged: onEditingChanged)
+                .labelsHidden()
+                .sliderReset(title, value: value, to: 0, onReset: { onEditingChanged(false) })
+        }
+        .optionTooltip(title, detail: detail)
+    }
+}

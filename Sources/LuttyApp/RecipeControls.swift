@@ -1,0 +1,152 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct RecipeControls: View {
+    @ObservedObject var workspace: Workspace
+    let batch: Bool
+    @StateObject private var state = FormState()
+
+    private final class FormState: ObservableObject {
+        @Published var selectedID: UUID?
+        @Published var included: Set<RecipeGroup> = []
+        @Published var saving = false
+        @Published var name = ""
+        @Published var savedGroups: Set<RecipeGroup> = [.styles, .picture]
+    }
+
+    var body: some View {
+        let library = workspace.workflow.recipes
+        let current = batch ? workspace.workflow.batchRecipe : library.first { $0.id == state.selectedID }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Edit Recipes").font(.subheadline.weight(.semibold))
+            if !library.isEmpty {
+                LuttyPicker("Recipe", selection: selection,
+                            choices: [.init(nil, "None")] + library.map { .init($0.id, $0.name) })
+                if let current {
+                    groupChoices(current.groups, selected: groups)
+                    if !batch {
+                        LuttyIconMenu(title: "Apply Recipe", systemImage: "checkmark.circle") {
+                            Button("Current Media") { apply(current, to: workspace.selection.map { [$0] } ?? []) }
+                                .disabled(workspace.selection == nil)
+                            Button("Selected Media") { apply(current, to: workspace.mediaSelection) }
+                                .disabled(workspace.mediaSelection.isEmpty)
+                        }
+                        .disabled(state.included.isEmpty)
+                    }
+                }
+            }
+            HStack {
+                LuttyIconButton(title: "Save as Recipe", systemImage: "plus.rectangle") {
+                    state.name = ""
+                    state.savedGroups = [.styles, .picture]
+                    state.saving = true
+                }
+                .disabled(workspace.selection == nil)
+                .popover(isPresented: $state.saving) { saveForm }
+                LuttyIconMenu(title: "Manage Recipes", systemImage: "ellipsis.circle") {
+                    Button("Import Recipe…", action: importRecipe)
+                    if let current {
+                        Button("Export Recipe…") { exportRecipe(current) }
+                        Button("Remove Recipe", role: .destructive) { workspace.workflow.removeRecipe(current.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func groupChoices(_ supported: Set<RecipeGroup>, selected: Binding<Set<RecipeGroup>>) -> some View {
+        ForEach(RecipeGroup.allCases.filter { supported.contains($0) }, id: \.self) { group in
+            Toggle(group.title, isOn: Binding(get: {
+                selected.wrappedValue.contains(group)
+            }, set: { isOn in
+                if isOn { selected.wrappedValue.insert(group) }
+                else { selected.wrappedValue.remove(group) }
+            }))
+        }
+    }
+
+    private var selection: Binding<UUID?> {
+        Binding(get: {
+            batch ? workspace.workflow.selectedBatchRecipeID : state.selectedID
+        }, set: { value in
+            if batch {
+                workspace.workflow.selectBatchRecipe(value)
+            } else {
+                state.selectedID = value
+                state.included = workspace.workflow.recipes.first { $0.id == value }?.groups ?? []
+            }
+        })
+    }
+
+    private var groups: Binding<Set<RecipeGroup>> {
+        batch ? Binding(get: { workspace.workflow.batchRecipeGroups }, set: { workspace.workflow.batchRecipeGroups = $0 })
+            : $state.included
+    }
+
+    private var saveForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Save Edit Recipe").font(.headline)
+            TextField("Name", text: $state.name)
+            groupChoices(Set(RecipeGroup.allCases), selected: $state.savedGroups)
+            HStack {
+                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel) { state.saving = false }
+                Spacer()
+                LuttyIconButton(title: "Save Recipe", systemImage: "checkmark", prominent: true, action: saveRecipe)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(state.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.savedGroups.isEmpty)
+            }
+        }
+        .luttyFormControls()
+        .background(LuttyTheme.inspector)
+        .frame(width: 240)
+        .padding()
+    }
+
+    private func saveRecipe() {
+        do {
+            let recipe = try PortableEditRecipe(name: state.name, grade: workspace.grade, groups: state.savedGroups)
+            workspace.workflow.saveRecipe(recipe)
+            selection.wrappedValue = recipe.id
+            state.saving = false
+        } catch {
+            workspace.reportWorkflowStatus(error.localizedDescription)
+        }
+    }
+
+    private func apply(_ recipe: PortableEditRecipe, to targets: Set<URL>) {
+        workspace.applySavedRecipe(recipe, groups: state.included, targets: targets)
+    }
+
+    private func importRecipe() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let recipe = try JSONDecoder().decode(PortableEditRecipe.self, from: Data(contentsOf: url))
+            guard recipe.version == 1, !recipe.groups.isEmpty else {
+                throw LuttyError.message("This file has no supported edit recipe.")
+            }
+            workspace.workflow.saveRecipe(recipe)
+            selection.wrappedValue = recipe.id
+        } catch {
+            workspace.reportWorkflowStatus(error.localizedDescription)
+        }
+    }
+
+    private func exportRecipe(_ recipe: PortableEditRecipe) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = recipe.name.replacingOccurrences(of: "/", with: "-") + ".lutty-recipe.json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(recipe).write(to: url, options: .atomic)
+            workspace.reportWorkflowStatus("Saved \(url.lastPathComponent).")
+        } catch {
+            workspace.reportWorkflowStatus(error.localizedDescription)
+        }
+    }
+}

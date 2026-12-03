@@ -1,0 +1,274 @@
+import CoreTransferable
+import LuttyCore
+import Photos
+import PhotosUI
+import SwiftUI
+
+private struct PhotosTransfer: Transferable {
+    let staged: PhotosImportStore.StagedFile
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            Self(staged: try PhotosImportStore().stage(received.file))
+        }
+        FileRepresentation(importedContentType: .movie) { received in
+            Self(staged: try PhotosImportStore().stage(received.file))
+        }
+    }
+}
+
+@MainActor
+final class PhotosWorkspace: ObservableObject {
+    @Published private(set) var importing = false
+    @Published private(set) var importMessage: String?
+    @Published private(set) var importFailures: [String] = []
+    @Published private(set) var saves: [UUID: SaveState] = [:]
+
+    enum SaveState {
+        case saving, saved, failed(String)
+    }
+
+    let store = PhotosImportStore()
+    private var importTask: Task<Void, Never>?
+    private var importJob: UUID?
+    private var pendingTransfer: TransferRequest?
+
+    private struct TransferRequest {
+        let id: UUID
+        let progress: Progress
+        let observation: NSKeyValueObservation
+        let continuation: CheckedContinuation<PhotosTransfer?, any Error>
+    }
+
+    func importItems(_ items: [PhotosPickerItem], workspace: Workspace, forBatch: Bool) {
+        guard importTask == nil, !items.isEmpty else { return }
+        let jobs = workspace.jobs
+        let startPage = workspace.page
+        let job = jobs.start("Import from Photos", kind: .photos, detail: "Preparing selected items")
+        importJob = job
+        jobs.update(job, completed: 0, total: items.count)
+        importing = true
+        importMessage = nil
+        importFailures = []
+        importTask = Task { [weak workspace] in
+            var files: [URL] = []
+            var failures: [String] = []
+
+            for (index, item) in items.enumerated() {
+                guard !Task.isCancelled else { break }
+                jobs.update(job, detail: "Loading item \(index + 1) of \(items.count)")
+                do {
+                    guard let transfer = try await load(item, jobs: jobs, job: job, index: index,
+                                                        total: items.count) else {
+                        throw LuttyError.message("Photos did not supply a file for this item.")
+                    }
+                    try Task.checkCancellation()
+                    let identifiers = item.supportedContentTypes.map(\.identifier)
+                    let layout = store
+                    let publish = Task.detached(priority: .utility) {
+                        try layout.publish(transfer.staged, suggestedTypes: identifiers)
+                    }
+                    let url = try await withTaskCancellationHandler {
+                        try await publish.value
+                    } onCancel: { publish.cancel() }
+                    files.append(url)
+                } catch where !Task.isCancelled {
+                    failures.append("Item \(index + 1) · \(error.localizedDescription)")
+                } catch {
+                    break
+                }
+                jobs.update(job, completed: index + 1, total: items.count)
+            }
+
+            if let workspace, let first = files.first {
+                workspace.add(files, preservingOrder: true)
+                if forBatch { workspace.batchSelection.formUnion(files) }
+                if workspace.page == startPage && !forBatch { workspace.select(first) }
+            }
+            let imported = "Imported \(files.count) of \(items.count) items from Photos."
+            let summary = Task.isCancelled ? "Import stopped. " + imported : imported
+            let detail = failures.isEmpty ? summary : ([summary] + failures.prefix(3)).joined(separator: "\n")
+            importMessage = summary
+            importFailures = failures
+            let state: BackgroundJob.State = Task.isCancelled ? .cancelled : (failures.isEmpty ? .completed : .failed)
+            jobs.finish(job, state: state, detail: detail)
+            importing = false
+            importTask = nil
+            importJob = nil
+        }
+        jobs.setCancellation(job) { [weak self] in self?.cancelTransfer() }
+    }
+
+    func cancelImport(jobs: BackgroundJobs) {
+        if let importJob { jobs.cancel(importJob) }
+    }
+
+    private func load(_ item: PhotosPickerItem, jobs: BackgroundJobs, job: UUID,
+                      index: Int, total: Int) async throws -> PhotosTransfer? {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            let id = UUID()
+            let progress = item.loadTransferable(type: PhotosTransfer.self) { [weak self] result in
+                Task { @MainActor in
+                    guard let self, let pending = self.pendingTransfer, pending.id == id else { return }
+                    self.pendingTransfer = nil
+                    pending.continuation.resume(with: result)
+                }
+            }
+            let observation = progress.observe(\.fractionCompleted) { [weak self] progress, _ in
+                let fraction = progress.fractionCompleted
+                guard fraction.isFinite, fraction >= 0 else { return }
+                let percent = ((Double(index) + min(fraction, 1)) * 100 / Double(total)).rounded(.down)
+                Task { @MainActor in
+                    guard self?.pendingTransfer?.id == id else { return }
+                    jobs.updateFraction(job, fraction: percent / 100)
+                }
+            }
+            pendingTransfer = TransferRequest(id: id, progress: progress, observation: observation, continuation: continuation)
+        }
+    }
+
+    private func cancelTransfer() {
+        importTask?.cancel()
+        guard let pending = pendingTransfer else { return }
+        pendingTransfer = nil
+        pending.progress.cancel()
+        pending.continuation.resume(throwing: CancellationError())
+    }
+
+    static func canSave(_ url: URL) -> Bool { resource(for: url) != nil }
+
+    func save(_ url: URL, exportID: UUID, jobs: BackgroundJobs) {
+        guard let resource = Self.resource(for: url), FileManager.default.isReadableFile(atPath: url.path) else { return }
+        switch saves[exportID] {
+        case .saving, .saved: return
+        case .failed, nil: break
+        }
+        saves[exportID] = .saving
+        let job = jobs.start("Save to Photos", kind: .photos, detail: url.lastPathComponent)
+        Task {
+            do {
+                var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+                if permission == .notDetermined {
+                    permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                }
+                guard permission == .authorized || permission == .limited else {
+                    throw LuttyError.message("Allow Lutty to add photos in System Settings, then try again.")
+                }
+                try await PHPhotoLibrary.shared().performChanges {
+                    let asset = PHAssetCreationRequest.forAsset()
+                    let options = PHAssetResourceCreationOptions()
+                    options.originalFilename = url.lastPathComponent
+                    options.shouldMoveFile = false
+                    asset.addResource(with: resource, fileURL: url, options: options)
+                }
+                saves[exportID] = .saved
+                jobs.finish(job, detail: "Added \(url.lastPathComponent) to Photos.")
+            } catch {
+                saves[exportID] = .failed(error.localizedDescription)
+                jobs.finish(job, state: .failed, detail: error.localizedDescription)
+            }
+        }
+    }
+
+    private static func resource(for url: URL) -> PHAssetResourceType? {
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif": .photo
+        case "mov", "mp4", "m4v": .video
+        default: nil
+        }
+    }
+}
+
+struct PhotosImportControl: View {
+    @ObservedObject private var photos: PhotosWorkspace
+    @StateObject private var picker = Picker()
+    let workspace: Workspace
+    let forBatch: Bool
+
+    private final class Picker: ObservableObject {
+        @Published var presented = false
+        @Published var selection: [PhotosPickerItem] = []
+    }
+
+    init(workspace: Workspace, forBatch: Bool = false) {
+        self.workspace = workspace
+        self.forBatch = forBatch
+        _photos = ObservedObject(wrappedValue: workspace.photos)
+    }
+
+    var body: some View {
+        let failures = photos.importFailures
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                LuttyIconButton(title: "Import from Photos", systemImage: "photo.on.rectangle.angled",
+                                detail: "Choose photos and videos from your Photos library.") {
+                    picker.presented = true
+                }
+                .disabled(photos.importing)
+                if photos.importing {
+                    LuttyIconButton(title: "Cancel Photos Import", systemImage: "xmark") {
+                        photos.cancelImport(jobs: workspace.jobs)
+                    }
+                } else if FileManager.default.fileExists(atPath: photos.store.directory.path) {
+                    LuttyIconButton(title: "Open Photos Imports", systemImage: "folder",
+                                    detail: "Browse the media already copied from Photos.") {
+                        workspace.openFolder(photos.store.directory)
+                    }
+                }
+            }
+            if let message = photos.importMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(3).help(message)
+            }
+            if !failures.isEmpty {
+                DisclosureGroup("\(failures.count) Import Errors") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 5) {
+                            ForEach(failures.indices, id: \.self) { index in
+                                Text(failures[index]).font(.caption)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 120)
+                }
+            }
+        }
+        .photosPicker(isPresented: $picker.presented, selection: $picker.selection,
+                      maxSelectionCount: MediaFiles.limit, selectionBehavior: .ordered,
+                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current,
+                      photoLibrary: .shared())
+        .onChange(of: picker.selection) { _, selection in
+            guard !selection.isEmpty else { return }
+            photos.importItems(selection, workspace: workspace, forBatch: forBatch)
+            picker.selection = []
+        }
+    }
+}
+
+struct PhotosSaveButton: View {
+    @ObservedObject var photos: PhotosWorkspace
+    let url: URL
+    let exportID: UUID
+    let jobs: BackgroundJobs
+
+    var body: some View {
+        if PhotosWorkspace.canSave(url) {
+            switch photos.saves[exportID] {
+            case .saving:
+                Label("Saving to Photos…", systemImage: "photo.badge.arrow.down")
+                    .font(.caption2).foregroundStyle(.secondary)
+            case .saved:
+                Label("Added to Photos", systemImage: "checkmark")
+                    .font(.caption2).foregroundStyle(.secondary)
+            case .failed(let message):
+                LuttyIconButton(title: "Retry Save to Photos", systemImage: "photo.badge.arrow.down", action: save)
+                Text(message).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            case nil:
+                LuttyIconButton(title: "Save to Photos", systemImage: "photo.badge.arrow.down", action: save)
+                    .disabled(!FileManager.default.isReadableFile(atPath: url.path))
+            }
+        }
+    }
+
+    private func save() { photos.save(url, exportID: exportID, jobs: jobs) }
+}

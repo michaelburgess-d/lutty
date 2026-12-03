@@ -1,0 +1,352 @@
+import CoreGraphics
+import Darwin
+import Foundation
+import LuttyCore
+
+struct Decision: Codable {
+    var input: String
+    var look: String?
+    var strength = 1.0
+    var crop = "original"
+    var rectangle: [Double]?
+    var auto = "default"
+    var inputLut: String?
+    var picture: PictureAdjustments?
+    var styleLayers: [StyleLayerDecision]?
+    var textOverlays: [TextOverlay]?
+    var timeline: TimelineEdits?
+
+    init(file: String) {
+        input = MediaFiles.input(for: URL(fileURLWithPath: file)).rawValue
+    }
+
+    func grade(library: [URL] = []) throws -> Grade {
+        var grade = Grade()
+        if let look {
+            if let stock = StockLook(rawValue: look) {
+                grade.look = Cube(stock: stock)
+            } else {
+                let style = try Cube(file: URL(fileURLWithPath: look), library: library)
+                grade.look = style
+                grade.layerStyles[look] = style
+            }
+        }
+        if let inputLut {
+            let style = try grade.layerStyles[inputLut] ?? Cube(file: URL(fileURLWithPath: inputLut), library: library)
+            grade.technicalLook = style
+            grade.layerStyles[inputLut] = style
+        }
+        grade.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
+        grade.input = InputProfile(rawValue: input) ?? .display
+        grade.strength = strength
+        grade.crop = FrameCrop(rawValue: crop == "original" ? "Original" : crop) ?? .original
+        if let rectangle, rectangle.count == 4 {
+            grade.cropRectangle = CGRect(x: rectangle[0], y: rectangle[1], width: rectangle[2], height: rectangle[3])
+        }
+        grade.picture = picture ?? PictureAdjustments()
+        grade.styleLayers = styleLayers ?? []
+        for key in Set(grade.styleLayers.compactMap(\.styleKey))
+            where StockLook(rawValue: key) == nil && grade.layerStyles[key] == nil {
+            grade.layerStyles[key] = try Cube(file: URL(fileURLWithPath: key), library: library)
+        }
+        grade.textOverlays = textOverlays ?? []
+        grade.timeline = timeline ?? TimelineEdits()
+        return grade
+    }
+}
+
+struct Look: Codable {
+    let path: String
+    let title: String
+    let status: String
+    let reason: String?
+    var role: String? = nil
+    var gamut: String? = nil
+    var applied: [String]? = nil
+    var skipped: [String]? = nil
+}
+
+struct WorkspaceState: Codable {
+    var folder: String?
+    var recentFolders: [String]?
+    var folderDefaults: [String: AdditionalCommands.Defaults]?
+    var inheritedDefaults: [String: AdditionalCommands.Defaults]?
+    var styleURLs: [URL] { looks.filter { $0.status != "unsupported" }.map { URL(fileURLWithPath: $0.path) } }
+    var files: [String] = []
+    var dropped: [String] = []
+    var selected: [String] = []
+    var current: String?
+    var looks: [Look] = []
+    var decisions: [String: Decision] = [:]
+    var marks: [String: MediaMark]?
+    var filter = Filter()
+    var view = ViewState()
+    var transport = Transport()
+    var jobs: [Job] = []
+    var pausedExportVolumes: Set<String>?
+
+    enum CodingKeys: String, CodingKey {
+        case folder, files, dropped, selected, current, looks, decisions, filter, view, transport, jobs
+        case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks
+    }
+
+    struct Filter: Codable {
+        var kind = "all"
+        var search = ""
+        var sort = "name"
+        var mark: MediaMark?
+
+        mutating func update(_ command: Invocation) throws {
+            if let value = command["kind"] {
+                kind = try command.choice(value, from: ["all", "still", "video"], label: "kind")
+            }
+            if let value = command["sort"] {
+                sort = try command.choice(value, from: ["name", "modified"], label: "sort")
+            }
+            if let value = command["search"] { search = value }
+            if let value = command["mark"] {
+                _ = try command.choice(value, from: ["all"] + MediaMark.allCases.map(\.rawValue), label: "mark")
+                mark = MediaMark(rawValue: value)
+            }
+        }
+    }
+
+    struct ViewState: Codable {
+        var page = "media"
+        var zoom = 1.0
+        var zoomMode: String?
+        var pan = [0.0, 0.0]
+    }
+
+    struct Transport: Codable {
+        var time = 0.0
+        var speed = 1.0
+        var playing = false
+    }
+
+    struct Job: Codable {
+        var id = UUID().uuidString
+        let file: String
+        var output: String
+        var status: String
+        var error: String?
+        var metadata: [String: String]?
+        var recipe: ExportRecipe?
+        var stagedIdentity: String?
+    }
+
+    static func path(_ value: String) -> String {
+        URL(fileURLWithPath: value).standardizedFileURL.path
+    }
+
+    func item(_ path: String? = nil) throws -> String {
+        let file = path.map(Self.path) ?? current
+        guard let file, files.contains(file) else {
+            throw CLIError.failed("E_MEDIA", "Select a media item in the workspace.")
+        }
+        return file
+    }
+
+    func video() throws -> URL {
+        let url = URL(fileURLWithPath: try item())
+        guard GradeEngine.isVideo(url) else { throw CLIError.failed("E_MEDIA", "Select a video first.") }
+        return url
+    }
+
+    func decision(_ file: String) -> Decision { decisions[file] ?? AdditionalCommands.defaultDecision(file, state: self) }
+
+    func mark(for file: String) -> MediaMark { marks?[file] ?? .unmarked }
+
+    mutating func setMark(_ mark: MediaMark, files: [String]) {
+        var updated = marks ?? [:]
+        for file in files { updated[file] = mark == .unmarked ? nil : mark }
+        marks = updated
+    }
+
+    mutating func select(_ files: [String], extend: Bool = false) {
+        let previous = current
+        if !extend { selected = [] }
+        for file in files where !selected.contains(file) { selected.append(file) }
+        current = files.last
+        if current != previous {
+            view.zoom = 1
+            view.zoomMode = "fit"
+            view.pan = [0, 0]
+            transport.time = 0
+            transport.playing = false
+        }
+    }
+
+    mutating func open(_ path: String, recursive: Bool) throws {
+        let root = URL(fileURLWithPath: path)
+        files = try MediaFiles.scan(root, recursive: recursive).map(\.path)
+        folder = root.standardizedFileURL.path
+        dropped = []
+        select(Array(files.prefix(1)))
+        AdditionalCommands.recordFolder(in: &self)
+    }
+
+    mutating func add(_ paths: [String], drop: Bool) throws {
+        let urls = paths.map { URL(fileURLWithPath: Self.path($0)) }
+        let folders = try urls.filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true }
+        if drop, folders.count > 1 { throw CLIError.usage("Drop one workspace folder at a time.") }
+        if drop, let root = folders.first { try open(root.path, recursive: false) }
+        var additions = try urls.flatMap { url in
+            guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { return [url] }
+            let media = try MediaFiles.scan(url)
+            return try drop ? media + Self.lookFiles(in: url).filter { !MediaFiles.isMedia($0) } : media
+        }
+        let lookPaths = drop ? additions.filter {
+            Self.lookExtensions.contains($0.pathExtension.lowercased()) && !MediaFiles.isMedia($0)
+        }.map(\.path) : []
+        if drop { additions.removeAll { lookPaths.contains($0.path) } }
+        for url in additions {
+            guard MediaFiles.isMedia(url) else {
+                throw CLIError.failed("E_MEDIA", "Unsupported media item \(url.lastPathComponent).")
+            }
+            if !files.contains(url.path) {
+                files.append(url.path)
+                if folder != nil { dropped.append(url.path) }
+            }
+        }
+        AdditionalCommands.recordMedia(additions.map(\.path), in: &self)
+        let firstTarget = additions.first?.path ?? files.first
+        if let firstTarget, current == nil || (drop && !additions.isEmpty) { select([firstTarget]) }
+        if !lookPaths.isEmpty, let look = try importLooks(lookPaths).last, look.status == "ready", let current {
+            var grade = decision(current)
+            grade.look = look.path
+            decisions[current] = grade
+        }
+    }
+
+    func filtered(using override: Filter? = nil) -> [String] {
+        let filter = override ?? self.filter
+        let candidates = files.filter { file in
+            let url = URL(fileURLWithPath: file)
+            return (filter.kind == "all" || (filter.kind == "video") == GradeEngine.isVideo(url)) &&
+                (filter.search.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(filter.search)) &&
+                (filter.mark.map { $0 == mark(for: file) } ?? true)
+        }
+        let dates: [String: Date] = filter.sort == "modified" ? Dictionary(uniqueKeysWithValues: candidates.map { file in
+            let date = try? URL(fileURLWithPath: file).resourceValues(forKeys: [.contentModificationDateKey])
+            return (file, date?.contentModificationDate ?? .distantPast)
+        }) : [:]
+        return candidates.sorted { (left: String, right: String) -> Bool in
+            if let a = dates[left], let b = dates[right], a != b { return a > b }
+            let order = URL(fileURLWithPath: left).lastPathComponent
+                .localizedStandardCompare(URL(fileURLWithPath: right).lastPathComponent)
+            return order == .orderedSame ? left < right : order == .orderedAscending
+        }
+    }
+
+    private static let lookExtensions: Set<String> = ["cube", "3dl", "png", "xmp", "dtstyle", "pp3", "icc", "look", "drx"]
+
+    private static func lookFiles(in folder: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            .filter { lookExtensions.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    mutating func importLooks(_ paths: [String], role: String = "creative", gamut: String? = nil) throws -> [Look] {
+        var results: [Look] = []
+        let files = try paths.flatMap { path in
+            let url = URL(fileURLWithPath: Self.path(path))
+            return try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true ? Self.lookFiles(in: url) : [url]
+        }
+        for url in files {
+            let path = url.path
+            let kind = url.pathExtension.lowercased()
+            let title = url.deletingPathExtension().lastPathComponent
+            let entry: Look
+            if Cube.supportedExtensions.contains(kind) {
+                do {
+                    let cube = try Cube(file: url, library: styleURLs + files)
+                    guard role != "input" || cube.canBeTechnical else {
+                        throw LuttyError.message("Input styles require a .cube transform.")
+                    }
+                    entry = Look(path: path, title: cube.title, status: cube.status, reason: nil,
+                                 role: role, gamut: gamut, applied: cube.applied, skipped: cube.skipped)
+                } catch {
+                    entry = Look(path: path, title: title, status: "unsupported", reason: error.localizedDescription)
+                }
+            } else {
+                entry = Look(path: path, title: title, status: "unsupported", reason: "Unsupported style extension .\(kind).")
+            }
+            looks.removeAll { $0.path == path }
+            looks.append(entry)
+            results.append(entry)
+        }
+        return results
+    }
+
+    func look(_ name: String) throws -> Look {
+        if let exact = looks.first(where: { $0.path == Self.path(name) }) { return exact }
+        let matches = looks.filter { $0.title == name || URL(fileURLWithPath: $0.path).lastPathComponent == name }
+        guard matches.count == 1, let match = matches.first else {
+            throw CLIError.failed("E_LOOK", matches.isEmpty ? "Import a look named \(name) first." : "Use an absolute path for the look named \(name).")
+        }
+        return match
+    }
+
+    func creative(_ name: String) throws -> String? {
+        if name == "original" || name == "natural" { return nil }
+        if let stock = StockLook(rawValue: name) { return stock.rawValue }
+        let item = try look(name)
+        guard item.status != "unsupported", item.role != "input" else {
+            throw CLIError.failed("E_LOOK", item.reason ?? "Choose a creative style.")
+        }
+        return item.path
+    }
+
+    func scope(_ name: String) throws -> [String] {
+        switch name {
+        case "current": [try item()]
+        case "selection": selected
+        case "filtered": filtered()
+        case "picked": files.filter { mark(for: $0) == .pick }
+        case "all": files
+        default: throw CLIError.usage("Scope must be current, selection, filtered, picked, or all.")
+        }
+    }
+}
+
+struct WorkspaceLock {
+    let url: URL
+    private let file: FileHandle
+
+    init(_ path: String) throws {
+        url = URL(fileURLWithPath: WorkspaceState.path(path))
+        let descriptor = open(url.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else {
+            throw CLIError.failed("E_WORKSPACE", "Could not open the workspace lock.")
+        }
+        file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        while flock(descriptor, LOCK_EX) != 0 {
+            if errno != EINTR { throw CLIError.failed("E_WORKSPACE", "Could not lock the workspace.") }
+        }
+    }
+
+    func load() throws -> WorkspaceState {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw CLIError.failed("E_WORKSPACE", "Initialize the workspace first.")
+        }
+        let data = try Data(contentsOf: url)
+        let envelope = try JSONDecoder().decode(StoredWorkspace.self, from: data)
+        guard envelope.version == 1 else { throw CLIError.failed("E_WORKSPACE", "Unsupported workspace version.") }
+        return envelope.state
+    }
+
+    func save(_ state: WorkspaceState) throws {
+        let data = try JSONEncoder().encode(StoredWorkspace(version: 1, state: state))
+        try data.write(to: url, options: .atomic)
+    }
+
+    private struct StoredWorkspace: Codable {
+        let version: Int
+        let state: WorkspaceState
+    }
+}
+
+func json<T: Encodable>(_ value: T) throws -> Any {
+    try JSONSerialization.jsonObject(with: JSONEncoder().encode(value), options: .fragmentsAllowed)
+}

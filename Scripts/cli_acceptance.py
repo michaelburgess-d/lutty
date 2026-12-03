@@ -1,0 +1,1162 @@
+"""Acceptance scenarios for the complete design. Pending commands exit 3 until implemented."""
+
+from array import array
+from fractions import Fraction
+from json import dumps, loads
+from math import cos, tau
+from pathlib import Path
+import shutil
+import subprocess
+from uuid import uuid4
+
+from test_cli import CHART, COOL, PHOTO, WARM, digest, probe, setup
+
+PRESETS = {
+    "instagram-feed": ("mp4", "h264", (1080, 1350)),
+    "instagram-story": ("mp4", "h264", (1080, 1920)),
+    "youtube-1080p": ("mp4", "h264", (1920, 1080)),
+    "youtube-4k": ("mp4", "h264", (3840, 2160)),
+    "whatsapp": ("mp4", "h264", (1280, 720)),
+    "high-def-video": ("mov", "prores", (640, 360)),
+    "custom": ("mp4", "hevc", (480, 270)),
+}
+
+
+def recent(cli, root):
+    setup(cli)
+    result = cli.call("workspace", "recent")
+    assert result[0]["path"] == str(CHART.parent)
+
+
+def defaults(cli, root):
+    setup(cli)
+    cli.call("workspace", "defaults", "--input", "slog3-cine", "--auto", "tone")
+    source = root / "later.mp4"
+    shutil.copy(CHART, source)
+    cli.call("media", "add", source)
+    assert cli.call("grade", "show", "--file", source)["auto"] == "tone"
+    assert cli.call("grade", "show", "--file", source)["input"] == "slog3Cine"
+
+
+def relink(cli, root):
+    cli.call("workspace", "init")
+    original = root / "original.ARW"
+    replacement = root / "replacement.ARW"
+    shutil.copy(PHOTO, original)
+    cli.call("media", "add", original)
+    cli.call("picture", "crop", "--aspect", "4:5")
+    original.rename(replacement)
+    assert cli.call("media", "info")["missing"]
+    cli.call("workspace", "relink", original, replacement)
+    assert cli.call("grade", "show", "--file", replacement)["crop"] == "4:5"
+    assert not cli.call("media", "info", replacement)["missing"]
+
+
+def poster(cli, root):
+    setup(cli)
+    for media in (PHOTO, CHART):
+        png = root / f"{media.stem}.png"
+        cli.call("media", "poster", png, "--file", media, "--long-edge", 160)
+        info = probe(png)
+        assert max(info["width"], info["height"]) == 160
+
+
+def style(cli, root, extension, content, expected, binary=False):
+    setup(cli)
+    path = root / ("fixture." + extension)
+    if binary:
+        path.write_bytes(content)
+    else:
+        path.write_text(content)
+    look = cli.call("look", "import", path)[0]
+    assert look["status"] == expected
+    cli.call("look", "select", path)
+    assert cli.call("grade", "show")["look"] == str(path)
+    png = root / f"{extension}.png"
+    cli.call("look", "preview", path, png, "--long-edge", 160)
+    assert probe(png)["width"] == 160
+
+
+def hald(cli, root):
+    # 8×8 level-2 identity Hald from the FFmpeg fixture source.
+    png = root / "identity.png"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "haldclutsrc=level=2",
+                    "-frames:v", "1", str(png)], check=True, timeout=15)
+    style(cli, root, "png", png.read_bytes(), "ready", binary=True)
+
+
+def technical_lut(cli, root):
+    setup(cli)
+    fixture = root / "Technical-SLog3-to-709.cube"
+    values = ("0 0 0", "1 0 0", "0 1 0", "1 1 0", "0 0 1", "1 0 1", "0 1 1", "1 1 1")
+    fixture.write_text("LUT_3D_SIZE 2\n" + "\n".join(values) + "\n")
+    cli.call("look", "import", fixture, "--role", "input", "--gamut", "slog3-cine")
+    cli.call("grade", "input", "slog3-cine", "--lut", fixture)
+    cli.call("look", "select", "Warm")
+    grade = cli.call("grade", "show")
+    assert grade["inputLut"] == str(fixture) and grade["look"] == str(WARM)
+
+
+def gamut3(cli, root):
+    setup(cli)
+    assert cli.call("grade", "input", "slog3-gamut3")["input"] == "slog3Gamut3"
+
+
+def auto(cli, root, mode):
+    setup(cli)
+    assert cli.call("grade", "auto", mode)["auto"] == mode
+    analysis = cli.call("grade", "analyze")
+    assert analysis["scope"] == "clip" and 1 <= analysis["sampleCount"] <= 5
+    assert -2 <= analysis["exposureStops"] <= 2
+    assert len(analysis["whiteBalanceGains"]) == 3
+    cli.call("transport", "seek", 2)
+    assert cli.call("grade", "analyze") == analysis
+
+
+def auto_analysis(cli, root):
+    setup(cli)
+    cli.call("media", "select", PHOTO)
+    analysis = cli.call("grade", "analyze", "--file", PHOTO)
+    assert analysis["scope"] == "still" and analysis["sampleCount"] == 1
+
+
+def stock(cli, root, name):
+    setup(cli)
+    cli.call("look", "select", name)
+    assert cli.call("grade", "show")["look"] == name
+    image = root / "stock.png"
+    cli.call("look", "preview", name, image)
+    assert image.is_file()
+
+
+def thumbnails(cli, root):
+    setup(cli)
+    directory = root / "thumbs"
+    first = cli.call("look", "thumbnails", directory, "--time", 1, "--long-edge", 160)
+    warm = next(Path(item["output"]) for item in first["items"] if item["look"] == str(WARM))
+    cool = next(Path(item["output"]) for item in first["items"] if item["look"] == str(COOL))
+    assert probe(warm)["width"] == 160 and digest(warm) != digest(cool)
+    later = cli.call("look", "thumbnails", root / "later", "--time", 3, "--long-edge", 160)
+    warm_later = next(Path(item["output"]) for item in later["items"] if item["look"] == str(WARM))
+    assert digest(warm) != digest(warm_later)
+
+
+def crop(cli, root):
+    setup(cli)
+    result = cli.call("picture", "crop", "--aspect", "free", "--rect", "0.25,0.25,0.5,0.5")
+    assert result["rectangle"] == [0.25, 0.25, 0.5, 0.5]
+    image = root / "cropped.png"
+    cli.call("look", "compare", "creative", image)
+    assert (probe(image)["width"], probe(image)["height"]) == (320, 180)
+
+
+def nudge(cli, root):
+    setup(cli)
+    cli.call("picture", "crop", "--aspect", "1:1")
+    before = [140 / 640, 0, 360 / 640, 1]
+    moved = cli.call("picture", "nudge", "whole", "--dx", 10, "--dy", 0)["rectangle"]
+    assert abs(moved[0] - before[0] - 10 / 640) < 0.0001
+    assert moved[1:] == before[1:]
+
+
+def creative_crop_ratios(cli, root):
+    setup(cli)
+    for name, width, height in (("1:1", 360, 360), ("2:3", 240, 360), ("2:1", 640, 320), ("2.39:1", 640, 267)):
+        assert cli.call("picture", "crop", "--aspect", name)["crop"] == name
+        output = root / f"{width}x{height}.png"
+        frame = cli.call("look", "compare", "normalized", output)
+        assert (frame["width"], frame["height"]) == (width, height)
+
+
+def solid_color_fixture(path, *encoding):
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x805030:s=160x96:r=12",
+                    *encoding, str(path)], check=True, timeout=15)
+
+
+def sampled_colors(path, *points):
+    info = probe(path)
+    width, height = info["width"], info["height"]
+    frame = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1",
+                                     "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "-"], timeout=15)
+    assert len(frame) == width * height * 3
+    colors = []
+    for x, y in points:
+        # Raw video starts at the top left. Edit recipes use the bottom-left origin.
+        index = 3 * (int((1 - y) * height) * width + int(x * width))
+        colors.append(tuple(frame[index:index + 3]))
+    return colors
+
+
+def edit_picture(cli, root):
+    cli.call("workspace", "init")
+    source = root / "color.png"
+    solid_color_fixture(source, "-frames:v", "1", "-threads", "1")
+    cli.call("media", "add", source)
+    cli.call("grade", "auto", "off")
+    before = root / "before.png"
+    cli.call("view", "render", before, "--width", 160, "--height", 96)
+
+    initial = {"exposure": 1, "contrast": 0.05, "brilliance": 0.1, "noiseReduction": 0.15}
+    [edit] = cli.call("edit", "recipe", dumps({"picture": initial}))["edits"]
+    assert all(edit["picture"][key] == value for key, value in initial.items())
+    cli.call("edit", "recipe", dumps({"picture": {"saturation": -1}}))
+    settings = cli.call("grade", "show")["picture"]
+    assert settings["saturation"] == -1 and all(settings[key] == value for key, value in initial.items())
+
+    after = root / "after.png"
+    cli.call("view", "render", after, "--width", 160, "--height", 96)
+    [original] = sampled_colors(before, (0.5, 0.5))
+    [adjusted] = sampled_colors(after, (0.5, 0.5))
+    assert max(original) - min(original) > 35
+    assert max(adjusted) - min(adjusted) <= 2 and sum(adjusted) > sum(original) + 60, (original, adjusted)
+    [job] = cli.call("export", "run", root / "out", "--preset", "custom")["jobs"]
+    assert job["status"] == "done", job
+    [exported] = sampled_colors(job["output"], (0.5, 0.5))
+    assert max(abs(actual - expected) for actual, expected in zip(exported, adjusted)) <= 5
+
+
+def edit_regional_style_layers(cli, root):
+    cli.call("workspace", "init")
+    source = root / "color.mp4"
+    solid_color_fixture(source, "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p")
+    cli.call("media", "add", source)
+    cli.call("grade", "auto", "off")
+    cli.call("look", "import", WARM)
+    original = root / "original.png"
+    cli.call("look", "compare", "creative", original, "--time", 0.5)
+    paint = {"points": [{"x": 0.25, "y": 0.25}], "radius": 0.3, "hardness": 1, "erases": False}
+    repair = {**paint, "radius": 0.05, "erases": True}
+    layers = [{"styleKey": str(WARM), "mask": "whole"},
+              {"styleKey": "mono", "mask": "brush", "strokes": [paint, repair]}]
+    cli.call("edit", "recipe", dumps({"styleLayers": layers}))
+    saved = cli.call("grade", "show")["styleLayers"]
+    assert [layer["styleKey"] for layer in saved] == [str(WARM), "mono"]
+    assert saved[1]["strokes"] == [paint, repair]
+
+    frame = root / "layers.png"
+    cli.call("view", "render", frame, "--width", 160, "--height", 96, "--time", 0.5)
+    points = [(0.33, 0.25), (0.25, 0.25), (0.33, 0.75)]
+    painted, erased, outside = sampled_colors(frame, *points)
+    [original_outside] = sampled_colors(original, points[2])
+    assert max(painted) - min(painted) <= 3
+    assert max(outside) - min(outside) > 25 and erased == outside, (painted, erased, outside)
+    assert original_outside[2] > outside[2] + 3, (original_outside, outside)
+
+    [job] = cli.call("export", "run", root / "out", "--preset", "custom")["jobs"]
+    assert job["status"] == "done", job
+    painted, erased, outside = sampled_colors(job["output"], *points)
+    assert max(painted) - min(painted) <= 7
+    assert max(outside) - min(outside) > 25
+    assert max(abs(restored - untouched) for restored, untouched in zip(erased, outside)) <= 10
+
+
+def actual_zoom(cli, root):
+    setup(cli)
+    assert cli.call("view", "zoom", "actual")["zoomMode"] == "actual"
+    assert cli.call("view", "zoom", "toggle")["zoomMode"] == "fit"
+
+
+def fast_play(cli, root, rate):
+    setup(cli)
+    cli.call("transport", "seek", 2)
+    cli.call("transport", "speed", rate)
+    result = cli.call("transport", "play", "--seconds", 0.2)
+    assert result["speed"] == rate and result["muted"]
+    assert (result["times"][-1] - result["times"][0]) * rate > 0
+
+
+def variable_frame_step(cli, root):
+    cli.call("workspace", "init")
+    file = root / "variable.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(CHART), "-vf",
+                    "select='not(mod(n,7))+eq(n,47)'", "-t", "2", "-fps_mode", "vfr", "-an",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(file)], check=True, timeout=30)
+    cli.call("media", "add", file)
+    raw = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
+                                   "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", str(file)], timeout=15)
+    times = [float(frame["best_effort_timestamp_time"]) for frame in loads(raw)["frames"]]
+    assert len(times) >= 5 and len({round(b - a, 3) for a, b in zip(times, times[1:])}) > 1
+    start = cli.call("transport", "seek", 0.15)["time"]
+    drawn = cli.call("view", "render", root / "held.png", "--time", 0.15)
+    assert abs(start - drawn["time"]) < 0.002
+    cli.call("transport", "speed", 0.1)
+    positions = [cli.call("transport", "play", "--seconds", 0.35)["position"] for _ in range(3)]
+    assert 0 < positions[0] < positions[1] < positions[2], positions
+    end = cli.call("transport", "status")["duration"]
+    rendered_tail = cli.call("view", "render", root / "last.png", "--time", end)
+    assert abs(rendered_tail["time"] - times[-1]) < 0.002
+    tail = cli.call("transport", "step", 100)["time"]
+    assert abs(tail - times[-1]) < 0.002, (tail, times)
+    assert abs(cli.call("transport", "step", -1)["time"] - times[-2]) < 0.002
+
+
+def timeline_cuts(cli, root):
+    cli.call("workspace", "init")
+    file = root / "timeline.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=30:d=4",
+                    "-f", "lavfi", "-i", "sine=frequency=450:sample_rate=48000:duration=4",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(file)], check=True, timeout=15)
+    cli.call("media", "add", file)
+    cli.call("grade", "auto", "off")
+    middle = cli.call("timeline", "split", 1)["splitID"]
+    cli.call("timeline", "split", 2)
+    gap = cli.call("timeline", "delete", middle, "--keep-gap")
+    assert gap["segments"][1]["isGap"] and abs(gap["duration"] - 4) < 0.002
+    assert cli.call("timeline", "list")["segments"] == gap["segments"]
+    scrub = root / "gap.png"
+    assert cli.call("transport", "scrub", 1.5, scrub)["time"] == 1.5
+    pixels = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(scrub), "-vf", "scale=1:1",
+                                      "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], timeout=15)
+    assert pixels == bytes(3)
+    play = cli.call("transport", "play", "--seconds", 0.2)
+    assert 1.5 < play["position"] < 2 and len(play["times"]) > 1
+
+    for mode, duration in (("gap", 4), ("ripple", 3)):
+        if mode == "ripple":
+            ripple = cli.call("timeline", "delete", middle)
+            assert abs(ripple["duration"] - duration) < 0.002 and len(ripple["segments"]) == 2
+        [job] = cli.call("export", "run", root / mode, "--preset", "custom")["jobs"]
+        assert job["status"] == "done" and abs(float(probe(job["output"])["duration"]) - duration) < 0.05
+        samples = array("f")
+        samples.frombytes(subprocess.check_output(["ffmpeg", "-v", "error", "-ss", "1.5", "-i", job["output"],
+                                                   "-t", "0.15", "-map", "0:a:0", "-f", "f32le", "-"], timeout=15))
+        assert samples
+        peak = max(map(abs, samples))
+        assert peak < 0.001 if mode == "gap" else peak > 0.05
+    assert len(cli.call("timeline", "reset")["segments"]) == 1
+
+
+def preset(cli, root, identifier):
+    setup(cli)
+    ext, codec, size = PRESETS[identifier]
+    args = ["--settings", dumps({"codec": "hevc", "longEdge": 480})] if identifier == "custom" else []
+    jobs = cli.call("export", "run", root / "out", "--preset", identifier, *args)["jobs"]
+    [job] = jobs
+    assert job["status"] == "done" and Path(job["output"]).suffix == "." + ext
+    media = probe(job["output"])
+    assert (media["width"], media["height"]) == size and media["codec_name"] == codec
+    assert abs(float(media["duration"]) - 4) < 0.1
+    assert media["color_space"] == "bt709"
+    if identifier.startswith("instagram"):
+        assert media["r_frame_rate"] == "30/1"
+
+
+def high_def_still(cli, root):
+    setup(cli)
+    cli.call("media", "select", PHOTO)
+    result = cli.call("export", "run", root / "out", "--preset", "high-def-image")
+    outputs = {Path(job["output"]).suffix: job["output"] for job in result["jobs"] if job["status"] == "done"}
+    assert set(outputs) == {".tiff", ".jpg"}
+    assert probe(outputs[".tiff"])["pix_fmt"] in {"rgb48le", "rgb48be", "rgba64le", "rgba64be"}
+    assert probe(outputs[".jpg"])["width"] == 7008
+
+
+def metadata(cli, root):
+    setup(cli)
+    cli.call("media", "select", PHOTO)
+    result = cli.call("export", "run", root / "location", "--preset", "high-def-image", "--location", "include")
+    assert all(job["status"] == "done" and job["metadata"]["locationPolicy"] == "include" for job in result["jobs"])
+
+
+def high_def_hevc(cli, root):
+    setup(cli)
+    result = cli.call("export", "run", root / "out", "--preset", "high-def-video",
+                      "--settings", '{"codec":"hevc-10bit"}')
+    [job] = result["jobs"]
+    assert job["status"] == "done"
+    stream = probe(job["output"])
+    assert stream["codec_name"] == "hevc" and "10" in stream["pix_fmt"]
+
+
+def export_audio(cli, root):
+    setup(cli)
+    sound = root / "with-tone.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(CHART), "-f", "lavfi", "-i",
+                    "sine=frequency=440:sample_rate=48000", "-c:v", "copy", "-c:a", "aac",
+                    "-shortest", str(sound)], check=True, timeout=15)
+    cli.call("media", "add", sound)
+    cli.call("media", "select", sound)
+    result = cli.call("export", "run", root / "out", "--preset", "youtube-1080p")
+    [job] = result["jobs"]
+    raw = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_streams",
+                                   "-of", "json", job["output"]], timeout=15)
+    [audio] = loads(raw)["streams"]
+    assert audio["codec_name"] == "aac"
+    assert abs(float(audio["duration"]) - 4) <= 0.12
+
+
+def tone_power(samples, frequency):
+    coefficient = 2 * cos(tau * frequency / 48000)
+    previous = earlier = 0
+    for sample in samples:
+        current = sample + coefficient * previous - earlier
+        previous, earlier = current, previous
+    return previous ** 2 + earlier ** 2 - coefficient * previous * earlier
+
+
+def export_target_video(cli, root):
+    cli.call("workspace", "init")
+    source = root / "60fps-stereo.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=854x480:rate=60",
+                    "-f", "lavfi", "-i", "aevalsrc=sin(2*PI*440*t)|sin(2*PI*880*t):s=48000",
+                    "-t", "2.4", "-c:v", "libx264", "-preset", "fast", "-crf", "13",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", str(source)],
+                   check=True, timeout=30)
+    # Valid container padding makes a 50:1-plus target deterministic across FFmpeg versions.
+    padding = 5_120_000
+    with source.open("ab") as stream:
+        stream.write(padding.to_bytes(4, "big") + b"free" + bytes(padding - 8))
+    cli.call("media", "add", source)
+    cli.call("grade", "auto", "off")
+    output = root / "out"
+    full_size = source.stat().st_size
+    plan = cli.call("export", "plan", output, "--preset", "custom",
+                    "--settings", dumps({"targetBytes": full_size}))["details"][0]["plan"]
+    assert plan["qualityLoss"] == "light" and plan["compressionRatio"] == 1
+    assert plan["width"] == 854 and plan["framesPerSecond"] == 60
+
+    for mode, limit, bitrate, channels in (("mono", 55_000, 64, 1),
+                                           ("stereo", 200_000, 128, 2),
+                                           ("none", 55_000, None, None)):
+        settings = {"targetBytes": limit, "audioMode": mode}
+        if bitrate is not None:
+            settings["audioKbps"] = bitrate
+        args = ("--preset", "custom", "--settings", dumps(settings))
+        plan = cli.call("export", "plan", output, *args)["details"][0]["plan"]
+        assert plan["audioMode"] == mode and plan["targetBytes"] == limit <= full_size
+        if mode == "mono":
+            assert plan["qualityLoss"] == "extreme" and plan["compressionRatio"] > 50
+            assert plan["framesPerSecond"] < 60 and plan["width"] < 854
+        assert plan["estimatedBytes"] <= limit
+        [job] = cli.call("export", "run", output, *args)["jobs"]
+        assert job["status"] == "done", job
+        path = Path(job["output"])
+        assert path.stat().st_size <= limit, (mode, path.stat().st_size, limit)
+        assert int(job["metadata"]["actualBytes"]) == path.stat().st_size
+        track = probe(path)
+        assert track["codec_name"] == "hevc" and float(track["duration"]) > 2.20
+        if mode == "mono":
+            assert track["width"] < 854 and float(Fraction(track["r_frame_rate"])) < 60
+        raw = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a",
+                                       "-show_streams", "-of", "json", str(path)], timeout=15)
+        audio = loads(raw)["streams"]
+        if channels is None:
+            assert not audio
+        else:
+            [track] = audio
+            assert track["codec_name"] == "aac" and track["channels"] == channels
+            assert abs(float(track["duration"]) - 2.4) < 0.13
+            assert plan["audioBitrate"] == bitrate * 1000
+            assert abs(int(track["bit_rate"]) - bitrate * 1000) < bitrate * 250
+            if mode == "mono":
+                pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+                                               "-t", "1", "-f", "f32le", "-"], timeout=15)
+                powers = [tone_power(array("f", pcm), frequency) for frequency in (440, 880)]
+                assert min(powers) > 0.1 * max(powers), powers
+
+
+def export_target_photo(cli, root):
+    setup(cli)
+    cli.call("media", "select", PHOTO)
+    target = 80_000
+    args = ("--preset", "high-def-image", "--settings", dumps({"targetBytes": target}))
+    [detail] = cli.call("export", "plan", root / "out", *args)["details"]
+    assert detail["plan"]["targetBytes"] == target and detail["plan"]["qualityLoss"] == "extreme"
+    [job] = cli.call("export", "run", root / "out", *args)["jobs"]
+    assert job["status"] == "done", job
+    output = Path(job["output"])
+    assert output.suffix == ".jpg" and output.stat().st_size <= target
+    assert int(job["metadata"]["actualBytes"]) == output.stat().st_size
+    stream = probe(output)
+    assert stream["codec_name"] == "mjpeg" and 0 < stream["width"] < 7008
+
+
+def export_aspect(cli, root):
+    setup(cli)
+    output = root / "layout.png"
+    result = cli.call("export", "preview", output, "--preset", "instagram-feed", "--aspect", "keep")
+    assert result["padding"] is True
+    source = probe(output)
+    assert (source["width"], source["height"]) == (1080, 1350)
+    assert cli.call("grade", "show")["crop"] == "original"
+
+
+def queue(cli, root, action):
+    setup(cli)
+    [job] = cli.call("export", "run", root / "exports", "--enqueue")["jobs"]
+    assert job["status"] in {"waiting", "rendering"}
+    if action == "wait":
+        assert cli.call("export", "wait", job["id"], "--seconds", 20)["status"] == "done"
+    else:
+        changed = cli.call("export", "cancel", job["id"])
+        assert changed["status"] in {"cancelling", "cancelled"}
+        assert cli.call("export", "wait", job["id"], "--seconds", 20)["status"] == "cancelled"
+        if action == "retry":
+            retry = cli.call("export", "retry", job["id"])
+            assert cli.call("export", "wait", retry["id"], "--seconds", 20)["status"] == "done"
+
+
+def queue_recovery(cli, root):
+    setup(cli)
+    [finished] = cli.call("export", "run", root / "exports")["jobs"]
+    media = Path(finished["output"])
+    before = digest(media)
+    stats = media.stat()
+    envelope = loads(cli.workspace.read_text())
+    jobs = envelope["state"]["jobs"]
+    jobs[0].update(status="publishing", stagedIdentity=f"{stats.st_dev}:{stats.st_ino}")
+    cli.workspace.write_text(dumps(envelope))
+    assert cli.call("export", "wait", finished["id"], "--seconds", 15)["status"] == "done"
+    assert digest(media) == before
+
+    envelope = loads(cli.workspace.read_text())
+    lost = envelope["state"]["jobs"][0]
+    lost.update(status="rendering", output=str(media.with_name("interrupted.mp4")))
+    staging = media.parent / (".lutty-job-" + lost["id"].upper())
+    staging.mkdir()
+    (staging / "partial.mp4").write_bytes(b"incomplete")
+    cli.workspace.write_text(dumps(envelope))
+    recovered = cli.call("export", "wait", finished["id"], "--seconds", 15)
+    assert recovered["status"] == "failed" and not staging.exists()
+    assert digest(media) == before
+    retried = cli.call("export", "retry", lost["id"])
+    assert cli.call("export", "wait", retried["id"], "--seconds", 15)["status"] == "done"
+
+
+def custom_pixel_budget(cli, root):
+    setup(cli)
+    cli.call("media", "select", PHOTO)
+    output = root / "exports"
+    settings = '{"format":"tiff","longEdge":50000,"aspect":"1:1"}'
+    planned = cli.call("export", "plan", output, "--preset", "custom", "--settings", settings)
+    assert "pixel budget" in planned["details"][0]["error"]
+    [job] = cli.call("export", "run", output, "--preset", "custom", "--settings", settings)["jobs"]
+    assert job["status"] == "failed" and not Path(job["output"]).exists()
+
+
+def cache(cli, root, action):
+    setup(cli)
+    if action == "benchmark":
+        result = cli.call("cache", "benchmark", "--runs", 5, "--file", CHART)
+        assert result["sampleCount"] == 5 and 0 < result["residentSwitchP95Milliseconds"] < 100
+    else:
+        if action == "clear":
+            cli.call("cache", "clear")
+        result = cli.call("cache", "stats")
+        assert 0 <= result["bytes"] <= 2 * 1024 ** 3
+        if action == "clear":
+            assert result["bytes"] == 0
+
+
+def debug_info(cli, root):
+    setup(cli)
+    file = root / "debug.json"
+    result = cli.call("debug", "info", file)
+    assert Path(result["output"]) == file and file.is_file()
+    assert str(PHOTO) not in file.read_text()
+
+
+def flat_fixture(path, color="blue", video=False):
+    command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=24"]
+    command += ["-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p"] if video else ["-frames:v", "1"]
+    subprocess.run([*command, str(path)], check=True, timeout=20)
+
+
+def rgb_frame(path, seconds=None):
+    command = ["ffmpeg", "-v", "error"]
+    if seconds is not None:
+        command += ["-ss", str(seconds)]
+    return subprocess.check_output([*command, "-i", str(path), "-frames:v", "1", "-pix_fmt", "rgb24",
+                                    "-f", "rawvideo", "-"], timeout=20)
+
+
+def text_and_titles(cli, root):
+    clip = root / "canvas.mp4"
+    flat_fixture(clip, video=True)
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip)
+    assert cli.call("view", "page", "text")["page"] == "text"
+    background = dict(red=1, green=0, blue=0, alpha=1)
+    overlays = [
+        dict(kind="title", content="LUTTY", background=background, start=0.5, end=1.5, fontScale=0.2),
+        dict(kind="title", content="TITLE", start=1.5, end=2.5, fontScale=0.2),
+        dict(kind="watermark", content="Studio", position=[0.8, 0.12], fontScale=0.12, opacity=1),
+    ]
+    cli.call("edit", "recipe", dumps({"textOverlays": overlays}))
+    assert len(cli.call("grade", "show")["textOverlays"]) == 3
+    [job] = cli.call("export", "run", "--preset", "custom", "--settings", '{"longEdge":320}')["jobs"]
+    movie = Path(job["output"])
+    assert job["status"] == "done" and movie.parent == root / "export", job
+    assert job["metadata"]["actualBytes"] == str(movie.stat().st_size)
+    original, solid, transparent = [rgb_frame(movie, time) for time in (0.25, 1, 2)]
+    assert original[2] > 220 and transparent[2] > 220 and solid[0] > 220 and solid[2] < 25
+    center = slice(3 * (320 * 68), 3 * (320 * 109))
+    assert sum(value > 180 for value in solid[center][2::3]) > 120  # white title glyphs on red
+    assert sum(value > 180 for value in transparent[center][0::3]) > 120  # white glyphs over blue
+    lower_right = 3 * (320 * 135)
+    assert sum(value > 150 for value in original[lower_right::3]) > 40  # watermark outside titles
+
+    [prototype] = cli.call("export", "run", root / "prototype", "--preset", "prototype")["jobs"]
+    assert prototype["status"] == "done", prototype
+    short_movie = Path(prototype["output"])
+    assert rgb_frame(short_movie, 0.25)[2] > 220 and rgb_frame(short_movie, 1)[0] > 220
+
+
+def shared_batch_recipe(cli, root):
+    image = root / "red.png"
+    clip = root / "blue.mp4"
+    flat_fixture(image, "red")
+    flat_fixture(clip, video=True)
+    cli.call("workspace", "init")
+    cli.call("media", "open", root)
+    assert cli.call("view", "page", "batch")["page"] == "batch"
+    original = [digest(media) for media in (image, clip)]
+    cli.call("media", "select", image, clip)
+    recipe = dumps({"look": "mono", "picture": {"exposure": 0.5, "contrast": 0.1}})
+    for repeat in range(2):
+        batch = cli.call("export", "batch", "--recipe", recipe, "--settings", '{"longEdge":320}')
+        assert not batch["failures"] and len(batch["jobs"]) == 2, batch
+        for job in batch["jobs"]:
+            output = Path(job["output"])
+            assert output.parent == root / "export-batch" and output.is_file()
+            assert output.stem.endswith("-1") == bool(repeat)
+            r, g, b = rgb_frame(output)[:3]
+            assert max(r, g, b) - min(r, g, b) < 12 and min(r, g, b) > 10, (output, r, g, b)
+    assert [digest(media) for media in (image, clip)] == original
+    assert "look" not in cli.call("grade", "show", "--file", image)
+    assert cli.call("media", "open", root, "--recursive")["count"] == 2
+
+
+def batch_file_manifest(cli, root):
+    image = root / "A photo.png"
+    video = root / "B clip.mp4"
+    flat_fixture(image, "red")
+    flat_fixture(video, video=True)
+    manifest = root / "assets.json"
+    manifest.write_text(dumps([image.name, video.name, image.name, "missing.png"]))
+    recipe = root / "recipe.json"
+    recipe.write_text(dumps({"picture": {"exposure": 0.4}, "styleLayers": [
+        {"styleKey": "warm", "strength": 0.3}, {"styleKey": "mono", "strength": 0.65}],
+        "textOverlays": [{"preset": "copyright", "content": "Studio"}]}))
+    settings = root / "settings.json"
+    settings.write_text('{"longEdge":320}')
+    output = root / "deliveries"
+    cli.call("workspace", "init")
+    before = digest(cli.workspace)
+    common = ("--recipe-file", recipe, "--settings-file", settings, "--preset", "custom")
+    preview = cli.call("export", "batch", output, *common, "--files-from", manifest, "--dry-run")
+    assert not output.exists() and digest(cli.workspace) == before
+    assert [job["file"] for job in preview["jobs"]] == [str(image), str(video)]
+    assert preview["skipped"] == [str(root / "missing.png")]
+    assert all(detail["plan"]["width"] == 320 for detail in preview["details"])
+    queued = cli.call("export", "batch", output, *common, "--files-from", "-", "--enqueue",
+                      stdin=f"{image}\0{video}\0")
+    ids = [job["id"] for job in queued["jobs"]]
+    jobs = cli.call("export", "wait", *ids, "--seconds", 30)["jobs"]
+    assert [job["status"] for job in jobs] == ["done", "done"], jobs
+    assert cli.call("media", "list")["count"] == 0
+    assert len(list(output.iterdir())) == 2
+    cli.call("media", "add", image, video)
+    assert len(cli.call("edit", "recipe", "--recipe-file", recipe, "--scope", "all")["edits"]) == 2
+    saved = cli.call("grade", "show", "--file", image)
+    assert saved["textOverlays"][0]["kind"] == "watermark" and saved["textOverlays"][0]["content"] == "Studio"
+
+
+def stacked_style_strengths(cli, root):
+    still = root / "red.png"
+    flat_fixture(still, "red")
+    cli.call("workspace", "init")
+    cli.call("media", "add", still)
+    warm = {"styleKey": "warm", "strength": 0.25}
+    mono = {"styleKey": "mono", "strength": 0.7}
+    edits = [[warm, mono], [warm, dict(mono, enabled=False)], [warm, dict(mono, strength=0.35)]]
+    images = []
+    for index, layers in enumerate(edits):
+        cli.call("edit", "recipe", dumps({"styleLayers": layers}))
+        stored = cli.call("grade", "show")["styleLayers"]
+        assert [item["strength"] for item in stored] == [layer["strength"] for layer in layers]
+        out = root / f"style-stack-{index}.png"
+        cli.call("view", "render", out, "--width", 320, "--height", 180)
+        images.append(rgb_frame(out))
+    assert len(set(images)) == 3
+    # The stronger monochrome mix reduces the difference between the red and green channels.
+    assert images[0][0] - images[0][1] < images[2][0] - images[2][1] < images[1][0] - images[1][1]
+
+
+def text_preset_tiles(cli, root):
+    presets = cli.call("text", "presets", without_workspace=True)
+    assert {item["kind"] for item in presets} == {"title", "text", "watermark"}
+    assert {"opening-title", "color-card", "editorial-title", "chapter-title", "end-card", "subtitle",
+            "date-stamp", "signature", "proof-mark", "studio-mark"} <= {item["id"] for item in presets}
+    source = root / "frame.png"
+    flat_fixture(source)
+    cli.call("workspace", "init")
+    cli.call("media", "add", source)
+    overlays = [{"preset": "color-card", "content": "Color"}, {"preset": "signature", "opacity": 0.8}]
+    cli.call("edit", "recipe", dumps({"textOverlays": overlays}))
+    color, signature = cli.call("grade", "show")["textOverlays"]
+    assert color["kind"] == "title" and color["background"]["blue"] > color["background"]["red"]
+    assert signature["kind"] == "watermark" and signature["opacity"] == 0.8 and signature["position"][0] > 0.8
+    signature.update(scaleX=1.8, scaleY=0.7)
+    cli.call("edit", "recipe", dumps({"textOverlays": [signature]}))
+    [round_tripped] = cli.call("grade", "show")["textOverlays"]
+    assert round_tripped["presetID"] == "signature"
+    assert round_tripped["scaleX"] == 1.8 and round_tripped["scaleY"] == 0.7
+    [job] = cli.call("export", "run", root / "scaled", "--preset", "custom",
+                     "--settings", '{"format":"png"}')["jobs"]
+    assert job["status"] == "done" and Path(job["output"]).is_file()
+
+
+def whatsapp_480p(cli, root):
+    source = root / "large.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24",
+                    "-t", "0.75", "-c:v", "libx264", "-preset", "ultrafast", str(source)],
+                   check=True, timeout=20)
+    cli.call("workspace", "init")
+    cli.call("media", "add", source)
+    preset = ("--preset", "whatsapp-480p")
+    [landscape] = cli.call("export", "plan", root / "out", *preset)["details"]
+    width = landscape["plan"]["width"]
+    assert 850 <= width <= 854 and width % 2 == 0 and landscape["plan"]["height"] == 480
+    [job] = cli.call("export", "run", root / "out", *preset)["jobs"]
+    result = probe(job["output"])
+    assert (result["width"], result["height"], result["codec_name"]) == (width, 480, "h264")
+    cli.call("picture", "crop", "--aspect", "9:16")
+    [portrait] = cli.call("export", "plan", root / "out", *preset)["details"]
+    plan = portrait["plan"]
+    assert plan["width"] < plan["height"] <= 854 and plan["width"] <= 480
+
+
+
+def workflow_marks_and_reset(cli, root):
+    clip = Path(shutil.copy(CHART, root / CHART.name))
+    photo = Path(shutil.copy(PHOTO, root / PHOTO.name))
+    cli.call("workspace", "init")
+    cli.call("media", "open", root)
+    cli.call("media", "select", clip)
+    cli.call("media", "mark", "pick")
+    cli.call("grade", "input", "display")
+    cli.call("grade", "auto", "color")
+    cli.call("picture", "crop", "--aspect", "1:1")
+    cli.call("timeline", "split", "1")
+    reset = cli.call("edit", "reset")
+    assert reset["input"] == "slog3Cine" and reset["auto"] == "off" and reset["crop"] == "original"
+    assert len(cli.call("timeline", "list")["segments"]) == 1
+    assert cli.call("media", "info")["mark"] == "pick"
+
+    cli.call("media", "select", photo)
+    cli.call("media", "mark", "reject")
+    assert [item["path"] for item in cli.call("media", "list", "--mark", "reject")["items"]] == [str(photo)]
+    picked = cli.call("export", "batch", root / "out", "--scope", "picked", "--dry-run")
+    assert [job["file"] for job in picked["jobs"]] == [str(clip)]
+
+    replacement = root / "moved.mp4"
+    clip.rename(replacement)
+    cli.call("workspace", "relink", clip, replacement)
+    cli.call("media", "open", root)
+    assert [item["path"] for item in cli.call("media", "list", "--mark", "pick")["items"]] == [str(replacement)]
+
+
+def workflow_portable_recipe(cli, root):
+    setup(cli)
+    cli.call("look", "select", WARM)
+    cli.call("edit", "recipe", dumps({"picture": {"exposure": 1.25}}))
+    recipe_file = root / "portable.json"
+    saved = cli.call("recipe", "save", "Warm Light", recipe_file)["recipe"]
+    assert saved["version"] == 1 and str(WARM) not in recipe_file.read_text()
+    assert saved["styleLayers"][0]["styleKey"].startswith("sha256:")
+    cli.call("look", "remove", WARM)
+    cli.call("look", "select", COOL)
+    cli.call("edit", "recipe", "--recipe-file", recipe_file, "--groups", "picture")
+    grade = cli.call("grade", "show")
+    assert grade["look"] == str(COOL) and grade["picture"]["exposure"] == 1.25
+    assert "missing recipe styles" in cli.call("edit", "recipe", "--recipe-file", recipe_file,
+                                               "--groups", "styles", expected=("E_OPERATION", 1))
+    renamed = Path(shutil.copy(WARM, root / "renamed.cube"))
+    cli.call("look", "import", renamed)
+    cli.call("edit", "recipe", "--recipe-file", recipe_file, "--groups", "styles")
+    grade = cli.call("grade", "show")
+    assert not grade.get("look") and grade["styleLayers"][0]["styleKey"] == str(renamed)
+    assert grade["picture"]["exposure"] == 1.25
+
+
+def workflow_frame_capture(cli, root):
+    clip = root / "two-scenes.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=24:d=1",
+        "-f", "lavfi", "-i", "color=blue:s=160x90:r=24:d=1", "-filter_complex", "[0:v][1:v]concat=n=2:v=1",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)
+    ], check=True, timeout=20)
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip)
+    cli.call("grade", "auto", "off")
+    cli.call("picture", "crop", "--aspect", "1:1")
+    end = cli.call("timeline", "split", 1)["splitID"]
+    cli.call("timeline", "delete", end)
+    last = root / "last.png"
+    result = cli.call("export", "frame", last, "--time", 1)
+    assert (result["width"], result["height"], result["time"]) == (90, 90, 1)
+    pixels = rgb_frame(last)
+    assert pixels[0] > 180 and pixels[2] < 35
+    cli.call("export", "frame", last, "--time", 1, expected=("E_EXISTS", 1))
+
+    cli.call("timeline", "reset")
+    removed = cli.call("timeline", "split", 1)["splitID"]
+    cli.call("timeline", "delete", removed, "--keep-gap")
+    gap = root / "gap.png"
+    cli.call("export", "frame", gap, "--time", 1.5)
+    assert max(rgb_frame(gap)) == 0
+    cli.call("edit", "recipe", dumps({"textOverlays": [{"preset": "color-card", "start": 1, "end": 2}]}))
+    title = root / "title.jpg"
+    cli.call("export", "frame", title, "--time", 1.5)
+    assert max(rgb_frame(title)) > 100
+
+
+def workflow_shortcut_profile(cli, root):
+    profile = root / "shortcuts.json"
+    profile.write_text(dumps({"version": 1, "overrides": {"settingsTab": {"chord": None}}}))
+    valid = cli.call("shortcuts", "validate", profile, without_workspace=True)
+    assert valid["valid"] and not valid["problems"]
+    actions = cli.call("shortcuts", "list", "--profile", profile, without_workspace=True)["actions"]
+    assert next(action for action in actions if action["id"] == "settingsTab")["bindings"] == []
+    exported = root / "exported-shortcuts.json"
+    cli.call("shortcuts", "export", exported, "--profile", profile, without_workspace=True)
+    assert cli.call("shortcuts", "list", "--profile", exported, without_workspace=True)["actions"] == actions
+    cli.call("shortcuts", "export", exported, without_workspace=True, expected=("E_EXISTS", 1))
+    profile.write_text(dumps({"version": 1, "overrides": {"unknownAction": {"chord": None}}}))
+    invalid = cli.call("shortcuts", "validate", profile, without_workspace=True)
+    assert not invalid["valid"] and "unknownAction" in invalid["problems"][0]
+    cli.call("workspace", "init")
+    assert cli.call("view", "page", "settings")["page"] == "settings"
+
+def workflow_creative_catalog(cli, root):
+    still = root / "portrait.png"
+    flat_fixture(still, "orange")
+    cli.call("workspace", "init")
+    cli.call("media", "add", still)
+    assert cli.call("style", "inspect", "ethereal")["title"] == "Ethereal"
+    assert cli.call("style", "inspect", "orange-blue")["title"] == "Orange & Blue"
+    layer = {"styleKey": "violet-gold", "strength": 0.7}
+    outputs = []
+    for index, settings in enumerate((layer, dict(layer, texture={"glow": 0, "grain": 0.7}))):
+        cli.call("edit", "recipe", dumps({"styleLayers": [settings]}))
+        actual = cli.call("grade", "show")["styleLayers"][0]
+        assert actual.get("texture") == settings.get("texture")
+        frame = root / f"creative-{index}.png"
+        cli.call("view", "render", frame, "--width", 320, "--height", 180)
+        outputs.append(rgb_frame(frame))
+    assert outputs[0] != outputs[1]
+
+
+def ui_action(cli, root, action, value, expected):
+    result = cli.call("ui", "action", action, "--value", dumps(value), without_workspace=True)
+    for key, item in expected.items():
+        assert result["state"][key] == item
+
+
+def ui_shortcut_profile(cli, root):
+    profile = root / "remapped.json"
+    profile.write_text(dumps({"version": 1, "overrides": {
+        "pictureTab": {"chord": {"key": "p", "modifiers": 1}},
+        "compareCreative": {"chord": {"key": "code-50", "modifiers": 0}},
+    }}))
+    def key(value):
+        return cli.call("ui", "action", "key", "--profile", profile, "--value", dumps(value),
+                        without_workspace=True)["state"]
+    assert key({"key": "p", "command": True, "editingText": True})["page"] == "picture"
+    assert key({"key": "p", "command": True, "modal": True})["page"] == "media"
+    assert key({"key": "3", "command": True})["page"] == "media"
+    assert key({"key": "ò", "physicalCode": 50, "file": str(PHOTO)})["compare"] == "creative"
+    assert key({"key": "", "physicalCode": 50, "file": str(PHOTO)})["compare"] == "creative"
+    assert key({"key": "ò", "physicalCode": 50, "editingText": True}).get("compare") is None
+    steps = [{"action": "key", "value": {"key": "ò", "physicalCode": 50, "file": str(PHOTO)}},
+             {"action": "key", "value": {"key": "ò", "physicalCode": 50, "phase": "up"}}]
+    result = cli.call("ui", "action", "sequence", "--profile", profile, "--value", dumps(steps),
+                      without_workspace=True)["state"]
+    assert result.get("compare") is None and result["current"] == str(PHOTO)
+
+
+def ui_edit_gestures(cli, root):
+    setup(cli)
+    cli.call("edit", "recipe", dumps({"textOverlays": [{"preset": "copyright"}]}))
+    previous = digest(cli.workspace)
+
+    def sequence(*steps):
+        value = dumps([{"action": action, "value": argument} for action, argument in steps])
+        return cli.call("ui", "action", "sequence", "--value", value)["state"]
+
+    warm = ("click-style", {"style": "warm", "clicks": 1})
+    cool = ("click-style", {"style": "cool", "clicks": 2})
+    stack = sequence(warm, cool, ("hover-look", "ethereal"))
+    assert stack["previewLook"] == "ethereal" and not stack["lookCommitted"]
+    assert [layer["styleKey"] for layer in stack["styleLayers"] if layer["enabled"]] == ["warm", "cool"]
+    undone = sequence(warm, cool, ("delete-overlay", 0), ("history", {"direction": "undo", "scope": "styles"}))
+    assert undone["overlayCount"] == 0
+    assert [layer["styleKey"] for layer in undone["styleLayers"] if layer["enabled"]] == ["warm"]
+    restored = sequence(warm, ("reset-edits", None), ("history", {"direction": "undo"}))
+    assert restored["overlayCount"] == 1 and restored["styleLayers"][0]["enabled"]
+    edits = (("cut-at", 1.005), ("cut-at", 2), ("delete-section", {"time": 1.5}))
+    cut = sequence(*edits)
+    assert abs(cut["timelineDuration"] - 3) < 0.01 and [x["sequence"] for x in cut["history"]] == [1, 2, 3]
+    gap = sequence(*edits[:2], ("delete-section", {"time": 1.5, "ripple": False}))
+    assert abs(gap["timelineDuration"] - 4) < 0.01
+    history = sequence(*edits, ("history", {"direction": "undo", "through": 1}))
+    assert abs(history["timelineDuration"] - 4) < 0.01 and not any(x["isApplied"] for x in history["history"])
+    assert digest(cli.workspace) == previous
+
+
+def format_stills(cli, root):
+    cli.call("workspace", "init")
+    source = root / "transparent.png"
+    pixels = (bytes([245, 50, 20, 0]) * 32 + bytes([245, 50, 20, 128]) * 32) * 40
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgba",
+                    "-video_size", "64x40", "-i", "pipe:0", "-frames:v", "1", str(source)],
+                   input=pixels, check=True, timeout=15)
+    cli.call("media", "add", source)
+    cli.call("grade", "auto", "off")
+    assert cli.call("media", "info")["format"]["container"] == "png"
+    settings = {"format": "png", "longEdge": 48, "aspect": "1:1"}
+    args = ("--preset", "custom", "--settings", dumps(settings))
+    [detail] = cli.call("export", "plan", root / "out", *args)["details"]
+    assert detail["plan"]["preservesAlpha"] and detail["plan"]["container"] == "png", detail
+    [job] = cli.call("export", "run", root / "out", *args)["jobs"]
+    assert job["status"] == "done" and Path(job["output"]).suffix == ".png", job
+    preview = root / "preview.png"
+    assert cli.call("export", "preview", preview, *args)["padding"]
+    for file in (job["output"], preview):
+        rgba = subprocess.check_output(["ffmpeg", "-v", "error", "-i", file, "-frames:v", "1",
+                                        "-f", "rawvideo", "-pix_fmt", "rgba", "-"], timeout=15)
+        assert len(rgba) == 48 * 48 * 4, len(rgba)
+        assert rgba[3] == 0 and rgba[(48 * 24 + 8) * 4 + 3] == 0
+        assert abs(rgba[(48 * 24 + 36) * 4 + 3] - 128) <= 1
+    capped = dumps(dict(settings, targetBytes=16000))
+    problem = cli.call("export", "plan", "--preset", "custom", "--settings", capped, expected=("E_OPERATION", 1))
+    assert "PNG" in problem and "size" in problem.lower()
+
+    jpeg = {"format": "jpeg", "jpegBackground": "FFFFFF", "quality": 0.95}
+    [job] = cli.call("export", "run", root / "out", "--preset", "custom", "--settings", dumps(jpeg))["jobs"]
+    assert job["status"] == "done" and Path(job["output"]).suffix in (".jpg", ".jpeg"), job
+    rgb = rgb_frame(job["output"])
+    assert min(rgb[(64 * 20 + 8) * 3:(64 * 20 + 8) * 3 + 3]) >= 246
+    second = root / "another.jpeg"
+    shutil.copy(job["output"], second)
+    cli.call("media", "add", second)
+    assert cli.call("media", "info", second)["format"]["container"] == "jpeg"
+
+
+def format_video(cli, root):
+    cli.call("workspace", "init")
+    source = root / "camera.mkv"
+    subtitle = root / "subtitle.srt"
+    subtitle.write_text("1\n00:00:00,200 --> 00:00:01,500\nFixture subtitle\n")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(CHART), "-f", "lavfi", "-i",
+                    "sine=frequency=600:sample_rate=48000", "-i", str(subtitle), "-map", "0:v:0",
+                    "-map", "1:a:0", "-map", "2:s:0", "-t", "2", "-c:v", "copy", "-c:a", "pcm_s16le",
+                    "-c:s", "srt", str(source)], check=True, timeout=15)
+    tools = {"LUTTY_FFMPEG": shutil.which("ffmpeg"), "LUTTY_FFPROBE": shutil.which("ffprobe")}
+    formats = cli.call("export", "formats", without_workspace=True, env_overrides=tools)
+    assert formats["ffmpegAvailable"] and "png" in formats["stillFormats"], formats
+    assert cli.call("media", "open", root)["count"] == 1
+    info = cli.call("media", "info", env_overrides=tools)
+    assert info["path"] == str(source) and info["kind"] == "video" and abs(info["duration"] - 2) < 0.2, info
+    assert info["format"]["warnings"], info
+    cli.call("grade", "auto", "off")
+    assert cli.call("media", "poster", root / "poster.png", env_overrides=tools)["width"] == 320
+    assert 0 < cli.call("transport", "scrub", 0.5, root / "scrub.png", env_overrides=tools)["time"] < 1
+    cli.call("timeline", "split", 1, env_overrides=tools)
+    for container, codec, expected in (("mov", "h264", "h264"), ("mkv", "h264", "h264"), ("mkv", "h265", "hevc")):
+        data = dumps({"container": container, "codec": codec, "longEdge": 320, "audioMode": "mono"})
+        args = ("--preset", "custom", "--settings", data)
+        [detail] = cli.call("export", "plan", root / "out", *args, env_overrides=tools)["details"]
+        assert detail["plan"]["container"] == container and detail["plan"]["codec"] == expected, detail
+        [job] = cli.call("export", "run", root / "out", *args, env_overrides=tools)["jobs"]
+        assert job["status"] == "done" and Path(job["output"]).suffix == "." + container, job
+        raw = subprocess.check_output(["ffprobe", "-v", "error", "-show_format", "-show_streams",
+                                       "-of", "json", job["output"]], timeout=15)
+        metadata = loads(raw)
+        streams = {track["codec_type"]: track for track in metadata["streams"]}
+        assert set(streams) == {"video", "audio"}, streams
+        assert streams["video"]["codec_name"] == expected and streams["audio"]["codec_name"] == "aac"
+        assert streams["video"]["width"] == 320 and streams["audio"]["channels"] == 1
+        assert abs(float(metadata["format"]["duration"]) - info["duration"]) < 0.07, (info, metadata["format"])
+        assert abs(float(streams["video"]["start_time"]) - float(streams["audio"]["start_time"])) < 0.05
+        assert ("matroska" if container == "mkv" else "mov") in metadata["format"]["format_name"]
+    unavailable = {"LUTTY_FFMPEG": str(root / "missing"), "LUTTY_FFPROBE": str(root / "missing")}
+    assert not cli.call("export", "formats", without_workspace=True, env_overrides=unavailable)["ffmpegAvailable"]
+    native = next((root / "out").glob("*.mov"))
+    cli.call("media", "add", native)
+    assert cli.call("media", "info", native, env_overrides=unavailable)["duration"] > 1.8
+
+
+def automation_workflow(cli, root):
+    cli.call("workspace", "init")
+    image = root / "Input.png"
+    flat_fixture(image)
+    cli.call("media", "add", image, CHART)
+    cli.call("media", "select", image)
+    cli.call("edit", "recipe", dumps({"picture": {"contrast": 0.37}}))
+    baseline = digest(cli.workspace)
+    original = digest(image)
+    workflow = root / "Edits.json"
+    document = {
+        "version": 1, "id": str(uuid4()), "name": "Exposure",
+        "steps": [{"id": str(uuid4()), "title": "Lighten", "dependencyNames": {}, "picture": {"exposure": 1.0}},
+                  {"id": str(uuid4()), "title": "Refine", "dependencyNames": {}, "picture": {"exposure": 0.5}}],
+    }
+    workflow.write_text(dumps(document))
+    valid = cli.call("automation", "validate", workflow, without_workspace=True)
+    assert [step["title"] for step in valid["steps"]] == ["Lighten", "Refine"]
+    [preview] = cli.call("automation", "preview", workflow)["items"]
+    assert preview["compatible"] and preview["decision"]["picture"]["exposure"] == 0.5
+    assert preview["decision"]["picture"]["contrast"] == 0.37 and digest(cli.workspace) == baseline
+    [job] = cli.call("export", "batch", root / "exported", "--scope", "current",
+                     "--workflow-file", workflow, "--settings", dumps({"longEdge": 120}))["jobs"]
+    assert job["status"] == "done" and probe(job["output"])["width"] == 120
+    assert cli.call("grade", "show")["picture"]["exposure"] == 0
+    cli.call("automation", "apply", workflow)
+    applied = cli.call("grade", "show")["picture"]
+    assert applied["exposure"] == 0.5 and applied["contrast"] == 0.37 and digest(image) == original
+    document["steps"].append({"id": str(uuid4()), "title": "Split", "dependencyNames": {},
+                              "timeline": {"reset": False, "addedBoundaries": [1.0],
+                                           "removedBoundaries": [], "dispositions": []}})
+    workflow.write_text(dumps(document))
+    baseline = digest(cli.workspace)
+    preview = cli.call("automation", "preview", workflow, "--scope", "all")["items"]
+    assert {row["file"]: row["compatible"] for row in preview} == {str(image): False, str(CHART): True}
+    cli.call("automation", "apply", workflow, "--scope", "all", expected=("E_AUTOMATION", 1))
+    assert digest(cli.workspace) == baseline
+    batch = cli.call("export", "batch", root / "planned", "--scope", "all", "--workflow-file", workflow, "--dry-run")
+    assert [job["file"] for job in batch["jobs"]] == [str(CHART)] and batch["skipped"] == [str(image)]
+    assert batch["workflowSkipped"][0]["file"] == str(image)
+    page = cli.call("view", "page", "automation")
+    assert page["page"] == "automation"
+    keyboard = cli.call("ui", "action", "key", "--value", dumps({"key": "8", "command": True}))
+    assert keyboard["state"]["page"] == "automation"
+
+
+def automation_library_and_run(cli, root):
+    cli.call("workspace", "init")
+    first = root / "First still.png"
+    other = root / "Other still.png"
+    outside = root / "Unregistered still.png"
+    missing = root / "Missing.png"
+    for image in (first, other, outside):
+        flat_fixture(image)
+    cli.call("media", "add", first, other)
+    cli.call("media", "select", other)
+    baseline = digest(cli.workspace)
+    source = digest(first)
+
+    identifier = str(uuid4())
+    document = {
+        "version": 1, "id": identifier, "name": "Studio Lighting",
+        "steps": [{"id": str(uuid4()), "title": "Lift exposure", "dependencyNames": {}, "picture": {"exposure": 0.5}}],
+    }
+    library = root / "workflows.json"
+    library.write_text(dumps([document, dict(document, id=str(uuid4()), name="studio lighting")]))
+    listed = cli.call("automation", "list", "--library", library, without_workspace=True)["workflows"]
+    assert listed[0]["id"].lower() == identifier
+    assert len(listed) == 2
+    reason = cli.call("automation", "inspect", "Studio Lighting", "--library", library,
+                      without_workspace=True, expected=("E_AUTOMATION", 1))
+    assert "workflow ID" in reason
+    details = cli.call("automation", "inspect", identifier, "--library", library, without_workspace=True)
+    assert details["workflow"]["steps"][0]["picture"] == {"exposure": 0.5}
+    assert details["summary"]["name"] == "Studio Lighting"
+    portable = root / "Portable.json"
+    cli.call("automation", "export", identifier, portable, "--library", library, without_workspace=True)
+    assert cli.call("automation", "validate", portable, without_workspace=True)["id"].lower() == identifier
+    cli.call("automation", "export", identifier, portable, "--library", library,
+             without_workspace=True, expected=("E_EXISTS", 1))
+
+    saved = ("--saved", "--library", library)
+    [single] = cli.call("automation", "preview", identifier, *saved, "--file", first)["items"]
+    assert single["file"] == str(first) and single["compatible"]
+    manifest = root / "assets.json"
+    manifest.write_text(dumps([first.name, first.name, outside.name, missing.name]))
+    preview = cli.call("automation", "preview", portable, "--files-from", manifest)["items"]
+    assert [row["file"] for row in preview] == [str(first), str(outside), str(missing)]
+    assert [row["compatible"] for row in preview] == [True, False, False]
+    assert digest(cli.workspace) == baseline
+    cli.call("automation", "apply", portable, "--files-from", manifest, expected=("E_AUTOMATION", 1))
+    assert digest(cli.workspace) == baseline
+    cli.call("automation", "apply", portable, "--file", first, "--scope", "all", expected=("E_USAGE", 2))
+    cli.call("automation", "apply", identifier, *saved, "--files-from", "-", stdin=str(first) + "\0")
+    assert cli.call("grade", "show", "--file", first)["picture"]["exposure"] == 0.5
+    assert cli.call("grade", "show", "--file", other).get("picture", {}).get("exposure", 0) == 0
+    assert digest(first) == source
+
+    output = root / "Renders"
+    before = digest(cli.workspace)
+    dry = cli.call("automation", "run", identifier, output, *saved, "--files-from", manifest, "--dry-run")
+    assert [job["file"] for job in dry["jobs"]] == [str(first), str(outside)]
+    assert dry["workflow"]["id"].lower() == identifier
+    assert dry["workflowSkipped"][0]["file"] == str(missing)
+    assert not output.exists() and digest(cli.workspace) == before
+    cli.call("automation", "run", portable, output, "--file", outside, "--dry-run", "--enqueue",
+             expected=("E_USAGE", 2))
+    cli.call("export", "batch", output, "--workflow", identifier, "--library", library,
+             "--recipe-file", missing, expected=("E_USAGE", 2))
+    [queued] = cli.call("automation", "run", portable, output, "--file", outside, "--enqueue",
+                        "--settings", dumps({"longEdge": 96}))["jobs"]
+    finished = cli.call("export", "wait", queued["id"], "--seconds", 20)
+    assert finished["status"] == "done" and probe(finished["output"])["width"] == 96
+    [again] = cli.call("export", "batch", output, "--workflow", identifier, "--library", library,
+                       "--files-from", "-", stdin=str(outside))["jobs"]
+    assert again["status"] == "done" and again["output"] != finished["output"]
+    assert cli.call("media", "list")["count"] == 2
+
+
+def scenarios():
+    return [
+        ("automation-workflow", automation_workflow), ("automation-library-and-run", automation_library_and_run),
+        ("folder-recents", recent), ("folder-defaults", defaults), ("missing-file-relink", relink),
+        ("embedded-poster-and-video-poster", poster),
+        ("one-dimensional-cube", lambda c, t: style(c, t, "cube", "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", "ready")),
+        ("three-dl", lambda c, t: style(c, t, "3dl", "0 1023\n" +
+            "".join(f"{r} {g} {b}\n" for r in (0, 4095) for g in (0, 4095) for b in (0, 4095)), "ready")),
+        ("hald", hald),
+        ("lightroom-style", lambda c, t: style(c, t, "xmp",
+            '<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" '
+            'xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+1.00"/>', "partial")),
+        ("rawtherapee-style", lambda c, t: style(c, t, "pp3", "[Exposure]\nCompensation=1.0\n", "partial")),
+        ("darktable-style", lambda c, t: style(c, t, "dtstyle",
+            "<darktable_style version='1.0'><info><name>Fixture</name></info><style>"
+            "<plugin><operation>exposure</operation><enabled>1</enabled><modversion>6</modversion>"
+            "<op_params>00000000000000000000803f000000000000000000000000</op_params>"
+            "</plugin></style></darktable_style>", "partial")),
+        ("technical-lut", technical_lut), ("sony-gamut3", gamut3), ("auto-analysis", auto_analysis),
+        *[(f"auto-{mode}", lambda c, t, mode=mode: auto(c, t, mode)) for mode in ("default", "auto", "color", "tone")],
+        *[(f"stock-{name}", lambda c, t, name=name: stock(c, t, name))
+          for name in ("rich-contrast", "vibrant", "warm", "cool", "mono")],
+        ("live-look-thumbnails", thumbnails), ("free-crop", crop), ("crop-pixel-nudge", nudge), ("creative-crop-ratios", creative_crop_ratios),
+        ("edit-picture", edit_picture), ("edit-regional-style-layers", edit_regional_style_layers),
+        ("actual-size-zoom", actual_zoom), ("variable-frame-step", variable_frame_step), ("timeline-cuts", timeline_cuts),
+        *[(f"play-{rate}x", lambda c, t, rate=rate: fast_play(c, t, rate))
+          for rate in (-1, -1.5, -2, -3, -4, -8, 4, 8)],
+        *[(f"preset-{name}", lambda c, t, name=name: preset(c, t, name)) for name in PRESETS],
+        ("preset-high-def-image", high_def_still), ("preset-high-def-hevc", high_def_hevc),
+        ("metadata-export", metadata), ("export-audio", export_audio), ("export-aspect-preview", export_aspect),
+        ("export-target-video", export_target_video), ("export-target-photo", export_target_photo),
+        ("format-stills", format_stills), ("format-video", format_video),
+        *[(f"queue-{action}", lambda c, t, action=action: queue(c, t, action)) for action in ("wait", "cancel", "retry")],
+        ("queue-crash-recovery", queue_recovery), ("custom-pixel-budget", custom_pixel_budget),
+        *[(f"cache-{action}", lambda c, t, action=action: cache(c, t, action)) for action in ("stats", "clear", "benchmark")],
+        ("redacted-debug-info", debug_info),
+        ("text-titles-and-watermark", text_and_titles), ("batch-shared-recipe", shared_batch_recipe),
+        ("batch-file-manifest", batch_file_manifest), ("stacked-style-strengths", stacked_style_strengths),
+        ("text-preset-tiles", text_preset_tiles), ("whatsapp-480p", whatsapp_480p),
+        ("workflow-marks-and-reset", workflow_marks_and_reset),
+        ("workflow-portable-recipe", workflow_portable_recipe),
+        ("workflow-frame-capture", workflow_frame_capture),
+        ("workflow-shortcut-profile", workflow_shortcut_profile),
+        ("workflow-creative-catalog", workflow_creative_catalog),
+        ("ui-folder-drop", lambda c, t: ui_action(c, t, "drop", [str(CHART.parent)], {"folder": str(CHART.parent)})),
+        ("ui-keyboard-selection", lambda c, t: ui_action(c, t, "key", {"key": "return", "file": str(PHOTO)}, {"page": "picture"})),
+        ("ui-look-hover", lambda c, t: ui_action(c, t, "hover-look", str(COOL), {"lookCommitted": False})),
+        ("ui-crop-gesture", lambda c, t: ui_action(c, t, "drag-crop", [0.25, 0.25, 0.5, 0.5], {"cropEdited": True})),
+        ("ui-hover-keeps-playhead", lambda c, t: ui_action(c, t, "hover-scrub", 1.5, {"playing": False, "playhead": 0})),
+        ("ui-click-drag-scrub", lambda c, t: ui_action(c, t, "scrub", 1.5, {"playing": False, "playhead": 1.5})),
+        ("ui-compare-shortcut", lambda c, t: ui_action(c, t, "key", {"key": "grave"}, {"compare": "creative"})),
+        ("ui-shortcut-profile", ui_shortcut_profile), ("ui-edit-gestures", ui_edit_gestures),
+    ]

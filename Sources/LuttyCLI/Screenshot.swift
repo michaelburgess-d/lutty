@@ -1,0 +1,85 @@
+import CoreGraphics
+import Foundation
+import LuttyCore
+
+enum Screenshot {
+    static func capture(_ command: Invocation) async throws -> [String: Any] {
+        let app = URL(fileURLWithPath: WorkspaceState.path(command["app"] ?? "dist/Lutty.app"))
+        guard let executable = Bundle(url: app)?.executableURL,
+              FileManager.default.isExecutableFile(atPath: executable.path) else {
+            throw CLIError.failed("E_SCREENSHOT", "Build Lutty.app or provide its path with --app.")
+        }
+        let requestedPage = command["page"] ?? "looks"
+        let page = try command.choice(requestedPage == "styles" ? "looks" : requestedPage,
+                                      from: ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings"], label: "page")
+        let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
+        if let file = command["file"] {
+            let url = URL(fileURLWithPath: WorkspaceState.path(file))
+            guard MediaFiles.isMedia(url), FileManager.default.fileExists(atPath: url.path) else {
+                throw CLIError.failed("E_MEDIA", "Provide a readable photo or video for capture.")
+            }
+            if time != nil, !GradeEngine.isVideo(url) { throw CLIError.usage("--time requires a video.") }
+        }
+        if let look = command["look"] { _ = try Cube(file: URL(fileURLWithPath: look)) }
+        let mode = try command.choice(command["backend"] ?? "auto",
+                                      from: ["auto", "content", "window"], label: "backend")
+        let allowed = mode == "content" ? false : CGPreflightScreenCaptureAccess()
+        let backend = mode == "auto" ? (allowed ? "window" : "content") : mode
+        if backend == "window", !allowed {
+            throw CLIError.failed("E_SCREENSHOT", "Window capture requires Screen Recording access. Use --backend content.")
+        }
+        let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
+        guard output.pathExtension.lowercased() == "png" else { throw CLIError.usage("Screenshot output uses .png.") }
+        try Render.requireNewFile(output)
+
+        let fm = FileManager.default
+        let scratch = fm.temporaryDirectory.appending(path: "LuttyCapture-\(UUID().uuidString)")
+        try fm.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: scratch) }
+        let receipt = scratch.appending(path: "window.txt")
+        let capture = scratch.appending(path: "capture.png")
+        let application = Process()
+        application.executableURL = executable
+        application.arguments = ["--capture-receipt", receipt.path, "--capture-page", page]
+        for flag in ["file", "look"] {
+            if let value = command[flag] { application.arguments?.append(contentsOf: ["--capture-" + flag, WorkspaceState.path(value)]) }
+        }
+        if let time { application.arguments?.append(contentsOf: ["--capture-time", String(time)]) }
+        if backend == "content" { application.arguments?.append(contentsOf: ["--capture-content", capture.path]) }
+        application.standardOutput = FileHandle.nullDevice
+        application.standardError = FileHandle.nullDevice
+        try application.run()
+        defer { if application.isRunning { application.terminate() } }
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        var window: UInt32?
+        while application.isRunning && ContinuousClock.now < deadline {
+            if let text = try? String(contentsOf: receipt, encoding: .utf8), let id = UInt32(text), id > 0 {
+                window = id
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let window else {
+            throw CLIError.failed("E_SCREENSHOT", "The app did not report a rendered window. Check the input and GUI session.")
+        }
+
+        if backend == "window" {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-x", "-o", "-T0", "-l\(window)", capture.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                throw CLIError.failed("E_SCREENSHOT", "macOS could not capture the window. Use --backend content or grant Screen Recording access.")
+            }
+        }
+        guard (try? capture.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0 > 0 else {
+            throw CLIError.failed("E_SCREENSHOT", "The app produced no screenshot pixels.")
+        }
+        try fm.moveItem(at: capture, to: output)
+        return ["output": output.path, "page": page, "window": window, "backend": backend]
+    }
+}

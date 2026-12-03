@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="field">
+      <stop stop-color="#09090d"/>
+      <stop offset=".7" stop-color="#08080a"/>
+      <stop offset="1" stop-color="#040405"/>
+    </radialGradient>
+    <linearGradient id="contours" x2="100%" y2="100%">
+      <stop stop-color="#334559"/>
+      <stop offset=".5" stop-color="#22212d"/>
+      <stop offset="1" stop-color="#49362b"/>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="900" fill="url(#field)"/>
+  <g fill="none" stroke="url(#contours)" stroke-width="3" opacity=".84">
+    <path d="M-120 300Q81 314 194 191T443 -100 M-93 329Q110 333 219 209T487 -100 M-66 362Q144 365 248 232T535 -100"/>
+    <path d="M-20 390Q176 388 278 260T591 -100 M37 421Q206 411 301 290T655 -100"/>
+    <path d="M1058 1010Q1197 864 1298 765T1711 531 M1112 1010Q1246 872 1328 789T1711 575 M1166 1010Q1284 888 1355 814T1711 615"/>
+    <path d="M1220 1010Q1323 911 1380 839T1711 658 M1282 1010Q1372 937 1409 866T1711 701"/>
+  </g>
+</svg>

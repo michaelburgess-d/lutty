@@ -1,0 +1,165 @@
+import AppKit
+import LuttyCore
+
+@MainActor
+final class TextCanvasInteraction {
+    static let handleTolerance: CGFloat = 7
+    private struct LayoutKey: Equatable {
+        let asset: URL
+        let overlays: [TextOverlay]
+        let canvas: CGRect
+        let transform: CGAffineTransform
+    }
+
+    private struct Item {
+        let overlay: TextOverlay
+        let layout: TextOverlayLayout
+        let bounds: CGRect
+    }
+
+    private struct Drag {
+        let asset: URL
+        let item: Item
+        let origin: CGPoint
+        let inverse: CGAffineTransform
+        let corner: TextOverlayLayout.Corner?
+        let removeOnClick: TextOverlay?
+        var last: CGPoint
+        var touched = false
+        var preview: TextOverlay
+    }
+
+    private var key: LayoutKey?
+    private var items: [Item] = []
+    private var drag: Drag?
+    let decoration = TextSelectionDecoration(frame: .zero)
+
+    func update(asset: URL, overlays: [TextOverlay], canvas: CGRect, transform: CGAffineTransform, selected: UUID?) {
+        if let drag, drag.asset != asset { self.drag = nil }
+        let next = LayoutKey(asset: asset, overlays: overlays, canvas: canvas, transform: transform)
+        if next != key {
+            key = next
+            items.removeAll(keepingCapacity: true)
+            for overlay in overlays {
+                if overlay.kind == .title, let background = overlay.background, background.alpha >= 1 {
+                    items.removeAll(keepingCapacity: true)
+                }
+                if let layout = overlay.layout(in: canvas) {
+                    items.append(Item(overlay: overlay, layout: layout, bounds: layout.rect.applying(transform)))
+                }
+            }
+        }
+        decoration.outline = items.first { $0.overlay.id == selected }?.bounds
+    }
+
+    func clear() {
+        key = nil
+        items.removeAll()
+        drag = nil
+        decoration.outline = nil
+    }
+
+    func preview(in workspace: Workspace) -> TextOverlay? {
+        guard let drag, workspace.page == .text, workspace.selection == drag.asset,
+              workspace.grade.textOverlays.contains(drag.item.overlay) else { return nil }
+        return drag.preview
+    }
+
+    func begin(at point: CGPoint, clickCount: Int = 1, workspace: Workspace) -> Bool {
+        guard let key, workspace.page == .text, workspace.selection == key.asset else { return false }
+        let selected = items.first { $0.overlay.id == workspace.selectedTextOverlay }
+        let corner = selected.flatMap {
+            TextOverlayLayout.Corner.nearest(to: point, in: $0.bounds, tolerance: Self.handleTolerance)
+        }
+        let hit = items.last { $0.bounds.contains(point) }
+        let item = corner == nil ? hit : selected
+        guard let item else {
+            workspace.selectedTextOverlay = nil
+            decoration.outline = nil
+            return false
+        }
+        guard let current = workspace.grade.textOverlays.first(where: { $0.id == item.overlay.id }),
+              current == item.overlay else { return false }
+        workspace.beginTextPreviewEdit(item.overlay.id)
+        let inverse = key.transform.inverted()
+        drag = Drag(asset: key.asset, item: item, origin: point, inverse: inverse, corner: corner,
+                    removeOnClick: clickCount == 2 ? hit?.overlay : nil,
+                    last: point, preview: item.overlay)
+        return true
+    }
+
+    func move(to point: CGPoint, shift: Bool) -> Bool {
+        guard var drag else { return false }
+        if !drag.touched {
+            drag.touched = abs(point.x - drag.origin.x) >= 1 || abs(point.y - drag.origin.y) >= 1
+        }
+        drag.last = point
+        if drag.touched {
+            let start = drag.origin.applying(drag.inverse)
+            let end = point.applying(drag.inverse)
+            let delta = CGVector(dx: end.x - start.x, dy: end.y - start.y)
+            if let corner = drag.corner {
+                drag.preview = drag.item.layout.resized(drag.item.overlay, by: delta, at: corner, locked: !shift)
+            } else {
+                drag.preview = drag.item.layout.moved(drag.item.overlay, by: delta)
+            }
+        }
+        self.drag = drag
+        return true
+    }
+
+    func changeModifiers(shift: Bool) -> Bool {
+        guard let drag, drag.corner != nil else { return false }
+        return move(to: drag.last, shift: shift)
+    }
+
+    func end(at point: CGPoint, shift: Bool, workspace: Workspace) -> Bool {
+        guard move(to: point, shift: shift), let drag else { return false }
+        self.drag = nil
+        if let overlay = drag.removeOnClick, !drag.touched,
+           workspace.page == .text, workspace.selection == drag.asset,
+           workspace.grade.textOverlays.contains(overlay) {
+            workspace.deleteTextOverlay(overlay.id)
+        } else {
+            workspace.commitTextPreviewEdit(drag.preview, replacing: drag.item.overlay,
+                                            on: drag.asset, resized: drag.corner != nil)
+        }
+        return true
+    }
+
+    func cancel() -> Bool {
+        guard drag != nil else { return false }
+        drag = nil
+        return true
+    }
+}
+
+final class TextSelectionDecoration: NSView {
+    var outlineChanged: (() -> Void)?
+    var outline: CGRect? {
+        didSet {
+            guard outline != oldValue else { return }
+            needsDisplay = true
+            outlineChanged?()
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let outline else { return }
+        NSColor.controlAccentColor.setStroke()
+        let border = NSBezierPath(rect: outline)
+        border.lineWidth = 1
+        border.stroke()
+        for corner in TextOverlayLayout.Corner.allCases {
+            let point = corner.point(in: outline)
+            let square = NSBezierPath(roundedRect: CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7),
+                                      xRadius: 1, yRadius: 1)
+            NSColor.white.setFill()
+            square.fill()
+            NSColor.controlAccentColor.setStroke()
+            square.stroke()
+        }
+    }
+}

@@ -1,0 +1,119 @@
+import LuttyCore
+import SwiftUI
+
+struct TimelineEditor: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let segments = workspace.timelineSegments
+        HStack(spacing: 8) {
+            SplitAtPlayhead(workspace: workspace)
+            LuttyIconButton(title: "Delete Section", systemImage: "trash",
+                            detail: "Select a section, then click here or press Delete.",
+                            shortcut: .deleteSection, action: workspace.deleteTimelineSegment)
+                .disabled(!workspace.canDeleteTimelineSegment)
+            GeometryReader { proxy in
+                let scale = proxy.size.width / max(0.001, workspace.duration)
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.22))
+                    ForEach(segments) { segment in
+                        let selected = workspace.selectedTimelineSegment == segment.id
+                        let start = scale * segment.start
+                        let width = max(1, scale * (segment.end - segment.start))
+                        Button {
+                            workspace.selectTimelineSegment(segment)
+                        } label: {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(segment.isGap ? Color.secondary.opacity(0.20) : Color.accentColor.opacity(selected ? 0.85 : 0.36))
+                                .overlay {
+                                    if selected { RoundedRectangle(cornerRadius: 3).strokeBorder(.white, lineWidth: 1.5) }
+                                }
+                                .padding(.trailing, width > 3 ? 1 : 0)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width: width, height: proxy.size.height)
+                        .offset(x: start)
+                        .accessibilityLabel(sectionLabel(segment))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help(sectionLabel(segment))
+                    }
+                    if workspace.duration > 0 {
+                        TimelineMarker(workspace: workspace, width: proxy.size.width, scale: scale)
+                    }
+                }
+                .overlay {
+                    if workspace.duration > 0 {
+                        EditorClicks(
+                            single: { click in
+                                if let segment = TimelineSegment.containing(time(at: click.point.x, width: proxy.size.width), in: segments) {
+                                    workspace.selectTimelineSegment(segment)
+                                }
+                            },
+                            double: { click in
+                                if let segment = TimelineSegment.containing(time(at: click.point.x, width: proxy.size.width), in: segments) {
+                                    workspace.deleteTimelineSegment(segment.id)
+                                }
+                            },
+                            secondary: { click in
+                                workspace.splitTimeline(at: time(at: click.point.x, width: proxy.size.width))
+                            }
+                        )
+                        .accessibilityHidden(true)
+                    }
+                }
+                .help("Click to select, right-click to cut here, or double-click to delete a section.")
+            }
+            .frame(height: 17)
+            Toggle("Ripple delete", isOn: Binding(get: { workspace.rippleDelete }, set: { workspace.rippleDelete = $0 }))
+                .help("Close the gap after deleting a section. Turn off to keep the original timing with black video and silence.")
+            LuttyIconMenu(title: "Timeline Sections", systemImage: "ellipsis.circle") {
+                ForEach(segments) { segment in
+                    Button(sectionLabel(segment)) {
+                        workspace.selectTimelineSegment(segment)
+                    }
+                }
+                Divider()
+                Button("Reset All Cuts", action: workspace.resetTimeline)
+                    .disabled(!workspace.grade.timeline.hasEdits)
+            }
+        }
+        .font(.caption)
+        .controlSize(.small)
+        .padding(.horizontal, 10)
+        .frame(height: 29)
+    }
+
+    private func time(at x: CGFloat, width: CGFloat) -> Double {
+        guard width > 0 else { return 0 }
+        return min(width, max(0, x)) / width * workspace.duration
+    }
+
+    private func sectionLabel(_ segment: TimelineSegment) -> String {
+        let start = segment.start.formatted(.number.precision(.fractionLength(2)))
+        let end = segment.end.formatted(.number.precision(.fractionLength(2)))
+        return "\(segment.isGap ? "Gap" : "Section") \(start)–\(end) s"
+    }
+}
+
+private struct SplitAtPlayhead: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        LuttyIconButton(title: "Split at Playhead", systemImage: "scissors",
+                        detail: "Add a cut at the current time.", shortcut: .split, action: workspace.splitTimeline)
+            .disabled(workspace.playhead <= 0 || workspace.playhead >= workspace.duration)
+    }
+}
+
+private struct TimelineMarker: View {
+    let workspace: Workspace
+    let width: CGFloat
+    let scale: CGFloat
+
+    var body: some View {
+        Rectangle().fill(.white.opacity(0.85))
+            .frame(width: 1)
+            .offset(x: min(width - 1, scale * workspace.playhead))
+            .allowsHitTesting(false)
+    }
+}

@@ -1,0 +1,382 @@
+import Foundation
+
+public enum EditScope: String, CaseIterable, Identifiable, Sendable {
+    case media, styles, picture, text, timeline, batch
+
+    public var id: Self { self }
+    public var title: String { rawValue.capitalized }
+}
+
+public enum EditDirection: Hashable, Sendable {
+    case undo, redo
+
+    public var title: String { self == .undo ? "Undo" : "Redo" }
+}
+
+public struct EditHistoryChange: Sendable {
+    public let media: URL
+    public let before: Grade
+    public let after: Grade
+
+    public init(media: URL, before: Grade, after: Grade) {
+        self.media = media
+        self.before = before
+        self.after = after
+    }
+
+    /// Describes a direct grade edit. Compound commands supply their own scope and label.
+    public var inferredScope: EditScope? {
+        let scopes = Set(changedFields.map(\.scope))
+        guard !scopes.isEmpty else { return nil }
+        return scopes.count == 1 ? scopes.first : .media
+    }
+
+    public var inferredLabel: String {
+        let fields = changedFields
+        guard fields.count == 1, let field = fields.first else { return "Edit Media" }
+        switch field {
+        case .input: return "Change Input Profile"
+        case .auto: return "Change Auto"
+        case .picture: return "Adjust Picture"
+        case .crop: return "Change Crop"
+        case .timeline: return "Edit Timeline"
+        case .text:
+            if after.textOverlays.count > before.textOverlays.count { return "Add Text Overlay" }
+            if after.textOverlays.count < before.textOverlays.count { return "Delete Text Overlay" }
+            return "Edit Text Overlay"
+        case .styles:
+            if after.styleLayers.count > before.styleLayers.count { return "Add Style Layer" }
+            if after.styleLayers.count < before.styleLayers.count { return "Remove Style Layer" }
+            if let changed = zip(before.styleLayers, after.styleLayers).first(where: { pair in
+                pair.0.id == pair.1.id && pair.0.enabled != pair.1.enabled
+            }) {
+                return changed.1.enabled ? "Enable \(changed.1.name)" : "Disable \(changed.1.name)"
+            }
+            return "Adjust Style"
+        }
+    }
+
+    private var changedFields: [Field] {
+        Field.allCases.filter { $0.value(in: before) != $0.value(in: after) }
+    }
+}
+
+public struct EditHistoryEntry: Identifiable, Sendable {
+    public let id: UUID
+    public let sequence: UInt64
+    public let scope: EditScope
+    public let label: String
+    public fileprivate(set) var media: [URL]
+    public fileprivate(set) var isApplied: Bool
+}
+
+public struct EditHistoryAvailability: Sendable {
+    public let entry: EditHistoryEntry?
+    public let reason: String?
+    public var canApply: Bool { entry != nil && reason == nil }
+}
+
+public struct EditHistoryApplication: Sendable {
+    public let entries: [EditHistoryEntry]
+    public let grades: [URL: Grade]
+}
+
+/// One in-memory journal for global and selective undo. Patches contain only committed edit values.
+public struct EditHistory: Sendable {
+    private let limit: Int
+    private var transactions: [Transaction] = []
+    private var nextSequence: UInt64 = 0
+    private var latestUndo: UInt64 = 0
+
+    public init(limit: Int = 100) {
+        self.limit = max(1, limit)
+    }
+
+    public var entries: [EditHistoryEntry] { transactions.map(\.entry) }
+
+    @discardableResult
+    public mutating func record(
+        _ changes: [EditHistoryChange], label: String, scope: EditScope, coalescingKey: String? = nil,
+        at time: ContinuousClock.Instant = .now
+    ) -> Bool {
+        let patches = changes.compactMap(MediaPatch.init)
+        guard !patches.isEmpty, Set(patches.map(\.media)).count == patches.count else { return false }
+
+        if transactions.allSatisfy({ $0.entry.isApplied }), let key = coalescingKey, let last = transactions.last,
+           last.key == key, last.entry.scope == scope, last.patches.count == patches.count,
+           last.time <= time, last.time.duration(to: time) <= .milliseconds(650),
+           let merged = merge(last.patches, with: patches) {
+            transactions.removeLast()
+            if !merged.isEmpty {
+                var entry = last.entry
+                entry.media = merged.map(\.media)
+                transactions.append(Transaction(entry: entry, patches: merged, key: key, time: time))
+            }
+            return true
+        }
+
+        transactions.removeAll { !$0.entry.isApplied }
+        nextSequence += 1
+        let entry = EditHistoryEntry(id: UUID(), sequence: nextSequence, scope: scope, label: label,
+                                     media: patches.map(\.media), isApplied: true)
+        transactions.append(Transaction(entry: entry, patches: patches, key: coalescingKey, time: time))
+        if transactions.count > limit { transactions.removeFirst(transactions.count - limit) }
+        return true
+    }
+
+    public func availability(_ direction: EditDirection, scope: EditScope? = nil,
+                             target: UUID? = nil) -> EditHistoryAvailability {
+        guard let index = indices(for: direction, scope: scope).first(where: {
+            target == nil || transactions[$0].entry.id == target
+        }) else {
+            return EditHistoryAvailability(entry: nil, reason: nil)
+        }
+        let reason = scope.flatMap { _ in blocker(for: index, direction: direction) }.map(conflictMessage(for:))
+        return EditHistoryAvailability(entry: transactions[index].entry, reason: reason)
+    }
+
+    /// Entries in the same order in which the buttons can apply them.
+    public func choices(_ direction: EditDirection, scope: EditScope? = nil) -> [EditHistoryEntry] {
+        indices(for: direction, scope: scope).map { transactions[$0].entry }
+    }
+
+    /// Validate a whole operation before advancing either the journal or the caller's grades.
+    public mutating func perform(
+        _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil, current: (URL) -> Grade?
+    ) -> EditHistoryApplication? {
+        let candidates = indices(for: direction, scope: scope)
+        let selected: [Int]
+        if let through {
+            guard let target = candidates.firstIndex(where: { transactions[$0].entry.id == through }) else { return nil }
+            selected = scope == nil ? Array(candidates[...target]) : [candidates[target]]
+        } else {
+            guard let first = candidates.first else { return nil }
+            selected = [first]
+        }
+
+        var grades: [URL: Grade] = [:]
+        // Global undo walks newest first. Conflicting entries must have been undone in that
+        // order, so reversing undo order also replays their dependencies first.
+        for index in selected {
+            if scope != nil, blocker(for: index, direction: direction) != nil { return nil }
+            for patch in transactions[index].patches {
+                guard var grade = grades[patch.media] ?? current(patch.media),
+                      patch.apply(direction, to: &grade) else { return nil }
+                grades[patch.media] = grade
+            }
+        }
+
+        for index in selected {
+            transactions[index].entry.isApplied = direction == .redo
+            transactions[index].key = nil
+            if direction == .undo {
+                latestUndo += 1
+                transactions[index].undoOrder = latestUndo
+            } else {
+                transactions[index].undoOrder = nil
+            }
+        }
+        return EditHistoryApplication(entries: selected.map { transactions[$0].entry }, grades: grades)
+    }
+
+    private func indices(for direction: EditDirection, scope: EditScope?) -> [Int] {
+        let matches = transactions.indices.filter { index in
+            let entry = transactions[index].entry
+            return entry.isApplied == (direction == .undo) && (scope == nil || entry.scope == scope)
+        }
+        if direction == .undo { return matches.reversed() }
+        return matches.sorted { (transactions[$0].undoOrder ?? 0) > (transactions[$1].undoOrder ?? 0) }
+    }
+
+    private func blocker(for index: Int, direction: EditDirection) -> EditHistoryEntry? {
+        let transaction = transactions[index]
+        func conflicts(_ other: Int) -> Bool { transaction.conflicts(with: transactions[other]) }
+        for later in (index + 1)..<transactions.count where transactions[later].entry.isApplied && conflicts(later) {
+            return transactions[later].entry
+        }
+        if direction == .redo {
+            for earlier in (0..<index).reversed() where !transactions[earlier].entry.isApplied && conflicts(earlier) {
+                return transactions[earlier].entry
+            }
+        }
+        return nil
+    }
+
+    private func conflictMessage(for entry: EditHistoryEntry) -> String {
+        let action = entry.isApplied ? "Undo" : "Redo"
+        return "\(action) “\(entry.label)” first because it changes the same edits."
+    }
+
+    private func merge(_ earlier: [MediaPatch], with later: [MediaPatch]) -> [MediaPatch]? {
+        var result: [MediaPatch] = []
+        for (a, b) in zip(earlier, later) {
+            guard a.media == b.media, a.deltas.count == b.deltas.count else { return nil }
+            var merged: [FieldDelta] = []
+            for (first, second) in zip(a.deltas, b.deltas) {
+                guard first.field == second.field, first.after == second.before else { return nil }
+                if first.before != second.after {
+                    merged.append(FieldDelta(field: first.field, before: first.before, after: second.after))
+                }
+            }
+            if !merged.isEmpty { result.append(MediaPatch(media: a.media, deltas: merged)) }
+        }
+        return result
+    }
+}
+
+private struct Transaction: Sendable {
+    var entry: EditHistoryEntry
+    let patches: [MediaPatch]
+    private let byMedia: [URL: MediaPatch]
+    var key: String?
+    let time: ContinuousClock.Instant
+    var undoOrder: UInt64?
+
+    init(entry: EditHistoryEntry, patches: [MediaPatch], key: String?, time: ContinuousClock.Instant) {
+        self.entry = entry
+        self.patches = patches
+        byMedia = Dictionary(uniqueKeysWithValues: patches.map { ($0.media, $0) })
+        self.key = key
+        self.time = time
+    }
+
+    func conflicts(with other: Self) -> Bool {
+        if patches.count > other.patches.count { return other.conflicts(with: self) }
+        return patches.contains { patch in other.byMedia[patch.media].map(patch.conflicts(with:)) == true }
+    }
+}
+
+private struct MediaPatch: Sendable {
+    let media: URL
+    let deltas: [FieldDelta]
+
+    init(media: URL, deltas: [FieldDelta]) {
+        self.media = media
+        self.deltas = deltas
+    }
+
+    init?(_ change: EditHistoryChange) {
+        let deltas = Field.allCases.compactMap { field -> FieldDelta? in
+            let before = field.value(in: change.before)
+            let after = field.value(in: change.after)
+            return before == after ? nil : FieldDelta(field: field, before: before, after: after)
+        }
+        guard !deltas.isEmpty else { return nil }
+        self.init(media: change.media, deltas: deltas)
+    }
+
+    func conflicts(with other: Self) -> Bool {
+        guard media == other.media else { return false }
+        return deltas.contains { ours in
+            other.deltas.contains { theirs in
+                ours.field == theirs.field ||
+                    (ours.field == .timeline && theirs.changesTimedText) ||
+                    (theirs.field == .timeline && ours.changesTimedText)
+            }
+        }
+    }
+
+    func apply(_ direction: EditDirection, to grade: inout Grade) -> Bool {
+        guard deltas.allSatisfy({ $0.field.value(in: grade) == (direction == .undo ? $0.after : $0.before) }) else {
+            return false
+        }
+        for delta in deltas {
+            (direction == .undo ? delta.before : delta.after).apply(to: &grade)
+        }
+        return true
+    }
+}
+
+private struct FieldDelta: Sendable {
+    let field: Field
+    let before: Value
+    let after: Value
+
+    var changesTimedText: Bool {
+        guard case .text(let before) = before, case .text(let after) = after else { return false }
+        return before.filter { $0.start != nil || $0.end != nil } != after.filter { $0.start != nil || $0.end != nil }
+    }
+}
+
+private enum Field: CaseIterable, Sendable {
+    case input, auto, styles, picture, crop, text, timeline
+
+    var scope: EditScope {
+        switch self {
+        case .input, .auto, .styles: .styles
+        case .picture, .crop: .picture
+        case .text: .text
+        case .timeline: .timeline
+        }
+    }
+
+    func value(in grade: Grade) -> Value {
+        switch self {
+        case .input: return .input(grade.input, grade.technicalLook)
+        case .auto: return .auto(grade.autoMode)
+        case .styles: return .styles(grade.look, grade.strength, grade.styleLayers)
+        case .picture: return .picture(grade.picture)
+        case .crop: return .crop(grade.crop, grade.cropRectangle)
+        case .text: return .text(grade.textOverlays)
+        case .timeline:
+            var timeline = grade.timeline
+            timeline.rippleDelete = true
+            return .timeline(timeline)
+        }
+    }
+}
+
+private enum Value: Sendable, Equatable {
+    case input(InputProfile, Cube?)
+    case auto(AutoMode)
+    case styles(Cube?, Double, [StyleLayerDecision])
+    case picture(PictureAdjustments)
+    case crop(FrameCrop, CGRect?)
+    case text([TextOverlay])
+    case timeline(TimelineEdits)
+
+    private static func sameLook(_ lhs: Cube?, _ rhs: Cube?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case let (left?, right?): left.matchesHistoryValue(right)
+        default: false
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case let (.input(a, x), .input(b, y)): a == b && sameLook(x, y)
+        case let (.auto(a), .auto(b)): a == b
+        case let (.styles(a, x, i), .styles(b, y, j)): sameLook(a, b) && x == y && i == j
+        case let (.picture(a), .picture(b)): a == b
+        case let (.crop(a, x), .crop(b, y)): a == b && x == y
+        case let (.text(a), .text(b)): a == b
+        case let (.timeline(a), .timeline(b)): a == b
+        default: false
+        }
+    }
+
+    func apply(to grade: inout Grade) {
+        switch self {
+        case .input(let input, let technical):
+            grade.input = input
+            grade.technicalLook = technical
+            grade.autoAdjustment = nil
+        case .auto(let auto):
+            grade.autoMode = auto
+            grade.autoAdjustment = nil
+        case .styles(let look, let strength, let layers):
+            grade.look = look
+            grade.strength = strength
+            grade.styleLayers = layers
+        case .picture(let picture): grade.picture = picture
+        case .crop(let crop, let rectangle):
+            grade.crop = crop
+            grade.cropRectangle = rectangle
+        case .text(let overlays): grade.textOverlays = overlays
+        case .timeline(var timeline):
+            timeline.rippleDelete = grade.timeline.rippleDelete
+            grade.timeline = timeline
+        }
+    }
+}

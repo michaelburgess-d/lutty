@@ -12,7 +12,7 @@
 
 Lutty is a native macOS app for applying one saved look to a folder of stills and video, then exporting for a destination. The look is either a built-in heuristic (including an iPhone-style Auto), a stock grade, or a file (`.cube` first, then other LUT and style files the parser actually understands). The picture updates as the user moves through looks. Nothing is written back over the camera original.
 
-The grade is three explicit stages: normalize the capture (display-referred, or Sony S-Log3 into Rec.709), optional Auto, then one creative look. Crop, zoom, and playback are part of the same window. Export presets are named for the place the file is going: Instagram, YouTube, WhatsApp, a high-def still, a high-def master.
+The grade normalizes the capture to Rec.709, applies optional Auto and Picture adjustments, then composites the creative style stack in order. Crop, zoom, and playback are part of the same window. Export presets are named for the place the file is going: Instagram, YouTube, WhatsApp, a high-def still, a high-def master.
 
 ## Background and motivation
 
@@ -144,14 +144,14 @@ Zoom and pan:
 Crop:
 
 - `C` toggles crop mode. The crop is a rectangle in source pixels, stored normalized so a preview-resolution interaction maps back to the file.
-- Aspect locks: Original, Free, 1:1, 4:5, 9:16, 16:9. Default is Original, meaning the full frame.
+- Aspect locks: Original or free crop, 1:1, 4:5, 3:4, 2:3, 9:16, 4:3, 3:2, 16:9, 2:1, and 2.39:1. Default is Original, meaning the full frame.
 - Rule-of-thirds grid while the crop is being dragged. Handles on corners and edges. Arrow keys nudge one source pixel. Shift-arrow nudges ten.
 - Choosing an export preset whose aspect differs from the current crop asks once: "Set the crop to 4:5?" with Set and Keep. The preset does not silently replace a crop the user already drew.
 - Export rasterizes the crop, then scales it proportionally. Keeping a crop with a different aspect fits it inside the fixed-size preset frame with black padding. The export preview includes the padding.
 
 Transport, under the viewer:
 
-- Timeline. Click or drag seeks. Hover over the timeline scrubs the picture without starting playback.
+- Timeline. Click or drag to seek. Moving the pointer over the timeline leaves the frame unchanged.
 - Play / pause on Space.
 - Speed chips: 1×, 1.5×, 2×, 3×. A menu on the speed chip adds 4× and 8×.
 - `J` / `K` / `L`. `K` pauses. `L` cycles 1×, 1.5×, 2×, 3×. `J` cycles −1×, −1.5×, −2×, −3×. Shift-`L` and Shift-`J` step to 4× then 8× in that direction.
@@ -169,6 +169,7 @@ Preset cards, each named for the use case, with the concrete result under the na
 | YouTube 1080p | n/a, hidden for stills | H.264 High, yuv420p, AAC 320 kbps, Rec.709 | 1920×1080, default crop 16:9 | Keep 24, 25, or 30 fps. Other rates become 30. |
 | YouTube 4K | n/a | H.264 High, ~45 Mbps, AAC 320 kbps, Rec.709 | 3840×2160, default crop 16:9 | Keep 24, 25, 30, 50, or 60. Otherwise 30. |
 | WhatsApp | JPEG q 0.75, long edge 1280 | H.264, ~2.5 Mbps, AAC 96 kbps, long edge 1280 | Original aspect | If the estimated video size exceeds 16 MB, drop the video bitrate to 1.2 Mbps once and show the estimate. |
+| WhatsApp 480p | — | H.264, ~1 Mbps, AAC 64 kbps, up to 854 × 480 or its portrait equivalent | Original aspect | Smaller video preset. Keeps source dimensions when they already fit. Drops the bitrate to 0.5 Mbps for clips expected to exceed 16 MB. |
 | High-def image | 16-bit TIFF (ZIP) and a JPEG q 0.95 sibling | n/a, hidden for video | Cropped source pixel size | Copy EXIF where ImageIO can. |
 | High-def video | n/a | ProRes 422 in a `.mov` | Cropped source size, source fps | Rec.709 tags. A second radio, HEVC 10-bit at 0.5 bits per pixel per frame, is on the same card for when ProRes is too large. |
 | Custom | User JPEG quality or TIFF | User H.264 or HEVC bitrate, or ProRes 422 / 422 HQ | User long edge, user aspect | |
@@ -480,7 +481,7 @@ Each PR is mergeable on its own and leaves the app building. Later PRs depend on
 
 - Files: `Lutty/Viewer/Player.swift`, `Lutty/Viewer/Scrubber.swift`, `Lutty/Viewer/Transport.swift`
 - Dependencies: PR 3
-- Description: `AVPlayer` for 1×, 1.5×, 2×, 3×. Timeline hover-scrub and drag. `J`/`K`/`L`. Frame step. 4× and 8× stepped playback. Audio only at 1×.
+- Description: `AVPlayer` for 1×, 1.5×, 2×, 3×. Click or drag to scrub. `J`/`K`/`L`. Frame step. 4× and 8× stepped playback. Audio only at 1×.
 
 ### PR 5 — Cube parser and Metal grade
 
@@ -535,5 +536,21 @@ Each PR is mergeable on its own and leaves the app building. Later PRs depend on
 - Sony, *Technical Summary for S-Gamut3.Cine/S-Log3 and S-Gamut3/S-Log3*. Middle gray at 41% IRE is the test point for the inverse curve.
 - darktable user manual, `darktable-cli` and the LUT 3D module. A `.cube` is display-referred and clips to 0–1. A `.dtstyle` is a history stack, which is why Lutty only maps a subset.
 - Video Village, Lattice. Prior art for cube preview, grid compare, and Quick Look. Lutty does not try to be a LUT laboratory. It adds the folder, the crop, and the use-case export.
-- DaVinci Resolve page bar. The interaction model for "one window, several jobs, shared playhead." Lutty's pages are Media, Looks, Picture, and Export.
+- DaVinci Resolve page bar. The interaction model for "one window, several jobs, shared playhead." Lutty’s pages are Media, Styles, Picture, Text, Export, and Batch.
 - FFmpeg `lut3d` filter. Tetrahedral interpolation is the method the Metal kernel should match closely enough that a cube preview agrees with an `ffmpeg` render of the same display-referred frame.
+
+## Timeline, layers, text, and delivery
+
+All edits remain attached to the workspace or media item. Crop and style masks use normalized source coordinates. Text uses normalized output canvas coordinates. Preview and export share the same render pipeline. Existing decisions load with an identity value for each new field.
+
+| Feature | Interaction | Verification |
+|---|---|---|
+| Video cuts | Split at the playhead, select a segment, and press Delete. A default-on Ripple Delete toggle closes removed spans. With it off, excluded spans retain their timing and export as black and silence. | Split a fixture, remove its middle segment, verify duration and mapped playback positions in both modes. |
+| Titles and watermarks | The Text tab owns editable text overlays. A title card can cover the canvas with a color or overlay the current frame transparently. Text settings include font, size, color, opacity, alignment, position, and optional video timing. Preset tiles cover title cards, captions, lower thirds, notes, and watermarks. The selected preset remains editable. Watermarks apply across the item unless timed. | Render both background modes, change placement, and check text appears in final exports. |
+| Picture | Keep crop and zoom. Add exposure compensation with an ISO-equivalent control, contrast, brilliance, saturation, and noise reduction. Reset adjustments without affecting crop or styles. | Compare changed pixels and confirm identity after reset. |
+| Styles | Toggle whole-frame styles from their tiles and adjust each strength by scrolling over that tile or using the layer slider. Reorder layers and define regional masks with a brush. A video brush mask stays fixed in frame coordinates across the clip. | Compare pixels inside and outside a mask, change layer order, and export a masked frame. |
+| Target size | Accept a target size and derive a video bitrate after container and audio allowances. Estimate a compression ratio and label expected loss. Prefer reducing audio bitrate, dimensions, and frame rate at aggressive targets instead of starving a high-resolution video stream. Support mono, stereo, and no audio with an audio bitrate choice. | Check the budget and quality classification at several ratios, then measure real exports. |
+| Batch | Select items independently in the left-hand thumbnail grid, choose an export preset and a common Picture or style recipe, then enqueue all selected items together. CLI batches can take a media manifest, JSON recipe and settings files, and a dry run. Default to `export-batch/` inside the source folder. | Export a mixed selection and check that each item gets the requested settings and a unique output path. |
+| Main export | Default to `export/` inside the source folder. Individual clips and images keep their edits when exported from a multi-item selection. | Verify paths for workspace folders, direct file input, and name collisions. |
+
+The edit pipeline reads and adjusts the source, applies creative style layers, crops, and then composites canvas-relative text. Video timing and overlays use the edited timeline so ripple cuts can shorten the result without modifying source media. File-size predictions are estimates. Report the actual byte count after encoding.

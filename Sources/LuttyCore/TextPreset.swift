@@ -1,0 +1,153 @@
+import Foundation
+
+public enum TextPreset: String, CaseIterable, Sendable, Identifiable {
+    case openingTitle = "opening-title"
+    case blackCard = "black-card"
+    case colorCard = "color-card"
+    case editorialTitle = "editorial-title"
+    case chapterTitle = "chapter-title"
+    case endCard = "end-card"
+    case lowerThird = "lower-third"
+    case centeredCaption = "centered-caption"
+    case cornerNote = "corner-note"
+    case subtitle
+    case dateStamp = "date-stamp"
+    case signature
+    case copyright
+    case stamp
+    case proofMark = "proof-mark"
+    case studioMark = "studio-mark"
+
+    public var id: Self { self }
+
+    public var kind: TextOverlay.Kind {
+        switch self {
+        case .openingTitle, .blackCard, .colorCard, .editorialTitle, .chapterTitle, .endCard: .title
+        case .lowerThird, .centeredCaption, .cornerNote, .subtitle, .dateStamp: .text
+        case .signature, .copyright, .stamp, .proofMark, .studioMark: .watermark
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .openingTitle: "Opening Title"
+        case .blackCard: "Black Card"
+        case .colorCard: "Color Card"
+        case .editorialTitle: "Editorial"
+        case .chapterTitle: "Chapter"
+        case .endCard: "End Card"
+        case .lowerThird: "Lower Third"
+        case .centeredCaption: "Caption"
+        case .cornerNote: "Corner Note"
+        case .subtitle: "Subtitle"
+        case .dateStamp: "Date"
+        case .signature: "Signature"
+        case .copyright: "Copyright"
+        case .stamp: "Center Stamp"
+        case .proofMark: "Proof"
+        case .studioMark: "Studio"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .openingTitle: "text.badge.star"
+        case .blackCard: "rectangle.fill"
+        case .colorCard: "paintpalette"
+        case .editorialTitle: "character.book.closed"
+        case .chapterTitle: "book.closed"
+        case .endCard: "flag.checkered"
+        case .lowerThird: "rectangle.bottomthird.inset.filled"
+        case .centeredCaption: "captions.bubble"
+        case .cornerNote: "rectangle.topthird.inset.filled"
+        case .subtitle: "captions.bubble.fill"
+        case .dateStamp: "calendar"
+        case .signature: "signature"
+        case .copyright: "c.circle"
+        case .stamp: "seal"
+        case .proofMark: "eye.slash"
+        case .studioMark: "camera.aperture"
+        }
+    }
+
+    public func overlay() -> TextOverlay {
+        var text = TextOverlay(kind: kind)
+        text.presetID = rawValue
+        switch self {
+        case .openingTitle, .blackCard, .colorCard:
+            text.content = "Title"
+            text.fontName = "HelveticaNeue-Bold"
+            text.fontScale = 0.11
+            if self == .blackCard { text.background = .black }
+            if self == .colorCard { text.background = OverlayColor(red: 0.17, green: 0.12, blue: 0.36) }
+        case .editorialTitle:
+            text.content = "Story Title"
+            text.fontName = "Didot"
+            text.fontScale = 0.13
+            text.position = CGPoint(x: 0.5, y: 0.60)
+        case .chapterTitle:
+            text.content = "CHAPTER ONE"
+            text.fontName = "AvenirNext-DemiBold"
+            text.fontScale = 0.085
+            text.background = OverlayColor(red: 0.07, green: 0.12, blue: 0.14)
+        case .endCard:
+            text.content = "THE END"
+            text.fontName = "Georgia-Bold"
+            text.fontScale = 0.095
+            text.background = .black
+        case .lowerThird:
+            text.content = "Name"
+            text.alignment = .left
+            text.fontName = "HelveticaNeue-Medium"
+            text.fontScale = 0.055
+            text.position = CGPoint(x: 0.18, y: 0.15)
+        case .centeredCaption:
+            text.content = "Caption"
+            text.fontScale = 0.045
+            text.position = CGPoint(x: 0.5, y: 0.13)
+        case .cornerNote:
+            text.content = "Location"
+            text.alignment = .left
+            text.fontScale = 0.045
+            text.position = CGPoint(x: 0.16, y: 0.87)
+        case .subtitle:
+            text.content = "Subtitle"
+            text.fontName = "HelveticaNeue-Medium"
+            text.fontScale = 0.047
+            text.position = CGPoint(x: 0.5, y: 0.075)
+        case .dateStamp:
+            text.content = "YYYY-MM-DD"
+            text.fontName = "Menlo-Regular"
+            text.fontScale = 0.042
+            text.position = CGPoint(x: 0.85, y: 0.88)
+        case .signature:
+            text.content = "Your Name"
+            text.fontName = "SnellRoundhand"
+            text.position = CGPoint(x: 0.84, y: 0.10)
+        case .copyright:
+            text.content = "© Studio"
+            text.fontScale = 0.035
+            text.position = CGPoint(x: 0.86, y: 0.08)
+        case .stamp:
+            text.content = "PREVIEW"
+            text.fontName = "HelveticaNeue-Bold"
+            text.fontScale = 0.12
+            text.alignment = .center
+            text.position = CGPoint(x: 0.5, y: 0.5)
+            text.opacity = 0.3
+        case .proofMark:
+            text.content = "PROOF"
+            text.fontName = "AvenirNext-Heavy"
+            text.fontScale = 0.18
+            text.position = CGPoint(x: 0.5, y: 0.5)
+            text.opacity = 0.24
+        case .studioMark:
+            text.content = "STUDIO"
+            text.fontName = "AvenirNext-DemiBold"
+            text.fontScale = 0.042
+            text.position = CGPoint(x: 0.14, y: 0.08)
+            text.alignment = .left
+        }
+        return text
+    }
+}

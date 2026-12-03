@@ -1,0 +1,174 @@
+# Lutty CLI contract
+
+`lutty-cli help` prints the command grammar. `lutty-cli capabilities` returns the same command inventory and export preset definitions as JSON. The CLI and app use the same rendering engine. CLI workspaces store automation state in a user-specified JSON file. They are independent of the app’s session.
+
+## Quick start
+
+```sh
+./Scripts/fetch-samples.sh
+./Scripts/build-app.sh
+cli="$PWD/dist/lutty-cli"
+scratch=$(mktemp -d)
+session="$scratch/session.json"
+
+"$cli" --workspace "$session" workspace init
+"$cli" --workspace "$session" media open Samples/Media
+"$cli" --workspace "$session" look import Samples/Looks
+"$cli" --workspace "$session" media select Samples/Media/SLog3-Cine-MovingChart.mp4
+"$cli" --workspace "$session" grade input slog3-cine
+"$cli" --workspace "$session" look preview Warm "$scratch/warm.png" --time 1.5
+"$cli" --workspace "$session" look select Warm --strength 0.8
+"$cli" --workspace "$session" look apply --scope filtered --dry-run
+"$cli" --workspace "$session" look apply --scope filtered
+"$cli" --workspace "$session" export run "$scratch/exports" --scope filtered
+```
+
+The original `frame SOURCE OUTPUT` and `export SOURCE OUTPUT` commands also work without a workspace. They accept `--lut FILE` and `--slog3`. The frame command also accepts `--time SECONDS`.
+
+## Automation protocol
+
+Pass global options before the command. Each structured command writes one JSON object with `version: 1`, `ok`, and either `result` or `error`. The original direct commands print an output path unless prefixed by `--json`. Help prints text.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Command ran. A batch can include individual failed jobs. Check `result.failures` and each job's `status`. |
+| 1 | Operational failure. Error codes include `E_MEDIA`, `E_LOOK`, `E_EXISTS`, `E_WORKSPACE`, `E_PLAYBACK`, `E_SCREENSHOT`, and `E_OPERATION`. |
+| 2 | Invalid command, argument, or option. `error.code` is `E_USAGE`. |
+| 3 | A recognized operation or option is pending. `error.code` is `E_NOT_IMPLEMENTED`, and `error.message` is the feature ID. |
+
+Capability statuses are `ready`, `partial`, and `planned`. A partial command runs its supported options and returns exit 3 for the others. Pending requests leave workspace state untouched. Relative paths resolve against the caller’s working directory. Filenames with spaces are passed as one shell argument. The workspace lock serializes changes across same-workspace commands. Preview operations and export planning leave decisions unchanged.
+
+Success payloads are stable for tests. `media list` includes `items`, `count`, and `current`. `grade show` returns the item decision. Render commands return an absolute `output`, dimensions, and the playback timestamp when applicable. `export plan` returns the preset, jobs, and skipped inputs. `export run` returns per-job results and a failure count. Queue cancellation may report `cancelling` until the worker has released the encoder and its temporary files. Use `export wait` to observe completion. If a destination fills up, jobs on that volume wait until the failed job is retried. A successful visual capture returns `output`, `page`, `window`, and `backend`.
+
+## Design coverage
+
+| Area | Commands and behavior |
+|---|---|
+| Workspace | `workspace init/status/defaults/recent/relink` manages independent automation sessions, remembered folders, defaults for newly discovered media, and relinking. |
+| Media | `media open/add/drop/list/filter/select/move/info/poster` opens folders, handles mixed drops, scopes selection, and writes embedded still previews or video posters. |
+| Styles | `look import/list/inspect/remove/select/preview/compare/thumbnails/apply` supports built-in looks, 1D and 3D cubes, 3DL, Hald PNG, and the supported XMP, PP3, and darktable fields. Use `style` or the compatible `look` command group. |
+| Grades | `grade show/input/auto/analyze` handles Display, either S-Log3 gamut, Auto, Auto Color, and Auto Tone. Import a technical LUT with `look import PATH --role input --gamut PROFILE`, then apply it with `grade input PROFILE --lut LOOK`. |
+| Crop | `picture crop --aspect original\|1:1\|4:5\|3:4\|2:3\|9:16\|4:3\|3:2\|16:9\|2:1\|2.39:1`. Free crop and custom placement use `--rect X,Y,W,H`, normalized from the lower-left. `picture nudge EDGE --dx PIXELS --dy PIXELS` uses source pixels. |
+| Recipes | `recipe save NAME OUTPUT` captures portable edit groups. `edit recipe` applies either the portable file or a legacy JSON edit object. `edit reset` clears edits while preserving the capture's default input interpretation and leaving Auto off. |
+| Timeline | `timeline list/split/delete/reset` uses edited seconds. Delete a section by ID. Add `--keep-gap` to retain black video and silence. |
+| Viewer | `view page/status/zoom/pan/render`. Use `styles` or the compatible `looks` identifier for Styles and `workflows` for the saved-workflow browser. Zoom accepts fit, actual, toggle, or a factor from 1 to 8. Pan is in viewport pixels, with positive Y up. |
+| Transport | `transport status/seek/scrub/step/speed/play/pause`. Seek and scrub report the decoded timestamp and scrub can write an image. Step uses track sample timestamps. Playback returns observed times for a bounded interval. Positive rates include 0.1× and 0.33×. Reverse and 4×/8× use stepped playback when the player cannot deliver frames directly. |
+| Export | `export presets/preset/plan/run/batch/frame/preview/queue/wait/cancel/retry`. Named presets support full-length output and retain audio when present. Use `--enqueue` to start an asynchronous queue. The legacy `prototype` preset writes a full-size JPEG or the first three seconds of silent H.264 video. |
+| Diagnostics | `cache stats/clear/benchmark` and `debug info` inspect the preview cache, measure latency, and write diagnostics without local file paths. |
+| UI automation | `ui action ACTION --value JSON` checks typed interactions against an isolated workspace model without launching the app. It covers `drop`, `key`, `hover-look`, `hover-scrub`, `scrub`, and `drag-crop`. The hover action leaves the playhead in place. `ui screenshot` opens a native test window for visual inspection. |
+
+`look preview` does not commit an edit. `look compare creative` bypasses the creative slot. `look compare normalized` also bypasses Auto. Look strengths are fractions from 0 to 1. `look apply` and export commands accept `--scope current|selection|filtered`. Applying a look keeps each target's crop. `--include-input` extends the operation to video input profiles. `--dry-run` returns the target paths and the input profiles that would change.
+
+Export presets are `instagram-feed`, `instagram-story` (alias `instagram-reel`), `youtube-1080p`, `youtube-4k`, `whatsapp`, `whatsapp-480p`, `high-def-image`, `high-def-video`, and `custom`, plus `prototype`. Plans accept `--aspect keep|set`, `--location include|omit`, and a JSON object via `--settings`. The full preset contract includes codec, dimensions, frame rate, audio, quality, bitrate, aspect, and metadata behavior described in [DESIGN.md](DESIGN.md). `--settings` is intended for overrides such as `{"codec":"hevc-10bit"}` and custom sizing such as `{"codec":"hevc","longEdge":480}`. Outputs use a preset suffix and receive a numeric suffix if a file already exists.
+
+`export formats` reports the available still formats and video container/codec pairs without a workspace. `media info` reports the detected container, tracks, decoder availability, and conversion warnings. Custom still exports accept `format` values `jpeg`, `png`, and `tiff`. PNG preserves alpha and padding. JPEG accepts `quality` and a six-digit RGB `jpegBackground` for transparent pixels. Custom video exports select the container and codec independently, for example `--settings '{"container":"mkv","codec":"h265","longEdge":1920}'`. Use MP4, MOV, or MKV with H.264 or HEVC, or MOV with ProRes. MKV needs local FFmpeg and FFprobe. Set `LUTTY_FFMPEG` and `LUTTY_FFPROBE` to absolute paths to override automatic discovery.
+
+MKV playback can create a prepared MOV in the macOS cache directory. MKV export temporarily holds both a native video and the remuxed result on the destination volume.
+
+For a target-size export, pass a byte cap in the production preset settings, for example `--settings '{"targetBytes":100000000,"audioMode":"mono","audioKbps":64}'`. Video settings accept `audioMode` values `automatic`, `stereo`, `mono`, and `none`. Use `audioKbps` to set the AAC rate per audio track. Target-size plans report the source-to-target ratio, estimated video size, planned dimensions and frame rate, and a quality-loss category. Target-size photos use JPEG. Select PNG with a pixel dimension to constrain a lossless image. A completed job reports the measured file size in `metadata.actualBytes`.
+
+### Edit and batch examples
+
+```sh
+"$cli" --workspace "$session" timeline split 1.2
+"$cli" --workspace "$session" timeline list
+"$cli" --workspace "$session" edit recipe '{"picture":{"exposure":0.5,"contrast":0.1}}'
+"$cli" --workspace "$session" edit recipe '{"textOverlays":[{"kind":"watermark","content":"Studio","position":[0.84,0.10]}]}'
+"$cli" --workspace "$session" export batch --scope filtered --recipe '{"look":"mono","picture":{"saturation":-0.15}}'
+```
+
+Recipe fields that are omitted retain their existing settings. A Picture recipe changes only the adjustments present in that object. Provide an empty layer or overlay array to clear it. Brush points use normalized coordinates with the origin at the lower left. Text positions use the same convention within the output frame. A text overlay accepts `scaleX` and `scaleY` multipliers from 0.125 to 8. Each axis defaults to 1 when omitted. Set a title's `background` to an object with `red`, `green`, `blue`, and `alpha` components from 0 to 1 for a colored card, or omit it for a transparent title. Video overlay times are seconds on the edited timeline.
+
+When the directory is omitted, `export run` saves to `export/` beside each source and `export batch` saves to `export-batch/`. A batch recipe applies to its output jobs and leaves the items’ saved edits intact. For full-length single video exports, choose a production preset such as `--preset custom`.
+
+For larger batches, pass a UTF-8 file manifest with `--files-from PATH`. It accepts a JSON array, one path per line, or NUL-separated paths. Relative entries resolve beside the manifest. Use `--files-from -` to read stdin and resolve relative entries from the current directory. A manifest can reference media outside the workspace. Repeating a path queues it once. Missing or incompatible input paths appear in `skipped`. Alternatively, `--scope all` addresses every registered item. Use `--recipe-file` and `--settings-file` to reuse JSON inputs.
+
+```sh
+"$cli" --workspace "$session" export batch "$scratch/out" \
+  --files-from assets.json --recipe-file recipe.json --settings-file settings.json --dry-run
+"$cli" --workspace "$session" export batch "$scratch/out" \
+  --files-from assets.json --recipe-file recipe.json --settings-file settings.json --enqueue
+"$cli" --workspace "$session" export wait JOB_ID_1 JOB_ID_2 --seconds 180
+```
+
+A dry run resolves jobs and estimates without creating files. Omit `--enqueue` to wait for all jobs in one command. Use `lutty-cli text presets` to list text preset IDs. In a recipe, `{"textOverlays":[{"preset":"copyright","content":"© Studio"}]}` starts with the built-in preset and overrides the text. To stack styles, give each entry its own strength. For example, `{"styleLayers":[{"styleKey":"warm","strength":0.25},{"styleKey":"mono","strength":0.65}]}` applies Warm first and Mono second. Set `"enabled":false` to keep a style in the stack while bypassing it.
+
+### Reuse recipes, pick media, and grab frames
+
+```sh
+"$cli" --workspace "$session" recipe save 'Editorial' editorial.json --groups styles,picture,crop
+"$cli" --workspace "$session" edit recipe --recipe-file editorial.json --groups picture --scope selection
+"$cli" --workspace "$session" media mark pick --scope current
+"$cli" --workspace "$session" media list --mark pick
+"$cli" --workspace "$session" export batch --scope picked --recipe-file editorial.json
+"$cli" --workspace "$session" export frame "$scratch/frame.png" --time 2.5
+```
+
+The app’s Edit Recipes menu reads and writes the same versioned file. Portable recipes can include `styles`, `picture`, `crop` and `auto` groups. When importing a recipe that references an external style, first import the LUT or style file. Recipes identify imported styles by a content fingerprint so renaming the style file keeps it usable. Use `--groups` to apply selected edit groups. The `picked` scope selects marked media in the current workspace.
+
+`export frame` saves a full-resolution graded video frame to a JPG or PNG at the requested edited time. Omit `--time` to use the saved playhead. `shortcuts list [--profile PATH]` shows the effective shortcuts. `shortcuts validate PATH` reports invalid bindings or conflicts. `shortcuts export OUTPUT [--profile PATH]` writes a portable profile using the defaults or an explicit input file. All three run without a workspace.
+
+`ui action key --profile PATH --value '{"key":"p","command":true}'` resolves a binding with the app’s shortcut registry. A `sequence` action runs a JSON array of `{"action":"…","value":…}` objects on one headless session. It supports style clicks, reset, overlay deletion, timeline cuts and deletions, and undo or redo. Read the result’s `history` sequence numbers to select an entry. These simulations return the resulting state to the caller and leave the workspace file untouched.
+
+### OpenRouter generation
+
+Generation commands use `OPENROUTER_API_KEY` for network requests and share Lutty’s local job history and spending limits. `generate key-status` displays the remote key limit and usage OpenRouter makes available. `generate budget` displays or changes the local per-job cap and rolling budget. Use `LUTTY_GENERATION_DIR` for an isolated ledger in automation.
+
+```sh
+"$cli" generate models --kind image
+"$cli" generate budget --per-job-usd 0.50 --period-usd 5 --period-days 30
+"$cli" generate plan request.json
+"$cli" generate submit request.json --max-cost-usd 0.50
+"$cli" generate jobs
+"$cli" generate status JOB_ID
+"$cli" generate wait JOB_ID
+"$cli" --workspace "$session" generate download JOB_ID --import
+```
+
+The request JSON requires `modelID`, `kind` (`image`, `video`, or `svg`) and `prompt`. Optional fields include `provider`, `outputFormat`, `resolution`, `aspectRatio`, `duration` in seconds, `quality`, `generateAudio`, `stripReferenceMetadata`, `outputDirectory`, and `references`. A reference is an object such as `{"file":"reference.png","role":"reference"}`. Use `first_frame` or `last_frame` where the selected video model supports those roles. Relative reference and destination paths resolve beside the request file. If omitted, the destination is `generated/` in the workspace folder or in Lutty’s application data. Reference metadata stripping defaults to enabled.
+
+A plan makes no paid generation request. It returns the provider, approved price bound when available, and quote expiry. A submission requires an explicit positive maximum dollar amount and checks both local caps. The returned local job UUID is used for status, waiting, and downloads. `generate status` reads local history without a key. With a key, it can refresh remote state. `--import` adds editable files from a completed download to the specified CLI workspace. SVG jobs can return an editable PNG derivative alongside the original.
+
+### Saved automation workflows
+
+List and inspect workflows saved in Lutty, or export one to a portable JSON file. Saved workflows are read from `~/Library/Application Support/Lutty/Automations/workflows.json` by default. Use `--library PATH` to read a separate library. Select a workflow by its ID or name. Use an ID if multiple workflows share the name.
+
+```sh
+"$cli" automation list
+"$cli" automation inspect "Studio Lighting"
+"$cli" automation export "Studio Lighting" workflow.json
+"$cli" automation validate workflow.json
+"$cli" --workspace "$session" automation preview workflow.json --files-from assets.json
+"$cli" --workspace "$session" automation apply "Studio Lighting" --saved --file portrait.jpg
+"$cli" --workspace "$session" automation run workflow.json exports/ --scope picked --dry-run
+"$cli" --workspace "$session" automation run "Studio Lighting" exports/ --saved --files-from assets.json --enqueue
+"$cli" --workspace "$session" export wait JOB_ID
+```
+
+`validate`, `preview`, `apply`, and `run` take a portable workflow file. Add `--saved` to use a saved name or ID instead. Preview is read-only and reports compatibility for each path. Apply saves the group of edits when all chosen assets are registered in the workspace and compatible. Choose one of `--scope`, `--file`, or `--files-from` to set the targets. Preview and apply default to the current asset.
+
+`automation run` uses the Batch export queue and keeps workflow edits on the export snapshots. It defaults to the workspace selection and can also render files from outside the workspace via a manifest or `--file`. The command waits for exports by default. Use `--dry-run` for output plans and per-file errors or `--enqueue` to return job IDs immediately. Batch commands still support `--workflow-file PATH` and can use `--workflow NAME_OR_ID` for saved workflows. Choose one transformation per Batch request.
+
+## Tests
+
+Requires the bundled video and LUTs, the checksum-verified Sony RAW fixture, and FFmpeg tools. The scripts use fresh temporary workspaces. Direct command tests and batch tests inspect actual media outputs.
+
+```sh
+./Scripts/fetch-samples.sh
+swift test
+python3 Scripts/test_cli.py --suite prototype
+python3 Scripts/test_cli.py --suite full
+```
+
+The prototype suite checks the basic workflow and output collisions. The full suite checks the design, including complete exports, queue control, style formats, and headless interactions. Any pending or failed case makes the full suite exit nonzero.
+
+Native visual tests are opt-in because they open Lutty windows on the desktop. The headless suites do not launch the app. With the app bundled, run one screenshot or the visual suite when you want to use the desktop for testing.
+
+```sh
+dist/lutty-cli ui screenshot "$scratch/looks.png" \
+  --app dist/Lutty.app --page looks --file Samples/Media/Sony-a7IV.ARW --look Samples/Looks/Warm.cube
+python3 Scripts/test_cli.py --suite visual
+python3 Scripts/test_cli.py --suite full --with-ui
+```
+
+The visual suite captures each tab and a second grade for comparison. It writes its PNGs to `dist/cli-visual/`. The `content` backend captures the app content with the rendered viewer frame. The `window` backend captures the macOS window and uses Screen Recording permission. `auto` selects the backend from the current permission state. Native gestures remain separate acceptance cases. The `view render` command writes only the media viewport and runs without opening a window.

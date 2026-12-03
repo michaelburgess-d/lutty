@@ -1,0 +1,418 @@
+import CoreGraphics
+import Foundation
+import LuttyCore
+
+enum WorkspaceInteraction {
+    struct Key: Decodable {
+        enum Phase: String, Decodable {
+            case down, up
+        }
+
+        let key: String
+        let file: String?
+        let shift: Bool?
+        let command: Bool?
+        let option: Bool?
+        let control: Bool?
+        let physicalCode: UInt16?
+        let editingText: Bool?
+        let composingText: Bool?
+        let modal: Bool?
+        let isRepeat: Bool?
+        let phase: Phase?
+
+        private var keyName: String {
+            ["enter": "return", "grave": "`"][key.lowercased()] ?? key
+        }
+
+        var isValid: Bool {
+            ShortcutChord(keyName).isValid || physicalCode.map { $0 < 128 } == true
+        }
+
+        var chords: [ShortcutChord] {
+            var modifiers: ShortcutModifiers = []
+            if shift == true { modifiers.insert(.shift) }
+            if command == true { modifiers.insert(.command) }
+            if option == true { modifiers.insert(.option) }
+            if control == true { modifiers.insert(.control) }
+            let logical = ShortcutChord(keyName, modifiers)
+            guard !logical.isReserved else { return [] }
+            let physical = physicalCode.map { ShortcutChord("code-\($0)", modifiers) }
+            return [physical, logical].compactMap { $0 }.filter(\.isValid)
+        }
+    }
+
+    struct StyleClick: Decodable {
+        let style: String
+        let clicks: Int
+    }
+
+    struct TimelineDelete: Decodable {
+        let time: Double
+        let ripple: Bool?
+    }
+
+    struct History: Decodable {
+        let direction: String
+        let scope: String?
+        let through: UInt64?
+    }
+
+    case drop([String])
+    case key(Key)
+    case hoverLook(String)
+    case hoverScrub
+    case scrub(Double)
+    case dragCrop(CGRect)
+    case styleClick(StyleClick)
+    case resetEdits
+    case deleteOverlay(Int)
+    case timelineCut(Double)
+    case timelineDelete(TimelineDelete)
+    case history(History)
+    case sequence([WorkspaceInteraction])
+
+    var needsVideo: Bool {
+        switch self {
+        case .scrub, .timelineCut, .timelineDelete: true
+        case .sequence(let steps): steps.contains(where: \.needsVideo)
+        default: false
+        }
+    }
+}
+
+protocol WorkspaceInteractionAdapter {
+    mutating func perform(_ interaction: WorkspaceInteraction) async throws
+    var snapshot: WorkspaceInteractionSnapshot { get }
+}
+
+struct WorkspaceInteractionSnapshot: Encodable {
+    let folder: String?
+    let page: String
+    let mediaCount: Int
+    let current: String?
+    let selected: [String]
+    let previewLook: String?
+    let committedLook: String?
+    let lookCommitted: Bool
+    let compare: String?
+    let crop: [Double]?
+    let cropEdited: Bool
+    let playhead: Double
+    let playing: Bool
+    let shortcutAction: String?
+    let styleLayers: [StyleLayerDecision]
+    let overlayCount: Int
+    let timelineDuration: Double?
+    let history: [UIActionEdits.HistoryEntry]
+}
+
+struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
+    private var state: WorkspaceState
+    private let shortcuts: ShortcutProfile
+    private var edits = UIActionEdits()
+    private var previewLook: String?
+    private var committedStyle = false
+    private var compare: String?
+    private var cropDraft: CGRect?
+    private var shortcutAction: ShortcutAction?
+
+    init(state: WorkspaceState, shortcuts: ShortcutProfile) {
+        self.state = state
+        self.shortcuts = shortcuts
+    }
+
+    var snapshot: WorkspaceInteractionSnapshot {
+        let source = state.current.map { URL(fileURLWithPath: $0) }
+        let original = state.current.map(state.decision)
+        let grade = source.flatMap(edits.editedGrade)
+        let layers = grade?.styleLayers ?? original?.styleLayers ?? []
+        let legacy = grade.map { $0.look != nil ? original?.look : nil } ?? original?.look
+        let committedLook = layers.last(where: \.enabled)?.styleKey ?? legacy
+        return WorkspaceInteractionSnapshot(
+            folder: state.folder, page: state.view.page, mediaCount: state.files.count,
+            current: state.current, selected: state.selected,
+            previewLook: previewLook, committedLook: committedLook,
+            lookCommitted: committedStyle, compare: compare,
+            crop: cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: cropDraft != nil,
+            playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
+            styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
+            timelineDuration: source.flatMap { edits.duration(for: $0, in: state) }, history: edits.entries
+        )
+    }
+
+    mutating func perform(_ interaction: WorkspaceInteraction) async throws {
+        committedStyle = false
+        switch interaction {
+        case .drop(let paths):
+            previewLook = nil
+            try state.add(paths, drop: true)
+        case .key(let key):
+            try handleKey(key)
+        case .hoverLook(let name):
+            try hoverLook(name)
+        case .hoverScrub:
+            break
+        case .scrub(let seconds):
+            if state.current != nil {
+                let info = try await GradeEngine.videoInfo(state.video())
+                state.transport.time = min(seconds, info.duration)
+            } else {
+                state.transport.time = seconds
+            }
+            state.transport.playing = false
+        case .dragCrop(let rectangle):
+            cropDraft = rectangle
+            state.view.page = "picture"
+            state.transport.playing = false
+        case .styleClick(let click):
+            previewLook = nil
+            committedStyle = try edits.style(click.style, clicks: click.clicks, in: state)
+        case .resetEdits:
+            previewLook = nil
+            cropDraft = nil
+            try edits.reset(in: state)
+        case .deleteOverlay(let index):
+            try edits.deleteOverlay(index: index, in: state)
+        case .timelineCut(let time):
+            if let cut = try await edits.cut(at: time, in: state) { state.transport.time = cut }
+        case .timelineDelete(let deletion):
+            if let time = try await edits.deleteSection(at: deletion.time, ripple: deletion.ripple ?? true, in: state) {
+                state.transport.time = time
+            }
+        case .history(let request):
+            let scope = request.scope.flatMap(EditScope.init(rawValue:))
+            try edits.apply(request.direction == "undo" ? .undo : .redo, scope: scope, through: request.through)
+            if let path = state.current, let duration = edits.duration(for: URL(fileURLWithPath: path), in: state) {
+                state.transport.time = min(state.transport.time, duration)
+            }
+        case .sequence(let steps):
+            for step in steps { try await perform(step) }
+        }
+    }
+
+    private mutating func handleKey(_ event: WorkspaceInteraction.Key) throws {
+        shortcutAction = nil
+        if event.phase == .up {
+            if event.chords.contains(where: { $0.key == compareKey }) ||
+                (comparePhysicalCode != nil && event.physicalCode == comparePhysicalCode) {
+                compare = nil
+            }
+            return
+        }
+        guard event.modal != true, event.composingText != true else { return }
+        if let file = event.file, event.editingText != true {
+            let path = WorkspaceState.path(file)
+            if !state.files.contains(path) { try state.add([path], drop: false) }
+            state.select([try state.item(path)], extend: event.shift == true)
+        }
+        let scopes = shortcutScopes
+        let matched = event.chords.compactMap { chord in
+            shortcuts.matching(chord, in: scopes) {
+                event.editingText != true || (chord.modifiers.contains(.command) && $0.worksWhileTyping)
+            }
+        }.first
+        guard let matched, event.isRepeat != true || matched.repeats else { return }
+        shortcutAction = matched
+        if let page = shortcutPages[matched] {
+            state.view.page = page
+            compare = nil
+            previewLook = nil
+            return
+        }
+        switch matched {
+        case .openInPicture:
+            if state.current != nil, state.view.page == "media" { state.view.page = "picture" }
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia:
+            let files = state.filtered()
+            guard state.view.page == "media", !files.isEmpty else { return }
+            let offset = matched == .previousMedia || matched == .extendPreviousMedia ? -1 : 1
+            let index = state.current.flatMap { files.firstIndex(of: $0) } ?? (offset > 0 ? -1 : files.count)
+            let target = min(files.count - 1, max(0, index + offset))
+            state.select([files[target]], extend: matched == .extendPreviousMedia || matched == .extendNextMedia)
+        case .selectVisible: state.select(state.filtered(), extend: true)
+        case .clearSelection: state.selected = []
+        case .playPause: state.transport.playing.toggle()
+        case .stop: state.transport.playing = false
+        case .compareCreative, .compareNormalized:
+            compare = matched == .compareCreative ? "creative" : "normalized"
+            compareKey = event.chords.last?.key
+            comparePhysicalCode = event.physicalCode
+        case .markPick, .markReject, .clearMark:
+            if let current = state.current {
+                let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
+                state.setMark(mark, files: [current])
+            }
+        case .undo: try edits.apply(.undo, scope: nil, through: nil)
+        case .redo: try edits.apply(.redo, scope: nil, through: nil)
+        case .resetEdits:
+            if state.current != nil { try edits.reset(in: state) }
+        default: break
+        }
+    }
+
+    private var compareKey: String?
+    private var comparePhysicalCode: UInt16?
+
+    private let shortcutPages: [ShortcutAction: String] = [
+        .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .textTab: "text",
+        .exportTab: "export", .batchTab: "batch", .generationTab: "generation", .automationTab: "automation",
+        .workflowsTab: "workflows", .settingsTab: "settings",
+    ]
+
+    private var shortcutScopes: Set<ShortcutScope> {
+        let page = state.view.page == "looks" ? "styles" : state.view.page
+        var scopes: Set<ShortcutScope> = [.global]
+        if let tab = ShortcutScope(rawValue: page) { scopes.insert(tab) }
+        if ["settings", "generation", "automation", "workflows"].contains(page) { return scopes }
+        if page == "media" || page == "batch" { scopes.insert(.browser) }
+        if let current = state.current {
+            scopes.insert(.asset)
+            if GradeEngine.isVideo(URL(fileURLWithPath: current)) { scopes.insert(.video) }
+        } else {
+            scopes.insert(.asset)
+        }
+        if cropDraft != nil { scopes.insert(.crop) }
+        return scopes
+    }
+
+    private mutating func hoverLook(_ name: String) throws {
+        if let stock = StockLook(name: name) {
+            previewLook = stock.rawValue
+            return
+        }
+        if let imported = try? state.look(name) {
+            guard ["ready", "partial"].contains(imported.status) else {
+                throw CLIError.failed("E_LOOK", imported.reason ?? "This look cannot be previewed.")
+            }
+            previewLook = imported.path
+            return
+        }
+        let url = URL(fileURLWithPath: WorkspaceState.path(name))
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            throw CLIError.failed("E_LOOK", "Provide an imported look name or a look file.")
+        }
+        var preview = state
+        guard let look = try preview.importLooks([url.path]).first, ["ready", "partial"].contains(look.status) else {
+            throw CLIError.failed("E_LOOK", "This look cannot be previewed.")
+        }
+        previewLook = look.path
+    }
+}
+
+extension AdditionalCommands {
+    static func uiAction(_ command: Invocation, state: WorkspaceState? = nil) async throws -> [String: Any] {
+        let interaction = try uiInteraction(command)
+        let samples: URL?
+        if let app = command["app"] {
+            let url = URL(fileURLWithPath: WorkspaceState.path(app))
+            guard let resource = Bundle(url: url)?.resourceURL else {
+                throw CLIError.failed("E_UI", "Provide a Lutty app bundle.")
+            }
+            samples = resource.appending(path: "Samples")
+        } else {
+            samples = nil
+        }
+        var workspace = state ?? WorkspaceState()
+        if interaction.needsVideo, workspace.current == nil, let samples {
+            let folder = samples.appending(path: "Media")
+            if FileManager.default.fileExists(atPath: folder.path) {
+                try workspace.open(folder.path, recursive: false)
+                let firstVideo = workspace.files.first { GradeEngine.isVideo(URL(fileURLWithPath: $0)) }
+                workspace.select(firstVideo.map { [$0] } ?? [])
+            }
+        }
+        let profile = try command["profile"].map(LuttyCLI.loadShortcutProfile) ?? ShortcutProfile()
+        let problems = profile.validationProblems()
+        guard problems.isEmpty else { throw CLIError.usage(problems.joined(separator: "\n")) }
+        var adapter: any WorkspaceInteractionAdapter = HeadlessWorkspaceInteraction(state: workspace, shortcuts: profile)
+        try await adapter.perform(interaction)
+        return ["action": command.arguments[0], "state": try json(adapter.snapshot)]
+    }
+
+    private static func uiInteraction(_ command: Invocation) throws -> WorkspaceInteraction {
+        let action = command.arguments[0]
+        guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
+        return try uiInteraction(action: action, data: Data(value.utf8), command: command)
+    }
+
+    private static func uiInteraction(action: String, data: Data, command: Invocation) throws -> WorkspaceInteraction {
+        let decoder = JSONDecoder()
+        switch action {
+        case "drop":
+            guard let paths = try? decoder.decode([String].self, from: data),
+                  (1...MediaFiles.limit).contains(paths.count), paths.allSatisfy({ !$0.isEmpty }) else {
+                throw CLIError.usage("Drop needs a JSON array of one or more paths.")
+            }
+            return .drop(paths)
+        case "key":
+            guard let key = try? decoder.decode(WorkspaceInteraction.Key.self, from: data), key.isValid else {
+                throw CLIError.usage("Provide a valid logical key or physical key code.")
+            }
+            return .key(key)
+        case "hover-look":
+            guard let name = try? decoder.decode(String.self, from: data), !name.isEmpty else {
+                throw CLIError.usage("Hover look needs a JSON string containing a look name or path.")
+            }
+            return .hoverLook(name)
+        case "hover-scrub", "scrub":
+            guard let seconds = try? decoder.decode(Double.self, from: data) else {
+                throw CLIError.usage("Scrub needs a JSON number in seconds.")
+            }
+            let time = try command.number(String(seconds), in: 0...86_400, label: "time")
+            return action == "hover-scrub" ? .hoverScrub : .scrub(time)
+        case "drag-crop":
+            guard let values = try? decoder.decode([Double].self, from: data), values.count == 4 else {
+                throw CLIError.usage("Drag crop needs a JSON array [x, y, width, height].")
+            }
+            let rectangle = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+            guard CropGeometry.isValid(rectangle) else {
+                throw CLIError.usage("Crop rectangle needs X,Y,W,H within 0...1 and positive dimensions.")
+            }
+            return .dragCrop(rectangle)
+        case "click-style":
+            guard let click = try? decoder.decode(WorkspaceInteraction.StyleClick.self, from: data),
+                  !click.style.isEmpty, (1...2).contains(click.clicks) else {
+                throw CLIError.usage("Style clicks need a style name and a click count of 1 or 2.")
+            }
+            return .styleClick(click)
+        case "reset-edits": return .resetEdits
+        case "delete-overlay":
+            guard let index = try? decoder.decode(Int.self, from: data), index >= 0 else {
+                throw CLIError.usage("Provide a zero-based overlay index.")
+            }
+            return .deleteOverlay(index)
+        case "cut-at":
+            guard let seconds = try? decoder.decode(Double.self, from: data) else {
+                throw CLIError.usage("Provide the cut time in seconds.")
+            }
+            return .timelineCut(try command.number(String(seconds), in: 0...86_400, label: "time"))
+        case "delete-section":
+            guard let deletion = try? decoder.decode(WorkspaceInteraction.TimelineDelete.self, from: data),
+                  (0...86_400).contains(deletion.time) else {
+                throw CLIError.usage("Provide a time in seconds and an optional ripple boolean.")
+            }
+            return .timelineDelete(deletion)
+        case "history":
+            guard let history = try? decoder.decode(WorkspaceInteraction.History.self, from: data),
+                  ["undo", "redo"].contains(history.direction),
+                  history.scope == nil || history.scope.flatMap(EditScope.init(rawValue:)) != nil else {
+                throw CLIError.usage("History takes an undo or redo direction, optional scope, and optional through sequence.")
+            }
+            return .history(history)
+        case "sequence":
+            guard let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], (1...64).contains(steps.count) else {
+                throw CLIError.usage("Provide an array of one to 64 UI actions.")
+            }
+            return .sequence(try steps.map { step in
+                guard let name = step["action"] as? String, name != "sequence", let value = step["value"] else {
+                    throw CLIError.usage("Each step needs an action and value, without nested sequences.")
+                }
+                return try uiInteraction(action: name, data: JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed),
+                                         command: command)
+            })
+        default:
+            throw CLIError.usage("Unsupported UI action.")
+        }
+    }
+}

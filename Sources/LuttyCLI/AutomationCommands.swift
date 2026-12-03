@@ -1,0 +1,154 @@
+import Foundation
+import LuttyCore
+
+enum AutomationCommands {
+    private static let librarySizeLimit = 32 * 1024 * 1024
+
+    static func load(_ path: String) throws -> AutomationWorkflow {
+        do { return try AutomationWorkflow.load(from: URL(fileURLWithPath: WorkspaceState.path(path))) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw CLIError.failed("E_AUTOMATION", error.localizedDescription) }
+    }
+
+    static func describe(_ workflow: AutomationWorkflow) -> [String: Any] {
+        ["name": workflow.name, "id": workflow.id.uuidString, "version": workflow.version,
+         "requiresVideo": workflow.requiresVideo, "requiresSourceDuration": workflow.requiresSourceDuration,
+         "steps": workflow.steps.map { ["id": $0.id.uuidString, "title": $0.title] }]
+    }
+
+    static func savedWorkflows(at path: String?) throws -> [AutomationWorkflow] {
+        let file = path.map { URL(fileURLWithPath: WorkspaceState.path($0)) } ??
+            URL.applicationSupportDirectory.appending(path: "Lutty/Automations/workflows.json")
+        if path == nil, !FileManager.default.fileExists(atPath: file.path) { return [] }
+        do {
+            guard try file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw LuttyError.message("Choose a local workflow library file.")
+            }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: librarySizeLimit + 1) ?? Data()
+            guard data.count <= librarySizeLimit else {
+                throw LuttyError.message("The workflow library exceeds the 32 MiB limit.")
+            }
+            let workflows = try JSONDecoder().decode([AutomationWorkflow].self, from: data)
+            try workflows.forEach { try $0.validate() }
+            guard Set(workflows.map(\.id)).count == workflows.count else {
+                throw LuttyError.message("The workflow library has duplicate identifiers.")
+            }
+            return workflows
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw CLIError.failed("E_AUTOMATION", "Could not read the workflow library. \(error.localizedDescription)")
+        }
+    }
+
+    static func resolve(_ reference: String, saved: Bool, libraryPath: String?) throws -> AutomationWorkflow {
+        guard saved else {
+            guard libraryPath == nil else { throw CLIError.usage("--library needs --saved or --workflow.") }
+            return try load(reference)
+        }
+        let workflows = try savedWorkflows(at: libraryPath)
+        if let id = UUID(uuidString: reference), let workflow = workflows.first(where: { $0.id == id }) {
+            return workflow
+        }
+        let matches = workflows.filter { $0.name.caseInsensitiveCompare(reference) == .orderedSame }
+        if matches.count == 1, let workflow = matches.first { return workflow }
+        if matches.isEmpty { throw CLIError.failed("E_AUTOMATION", "No saved workflow matches “\(reference)”.") }
+        throw CLIError.failed("E_AUTOMATION", "More than one saved workflow matches “\(reference)”. Use a workflow ID from automation list.")
+    }
+
+    static func exportSaved(_ workflow: AutomationWorkflow, to destination: String) throws -> [String: Any] {
+        let output = URL(fileURLWithPath: WorkspaceState.path(destination))
+        try Render.requireNewFile(output)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(workflow)
+        guard data.count <= AutomationWorkflow.fileSizeLimit else {
+            throw CLIError.failed("E_AUTOMATION", "The workflow exceeds the 8 MiB portable file limit.")
+        }
+        try data.write(to: output, options: .withoutOverwriting)
+        return ["output": output.path, "workflow": describe(workflow)]
+    }
+
+    struct Replay {
+        let workflow: AutomationWorkflow
+        private let prepared: AutomationWorkflow.Prepared
+        private let library: [URL]
+
+        init(workflow: AutomationWorkflow, library: [URL]) throws {
+            self.workflow = workflow
+            self.library = library
+            do {
+                prepared = try workflow.prepared(stylePaths: library.map(\.path)) { path in
+                    try Cube(file: URL(fileURLWithPath: path), library: library)
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { throw CLIError.failed("E_AUTOMATION", error.localizedDescription) }
+        }
+
+        func apply(to original: Decision, file: String) async throws -> Decision {
+            try Task.checkCancellation()
+            let source = URL(fileURLWithPath: file)
+            guard try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+                  FileManager.default.isReadableFile(atPath: file) else {
+                throw LuttyError.message("The source is unavailable.")
+            }
+            let video = GradeEngine.isVideo(source)
+            guard video || !workflow.requiresVideo else { throw LuttyError.message("This workflow requires video.") }
+            let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoInfo(source).duration : nil
+            let grade = try prepared.apply(to: original.grade(library: library), isVideo: video, sourceDuration: duration)
+            return try Decision(edited: grade, source: original)
+        }
+    }
+
+    static func run(_ command: Invocation, state: WorkspaceState, selectedFiles: [String]?,
+                    preview: Bool) async throws -> (Any, WorkspaceState?) {
+        let workflow = try resolve(command.arguments[0], saved: command["saved"] != nil, libraryPath: command["library"])
+        let replay = try Replay(workflow: workflow, library: state.styleURLs)
+        let files = try selectedFiles ?? state.scope(command["scope"] ?? "current")
+        let registered = Set(state.files)
+        var rows: [[String: Any]] = []
+        var next = state
+        for file in files {
+            do {
+                guard registered.contains(file) else {
+                    throw LuttyError.message("Add this source to the workspace before previewing or applying its edits.")
+                }
+                let decision = try await replay.apply(to: state.decision(file), file: file)
+                rows.append(["file": file, "compatible": true, "decision": try json(decision)])
+                if !preview { next.decisions[file] = decision }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                if !preview {
+                    throw CLIError.failed("E_AUTOMATION",
+                        "\(URL(fileURLWithPath: file).lastPathComponent): \(error.localizedDescription)")
+                }
+                rows.append(["file": file, "compatible": false, "error": error.localizedDescription])
+            }
+        }
+        return (["workflow": describe(replay.workflow), "items": rows], preview ? nil : next)
+    }
+}
+
+private extension Decision {
+    init(edited grade: Grade, source original: Decision) throws {
+        self = original
+        func key(for style: Cube) throws -> String {
+            if let stock = style.stockLook { return stock.rawValue }
+            if let path = grade.layerStyles.first(where: { $0.value.id == style.id })?.key { return path }
+            throw LuttyError.message("Could not identify an imported workflow style.")
+        }
+        input = grade.input.rawValue
+        look = try grade.look.map(key(for:))
+        inputLut = try grade.technicalLook.map(key(for:))
+        strength = grade.strength
+        crop = grade.crop == .original ? "original" : grade.crop.rawValue
+        rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+        auto = grade.autoMode.rawValue
+        picture = grade.picture == PictureAdjustments() && original.picture == nil ? nil : grade.picture
+        styleLayers = grade.styleLayers.isEmpty && original.styleLayers == nil ? nil : grade.styleLayers
+        textOverlays = grade.textOverlays.isEmpty && original.textOverlays == nil ? nil : grade.textOverlays
+        timeline = grade.timeline == TimelineEdits() && original.timeline == nil ? nil : grade.timeline
+    }
+}

@@ -1,0 +1,449 @@
+import AppKit
+import Combine
+import CoreImage
+import LuttyCore
+import MetalKit
+import SwiftUI
+import os
+
+struct Viewer: NSViewRepresentable {
+    @ObservedObject var workspace: Workspace
+
+    func makeCoordinator() -> Renderer { Renderer(workspace: workspace) }
+
+    func makeNSView(context: Context) -> CanvasView {
+        let view = CanvasView(frame: .zero, device: context.coordinator.device)
+        view.renderer = context.coordinator
+        view.delegate = context.coordinator
+        view.framebufferOnly = false
+        view.colorPixelFormat = .bgra8Unorm
+        view.colorspace = GradeEngine.sRGB
+        view.preferredFramesPerSecond = 60
+        view.enableSetNeedsDisplay = !workspace.isVideo
+        view.isPaused = !workspace.isVideo
+        let decoration = view.textInteraction.decoration
+        decoration.frame = view.bounds
+        decoration.autoresizingMask = [.width, .height]
+        decoration.outlineChanged = { [weak view] in
+            guard let view else { return }
+            view.window?.invalidateCursorRects(for: view)
+        }
+        view.addSubview(decoration)
+        return view
+    }
+
+    func updateNSView(_ view: CanvasView, context: Context) {
+        context.coordinator.controlsChanged = true
+        let onDemand = !workspace.isVideo
+        if view.isPaused != onDemand {
+            view.enableSetNeedsDisplay = onDemand
+            view.isPaused = onDemand
+        }
+        if onDemand { view.needsDisplay = true }
+    }
+}
+
+final class CanvasView: MTKView {
+    weak var renderer: Renderer?
+    let textInteraction = TextCanvasInteraction()
+    private var speedScrollDistance = 0.0
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if let workspace = renderer?.workspace,
+           textInteraction.begin(at: textPoint(for: event), clickCount: event.clickCount, workspace: workspace) {
+            window?.makeFirstResponder(self)
+            redrawText()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if let workspace = renderer?.workspace,
+           textInteraction.end(at: textPoint(for: event), shift: event.modifierFlags.contains(.shift),
+                               workspace: workspace) {
+            redrawText()
+        } else {
+            super.mouseUp(with: event)
+        }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if textInteraction.changeModifiers(shift: event.modifierFlags.contains(.shift)) { redrawText() }
+        else { super.flagsChanged(with: event) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, textInteraction.cancel() { redrawText() }
+        else { super.keyDown(with: event) }
+    }
+
+    private func textPoint(for event: NSEvent) -> CGPoint {
+        let point = convert(event.locationInWindow, from: nil)
+        return CGPoint(x: point.x, y: isFlipped ? bounds.height - point.y : point.y)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard let outline = textInteraction.decoration.outline else { return }
+        let tolerance = TextCanvasInteraction.handleTolerance
+        for corner in TextOverlayLayout.Corner.allCases {
+            let point = corner.point(in: outline)
+            let y = isFlipped ? bounds.height - point.y : point.y
+            let rect = CGRect(x: point.x - tolerance, y: y - tolerance,
+                              width: 2 * tolerance, height: 2 * tolerance).intersection(bounds)
+            if !rect.isEmpty { addCursorRect(rect, cursor: Self.resizeCursor(for: corner)) }
+        }
+    }
+
+    private static func resizeCursor(for corner: TextOverlayLayout.Corner) -> NSCursor {
+        if #available(macOS 15, *) {
+            let position: NSCursor.FrameResizePosition = switch corner {
+            case .bottomLeft: .bottomLeft
+            case .bottomRight: .bottomRight
+            case .topLeft: .topLeft
+            case .topRight: .topRight
+            }
+            return .frameResize(position: position, directions: .all)
+        }
+        return corner == .bottomLeft || corner == .topRight ? ascendingResizeCursor : descendingResizeCursor
+    }
+
+    private static let ascendingResizeCursor = diagonalCursor(symbol: "arrow.up.right.and.arrow.down.left")
+    private static let descendingResizeCursor = diagonalCursor(symbol: "arrow.up.left.and.arrow.down.right")
+
+    private static func diagonalCursor(symbol: String) -> NSCursor {
+        let size = CGSize(width: 20, height: 20)
+        guard let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .semibold))?
+            .withSymbolConfiguration(.init(paletteColors: [.white])) else { return .crosshair }
+        let image = NSImage(size: size, flipped: false) { _ in
+            NSColor.black.withAlphaComponent(0.82).setFill()
+            NSBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
+            glyph.draw(in: CGRect(x: 3, y: 3, width: 14, height: 14))
+            return true
+        }
+        return NSCursor(image: image, hotSpot: CGPoint(x: 10, y: 10))
+    }
+
+    private func redrawText() {
+        renderer?.controlsChanged = true
+        needsDisplay = true
+    }
+
+    override func magnify(with event: NSEvent) {
+        if let workspace = renderer?.workspace, !workspace.cropEditing {
+            workspace.zoom = min(8, max(1, workspace.zoom * (1 + event.magnification)))
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let workspace = renderer?.workspace else { return }
+        if event.modifierFlags.contains(.command) {
+            if !workspace.cropEditing {
+                workspace.zoom = min(8, max(1, workspace.zoom * exp(event.scrollingDeltaY / 150)))
+            }
+        } else if workspace.isVideo, abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) {
+            handleSpeedScroll(event, workspace: workspace)
+        } else if !workspace.cropEditing, workspace.zoom > 1, event.hasPreciseScrollingDeltas {
+            let scale = window?.backingScaleFactor ?? 1
+            workspace.pan.width += event.scrollingDeltaX * scale
+            workspace.pan.height -= event.scrollingDeltaY * scale
+            needsDisplay = true
+        }
+    }
+
+    private func handleSpeedScroll(_ event: NSEvent, workspace: Workspace) {
+        guard event.momentumPhase.isEmpty else { return }
+        if event.phase == .began { speedScrollDistance = 0 }
+        let delta = Double(event.scrollingDeltaY)
+        if event.hasPreciseScrollingDeltas {
+            if (speedScrollDistance > 0 && delta < 0) || (speedScrollDistance < 0 && delta > 0) {
+                speedScrollDistance = 0
+            }
+            speedScrollDistance += delta
+            let step = Int(speedScrollDistance / 32)
+            if step != 0 {
+                workspace.changePreviewSpeed(by: step)
+                speedScrollDistance -= Double(step) * 32
+            }
+        } else if delta != 0 {
+            workspace.changePreviewSpeed(by: delta > 0 ? 1 : -1)
+        }
+        if event.phase == .ended || event.phase == .cancelled { speedScrollDistance = 0 }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if textInteraction.move(to: textPoint(for: event), shift: event.modifierFlags.contains(.shift)) {
+            redrawText()
+            return
+        }
+        guard let workspace = renderer?.workspace, !workspace.cropEditing, workspace.zoom > 1 else { return }
+        let scale = window?.backingScaleFactor ?? 1
+        workspace.pan.width += event.deltaX * scale
+        workspace.pan.height -= event.deltaY * scale
+        needsDisplay = true
+    }
+}
+
+@MainActor
+final class Renderer: NSObject, MTKViewDelegate {
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    let engine: GradeEngine
+    unowned let workspace: Workspace
+
+    fileprivate var controlsChanged = true
+    private var lastPan = CGSize.zero
+    private var lastOverlayTime: Double?
+    private var lastRender: RenderKey?
+    private var requestedFrame: RenderKey?
+    private var lastSubmittedVersion: RenderVersion?
+    private let frameSlots = DispatchSemaphore(value: 2)
+    private let renderQueue = DispatchQueue(label: "Lutty.Viewer.Render", qos: .userInitiated)
+    private let renderVersion = OSAllocatedUnfairLock(initialState: RenderVersion())
+    private var sourceChange: AnyCancellable?
+    private var retryDraw: Task<Void, Never>?
+
+    private struct RenderVersion: Equatable, Sendable {
+        var source = 0
+        var request = 0
+    }
+
+    // Metal acquires the drawable during the view's draw callback. The worker owns
+    // encoding and submitting its command buffer after that handoff.
+    private struct Submission: @unchecked Sendable {
+        let drawable: CAMetalDrawable
+        let commands: MTLCommandBuffer
+    }
+
+    private struct RenderKey: Equatable {
+        let frame: Int
+        let size: CGSize
+        let zoom: Double
+        let pan: CGSize
+        let profile: InputProfile
+        let autoMode: AutoMode
+        let auto: AutoAdjustment?
+        let technical: UUID?
+        let look: UUID?
+        let strength: Double
+        let crop: FrameCrop
+        let area: CGRect?
+        let exportSize: CGSize?
+        let exportPreservesAlpha: Bool?
+        let exportJPEGBackground: String?
+        let picture: PictureAdjustments
+        let layers: [StyleLayerDecision]
+        let layerLooks: [UUID?]
+        let overlays: [TextOverlay]
+    }
+
+    init(workspace: Workspace) {
+        device = MTLCreateSystemDefaultDevice()!
+        queue = device.makeCommandQueue()!
+        engine = GradeEngine(context: CIContext(mtlCommandQueue: queue, options: GradeEngine.contextOptions))
+        self.workspace = workspace
+        super.init()
+        sourceChange = workspace.$selection.removeDuplicates().dropFirst().sink { [renderVersion] _ in
+            renderVersion.withLock { $0.source &+= 1 }
+        }
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        workspace.viewportSize = size
+        view.needsDisplay = true
+    }
+
+    func draw(in view: MTKView) {
+        let bounds = CGRect(origin: .zero, size: view.drawableSize)
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let source = workspace.frame(using: engine)
+        let capture = workspace.awaitingCapture
+        let time = workspace.overlayTime
+        // Video output must still be polled while paused to pick up seeks and the initial frame.
+        // Reuse the render decision when neither its source nor its presentation changed.
+        if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
+           lastRender.size == bounds.size, lastPan == workspace.pan,
+           workspace.grade.textOverlays.isEmpty || lastOverlayTime == time { return }
+        controlsChanged = true
+        var grade = workspace.grade
+        let canvasView = view as? CanvasView
+        if let preview = canvasView?.textInteraction.preview(in: workspace),
+           let index = grade.textOverlays.firstIndex(where: { $0.id == preview.id }) {
+            grade.textOverlays[index] = preview
+        }
+        workspace.applyHoverStyle(to: &grade)
+        if workspace.compareMode != nil {
+            grade.look = nil
+            grade.styleLayers = []
+        }
+        if workspace.compareMode == "normalized" { grade.autoAdjustment = nil }
+        let exportPlan = workspace.page == .export ? workspace.exportPreviewPlan : nil
+        var zoom = workspace.zoom
+        var pan = workspace.pan
+        if workspace.cropEditing || workspace.brushEditing {
+            grade.crop = .original
+            grade.cropRectangle = nil
+            zoom = 1
+            pan = .zero
+        }
+        if let exportPlan {
+            grade.cropRectangle = exportPlan.normalizedCrop
+            zoom = 1
+            pan = .zero
+        }
+        let exportSize = exportPlan.map { CGSize(width: $0.width, height: $0.height) }
+        let overlays = grade.textOverlays.filter { $0.isVisible(at: time) }
+        grade.textOverlays = overlays
+        if let canvasView {
+            if workspace.page == .text, let source, let asset = workspace.selection {
+                let canvas = CGRect(origin: .zero, size: grade.cropBounds(in: source.extent).size)
+                if let viewport = GradeEngine.viewportTransform(for: canvas, in: bounds.size, zoom: zoom, pan: pan) {
+                    let points = CGAffineTransform(scaleX: canvasView.bounds.width / bounds.width,
+                                                   y: canvasView.bounds.height / bounds.height)
+                    canvasView.textInteraction.update(asset: asset, overlays: overlays, canvas: canvas,
+                                                      transform: viewport.concatenating(points),
+                                                      selected: workspace.selectedTextOverlay)
+                } else { canvasView.textInteraction.clear() }
+            } else { canvasView.textInteraction.clear() }
+        }
+        let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
+                            profile: grade.input, autoMode: grade.autoMode, auto: grade.autoAdjustment, technical: grade.technicalLook?.id,
+                            look: grade.look?.id, strength: grade.strength, crop: grade.crop,
+                            area: grade.cropRectangle, exportSize: exportSize,
+                            exportPreservesAlpha: exportPlan?.preservesAlpha,
+                            exportJPEGBackground: exportPlan?.jpegBackground, picture: grade.picture,
+                            layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
+                                layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
+                            }, overlays: overlays)
+        lastOverlayTime = time
+        lastPan = workspace.pan
+        if requestedFrame != key {
+            requestedFrame = key
+            renderVersion.withLock { $0.request &+= 1 }
+        }
+        guard key != lastRender || capture else {
+            controlsChanged = false
+            return
+        }
+        // Acquiring a Metal drawable can block the main thread when the GPU is backed up.
+        // Let video retry on its next tick and request one redraw for an on-demand still.
+        guard frameSlots.wait(timeout: .now()) == .success else {
+            if view.isPaused, retryDraw == nil {
+                retryDraw = Task { [weak self, weak view] in
+                    try? await Task.sleep(for: .milliseconds(16))
+                    guard !Task.isCancelled else { return }
+                    self?.retryDraw = nil
+                    view?.needsDisplay = true
+                }
+            }
+            return
+        }
+        guard let drawable = view.currentDrawable, let commands = queue.makeCommandBuffer() else {
+            frameSlots.signal()
+            return
+        }
+        let submission = Submission(drawable: drawable, commands: commands)
+        let frame = ViewerRenderFrame(source: source,
+                                      grade: workspace.showingTimelineGap ? workspace.gapGrade(from: grade) : grade,
+                                      time: time, bounds: bounds, zoom: zoom, pan: pan, exportPlan: exportPlan)
+        let version = renderVersion.withLock { $0 }
+        let captureHandler: (@Sendable (CGImage?) -> Void)?
+        if capture, source != nil {
+            captureHandler = { [weak workspace, weak view, renderVersion] snapshot in
+                Task { @MainActor in
+                    guard renderVersion.withLock({ $0.source == version.source }) else { return }
+                    workspace?.recordCaptureWindow(view?.window, image: snapshot)
+                }
+            }
+        } else {
+            captureHandler = nil
+        }
+        let capturePixels = captureHandler != nil && workspace.needsContentSnapshot
+        let discard: @Sendable () -> Void = { [weak self, weak view, frameSlots] in
+            frameSlots.signal()
+            Task { @MainActor in
+                guard let self, self.lastSubmittedVersion == version else { return }
+                self.lastRender = nil
+                self.controlsChanged = true
+                if view?.isPaused == true { view?.needsDisplay = true }
+            }
+        }
+        // A preview can rasterize brush masks and compile Core Image kernels on the CPU.
+        // Keep that work off the UI thread, and cap the number of queued frames with frameSlots.
+        renderQueue.async { [engine, frameSlots, renderVersion] in
+            autoreleasepool {
+                // During playback or a scrub, skip queued frames once a newer one is available.
+                guard renderVersion.withLock({ $0 == version }) else {
+                    discard()
+                    return
+                }
+                let commands = submission.commands
+                let drawable = submission.drawable
+                let display = frame.image(using: engine)
+                guard renderVersion.withLock({ $0.source == version.source }) else {
+                    discard()
+                    return
+                }
+                let snapshot = capturePixels
+                    ? engine.context.createCGImage(display, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+                    : nil
+                commands.addCompletedHandler { buffer in
+                    frameSlots.signal()
+                    if buffer.status == .completed { captureHandler?(snapshot) }
+                }
+                engine.context.render(display, to: drawable.texture, commandBuffer: commands, bounds: bounds,
+                                      colorSpace: GradeEngine.sRGB)
+                if renderVersion.withLock({ $0.source == version.source }) { commands.present(drawable) }
+                commands.commit()
+            }
+        }
+        controlsChanged = false
+        lastRender = key
+        lastSubmittedVersion = version
+    }
+}
+
+struct ViewerRenderFrame: Sendable {
+    let source: CIImage?
+    let grade: Grade
+    let time: Double?
+    let bounds: CGRect
+    let zoom: Double
+    let pan: CGSize
+    let exportPlan: ProductionExport.Plan?
+
+    func image(using engine: GradeEngine) -> CIImage {
+        guard let source else { return CIImage(color: .black).cropped(to: bounds) }
+        guard let exportPlan else {
+            let graded = engine.render(source, with: grade, at: time)
+            return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan)
+        }
+        let ratio = Double(exportPlan.width) / Double(exportPlan.height)
+        let width = min(bounds.width, bounds.height * ratio)
+        let height = width / ratio
+        let frame = CGRect(x: (bounds.width - width) / 2, y: (bounds.height - height) / 2,
+                           width: width, height: height)
+        let workspaceFill = CIImage(color: CIColor(red: 0.11, green: 0.11, blue: 0.12)).cropped(to: bounds)
+        let outline = CIImage(color: CIColor(red: 0.46, green: 0.46, blue: 0.48))
+            .cropped(to: frame.insetBy(dx: -2, dy: -2).intersection(bounds))
+        let preview = ProductionExport.renderPreview(source, plan: exportPlan, grade: grade,
+                                                     engine: engine, time: time, size: frame.size)
+        var backing = outline.composited(over: workspaceFill)
+        if exportPlan.preservesAlpha, let pattern = Self.transparencyPattern {
+            backing = pattern.cropped(to: frame).composited(over: backing)
+        }
+        return preview.transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
+            .composited(over: backing)
+            .cropped(to: bounds)
+    }
+
+    private static let transparencyPattern = CIFilter(name: "CICheckerboardGenerator", parameters: [
+        "inputColor0": CIColor(red: 0.19, green: 0.19, blue: 0.20),
+        "inputColor1": CIColor(red: 0.27, green: 0.27, blue: 0.29),
+        "inputWidth": 12
+    ])?.outputImage
+}

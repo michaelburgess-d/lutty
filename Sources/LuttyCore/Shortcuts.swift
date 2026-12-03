@@ -1,0 +1,410 @@
+import Foundation
+
+public enum ShortcutScope: String, Codable, Hashable, Sendable {
+    case global, asset, media, browser, picture, crop, styles, text, batch, export, video, timelineSelection, overlaySelection, generation
+
+    private var page: Self? {
+        switch self {
+        case .media, .picture, .styles, .text, .batch, .export, .generation: self
+        case .crop: .picture
+        case .overlaySelection: .text
+        default: nil
+        }
+    }
+
+    func canOverlap(_ other: Self) -> Bool {
+        if self == .browser {
+            return other.page.map { $0 == .media || $0 == .batch } ?? true
+        }
+        if other == .browser { return other.canOverlap(self) }
+        if (self == .timelineSelection && other == .overlaySelection) ||
+            (self == .overlaySelection && other == .timelineSelection) { return false }
+        guard let first = page, let second = other.page else { return true }
+        return first == second
+    }
+}
+
+public struct ShortcutModifiers: OptionSet, Codable, Hashable, Sendable {
+    public let rawValue: UInt8
+
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+    public static let command = Self(rawValue: 1)
+    public static let option = Self(rawValue: 2)
+    public static let control = Self(rawValue: 4)
+    public static let shift = Self(rawValue: 8)
+
+    public var display: String {
+        (contains(.control) ? "⌃" : "") + (contains(.option) ? "⌥" : "") +
+        (contains(.shift) ? "⇧" : "") + (contains(.command) ? "⌘" : "")
+    }
+}
+
+public struct ShortcutChord: Codable, Hashable, Sendable {
+    public let key: String
+    public let modifiers: ShortcutModifiers
+
+    public init(_ key: String, _ modifiers: ShortcutModifiers = []) {
+        self.key = key.precomposedStringWithCanonicalMapping.lowercased()
+        self.modifiers = modifiers
+    }
+
+    private enum CodingKeys: String, CodingKey { case key, modifiers }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(try values.decode(String.self, forKey: .key),
+                  try values.decode(ShortcutModifiers.self, forKey: .modifiers))
+    }
+
+    public var display: String {
+        let glyph: String = switch key {
+        case "space": "Space"
+        case "return": "↩"
+        case "tab": "⇥"
+        case "escape": "⎋"
+        case "delete": "⌫"
+        case "forward-delete": "⌦"
+        case "left": "←"
+        case "right": "→"
+        case "up": "↑"
+        case "down": "↓"
+        case "home": "↖"
+        case "end": "↘"
+        case "page-up": "⇞"
+        case "page-down": "⇟"
+        default: key.uppercased()
+        }
+        return modifiers.display + glyph
+    }
+
+    public var isReserved: Bool {
+        if key == "tab" { return true }
+        if modifiers == .command { return ["a", "c", "v", "x", "h", "m", "q", "w"].contains(key) }
+        return modifiers.contains(.command) && modifiers.contains(.option) && key == "escape"
+    }
+
+    public var isValid: Bool {
+        let named = ["space", "return", "tab", "escape", "delete", "forward-delete", "left", "right",
+                     "up", "down", "home", "end", "page-up", "page-down"]
+        let functionKey = key.hasPrefix("f") && Int(key.dropFirst()).map { (1...20).contains($0) } == true
+        let physical = key.hasPrefix("code-") && UInt16(key.dropFirst(5)).map { $0 < 128 } == true
+        let printable = key.count == 1 && key.unicodeScalars.allSatisfy {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0)
+        }
+        return modifiers.rawValue < 16 && (named.contains(key) || functionKey || physical || printable)
+    }
+}
+
+public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case openFolder, importMedia, importStyles, mediaTab, stylesTab, pictureTab, textTab, exportTab, batchTab, settingsTab
+    case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, selectVisible, clearSelection
+    case markPick, markReject, clearMark
+    case playPause, stop, previousFrame, nextFrame, slower, faster, shuttleReverse, shuttleForward, fastReverse, fastForward
+    case zoomFit, zoomActual, toggleZoom, compareCreative, compareNormalized
+    case split, deleteSection, rippleDelete, resetCuts
+    case crop, commitCrop, cancelCrop, cropLeft, cropRight, cropUp, cropDown, nudgeLeft, nudgeRight, nudgeUp, nudgeDown
+    case resetPicture, disableStyle, toggleBrush, undoStroke, moveStyleUp, moveStyleDown
+    case addTitle, addText, addWatermark, deleteOverlay
+    case quickExport, exportBatch, grabFrame, copyFrame, revealOutput
+    case undo, redo, showHistory, resetEdits
+
+    public var worksWhileTyping: Bool {
+        switch self {
+        case .openFolder, .importMedia, .importStyles, .settingsTab, .mediaTab, .stylesTab, .pictureTab, .textTab, .exportTab,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch:
+            true
+        default: false
+        }
+    }
+    case generationTab, automationTab, workflowsTab, focusGenerationPrompt, addGenerationReference, reviewGeneration
+
+    public var id: Self { self }
+
+    public enum Group: String, CaseIterable, Sendable {
+        case navigation = "Navigation"
+        case media = "Media"
+        case viewer = "Viewer and Playback"
+        case timeline = "Timeline"
+        case picture = "Picture"
+        case styles = "Styles"
+        case text = "Text"
+        case delivery = "Export and Batch"
+        case history = "History"
+        case generation = "AI Generation"
+    }
+
+    public var group: Group {
+        switch self {
+        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .textTab, .exportTab, .batchTab,
+             .generationTab, .automationTab, .workflowsTab, .settingsTab:
+            .navigation
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
+             .clearSelection, .markPick, .markReject, .clearMark:
+            .media
+        case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
+             .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized:
+            .viewer
+        case .split, .deleteSection, .rippleDelete, .resetCuts:
+            .timeline
+        case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
+             .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown, .resetPicture:
+            .picture
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
+            .styles
+        case .addTitle, .addText, .addWatermark, .deleteOverlay:
+            .text
+        case .quickExport, .exportBatch, .grabFrame, .copyFrame, .revealOutput:
+            .delivery
+        case .undo, .redo, .showHistory, .resetEdits:
+            .history
+        case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration:
+            .generation
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .openFolder: "Open Folder"
+        case .importMedia: "Add Media Files"
+        case .importStyles: "Import Styles"
+        case .mediaTab: "Go to Media"
+        case .stylesTab: "Go to Styles"
+        case .pictureTab: "Go to Picture"
+        case .textTab: "Go to Text"
+        case .exportTab: "Go to Export"
+        case .batchTab: "Go to Batch"
+        case .generationTab: "Go to AI Generation"
+        case .automationTab: "Go to Automation"
+        case .workflowsTab: "Go to Workflows"
+        case .settingsTab: "Go to Settings"
+        case .previousMedia: "Previous Media"
+        case .nextMedia: "Next Media"
+        case .extendPreviousMedia: "Extend Selection to Previous Media"
+        case .extendNextMedia: "Extend Selection to Next Media"
+        case .openInPicture: "Open Selected Media in Picture"
+        case .focusSearch: "Focus Search"
+        case .selectVisible: "Select Visible Media"
+        case .clearSelection: "Clear Selection"
+        case .markPick: "Mark Pick"
+        case .markReject: "Mark Reject"
+        case .clearMark: "Clear Mark"
+        case .playPause: "Play or Pause"
+        case .stop: "Stop Playback"
+        case .previousFrame: "Previous Frame"
+        case .nextFrame: "Next Frame"
+        case .slower: "Decrease Playback Speed"
+        case .faster: "Increase Playback Speed"
+        case .shuttleReverse: "Play in Reverse"
+        case .shuttleForward: "Play Forward"
+        case .fastReverse: "Shuttle Backward"
+        case .fastForward: "Shuttle Forward"
+        case .zoomFit: "Zoom to Fit"
+        case .zoomActual: "Actual Size"
+        case .toggleZoom: "Toggle Zoom"
+        case .compareCreative: "Compare Styles"
+        case .compareNormalized: "Compare Input"
+        case .split: "Split at Playhead"
+        case .deleteSection: "Delete Section"
+        case .rippleDelete: "Toggle Ripple Delete"
+        case .resetCuts: "Reset Cuts"
+        case .crop: "Edit Crop"
+        case .commitCrop: "Apply Crop"
+        case .cancelCrop: "Cancel Crop"
+        case .cropLeft: "Move Crop Left"
+        case .cropRight: "Move Crop Right"
+        case .cropUp: "Move Crop Up"
+        case .cropDown: "Move Crop Down"
+        case .nudgeLeft: "Move Crop Left by 10 Pixels"
+        case .nudgeRight: "Move Crop Right by 10 Pixels"
+        case .nudgeUp: "Move Crop Up by 10 Pixels"
+        case .nudgeDown: "Move Crop Down by 10 Pixels"
+        case .resetPicture: "Reset Picture Adjustments"
+        case .disableStyle: "Disable Selected Style"
+        case .toggleBrush: "Toggle Brush"
+        case .undoStroke: "Undo Brush Stroke"
+        case .moveStyleUp: "Move Style Up"
+        case .moveStyleDown: "Move Style Down"
+        case .addTitle: "Add Title"
+        case .addText: "Add Text"
+        case .addWatermark: "Add Watermark"
+        case .deleteOverlay: "Delete Selected Overlay"
+        case .quickExport: "Quick Export"
+        case .exportBatch: "Export Batch"
+        case .grabFrame: "Save Frame"
+        case .copyFrame: "Copy Frame"
+        case .revealOutput: "Reveal Latest Export"
+        case .undo: "Undo"
+        case .redo: "Redo"
+        case .showHistory: "Show History"
+        case .resetEdits: "Reset Edits"
+        case .focusGenerationPrompt: "Focus Generation Prompt"
+        case .addGenerationReference: "Add Selected Media as Reference"
+        case .reviewGeneration: "Review Generation Cost"
+        }
+    }
+
+    public var scope: ShortcutScope {
+        switch self {
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
+            .media
+        case .selectVisible, .clearSelection:
+            .browser
+        case .markPick, .markReject, .clearMark, .zoomFit, .zoomActual, .toggleZoom, .compareCreative,
+             .compareNormalized, .quickExport:
+            .asset
+        case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
+             .fastReverse, .fastForward, .split, .rippleDelete, .resetCuts, .grabFrame, .copyFrame:
+            .video
+        case .deleteSection: .timelineSelection
+        case .crop, .resetPicture: .picture
+        case .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft,
+             .nudgeRight, .nudgeUp, .nudgeDown:
+            .crop
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown: .styles
+        case .addTitle, .addText, .addWatermark: .text
+        case .deleteOverlay: .overlaySelection
+        case .exportBatch: .batch
+        case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
+        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .textTab, .exportTab, .batchTab,
+             .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
+             .undo, .redo, .showHistory, .resetEdits:
+            .global
+        }
+    }
+
+    public var holds: Bool { self == .compareCreative || self == .compareNormalized }
+
+    public var repeats: Bool {
+        switch self {
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .previousFrame, .nextFrame,
+             .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown:
+            true
+        default: false
+        }
+    }
+
+    public var defaults: [ShortcutChord] {
+        switch self {
+        case .openFolder: [.init("o", .command)]
+        case .importMedia: [.init("i", [.command, .shift])]
+        case .importStyles: [.init("l", .command)]
+        case .mediaTab: [.init("1", .command)]
+        case .stylesTab: [.init("2", .command)]
+        case .pictureTab: [.init("3", .command)]
+        case .textTab: [.init("4", .command)]
+        case .exportTab: [.init("5", .command)]
+        case .batchTab: [.init("6", .command)]
+        case .generationTab: [.init("7", .command)]
+        case .automationTab: [.init("8", .command)]
+        case .workflowsTab: [.init("9", .command)]
+        case .settingsTab: [.init(",", .command)]
+        case .focusSearch: [.init("f", .command)]
+        case .openInPicture: [.init("return")]
+        case .previousMedia: [.init("left"), .init("up")]
+        case .nextMedia: [.init("right"), .init("down")]
+        case .extendPreviousMedia: [.init("left", .shift), .init("up", .shift)]
+        case .extendNextMedia: [.init("right", .shift), .init("down", .shift)]
+        case .playPause: [.init("space")]
+        case .stop: [.init("k")]
+        case .previousFrame: [.init(",")]
+        case .nextFrame: [.init(".")]
+        case .slower: [.init("[")]
+        case .faster: [.init("]")]
+        case .shuttleReverse: [.init("j")]
+        case .shuttleForward: [.init("l")]
+        case .fastReverse: [.init("j", .shift)]
+        case .fastForward: [.init("l", .shift)]
+        case .zoomFit: [.init("1")]
+        case .zoomActual: [.init("2")]
+        case .toggleZoom: [.init("0")]
+        case .compareCreative: [.init("`")]
+        case .compareNormalized: [.init("`", .shift)]
+        case .split: [.init("b")]
+        case .deleteSection, .deleteOverlay: [.init("delete"), .init("forward-delete")]
+        case .crop: [.init("c")]
+        case .commitCrop: [.init("return")]
+        case .cancelCrop: [.init("escape")]
+        case .cropLeft: [.init("left")]
+        case .cropRight: [.init("right")]
+        case .cropUp: [.init("up")]
+        case .cropDown: [.init("down")]
+        case .nudgeLeft: [.init("left", .shift)]
+        case .nudgeRight: [.init("right", .shift)]
+        case .nudgeUp: [.init("up", .shift)]
+        case .nudgeDown: [.init("down", .shift)]
+        case .quickExport: [.init("e", .command)]
+        case .undo: [.init("z", .command)]
+        case .redo: [.init("z", [.command, .shift])]
+        default: []
+        }
+    }
+}
+
+public struct ShortcutProfile: Codable, Equatable, Sendable {
+    public struct Override: Codable, Equatable, Sendable {
+        public let chord: ShortcutChord?
+        public init(chord: ShortcutChord?) { self.chord = chord }
+    }
+
+    public let version: Int
+    public var overrides: [String: Override]
+
+    public init(overrides: [String: Override] = [:]) {
+        self.version = 1
+        self.overrides = overrides
+    }
+
+    private enum CodingKeys: String, CodingKey { case version, overrides }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        overrides = try container.decode([String: Override].self, forKey: .overrides)
+        // These actions were added after editable profiles shipped. Older mappings
+        // win when they already use one of the newly introduced defaults.
+        for action in [ShortcutAction.importMedia, .workflowsTab] where overrides[action.rawValue] == nil {
+            if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
+                set(nil, for: action)
+            }
+        }
+    }
+
+    public func bindings(for action: ShortcutAction) -> [ShortcutChord] {
+        guard let override = overrides[action.rawValue] else { return action.defaults }
+        return override.chord.map { [$0] } ?? []
+    }
+
+    public mutating func set(_ chord: ShortcutChord?, for action: ShortcutAction) {
+        overrides[action.rawValue] = Override(chord: chord)
+    }
+
+    public mutating func reset(_ action: ShortcutAction) {
+        overrides[action.rawValue] = nil
+    }
+
+    public func matching(_ chord: ShortcutChord, in scopes: Set<ShortcutScope>,
+                         accepting: (ShortcutAction) -> Bool = { _ in true }) -> ShortcutAction? {
+        ShortcutAction.allCases.first { action in
+            (action.scope == .global || scopes.contains(action.scope)) && bindings(for: action).contains(chord) && accepting(action)
+        }
+    }
+
+    public func conflicts(for chord: ShortcutChord, assigning action: ShortcutAction) -> [ShortcutAction] {
+        ShortcutAction.allCases.filter {
+            $0 != action && $0.scope.canOverlap(action.scope) && bindings(for: $0).contains(chord)
+        }
+    }
+
+    public func validationProblems() -> [String] {
+        if version != 1 { return ["Unsupported shortcut profile version \(version)."] }
+        return overrides.keys.sorted().flatMap { id -> [String] in
+            guard let action = ShortcutAction(rawValue: id) else { return ["Unknown shortcut action \(id)."] }
+            guard let chord = overrides[id]?.chord else { return [] }
+            if !chord.isValid || chord.isReserved { return ["\(action.title) uses a reserved or invalid shortcut."] }
+            return conflicts(for: chord, assigning: action).map {
+                "\(action.title) conflicts with \($0.title) for \(chord.display)."
+            }
+        }
+    }
+}

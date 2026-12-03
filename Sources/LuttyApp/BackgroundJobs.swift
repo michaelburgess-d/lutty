@@ -1,0 +1,188 @@
+import Foundation
+import SwiftUI
+
+struct BackgroundJob: Identifiable, Equatable {
+    enum Kind: String {
+        case export = "Export"
+        case generation = "AI Generation"
+        case photos = "Apple Photos"
+        case automation = "Automation"
+        case media = "Media"
+
+        var symbol: String {
+            switch self {
+            case .export: "square.and.arrow.up"
+            case .generation: "sparkles"
+            case .photos: "photo.on.rectangle"
+            case .automation: "play.square.stack"
+            case .media: "film"
+            }
+        }
+    }
+
+    enum State: String {
+        case queued = "Queued"
+        case running = "Running"
+        case cancelling = "Cancelling"
+        case completed = "Completed"
+        case cancelled = "Cancelled"
+        case failed = "Failed"
+        case paused = "Paused"
+
+        var isActive: Bool { self == .queued || self == .running || self == .cancelling }
+    }
+
+    var id = UUID()
+    let title: String
+    let kind: Kind
+    var state: State = .running
+    var detail: String?
+    var fraction: Double?
+    var cancellationLabel = "Cancel"
+    var cancellable = false
+    var recentAt: Date = .now
+}
+
+@MainActor
+final class BackgroundJobs: ObservableObject {
+    @Published private(set) var entries: [BackgroundJob] = []
+    private var cancellations: [UUID: () -> Void] = [:]
+    private let recentLimit = 24
+
+    var activeCount: Int { entries.count(where: { $0.state.isActive }) }
+
+    @discardableResult
+    func start(_ title: String, kind: BackgroundJob.Kind, detail: String? = nil,
+               cancellation: (() -> Void)? = nil) -> UUID {
+        let entry = BackgroundJob(title: title, kind: kind, detail: detail, cancellable: cancellation != nil)
+        entries.insert(entry, at: 0)
+        cancellations[entry.id] = cancellation
+        return entry.id
+    }
+
+    func queue(_ jobs: [BackgroundJob], cancel: @escaping (UUID) -> Void) {
+        guard !jobs.isEmpty else { return }
+        let ids = Set(jobs.map(\.id))
+        entries = jobs.map {
+            var job = $0
+            job.cancellable = true
+            return job
+        } + entries.filter { !ids.contains($0.id) }
+        for id in ids { cancellations[id] = { cancel(id) } }
+    }
+
+    func keepRecent(_ jobs: [BackgroundJob]) {
+        let active = entries.filter { $0.state.isActive }
+        let activeIDs = Set(active.map(\.id))
+        var recent = Dictionary(entries.filter { !$0.state.isActive }.map { ($0.id, $0) },
+                                uniquingKeysWith: { current, _ in current })
+        for var job in jobs where !job.state.isActive && !activeIDs.contains(job.id) {
+            if let previous = recent[job.id] { job.recentAt = max(previous.recentAt, job.recentAt) }
+            recent[job.id] = job
+        }
+        let ordered = recent.values.sorted {
+            if $0.recentAt == $1.recentAt { return $0.id.uuidString < $1.id.uuidString }
+            return $0.recentAt > $1.recentAt
+        }
+        let updated = retained(active + ordered)
+        if updated != entries { entries = updated }
+    }
+
+    func useID(_ newID: UUID, inPlaceOf id: UUID) {
+        guard newID != id, let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        var job = entries[index]
+        job.id = newID
+        var updated = entries
+        updated.remove(at: index)
+        updated.removeAll { $0.id == newID }
+        updated.insert(job, at: 0)
+        cancellations[newID] = cancellations.removeValue(forKey: id)
+        entries = updated
+    }
+
+    func contains(_ id: UUID) -> Bool { entries.contains { $0.id == id } }
+
+    func run(_ id: UUID, detail: String? = nil) {
+        revise(id) {
+            guard $0.state == .queued || $0.state == .running else { return }
+            $0.state = .running
+            $0.detail = detail
+            $0.fraction = nil
+        }
+    }
+
+    func update(_ id: UUID, detail: String? = nil, completed: Int? = nil, total: Int? = nil) {
+        let fraction = completed.flatMap { count in total.flatMap { $0 > 0 ? Double(count) / Double($0) : nil } }
+        updateFraction(id, fraction: fraction, detail: detail)
+    }
+
+    func updateFraction(_ id: UUID, fraction: Double?, detail: String? = nil) {
+        revise(id) {
+            guard $0.state == .running || $0.state == .queued else { return }
+            if let detail { $0.detail = detail }
+            if $0.state == .running, let fraction, fraction.isFinite {
+                $0.fraction = min(1, max($0.fraction ?? 0, fraction))
+            }
+        }
+    }
+
+    func setCancellation(_ id: UUID, label: String = "Cancel", _ action: @escaping () -> Void) {
+        guard let job = entries.first(where: { $0.id == id }), job.state == .running || job.state == .queued else { return }
+        cancellations[id] = action
+        revise(id) {
+            $0.cancellationLabel = label
+            $0.cancellable = true
+        }
+    }
+
+    func canCancel(_ job: BackgroundJob) -> Bool {
+        (job.state == .queued || job.state == .running) && job.cancellable
+    }
+
+    func markCancelRequested(_ id: UUID) {
+        revise(id) {
+            if $0.state.isActive {
+                $0.state = .cancelling
+                $0.detail = nil
+                $0.cancellable = false
+            }
+        }
+        cancellations[id] = nil
+    }
+
+    func cancel(_ id: UUID) {
+        guard let job = entries.first(where: { $0.id == id }), canCancel(job), let action = cancellations[id] else { return }
+        markCancelRequested(id)
+        action()
+    }
+
+    func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil) {
+        guard !state.isActive, let index = entries.firstIndex(where: { $0.id == id && $0.state.isActive }) else { return }
+        var updated = entries
+        var job = updated.remove(at: index)
+        job.state = state
+        job.detail = detail
+        job.fraction = nil
+        job.cancellable = false
+        job.recentAt = .now
+        updated.insert(job, at: 0)
+        cancellations[id] = nil
+        entries = retained(updated)
+    }
+
+    private func revise(_ id: UUID, updating: (inout BackgroundJob) -> Void) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        var modified = entries[index]
+        updating(&modified)
+        if modified != entries[index] { entries[index] = modified }
+    }
+
+    private func retained(_ items: [BackgroundJob]) -> [BackgroundJob] {
+        var recent = 0
+        return items.filter { item in
+            if item.state.isActive { return true }
+            recent += 1
+            return recent <= recentLimit
+        }
+    }
+}

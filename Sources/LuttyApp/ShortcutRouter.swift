@@ -1,0 +1,98 @@
+import AppKit
+import LuttyCore
+
+struct ShortcutMatch {
+    enum Phase { case pressed, released, suppressedRepeat }
+    let action: ShortcutAction
+    let phase: Phase
+}
+
+@MainActor
+final class ShortcutRouter {
+    private var held: (keyCode: UInt16, action: ShortcutAction, window: Int)?
+
+    func match(_ event: NSEvent, scopes: Set<ShortcutScope>,
+               accepting: (ShortcutAction) -> Bool = { _ in true }) -> ShortcutMatch? {
+        if event.type == .keyUp, let held,
+           held.keyCode == event.keyCode, held.window == event.windowNumber {
+            self.held = nil
+            return ShortcutMatch(action: held.action, phase: .released)
+        }
+        guard event.type == .keyDown, !LuttySettings.shared.isRecordingShortcut,
+              let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
+              window.attachedSheet == nil, NSApp.modalWindow == nil else { return nil }
+        let textual = window.firstResponder as? NSTextView
+        let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+        let profile = LuttySettings.shared.shortcuts
+        let logical = Self.chord(event, physical: false)
+        guard logical?.isReserved != true else { return nil }
+        if editingText {
+            if textual?.hasMarkedText() == true { return nil }
+            if logical == ShortcutChord("z", .command) || logical == ShortcutChord("z", [.command, .shift]) {
+                return nil
+            }
+        }
+        if window.firstResponder is NSControl, let logical,
+           logical.modifiers.isEmpty || logical.modifiers == .shift,
+           ["space", "return", "left", "right", "up", "down"].contains(logical.key) {
+            return nil
+        }
+        let candidates = [Self.chord(event, physical: true), logical]
+        for chord in candidates.compactMap({ $0 }) {
+            let action = profile.matching(chord, in: scopes) { action in
+                guard !editingText || (chord.modifiers.contains(.command) && action.worksWhileTyping) else { return false }
+                return accepting(action)
+            }
+            guard let action else { continue }
+            if event.isARepeat && !action.repeats { return ShortcutMatch(action: action, phase: .suppressedRepeat) }
+            if action.holds {
+                held = (event.keyCode, action, event.windowNumber)
+            }
+            return ShortcutMatch(action: action, phase: .pressed)
+        }
+        return nil
+    }
+
+    func cancelHeld() { held = nil }
+
+    static func chord(_ event: NSEvent, physical: Bool) -> ShortcutChord? {
+        var modifiers: ShortcutModifiers = []
+        if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
+        if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
+        if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
+        if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
+        if let key = specialKeys[event.keyCode] {
+            return ShortcutChord(key, modifiers)
+        }
+        let characters = event.charactersIgnoringModifiers ?? ""
+        if physical {
+            // Keypad keys retain their identity and unmodified dead keys can be recorded explicitly.
+            return ShortcutChord("code-\(event.keyCode)", modifiers)
+        }
+        guard characters.count == 1 else { return nil }
+        if event.modifierFlags.contains(.numericPad) {
+            return nil
+        }
+        var key = characters
+        if modifiers.contains(.shift), let unshifted = unshiftedKey(event) {
+            key = unshifted
+        }
+        let chord = ShortcutChord(key, modifiers)
+        return chord.isValid ? chord : nil
+    }
+
+    private static let specialKeys: [UInt16: String] = [
+        36: "return", 76: "return", 48: "tab", 49: "space", 51: "delete", 53: "escape", 117: "forward-delete",
+        123: "left", 124: "right", 125: "down", 126: "up", 115: "home", 119: "end", 116: "page-up", 121: "page-down",
+        122: "f1", 120: "f2", 99: "f3", 118: "f4", 96: "f5", 97: "f6", 98: "f7", 100: "f8", 101: "f9",
+        109: "f10", 103: "f11", 111: "f12", 105: "f13", 107: "f14", 113: "f15", 106: "f16", 64: "f17",
+        79: "f18", 80: "f19", 90: "f20",
+    ]
+
+    private static func unshiftedKey(_ event: NSEvent) -> String? {
+        // Ask the event for the current input source’s characters without Shift.
+        let unmodified = event.characters(byApplyingModifiers: [])
+        guard let unmodified, unmodified.count == 1 else { return nil }
+        return unmodified
+    }
+}

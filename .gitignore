@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+dist/
+.DS_Store
+/Samples/Media/*.ARW
+/Samples/Media/Lutty Export/
+__pycache__/

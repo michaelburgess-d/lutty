@@ -1,0 +1,80 @@
+import CoreGraphics
+import Foundation
+import LuttyCore
+import Testing
+
+@Test func shortcutProfilesRoundTripDisabledAndScopedBindings() throws {
+    var profile = ShortcutProfile()
+    profile.set(nil, for: .playPause)
+    profile.set(ShortcutChord("r", .option), for: .disableStyle)
+    profile.set(ShortcutChord("r", .option), for: .addTitle)
+    #expect(profile.validationProblems().isEmpty)
+    let encoded = try JSONEncoder().encode(profile)
+    let saved = try JSONDecoder().decode(ShortcutProfile.self, from: encoded)
+    #expect(saved == profile)
+    #expect(saved.matching(.init("space"), in: [.video]) == nil)
+    #expect(saved.matching(.init("r", .option), in: [.styles]) == .disableStyle)
+    #expect(saved.matching(.init("r", .option), in: [.text]) == .addTitle)
+    profile.reset(.playPause)
+    #expect(profile.matching(.init("space"), in: [.video]) == .playPause)
+}
+
+@Test func shortcutValidationChecksOverlappingScopesAndReservedKeys() {
+    var profile = ShortcutProfile()
+    let arrow = ShortcutChord("left")
+    #expect(profile.matching(arrow, in: [.picture, .crop, .asset]) == .cropLeft)
+    #expect(profile.matching(arrow, in: [.media, .asset]) == .previousMedia)
+    #expect(profile.conflicts(for: arrow, assigning: .resetPicture) == [.cropLeft])
+    #expect(profile.conflicts(for: arrow, assigning: .quickExport) == [.previousMedia, .cropLeft])
+    profile.set(arrow, for: .resetPicture)
+    profile.set(.init("w", .command), for: .showHistory)
+    #expect(profile.validationProblems().count == 2)
+}
+
+@Test func browserSelectionShortcutsConflictWithActionsInEitherBrowser() {
+    var profile = ShortcutProfile()
+    let chord = ShortcutChord("b", .command)
+    profile.set(chord, for: .selectVisible)
+    #expect(profile.matching(chord, in: [.browser, .batch]) == .selectVisible)
+    #expect(profile.conflicts(for: chord, assigning: .exportBatch).contains(.selectVisible))
+    #expect(profile.conflicts(for: chord, assigning: .previousMedia).contains(.selectVisible))
+    #expect(!profile.conflicts(for: chord, assigning: .resetPicture).contains(.selectVisible))
+}
+
+@Test func newNavigationDefaultsPreserveExistingCustomBindings() throws {
+    var previous = ShortcutProfile()
+    let workflowsDefault = ShortcutChord("9", .command)
+    let importDefault = ShortcutChord("i", [.command, .shift])
+    previous.set(workflowsDefault, for: .quickExport)
+    previous.set(importDefault, for: .openFolder)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .quickExport) == [workflowsDefault])
+    #expect(migrated.bindings(for: .openFolder) == [importDefault])
+    #expect(migrated.bindings(for: .workflowsTab).isEmpty)
+    #expect(migrated.bindings(for: .importMedia).isEmpty)
+}
+
+@Test func tooltipStaysLeftOfTabRailAndShrinksOrHidesAtScreenEdge() throws {
+    let screen = CGRect(x: -1900, y: 12, width: 1800, height: 920)
+    let railButton = CGRect(x: -147, y: 500, width: 36, height: 36)
+    let width = try #require(TooltipLayout.maxWidth(for: railButton, in: screen, placement: .left))
+    let frame = try #require(TooltipLayout.frame(size: CGSize(width: width, height: 60),
+                                                 for: railButton, in: screen, placement: .left))
+    #expect(frame.maxX == railButton.minX - 12)
+    #expect(screen.contains(frame))
+    #expect(!railButton.intersects(frame))
+
+    let narrowAnchor = CGRect(x: -1700, y: 16, width: 36, height: 36)
+    let narrowWidth = try #require(TooltipLayout.maxWidth(for: narrowAnchor, in: screen, placement: .left))
+    #expect(narrowWidth < width)
+    let narrowFrame = try #require(TooltipLayout.frame(size: CGSize(width: narrowWidth, height: 90),
+          for: narrowAnchor, in: screen, placement: .left))
+    #expect(screen.contains(narrowFrame))
+    #expect(narrowAnchor.minX - narrowFrame.maxX >= 12)
+
+    let nearEdge = CGRect(x: -1790, y: 860, width: 36, height: 36)
+    #expect(TooltipLayout.maxWidth(for: nearEdge, in: screen, placement: .left) == nil)
+    #expect(TooltipLayout.frame(size: CGSize(width: 124, height: 40),
+          for: nearEdge, in: screen, placement: .left) == nil)
+}

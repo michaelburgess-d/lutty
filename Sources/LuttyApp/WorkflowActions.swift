@@ -1,0 +1,115 @@
+import AppKit
+import CoreImage
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension Workspace {
+    func quickExport() {
+        guard let selection else {
+            page = .export
+            return
+        }
+        guard let configuration = workflow.lastExport, enqueueQuickExport(source: selection, configuration: configuration) else {
+            page = .export
+            return
+        }
+    }
+
+    func selectPicksForBatch() {
+        batchSelection = Set(media.filter { workflow.mark(for: $0) == .pick })
+        page = .batch
+    }
+
+    func markCurrent(_ mark: MediaMark) {
+        if page == .batch {
+            workflow.mark(mark, urls: batchSelection)
+        } else if let selection {
+            let targets = mediaSelection.contains(selection) ? mediaSelection : [selection]
+            workflow.mark(mark, urls: targets)
+        }
+    }
+
+    func saveCurrentFrame() {
+        guard let source = selection, isVideo else { return }
+        let time = overlayTime ?? playhead
+        let decision = grade
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-frame.png"
+        panel.directoryURL = source.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let path = panel.url else { return }
+        Task {
+            reportWorkflowStatus("Rendering frame…")
+            do {
+                let destination = try await Task.detached(priority: .userInitiated) {
+                    var names = ExportNames()
+                    let target = names.allocate(path)
+                    let engine = GradeEngine()
+                    let frame = try await engine.captureVideoFrame(from: source, at: time, with: decision)
+                    try engine.writeCapturedFrame(frame.image, to: target)
+                    return target
+                }.value
+                reportWorkflowStatus("Saved \(destination.lastPathComponent).")
+            } catch {
+                reportWorkflowStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    func copyCurrentFrame() {
+        guard let source = selection, isVideo else { return }
+        let time = overlayTime ?? playhead
+        let decision = grade
+        Task {
+            reportWorkflowStatus("Rendering frame…")
+            do {
+                let png = try await Task.detached(priority: .userInitiated) {
+                    let engine = GradeEngine()
+                    let frame = try await engine.captureVideoFrame(from: source, at: time, with: decision)
+                    guard let bytes = engine.context.pngRepresentation(of: frame.image, format: .RGBA8,
+                                                                       colorSpace: GradeEngine.sRGB) else {
+                        throw LuttyError.message("Could not encode the captured frame.")
+                    }
+                    return bytes
+                }.value
+                NSPasteboard.general.clearContents()
+                guard NSPasteboard.general.setData(png, forType: .png) else {
+                    throw LuttyError.message("Could not copy the frame to the clipboard.")
+                }
+                reportWorkflowStatus("Copied the full-resolution frame.")
+            } catch {
+                reportWorkflowStatus(error.localizedDescription)
+            }
+        }
+    }
+}
+
+struct MediaMarkMenu: View {
+    let current: MediaMark
+    let apply: (MediaMark) -> Void
+
+    var body: some View {
+        ForEach(MediaMark.allCases, id: \.self) { mark in
+            Button {
+                apply(mark)
+            } label: {
+                Label(mark.title, systemImage: mark.icon)
+            }
+            .disabled(mark == current)
+        }
+    }
+}
+
+struct VideoFrameActions: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        LuttyIconMenu(title: "Grab Frame", systemImage: "camera",
+                      detail: "Save or copy the current video frame at full resolution.") {
+            Button("Save Frame…", systemImage: "square.and.arrow.down", action: workspace.saveCurrentFrame)
+            Button("Copy Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
+        }
+        .disabled(workspace.duration <= 0)
+    }
+}

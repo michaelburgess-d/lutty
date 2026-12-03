@@ -1,0 +1,297 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+
+enum ExportTarget: String, CaseIterable, Identifiable {
+    case instagramFeed = "instagram-feed"
+    case instagramStory = "instagram-story"
+    case youtubeHD = "youtube-1080p"
+    case youtube4K = "youtube-4k"
+    case whatsapp
+    case whatsapp480p = "whatsapp-480p"
+    case highDefImage = "high-def-image"
+    case highDefVideo = "high-def-video"
+    case custom
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .instagramFeed: "Instagram Feed"
+        case .instagramStory: "Instagram Story / Reel"
+        case .youtubeHD: "YouTube 1080p"
+        case .youtube4K: "YouTube 4K"
+        case .whatsapp: "WhatsApp"
+        case .whatsapp480p: "WhatsApp 480p"
+        case .highDefImage: "High-def image"
+        case .highDefVideo: "High-def video"
+        case .custom: "Custom"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .instagramFeed: "1080 × 1350"
+        case .instagramStory: "1080 × 1920"
+        case .youtubeHD: "1920 × 1080"
+        case .youtube4K: "3840 × 2160"
+        case .whatsapp: "1280 px long edge"
+        case .whatsapp480p: "Up to 854 × 480"
+        case .highDefImage: "16-bit TIFF + JPEG"
+        case .highDefVideo: "ProRes / HEVC"
+        case .custom: "Format and size"
+        }
+    }
+
+    var tileTitle: String {
+        switch self {
+        case .instagramFeed: "Feed"
+        case .instagramStory: "Story / Reel"
+        case .youtubeHD: "YouTube HD"
+        case .youtube4K: "YouTube 4K"
+        case .whatsapp, .whatsapp480p: "WhatsApp"
+        case .highDefImage: "Photo Master"
+        case .highDefVideo: "Video Master"
+        case .custom: "Custom"
+        }
+    }
+
+    var tileSubtitle: String {
+        switch self {
+        case .instagramFeed, .instagramStory: "Instagram · " + summary
+        case .whatsapp480p: "480p · 854 × 480"
+        default: summary
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .instagramFeed: "camera"
+        case .instagramStory: "play.rectangle"
+        case .youtubeHD, .youtube4K: "play.fill"
+        case .whatsapp, .whatsapp480p: "phone.bubble.fill"
+        case .highDefImage: "photo"
+        case .highDefVideo: "film"
+        case .custom: "slider.horizontal.3"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .instagramFeed, .instagramStory: .pink
+        case .youtubeHD, .youtube4K: .red
+        case .whatsapp, .whatsapp480p: .green
+        case .highDefImage: .cyan
+        case .highDefVideo: .purple
+        case .custom: .secondary
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .instagramFeed: "Portrait 4:5 output. Exports JPEG or H.264 video at 30 fps."
+        case .instagramStory: "Vertical 9:16 output. Exports JPEG or H.264 video at 30 fps."
+        case .youtubeHD: "Full HD MP4 with H.264 video and AAC audio."
+        case .youtube4K: "4K UHD MP4 with H.264 video and AAC audio."
+        case .whatsapp: "JPEG for photos or H.264 and AAC for video. Reduces video bitrate when the estimated file exceeds 16 MB."
+        case .whatsapp480p: "Smaller H.264 video. Fits landscape or portrait in a 480p frame and preserves the aspect ratio."
+        case .highDefImage: "Creates a 16-bit TIFF master and a JPEG copy at the cropped source dimensions."
+        case .highDefVideo: "QuickTime master at the cropped source dimensions. Select ProRes 422 or HEVC 10-bit."
+        case .custom: "Choose the output format, size, aspect, and bitrate or JPEG quality."
+        }
+    }
+
+}
+
+enum AppExportScope: String, CaseIterable {
+    case current = "Current Media"
+    case selected = "Selected Media"
+    case filtered = "Filtered Media"
+}
+
+enum ExportAspect: String, CaseIterable {
+    case keep
+    case set
+}
+
+struct AppExportJob: Identifiable {
+    enum Status: String { case waiting, rendering, done, failed, cancelled }
+    let id = UUID()
+    let source: URL
+    var destination: URL
+    let grade: Grade
+    let preset: ExportTarget
+    let aspect: ExportAspect
+    let location: Bool
+    let settings: [String: String]
+    var status = Status.waiting
+    var error: String?
+    var actualBytes: Int64?
+}
+
+struct ExportPanel: View {
+    @ObservedObject var workspace: Workspace
+    @AppStorage("LuttyExportShowPresets") private var showPresets = true
+    @AppStorage("LuttyExportShowSettings") private var showSettings = true
+
+    var body: some View {
+        InspectorSection(title: "Export Presets", symbol: "square.grid.2x2", expanded: $showPresets) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 2), spacing: 7) {
+                ForEach(ExportTarget.allCases) { target in
+                    presetButton(target)
+                }
+            }
+        }
+        InspectorSection(title: "Output Settings", symbol: "slider.horizontal.3", expanded: $showSettings) {
+            if let plan = workspace.exportPreviewPlan {
+                HStack {
+                    Text("Output frame")
+                    Spacer()
+                    Text("\(plan.width) × \(plan.height)").monospacedDigit()
+                }
+                .font(.subheadline.weight(.medium))
+                LabeledContent("Output format", value: plan.container.uppercased() + (plan.preservesAlpha ? " · Transparency" : ""))
+                    .font(.caption).foregroundStyle(.secondary)
+                if let bytes = plan.estimatedBytes {
+                    LabeledContent("Estimated size", value: bytes.formatted(.byteCount(style: .file)))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(plan.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.caption2).foregroundStyle(.orange)
+                }
+            }
+            if workspace.exportTarget == .highDefVideo && !workspace.deliveryBudget.enabled {
+                LuttyPicker("Codec", selection: $workspace.highDefCodec,
+                            choices: [.init("prores", "ProRes 422"), .init("hevc-10bit", "HEVC 10-bit")])
+            }
+            if workspace.exportTarget == .custom {
+                CustomExportControls(settings: $workspace.customExport, showsStill: !workspace.isVideo,
+                                     showsVideo: workspace.isVideo, targetSize: workspace.deliveryBudget.enabled)
+            }
+            TargetSizeControls(budget: $workspace.deliveryBudget, isVideo: workspace.isVideo,
+                               plan: workspace.exportPreviewPlan)
+            LuttyPicker("Framing", selection: $workspace.exportAspect,
+                        choices: [.init(.keep, "Keep Crop"), .init(.set, "Crop to Preset")])
+            Text(workspace.exportAspect == .keep
+                 ? "Keeps your crop inside the output frame. Bars fill any remaining space."
+                 : "Trims the image to fill the output frame.")
+                .font(.caption).foregroundStyle(.secondary)
+            LuttyPicker("Media scope", selection: $workspace.exportScope,
+                        choices: AppExportScope.allCases.map { .init($0, $0.rawValue) })
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Destination")
+                    Spacer()
+                    LuttyIconButton(title: "Choose Destination Folder", systemImage: "folder", action: workspace.chooseExportFolder)
+                }
+                HStack {
+                    if workspace.exportDirectory == nil && workspace.exportScope != .current {
+                        Text("Each source’s export folder")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if let directory = workspace.mainExportDestination {
+                        Text(directory.path())
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                            .help(directory.path())
+                    }
+                    if workspace.exportDirectory != nil {
+                        Spacer()
+                        LuttyIconButton(title: "Use Default Destination", systemImage: "arrow.counterclockwise") {
+                            workspace.exportDirectory = nil
+                        }
+                    }
+                }
+            }
+            Toggle("Include Location", isOn: $workspace.exportLocation)
+        }
+        if let last = workspace.workflow.lastExport {
+            LuttyIconButton(title: "Quick Export", systemImage: "bolt", shortcut: .quickExport, action: workspace.quickExport)
+                .disabled(workspace.selection == nil)
+            Text("\(ExportTarget(rawValue: last.preset)?.title ?? last.preset) · \(last.destination?.path ?? "Beside source")")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up", prominent: true, action: workspace.export)
+        .disabled(workspace.selection == nil || (workspace.deliveryBudget.enabled &&
+            (workspace.deliveryBudget.targetBytes == nil ||
+             (workspace.exportTarget == .custom && !workspace.isVideo &&
+              workspace.customExport.imageFormat == .png && workspace.exportScope == .current))))
+        if !workspace.exportJobs.isEmpty {
+            Divider()
+            Text("Queue").font(.headline)
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(workspace.exportJobs) { job in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(job.destination.lastPathComponent).lineLimit(1).font(.callout.weight(.medium))
+                        Text(job.error ?? job.actualBytes.map {
+                            "Done · \($0.formatted(.byteCount(style: .file)))"
+                        } ?? job.status.rawValue.capitalized)
+                            .font(.system(size: 12)).foregroundStyle(LuttyTheme.secondary)
+                        if [.waiting, .rendering].contains(job.status) {
+                            LuttyIconButton(title: "Cancel Export", systemImage: "xmark") { workspace.cancelExport(job.id) }
+                        } else if [.failed, .cancelled].contains(job.status) {
+                            LuttyIconButton(title: "Retry Export", systemImage: "arrow.clockwise") { workspace.retryExport(job.id) }
+                        } else if job.status == .done {
+                            LuttyIconButton(title: "Reveal in Finder", systemImage: "folder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([job.destination])
+                            }
+                            .disabled(!FileManager.default.fileExists(atPath: job.destination.path))
+                            PhotosSaveButton(photos: workspace.photos, url: job.destination,
+                                             exportID: job.id, jobs: workspace.jobs)
+                        }
+                    }
+                    .help(job.destination.path)
+                    .contextMenu {
+                        if job.status == .done && FileManager.default.fileExists(atPath: job.destination.path) {
+                            Button("Reveal in Finder", systemImage: "folder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([job.destination])
+                            }
+                            Button("Copy Path", systemImage: "doc.on.doc") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(job.destination.path, forType: .string)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private func presetButton(_ target: ExportTarget) -> some View {
+        let selected = workspace.exportTarget == target
+        return Button {
+            workspace.exportTarget = target
+        } label: {
+            VStack(spacing: 6) {
+                if target == .youtubeHD || target == .youtube4K {
+                    Image(systemName: target.icon)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 27, height: 18)
+                        .background(.red, in: RoundedRectangle(cornerRadius: 5))
+                } else {
+                    Image(systemName: target.icon)
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(target.tint)
+                        .frame(height: 19)
+                }
+                LuttyOptionLabel(title: target.tileTitle, subtitle: target.tileSubtitle)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity)
+            .frame(height: 75)
+            .background { LuttyTheme.optionSurface(selected: selected) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(target.title)
+        .accessibilityValue(target.summary)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .optionTooltip(target.title, detail: target.summary + " · " + target.detail)
+    }
+
+}

@@ -1,0 +1,192 @@
+import Foundation
+
+struct Command {
+    let id: String
+    let arguments: ClosedRange<Int>
+    let options: [String: Bool]
+    let usage: String
+    let status: String
+
+    init(_ usage: String, _ arguments: ClosedRange<Int> = 0...0, values: [String] = [],
+         flags: [String] = [], status: String = "ready") {
+        self.id = usage.split(separator: " ").prefix(2).joined(separator: " ")
+        self.arguments = arguments
+        self.options = Dictionary(uniqueKeysWithValues: values.map { ($0, true) } + flags.map { ($0, false) })
+        self.usage = usage
+        self.status = status
+    }
+
+    static let all: [Command] = [
+        .init("workspace init"),
+        .init("workspace status"),
+        .init("workspace defaults [--input PROFILE] [--auto MODE]", values: ["input", "auto"]),
+        .init("workspace recent"),
+        .init("workspace relink OLD NEW", 2...2),
+        .init("media open FOLDER [--recursive]", 1...1, flags: ["recursive"]),
+        .init("media add PATH...", 1...5_000),
+        .init("media drop PATH...", 1...5_000),
+        .init("media list [--kind all|still|video] [--search TEXT] [--sort name|modified] [--mark all|pick|reject|unmarked]",
+              values: ["kind", "search", "sort", "mark"]),
+        .init("media filter [--kind all|still|video] [--search TEXT] [--sort name|modified] [--mark all|pick|reject|unmarked]",
+              values: ["kind", "search", "sort", "mark"]),
+        .init("media mark pick|reject|unmarked [--scope SCOPE]", 1...1, values: ["scope"]),
+        .init("media select PATH... [--extend]", 1...5_000, flags: ["extend"]),
+        .init("media move previous|next [--extend]", 1...1, flags: ["extend"]),
+        .init("media info [PATH]", 0...1),
+        .init("media poster OUTPUT [--file PATH] [--long-edge PIXELS]", 1...1, values: ["file", "long-edge"]),
+        .init("look import PATH... [--role creative|input] [--gamut PROFILE]", 1...5_000, values: ["role", "gamut"]),
+        .init("look list [--search TEXT]", values: ["search"]),
+        .init("look inspect LOOK", 1...1),
+        .init("look remove LOOK", 1...1),
+        .init("look select LOOK [--strength NUMBER]", 1...1, values: ["strength"]),
+        .init("look preview LOOK OUTPUT [--time SECONDS] [--strength NUMBER] [--long-edge PIXELS]", 2...2,
+              values: ["time", "strength", "long-edge"]),
+        .init("look compare creative|normalized OUTPUT [--time SECONDS]", 2...2, values: ["time"]),
+        .init("look thumbnails DIRECTORY [--time SECONDS] [--long-edge PIXELS]", 1...1,
+              values: ["time", "long-edge"]),
+        .init("look apply [--scope current|selection|filtered] [--include-input] [--dry-run]",
+              values: ["scope"], flags: ["include-input", "dry-run"]),
+        .init("grade show [--file PATH]", values: ["file"]),
+        .init("grade input PROFILE [--lut LOOK]", 1...1, values: ["lut"]),
+        .init("grade auto MODE", 1...1),
+        .init("grade analyze [--file PATH]", values: ["file"]),
+        .init("edit recipe [JSON] [--recipe-file PATH] [--scope current|selection|filtered|picked|all] [--groups LIST]", 0...1,
+              values: ["scope", "recipe-file", "groups"]),
+        .init("edit reset [--file PATH]", values: ["file"]),
+        .init("recipe save NAME OUTPUT [--groups LIST]", 2...2, values: ["groups"]),
+        .init("automation list [--library PATH]", values: ["library"]),
+        .init("automation inspect NAME_OR_ID [--library PATH]", 1...1, values: ["library"]),
+        .init("automation export NAME_OR_ID OUTPUT [--library PATH]", 2...2, values: ["library"]),
+        .init("automation validate WORKFLOW [--saved] [--library PATH]", 1...1, values: ["library"], flags: ["saved"]),
+        .init("automation preview WORKFLOW [--saved] [--library PATH] [--scope SCOPE | --file PATH | --files-from PATH]",
+              1...1, values: ["library", "scope", "file", "files-from"], flags: ["saved"]),
+        .init("automation apply WORKFLOW [--saved] [--library PATH] [--scope SCOPE | --file PATH | --files-from PATH]",
+              1...1, values: ["library", "scope", "file", "files-from"], flags: ["saved"]),
+        .init("automation run WORKFLOW [DIRECTORY] [--saved] [--library PATH] [--scope SCOPE | --file PATH | --files-from PATH] [--preset ID] [--aspect keep|set] [--location include|omit] [--settings JSON | --settings-file PATH] [--dry-run | --enqueue]",
+              1...2, values: ["library", "scope", "file", "files-from", "preset", "aspect", "location", "settings", "settings-file"],
+              flags: ["saved", "dry-run", "enqueue"]),
+        .init("text presets"),
+        .init("shortcuts list [--profile PATH]", values: ["profile"]),
+        .init("shortcuts validate PATH", 1...1),
+        .init("shortcuts export OUTPUT [--profile PATH]", 1...1, values: ["profile"]),
+        .init("generate models [--kind image|video|svg] [--refresh]", values: ["kind"], flags: ["refresh"]),
+        .init("generate plan REQUEST.json", 1...1),
+        .init("generate submit REQUEST.json --max-cost-usd AMOUNT", 1...1, values: ["max-cost-usd"]),
+        .init("generate jobs"),
+        .init("generate status JOB", 1...1),
+        .init("generate wait JOB", 1...1),
+        .init("generate download JOB [--import]", 1...1, flags: ["import"]),
+        .init("generate budget [--per-job-usd AMOUNT|off] [--period-usd AMOUNT|off] [--period-days DAYS]",
+              values: ["per-job-usd", "period-usd", "period-days"]),
+        .init("generate key-status"),
+        .init("timeline list"),
+        .init("timeline split SECONDS", 1...1),
+        .init("timeline delete ID [--keep-gap]", 1...1, flags: ["keep-gap"]),
+        .init("timeline reset"),
+        .init("picture crop [--aspect ASPECT] [--rect X,Y,W,H]", values: ["aspect", "rect"]),
+        .init("picture nudge EDGE [--dx PIXELS] [--dy PIXELS]", 1...1, values: ["dx", "dy"]),
+        .init("view page media|looks|picture|text|export|batch|generation|automation|workflows|settings", 1...1),
+        .init("view zoom fit|actual|toggle|FACTOR", 1...1),
+        .init("view pan X Y", 2...2),
+        .init("view status"),
+        .init("view render OUTPUT [--width PIXELS] [--height PIXELS] [--time SECONDS]", 1...1, values: ["width", "height", "time"]),
+        .init("transport status"),
+        .init("transport seek SECONDS", 1...1),
+        .init("transport scrub SECONDS [OUTPUT]", 1...2),
+        .init("transport step FRAMES", 1...1),
+        .init("transport speed RATE", 1...1),
+        .init("transport play [--seconds SECONDS]", values: ["seconds"]),
+        .init("transport pause"),
+        .init("export formats"),
+        .init("export presets"),
+        .init("export preset ID", 1...1),
+        .init("export plan [DIRECTORY] [--preset ID] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--settings JSON]",
+              0...1, values: ["preset", "scope", "aspect", "location", "settings"]),
+        .init("export run [DIRECTORY] [--preset ID] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--settings JSON] [--enqueue]",
+              0...1, values: ["preset", "scope", "aspect", "location", "settings"], flags: ["enqueue"]),
+        .init("export batch [DIRECTORY] [--preset ID] [--scope SCOPE | --files-from PATH] [--recipe JSON | --recipe-file PATH | --workflow-file PATH | --workflow NAME_OR_ID] [--library PATH] [--groups LIST] [--settings JSON | --settings-file PATH] [--aspect keep|set] [--location include|omit] [--dry-run | --enqueue]",
+              0...1, values: ["preset", "scope", "files-from", "recipe", "recipe-file", "workflow-file", "workflow", "library", "groups",
+                            "settings", "settings-file", "aspect", "location"],
+              flags: ["dry-run", "enqueue"]),
+        .init("export frame OUTPUT [--time SECONDS]", 1...1, values: ["time"]),
+        .init("export preview OUTPUT [--preset ID] [--aspect keep|set] [--settings JSON]", 1...1, values: ["preset", "aspect", "settings"]),
+        .init("export queue"),
+        .init("export wait JOB... [--seconds SECONDS]", 1...10_000, values: ["seconds"]),
+        .init("export cancel JOB", 1...1),
+        .init("export retry JOB", 1...1),
+        .init("cache stats"),
+        .init("cache clear"),
+        .init("cache benchmark [--runs N] [--file PATH]", values: ["runs", "file"]),
+        .init("debug info OUTPUT", 1...1),
+        .init("ui screenshot OUTPUT [--app BUNDLE] [--file PATH] [--look PATH] [--page PAGE] [--time SECONDS] [--backend auto|content|window]",
+              1...1, values: ["app", "file", "look", "page", "time", "backend"]),
+        .init("ui action ACTION [--app BUNDLE] [--value VALUE] [--profile PATH]", 1...1, values: ["app", "value", "profile"]),
+    ]
+}
+
+struct Invocation {
+    let command: Command
+    let arguments: [String]
+    let options: [String: String]
+
+    init(_ command: Command, tokens: ArraySlice<String>) throws {
+        self.command = command
+        var arguments: [String] = []
+        var options: [String: String] = [:]
+        var tokens = tokens
+        while let token = tokens.popFirst() {
+            if token == "--" { arguments.append(contentsOf: tokens); break }
+            guard token.hasPrefix("--") else { arguments.append(token); continue }
+            let key = String(token.dropFirst(2))
+            guard let hasValue = command.options[key], options[key] == nil else {
+                throw CLIError.usage("Unknown or repeated option \(token).")
+            }
+            if hasValue {
+                guard let value = tokens.popFirst(), !value.hasPrefix("--") else {
+                    throw CLIError.usage("Missing value for \(token).")
+                }
+                options[key] = value
+            } else {
+                options[key] = ""
+            }
+        }
+        guard command.arguments.contains(arguments.count) else { throw CLIError.usage(command.usage) }
+        self.arguments = arguments
+        self.options = options
+    }
+
+    subscript(_ key: String) -> String? { options[key] }
+
+    func number(_ value: String, in range: ClosedRange<Double>, label: String) throws -> Double {
+        guard let number = Double(value), number.isFinite, range.contains(number) else {
+            throw CLIError.usage("\(label) must be between \(range.lowerBound) and \(range.upperBound).")
+        }
+        return number
+    }
+
+    func integer(_ value: String, in range: ClosedRange<Int>, label: String) throws -> Int {
+        guard let number = Int(value), range.contains(number) else {
+            throw CLIError.usage("\(label) must be an integer between \(range.lowerBound) and \(range.upperBound).")
+        }
+        return number
+    }
+
+    func choice(_ value: String, from values: [String], label: String) throws -> String {
+        guard values.contains(value) else { throw CLIError.usage("\(label) must be one of \(values.joined(separator: ", ")).") }
+        return value
+    }
+}
+
+enum CLIError: Error {
+    case usage(String)
+    case pending(String)
+    case failed(String, String)
+
+    var details: (String, String, Int32) {
+        switch self {
+        case .usage(let message): ("E_USAGE", message, 2)
+        case .pending(let feature): ("E_NOT_IMPLEMENTED", feature, 3)
+        case .failed(let code, let message): (code, message, 1)
+        }
+    }
+}

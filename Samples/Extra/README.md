@@ -1,0 +1,37 @@
+# Extra Lutty fixtures
+
+Open this folder in Lutty to test real motion and a camera RAW still.
+
+| Fixture | Lutty input profile | Format | Bytes |
+| --- | --- | --- | ---: |
+| `Lavender-Rec709.mp4` | Display (`display`) | H.264, 8-bit 4:2:0, limited-range Rec.709 | 5,226,248 |
+| `Lavender-SLog3-Cine-Derived.mp4` | S-Log3 / S-Gamut3.Cine (`slog3-cine`) | HEVC Main 10 (`hvc1`), 10-bit 4:2:0, full range | 3,360,638 |
+| `Sony-RX100V-Flower.ARW` | Display (`display`) | Sony DSC-RX100M5 camera RAW, 12-bit compressed, 5472 × 3648 developed | 20,655,616 |
+
+Set the log clip's profile explicitly. In a CLI workspace use `grade input slog3-cine` after selecting the clip, or pass `--slog3` to a direct `frame` or `export` command.
+
+## Video provenance
+
+Both MP4s come from **Lavender - 17156** by **Tetzemann**, who published the footage of bumblebees and butterflies as their own work under CC0 1.0. [Wikimedia Commons source and license declaration](https://commons.wikimedia.org/wiki/File:Lavender_-_17156.webm) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) · [WebM download](https://upload.wikimedia.org/wikipedia/commons/4/4e/Lavender_-_17156.webm)
+
+The source is a 1920 × 1080, 8-bit VP8 WebM. Both derivatives use the first 240 frames on a 30000/1001 fps timeline (8.008 s). They are downscaled to 1280 × 720 with Lanczos and have no audio. The source lacks container color tags, so the conversion assumes limited-range BT.601 for VP8 YCbCr and Rec.709 primaries and transfer for the decoded RGB. [VP8 decoding guide, §9.2](https://www.rfc-editor.org/rfc/rfc6386.html#section-9.2)
+
+The log derivative uses an inverse Rec.709 transfer, a linear D65 gamut conversion from Rec.709 to S-Gamut3.Cine, and Sony's S-Log3 encoding formula. The MP4 signals the BT.709 YCbCr matrix and full range. Its primaries and transfer tags are unspecified, so use the named Lutty profile for normalization. [Sony technical summary](https://pro.sony/s3/cms-static-content/uploadfile/06/1237494271406.pdf#page=6)
+
+The log clip supports normalization, LUT, playback and export tests on real motion. Its source is already SDR and compressed, so the conversion cannot recover camera latitude, highlight detail beyond the SDR source, or original sensor noise. Camera metadata and native XAVC decoding require a separately sourced camera original. The SDR clip is a visual reference for the same scene. Independent encodes and chroma subsampling make pixel-exact comparison inappropriate.
+
+## Photo provenance
+
+**Rolf Meyerhoff** is credited in the original EXIF as artist and copyright holder. The raw.pixls.us repository lists file **1324** under CC0 1.0. The ARW is byte-for-byte identical to the archive file. The red pot, green leaves and white flower give strong color and neutral references in a single frame. Lutty develops the file through macOS Core Image. [raw.pixls.us repository](https://raw.pixls.us/) · [Per-file EXIF](https://raw.pixls.us/getfile.php/1324/exif/RAW_SONY_RX100M5.ARW.exif.txt) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+
+## Integrity and reproduction
+
+`Scripts/fetch-extra-samples.sh` restores missing fixtures and verifies upstream bytes before use. Rebuilding the videos requires Python 3 and FFmpeg with libx264 and libx265. These hashes identify the supplied files, encoded with FFmpeg 9.0.2. Local rebuilds may differ across encoder versions or architectures.
+
+```text
+24c4a5feff414e7477774eda11c395a701d26d50779c28b099ef99a3baefdcfc  Lavender-Rec709.mp4
+4e18ea9d3e624ae3f700071cb5968568534e67ceda1b47179148ff2034b4833f  Lavender-SLog3-Cine-Derived.mp4
+82a4c49ca797eb67732021be9fb2ed19b4dc1f6d90286167b1fc80f688f21bce  Sony-RX100V-Flower.ARW
+```
+
+Upstream WebM SHA-256 is `bdce24cd02fae1782b75a83cd7240ca08abffe723607828f95ef37f3df01f7bc`. The upstream ARW has the same SHA-256 as the supplied file.

@@ -1,0 +1,233 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct AutomationPanel: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var automation: AutomationWorkspace
+
+    var body: some View {
+        HStack(spacing: 0) {
+            library.frame(width: 215)
+            Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    TabHeading(title: "Automation", page: .automation, wide: true)
+                    editor
+                    runControls
+                    AutomationRunReport(automation: automation)
+                }
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding(20)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .foregroundStyle(LuttyTheme.primary)
+    }
+
+    private var library: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Workflows").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                LuttyIconButton(title: "New Workflow", systemImage: "plus") { automation.select(nil) }
+                    .disabled(!automation.canEdit || automation.unsaved || automation.running)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(automation.saved) { workflow in
+                        let selected = workflow.id == automation.draft.id
+                        Button { automation.select(workflow.id) } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(workflow.name).lineLimit(1).font(.callout.weight(.semibold))
+                                    Text("\(workflow.steps.count) \(workflow.steps.count == 1 ? "step" : "steps")")
+                                        .font(.system(size: 12)).foregroundStyle(LuttyTheme.secondary)
+                                }
+                                Spacer()
+                                if selected {
+                                    Image(systemName: "checkmark").foregroundStyle(LuttyTheme.accent)
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background {
+                                if selected { LuttyTheme.optionSurface(selected: true) }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .disabled(!automation.canEdit || automation.unsaved || automation.running)
+                    }
+                }
+            }
+            LuttyIconButton(title: "Import Workflow", systemImage: "square.and.arrow.down", action: importWorkflow)
+                .disabled(!automation.canEdit || automation.unsaved || automation.running)
+        }
+        .padding(12)
+        .background(LuttyTheme.rail)
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Workflow Name", text: Binding(get: { automation.draft.name }, set: automation.rename))
+                .font(.title.weight(.semibold))
+                .disabled(!automation.canEdit)
+            if let asset = automation.recordingAsset {
+                Label("Recording edits on \(asset.lastPathComponent)", systemImage: "record.circle")
+                    .foregroundStyle(.red)
+                LuttyIconButton(title: "Pause Recording", systemImage: "pause.fill", prominent: true, action: automation.pause)
+            } else {
+                HStack {
+                    LuttyIconButton(title: "Record Workflow", systemImage: "record.circle") { beginRecording() }
+                        .disabled(workspace.selection == nil || !automation.canEdit || automation.running)
+                    if !automation.draft.steps.isEmpty {
+                        LuttyIconButton(title: "Record at Start", systemImage: "arrow.up.to.line") { beginRecording(at: 0) }
+                            .disabled(workspace.selection == nil || !automation.canEdit || automation.running)
+                    }
+                    if automation.processingSteps || automation.saving { ProgressView().controlSize(.small) }
+                    Spacer()
+                    LuttyIconMenu(title: "Manage Workflow", systemImage: "ellipsis.circle") {
+                        Button("Export Workflow…", action: exportWorkflow)
+                            .disabled(!automation.canEdit || automation.draft.steps.isEmpty)
+                        Button("Revert Unsaved Changes", action: automation.revert)
+                            .disabled(!automation.canEdit || !automation.unsaved)
+                        if automation.saved.contains(where: { $0.id == automation.draft.id }) {
+                            Button("Remove Saved Workflow", role: .destructive) { automation.removeSaved(automation.draft.id) }
+                                .disabled(!automation.canEdit || automation.running)
+                        }
+                    }
+                    LuttyIconButton(title: "Save Workflow", systemImage: "checkmark", prominent: true, action: automation.save)
+                        .disabled(!automation.canEdit || !automation.unsaved || automation.draft.steps.isEmpty)
+                }
+                if automation.draft.steps.isEmpty {
+                    Text(workspace.selection == nil ? "Select a photo or video to record a workflow."
+                         : "Press Record, edit the selected item, then pause to review its steps.")
+                        .font(.callout)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+            let steps = automation.draft.steps
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                HStack(spacing: 8) {
+                    Text(step.title).font(.callout.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
+                    if step.requiresVideo { Image(systemName: "film").help("Requires video") }
+                    stepButton("Record After Step", icon: "record.circle") { beginRecording(at: index + 1) }
+                        .disabled(workspace.selection == nil || automation.running)
+                    stepButton("Move Step Up", icon: "arrow.up") { automation.move(step.id, by: -1) }
+                        .disabled(index == 0)
+                    stepButton("Move Step Down", icon: "arrow.down") { automation.move(step.id, by: 1) }
+                        .disabled(index == steps.count - 1)
+                    stepButton("Delete Step", icon: "trash") { automation.remove(step.id) }
+                }
+                .padding(9)
+                .background { LuttyTheme.optionSurface(selected: false) }
+                .disabled(!automation.canEdit)
+            }
+        }
+    }
+
+    private var runControls: some View {
+        HStack {
+            runMenu("Preview Workflow", symbol: "eye", purpose: .preview)
+            runMenu("Apply Workflow", symbol: "checkmark.circle", purpose: .apply)
+        }
+        .disabled(!automation.canEdit || automation.running || automation.draft.steps.isEmpty)
+    }
+
+    private func runMenu(_ title: String, symbol: String, purpose: AutomationRunPurpose) -> some View {
+        LuttyIconMenu(title: title, systemImage: symbol) {
+            Button("Current Asset") {
+                guard let url = workspace.selection else { return }
+                workspace.runAutomation(automation.draft, on: [url], purpose: purpose)
+            }
+            .disabled(workspace.selection == nil)
+            Button("Selected Assets") {
+                let urls = workspace.media.filter(workspace.mediaSelection.contains)
+                workspace.runAutomation(automation.draft, on: urls, purpose: purpose)
+            }
+            .disabled(workspace.mediaSelection.isEmpty)
+        }
+    }
+
+    private func stepButton(_ title: String, icon: String, perform: @escaping () -> Void) -> some View {
+        LuttyIconButton(title: title, systemImage: icon, action: perform)
+    }
+
+    private func beginRecording(at index: Int? = nil) {
+        if let selected = workspace.selection { automation.begin(on: selected, at: index) }
+    }
+
+    private func importWorkflow() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        if panel.runModal() == .OK, let url = panel.url { automation.importWorkflow(from: url) }
+    }
+
+    private func exportWorkflow() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = automation.draft.name.replacingOccurrences(of: "/", with: "-") + ".lutty-workflow.json"
+        if panel.runModal() == .OK, let url = panel.url { automation.exportWorkflow(to: url) }
+    }
+}
+
+struct AutomationRunReport: View {
+    @ObservedObject var automation: AutomationWorkspace
+
+    var body: some View {
+        if let message = automation.message {
+            Text(message).font(.callout).textSelection(.enabled)
+        }
+        if !automation.report.isEmpty {
+            DisclosureGroup("Results (\(automation.report.count))") {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(automation.report) { item in
+                        HStack {
+                            Image(systemName: item.error == nil ? "checkmark.circle" : "exclamationmark.circle")
+                            Text(item.id.lastPathComponent).lineLimit(1)
+                            if let error = item.error { Text(error).foregroundStyle(.secondary) }
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct AutomationBatchControls: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var automation: AutomationWorkspace
+
+    var body: some View {
+        LuttyPicker("Workflow", selection: $automation.batchWorkflowID,
+                    choices: [.init(nil, "None")] + automation.saved.map { .init($0.id, $0.name) })
+        .disabled(automation.running)
+        if let workflow = automation.batchWorkflow {
+            LuttyIconButton(title: "Preview Workflow", systemImage: "eye") {
+                let selected = workspace.media.filter(workspace.batchSelection.contains)
+                workspace.runAutomation(workflow, on: selected, purpose: .batchPreview)
+            }
+            .disabled(workspace.batchSelection.isEmpty || automation.running)
+            AutomationRunReport(automation: automation)
+        }
+    }
+}
+
+struct AutomationRecordingBadge: View {
+    @ObservedObject var automation: AutomationWorkspace
+
+    var body: some View {
+        if let asset = automation.recordingAsset {
+            LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill",
+                            detail: "Recording edits to \(asset.lastPathComponent).", prominent: true, action: automation.pause)
+        }
+    }
+}
+
+enum AutomationRunPurpose: Equatable, Sendable {
+    case preview, batchPreview, apply, export
+}

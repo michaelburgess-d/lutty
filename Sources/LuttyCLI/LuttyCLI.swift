@@ -1,0 +1,233 @@
+import CoreImage
+import Foundation
+import LuttyCore
+
+@main
+struct LuttyCLI {
+    static let legacy = [
+        Command("frame SOURCE OUTPUT [--lut FILE] [--slog3] [--time SECONDS]", 2...2,
+                values: ["lut", "time"], flags: ["slog3"]),
+        Command("export SOURCE OUTPUT [--lut FILE] [--slog3]", 2...2, values: ["lut"], flags: ["slog3"]),
+    ]
+
+    static func main() async {
+        var args = CommandLine.arguments.dropFirst()
+        var forceJSON = false
+        var workspace: String?
+        var human = false
+        do {
+            if args.count == 2, args.first == "--export-worker", let workspace = args.last {
+                try await ExportQueue.run(workspace)
+                return
+            }
+            while let argument = args.first {
+                if argument == "--json" {
+                    forceJSON = true
+                    args.removeFirst()
+                } else if argument == "--workspace" {
+                    args.removeFirst()
+                    guard let path = args.popFirst(), workspace == nil, !path.hasPrefix("--") else {
+                        throw CLIError.usage("--workspace takes one file path.")
+                    }
+                    workspace = path
+                } else { break }
+            }
+            if args.isEmpty || args == ["--help"] || args == ["help"] {
+                print(help())
+                return
+            }
+            if args == ["capabilities"] {
+                try emit(["ok": true, "result": ["commands": Command.all.map {
+                    ["command": $0.id, "status": $0.status, "usage": $0.usage]
+                }, "presets": try json(Preset.all)]])
+                return
+            }
+            let key = args.first == "style" ? (["look"] + args.dropFirst().prefix(1)).joined(separator: " ")
+                : args.prefix(2).joined(separator: " ")
+            if let spec = Command.all.first(where: { $0.id == key }) {
+                if args.dropFirst(2) == ["--help"] { print(spec.usage); return }
+                let invocation = try Invocation(spec, tokens: args.dropFirst(2))
+                if spec.status == "planned" { throw CLIError.pending(spec.id.replacingOccurrences(of: " ", with: ".")) }
+                let result = try await run(invocation, workspace: workspace)
+                try emit(["ok": true, "result": result])
+                return
+            }
+            if let spec = legacy.first(where: { $0.usage.split(separator: " ").first.map(String.init) == args.first }) {
+                if args.dropFirst() == ["--help"] { print(spec.usage); return }
+                human = !forceJSON
+                let invocation = try Invocation(spec, tokens: args.dropFirst())
+                let result = try await direct(invocation, export: args.first == "export")
+                if human, let path = result["output"] as? String { print(path) }
+                else { try emit(["ok": true, "result": result]) }
+                return
+            }
+            throw CLIError.usage("Unknown command. Run lutty-cli help.")
+        } catch {
+            let details = (error as? CLIError ?? .failed("E_OPERATION", error.localizedDescription)).details
+            if human {
+                FileHandle.standardError.write(Data("lutty-cli: \(details.1)\n".utf8))
+            } else {
+                try? emit(["ok": false, "error": ["code": details.0, "message": details.1]])
+            }
+            exit(details.2)
+        }
+    }
+
+    static func help() -> String {
+        let commands = Command.all.map { "  \($0.usage)  [\($0.status)]" }.joined(separator: "\n")
+        return """
+        Usage: lutty-cli [--json] [--workspace FILE] COMMAND
+        Use capabilities for the versioned command and preset inventory.
+        State commands require an explicit workspace initialized with workspace init.
+
+        \(commands)
+
+        Direct commands (no workspace):
+        \(legacy.map { "  " + $0.usage }.joined(separator: "\n"))
+        """
+    }
+
+    static func emit(_ fields: [String: Any]) throws {
+        var envelope = fields
+        envelope["version"] = 1
+        let data = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys, .withoutEscapingSlashes])
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(Data([10]))
+    }
+
+    static func direct(_ command: Invocation, export: Bool) async throws -> [String: Any] {
+        let source = WorkspaceState.path(command.arguments[0])
+        let output = WorkspaceState.path(command.arguments[1])
+        let file = URL(fileURLWithPath: source)
+        try Render.requireNewFile(URL(fileURLWithPath: output))
+        var grade = Grade()
+        if command["slog3"] != nil {
+            guard GradeEngine.isVideo(file) else { throw CLIError.usage("--slog3 requires a video.") }
+            grade.input = .slog3Cine
+        }
+        if let lut = command["lut"] { grade.look = try Cube(file: URL(fileURLWithPath: lut)) }
+        let render = Render()
+        if export && GradeEngine.isVideo(file) {
+            guard URL(fileURLWithPath: output).pathExtension.lowercased() == "mp4" else {
+                throw CLIError.usage("Video exports use .mp4.")
+            }
+            try await render.engine.exportVideo(from: file, with: grade, to: URL(fileURLWithPath: output))
+            return ["output": output, "preset": "prototype"]
+        }
+        let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
+        let frame = try await render.frame(source, at: time, grade: grade)
+        let image = render.graded(frame, with: grade)
+        try render.write(image, to: output)
+        return render.stillResult(image, file: output, time: frame.time)
+    }
+
+    static func loadShortcutProfile(_ path: String) throws -> ShortcutProfile {
+        let data = try Data(contentsOf: URL(fileURLWithPath: WorkspaceState.path(path)))
+        do { return try JSONDecoder().decode(ShortcutProfile.self, from: data) }
+        catch { throw CLIError.usage("Invalid shortcut profile: \(error.localizedDescription)") }
+    }
+
+    static func run(_ command: Invocation, workspace: String?) async throws -> Any {
+        if command.command.id.hasPrefix("generate ") {
+            return try await GenerationCommands.run(command, workspace: workspace)
+        }
+        switch command.command.id {
+        case "text presets":
+            return TextPreset.allCases.map { ["id": $0.rawValue, "name": $0.title, "kind": $0.kind.rawValue] }
+        case "shortcuts list":
+            let profile = try command["profile"].map(loadShortcutProfile) ?? ShortcutProfile()
+            let problems = profile.validationProblems()
+            if !problems.isEmpty { throw CLIError.usage(problems.joined(separator: "\n")) }
+            let actions: [[String: Any]] = ShortcutAction.allCases.map { action in
+                ["id": action.rawValue, "name": action.title, "scope": action.scope.rawValue,
+                 "bindings": profile.bindings(for: action).map(\.display)]
+            }
+            return ["version": profile.version, "actions": actions]
+        case "shortcuts validate":
+            let profile = try loadShortcutProfile(command.arguments[0])
+            let problems = profile.validationProblems()
+            return ["version": profile.version, "valid": problems.isEmpty, "problems": problems]
+        case "shortcuts export":
+            let profile = try command["profile"].map(loadShortcutProfile) ?? ShortcutProfile()
+            let problems = profile.validationProblems()
+            guard problems.isEmpty else { throw CLIError.usage(problems.joined(separator: "\n")) }
+            let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
+            try Render.requireNewFile(output)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(profile).write(to: output, options: .withoutOverwriting)
+            return ["output": output.path, "version": profile.version]
+        case "export formats": return try json(MediaFormats.capabilities)
+        case "automation list":
+            return ["workflows": try AutomationCommands.savedWorkflows(at: command["library"]).map(AutomationCommands.describe)]
+        case "automation inspect":
+            let workflow = try AutomationCommands.resolve(command.arguments[0], saved: true, libraryPath: command["library"])
+            return ["summary": AutomationCommands.describe(workflow), "workflow": try json(workflow)]
+        case "automation export":
+            let workflow = try AutomationCommands.resolve(command.arguments[0], saved: true, libraryPath: command["library"])
+            return try AutomationCommands.exportSaved(workflow, to: command.arguments[1])
+        case "automation validate":
+            let workflow = try AutomationCommands.resolve(command.arguments[0], saved: command["saved"] != nil,
+                                                           libraryPath: command["library"])
+            return AutomationCommands.describe(workflow)
+        case "export presets": return try json(Preset.all)
+        case "export preset": return try json(Preset.named(command.arguments[0]))
+        case "ui screenshot": return try await Screenshot.capture(command)
+        case "ui action":
+            let state = try workspace.map { try WorkspaceLock($0).load() }
+            return try await AdditionalCommands.uiAction(command, state: state)
+        default: break
+        }
+        guard let workspace else { throw CLIError.usage("Provide --workspace FILE before the command.") }
+        let id = command.command.id
+        if id == "export wait" {
+            let seconds = try command.number(command["seconds"] ?? "30", in: 0...86_400, label: "seconds")
+            let path = WorkspaceState.path(workspace)
+            let jobs = try await ExportQueue.wait(path, ids: command.arguments, seconds: seconds)
+            if jobs.count == 1 { return try json(jobs[0]) }
+            return ["jobs": try json(jobs), "failures": jobs.filter { $0.status == "failed" }.count]
+        }
+        let path = WorkspaceState.path(workspace)
+        let batchExport = id == "export batch" || id == "automation run"
+        // Read streamed input before acquiring the workspace lock. A manifest producer
+        // may itself need the workspace (for example, to list the current selection).
+        let file = id.hasPrefix("automation ") ? command["file"] : nil
+        let source = command["files-from"]
+        guard [source, file, command["scope"]].compactMap({ $0 }).count <= 1 else {
+            throw CLIError.usage("Choose one of --files-from, --file, or --scope.")
+        }
+        let manifest = try source.map(BatchInput.paths(from:)) ?? file.map { [WorkspaceState.path($0)] }
+        if id == "media info" || id == "export plan" || id == "automation preview" ||
+            (batchExport && command["dry-run"] != nil) {
+            let snapshot = try WorkspaceLock(path).load()
+            return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
+        }
+        let result: Any
+        do {
+            let lock = try WorkspaceLock(path)
+            if id == "workspace init" {
+                try Render.requireNewFile(lock.url)
+                try lock.save(WorkspaceState())
+                return ["workspace": lock.url.path]
+            }
+            let state = try lock.load()
+            let operation = WorkspaceOperation(command: command, state: state, manifestFiles: manifest)
+            let (output, update) = try await operation.run()
+            if let update { try lock.save(update) }
+            result = output
+        }
+        if id == "export retry" { try ExportQueue.kick(path) }
+        if id == "export run" || batchExport, command["dry-run"] == nil, let response = result as? [String: Any],
+           let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }), !ids.isEmpty {
+            try ExportQueue.kick(path)
+            if command["enqueue"] == nil {
+                let jobs = try await ExportQueue.wait(path, ids: ids, seconds: nil)
+                var complete = response
+                complete["jobs"] = try json(jobs)
+                complete["failures"] = jobs.filter { $0.status == "failed" }.count
+                return complete
+            }
+        }
+        return result
+    }
+}
