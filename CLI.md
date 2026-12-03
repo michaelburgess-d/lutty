@@ -51,13 +51,15 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 | Crop | `picture crop --aspect original\|1:1\|4:5\|3:4\|2:3\|9:16\|4:3\|3:2\|16:9\|2:1\|2.39:1`. Free crop and custom placement use `--rect X,Y,W,H`, normalized from the lower-left. `picture nudge EDGE --dx PIXELS --dy PIXELS` uses source pixels. |
 | Recipes | `recipe save NAME OUTPUT` captures portable edit groups. `edit recipe` applies either the portable file or a legacy JSON edit object. `edit reset` clears edits while preserving the capture's default input interpretation and leaving Auto off. |
 | Timeline | `timeline list/split/delete/reset` uses edited seconds. Delete a section by ID. Add `--keep-gap` to retain black video and silence. |
-| Viewer | `view page/status/zoom/pan/render`. Use `styles` or the compatible `looks` identifier for Styles and `workflows` for the saved-workflow browser. Zoom accepts fit, actual, toggle, or a factor from 1 to 8. Pan is in viewport pixels, with positive Y up. |
+| Viewer | `view page/status/zoom/pan/render`. Use `styles` or the compatible `looks` identifier for Styles, `workflows` for saved workflows, or `help` for tutorials. `view fullscreen on|off|toggle` changes the preview presentation. `view layout --width POINTS --height POINTS` reports the canvas and transport positions for the supplied preview area. Zoom accepts fit, actual, toggle, or a factor from 1 to 8. Pan is in viewport pixels, with positive Y up. |
 | Transport | `transport status/seek/scrub/step/speed/play/pause`. Seek and scrub report the decoded timestamp and scrub can write an image. Step uses track sample timestamps. Playback returns observed times for a bounded interval. Positive rates include 0.1× and 0.33×. Reverse and 4×/8× use stepped playback when the player cannot deliver frames directly. |
 | Export | `export presets/preset/plan/run/batch/frame/preview/queue/wait/cancel/retry`. Named presets support full-length output and retain audio when present. Use `--enqueue` to start an asynchronous queue. The legacy `prototype` preset writes a full-size JPEG or the first three seconds of silent H.264 video. |
 | Diagnostics | `cache stats/clear/benchmark` and `debug info` inspect the preview cache, measure latency, and write diagnostics without local file paths. |
-| UI automation | `ui action ACTION --value JSON` checks typed interactions against an isolated workspace model without launching the app. It covers `drop`, `key`, `hover-look`, `hover-scrub`, `scrub`, and `drag-crop`. The hover action leaves the playhead in place. `ui screenshot` opens a native test window for visual inspection. |
+| UI automation | `ui action ACTION --value JSON` checks typed interactions against an isolated workspace model without launching the app. `fullscreen` takes a JSON string of `on`, `off`, or `toggle`. `open-cleanup` reports the selected file and the source-frame time when the playhead is over video. `ui screenshot` opens a native test window. Add `--preview-fullscreen` or `--cleanup` with `--file`, or use `--tutorial video` to capture the first guided step. |
 
 `look preview` does not commit an edit. `look compare creative` bypasses the creative slot. `look compare normalized` also bypasses Auto. Look strengths are fractions from 0 to 1. `look apply` and export commands accept `--scope current|selection|filtered`. Applying a look keeps each target's crop. `--include-input` extends the operation to video input profiles. `--dry-run` returns the target paths and the input profiles that would change.
+
+In `edit recipe` JSON, a style layer's `mask` can be `whole`, `brush`, or `inverseBrush`. Inverse Brush starts with the style across the frame and removes it along each stroke. Set `erases: true` on an inverse stroke to restore the style. Each stroke can include an optional `feather` from 0 to 1. A value of 1 adds a soft edge one brush radius wide, and omitted feather keeps the recorded radius and hardness.
 
 Export presets are `instagram-feed`, `instagram-story` (alias `instagram-reel`), `youtube-1080p`, `youtube-4k`, `whatsapp`, `whatsapp-480p`, `high-def-image`, `high-def-video`, and `custom`, plus `prototype`. Plans accept `--aspect keep|set`, `--location include|omit`, and a JSON object via `--settings`. The full preset contract includes codec, dimensions, frame rate, audio, quality, bitrate, aspect, and metadata behavior described in [DESIGN.md](DESIGN.md). `--settings` is intended for overrides such as `{"codec":"hevc-10bit"}` and custom sizing such as `{"codec":"hevc","longEdge":480}`. Outputs use a preset suffix and receive a numeric suffix if a file already exists.
 
@@ -129,6 +131,32 @@ The request JSON requires `modelID`, `kind` (`image`, `video`, or `svg`) and `pr
 
 A plan makes no paid generation request. It returns the provider, approved price bound when available, and quote expiry. A submission requires an explicit positive maximum dollar amount and checks both local caps. The returned local job UUID is used for status, waiting, and downloads. `generate status` reads local history without a key. With a key, it can refresh remote state. `--import` adds editable files from a completed download to the specified CLI workspace. SVG jobs can return an editable PNG derivative alongside the original.
 
+For image cleanup, choose a model that accepts image references. To clean up one video frame, supply a reference such as `{"file":"clip.mp4","role":"reference","videoFrame":{"seconds":2.5,"input":"slog3Cine"}}`. The time is measured on the source clip. Available input profiles are `display`, `slog3Cine`, and `slog3Gamut3`. Lutty sends a metadata-free JPEG with the selected input profile applied.
+
+For full-clip cleanup, use model `black-forest-labs/flux-video-edit`, kind `video`, and one reference such as `{"file":"clip.mp4","role":"source_video"}`. The source MP4 must be at most 15 seconds and 50 MiB. Lutty prices the job from the source duration and sends the full source file after approval, including its audio and embedded metadata. The provider returns a separate video. [OpenRouter FLUX Video Edit](https://openrouter.ai/black-forest-labs/flux-video-edit)
+
+Use `generate cleanup` to build the same request directly from a file.
+
+```sh
+"$cli" generate cleanup photo.ARW --target photo --model bytedance-seed/seedream-4.5
+"$cli" generate cleanup clip.mp4 --target frame --model bytedance-seed/seedream-4.5 --time 2.5 --input slog3-cine --mode color
+"$cli" --workspace "$session" generate cleanup clip.mp4 --target clip --model black-forest-labs/flux-video-edit --mode custom --prompt "Remove the dust speck in the upper-right corner."
+```
+
+These commands return a quote. Add `--max-cost-usd AMOUNT` to authorize submission through the same budget checks as `generate submit`. The default mode is `denoise`. Use `--mode color` for color restoration or give `--prompt TEXT` to supply your own instructions.
+
+### Audio editing
+
+Use these commands with a workspace that has a video selected.
+
+```sh
+"$cli" --workspace "$session" audio show
+"$cli" --workspace "$session" audio set '{"voiceMode":"isolate","normalizeLoudness":true}' --scope current
+"$cli" --workspace "$session" audio waveform --bins 128
+```
+
+Audio edits also travel with portable recipes through the `audio` group. Audio cleanup runs locally.
+
 ### Saved automation workflows
 
 List and inspect workflows saved in Lutty, or export one to a portable JSON file. Saved workflows are read from `~/Library/Application Support/Lutty/Automations/workflows.json` by default. Use `--library PATH` to read a separate library. Select a workflow by its ID or name. Use an ID if multiple workflows share the name.
@@ -148,6 +176,18 @@ List and inspect workflows saved in Lutty, or export one to a portable JSON file
 `validate`, `preview`, `apply`, and `run` take a portable workflow file. Add `--saved` to use a saved name or ID instead. Preview is read-only and reports compatibility for each path. Apply saves the group of edits when all chosen assets are registered in the workspace and compatible. Choose one of `--scope`, `--file`, or `--files-from` to set the targets. Preview and apply default to the current asset.
 
 `automation run` uses the Batch export queue and keeps workflow edits on the export snapshots. It defaults to the workspace selection and can also render files from outside the workspace via a manifest or `--file`. The command waits for exports by default. Use `--dry-run` for output plans and per-file errors or `--enqueue` to return job IDs immediately. Batch commands still support `--workflow-file PATH` and can use `--workflow NAME_OR_ID` for saved workflows. Choose one transformation per Batch request.
+
+## Guided tutorials
+
+```sh
+dist/lutty-cli tutorial list
+dist/lutty-cli tutorial show video
+dist/lutty-cli tutorial verify video events.json
+```
+
+`tutorial show` returns the numbered steps, exact action IDs, and completion recap used by Help in the app. Use `video` or `photo` as the guide ID.
+
+`tutorial verify` reads a JSON array of observed action IDs, such as `["tab:media", "example:video", "play"]`. Only the action expected at the current step advances the sequence. The result gives the completed step count, ignored event count, next step when pending, and completion status. Send the final `export` event after the output is ready to match the app’s completion behavior. These commands run without a workspace or a visible app window.
 
 ## Tests
 

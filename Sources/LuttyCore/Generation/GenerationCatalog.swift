@@ -72,10 +72,12 @@ struct CatalogModel: Decodable {
         let ratios = imageEndpoints?.map { $0.parameters["aspect_ratio"]?.strings ?? [] }
         let qualities = imageEndpoints?.map { $0.parameters["quality"]?.strings ?? [] }
         let ref = imageEndpoints?.map(\.maximumReferences).max() ??
-            parameters["input_references"]?.max ?? 0
+            parameters["input_references"]?.max ??
+            inputModalities?.first { $0.type == "image" }?.supportedInputs?["references"]?.max ?? 0
         let frameRoles = frameImages.compactMap(GenerationReferenceRole.init(rawValue:))
         let roles: [GenerationReferenceRole] = kind == .video
-            ? (isSeedance ? frameRoles + [.reference] : frameRoles) : (ref > 0 ? [.reference] : [])
+            ? (isSeedance ? frameRoles + [.reference] : (isVideoEditor ? [.sourceVideo] : frameRoles))
+            : (ref > 0 ? [.reference] : [])
         return GenerationModel(
             id: id, name: name, description: description ?? "", kind: kind,
             providers: imageEndpoints.map { Self.unique($0.compactMap(\.providerTag)) } ??
@@ -86,9 +88,13 @@ struct CatalogModel: Decodable {
             qualities: qualities.map { Self.unique($0.flatMap { $0 }) } ?? parameters["quality"]?.strings ?? [],
             outputFormats: kind == .video ? ["mp4"] : formatSets.map { Self.unique($0.flatMap { $0 }) } ?? imageFormats,
             referenceRoles: roles,
-            maximumReferences: kind == .video ? (isSeedance ? 4 : frameRoles.count) : min(16, ref), supportsAudio: audio,
+            maximumReferences: kind == .video ? (isSeedance ? 4 : roles.count) : min(16, ref), supportsAudio: audio,
             defaultAudio: generateAudio ?? (isSeedance ? true : (veo ? false : nil))
         )
+    }
+
+    var isVideoEditor: Bool {
+        id == "black-forest-labs/flux-video-edit" && inputModalities?.contains { $0.type == "video" } == true
     }
 
     private static func unique(_ values: [String]) -> [String] {

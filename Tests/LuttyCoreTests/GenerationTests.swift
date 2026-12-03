@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ImageIO
 import Testing
@@ -14,7 +15,102 @@ import Testing
     #expect(!GenerationURL.isPublicIPv6(0xfc, 0, 0, 0))
     #expect(!GenerationURL.isPublicIPv6(0x20, 1, 0x0d, 0xb8))
     #expect(!GenerationURL.isPublicIPv6(0x20, 2, 127, 0))
+
+    let rejectedIPv6 = [
+        "::",
+        "::1",
+        "::ffff:127.0.0.1",
+        "64:ff9b::1",
+        "64:ff9b:1::1",
+        "100::1",
+        "100:0:0:1::1",
+        "2001::1",
+        "2001:1::1",
+        "2001:2::1",
+        "2001:3::1",
+        "2001:4:112::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2001:30::1",
+        "2001:1ff:ffff::1",
+        "2001:db8::1",
+        "2002::1",
+        "2002:7f00:1::",
+        "2620:4f:8000::1",
+        "3fff::1",
+        "3fff:fff::1",
+        "5f00::1",
+        "fc00::1",
+        "fd12:3456::1",
+        "fe80::1",
+        "ff02::1",
+    ]
+    for address in rejectedIPv6 {
+        #expect(!isPublicIPv6Address(address), "Expected special-purpose IPv6 \(address) to be rejected")
+    }
+
+    let acceptedIPv6 = [
+        "2001:200::1",
+        "2001:4860:4860::8888",
+        "2001:db9::1",
+        "2003::1",
+        "2606:4700:4700::1111",
+        "2620:4f:8001::1",
+        "2a00:1450:4001::1",
+        "3fff:1000::1",
+    ]
+    for address in acceptedIPv6 {
+        #expect(isPublicIPv6Address(address), "Expected global unicast IPv6 \(address) to be accepted")
+    }
+
     #expect(!(await GenerationURL.resolvesPublicly(URL(string: "https://127.0.0.1/file")!)))
+}
+
+private func isPublicIPv6Address(_ address: String) -> Bool {
+    var parsed = in6_addr()
+    precondition(inet_pton(AF_INET6, address, &parsed) == 1)
+    return withUnsafeBytes(of: parsed) {
+        GenerationURL.isPublicIPv6($0[0], $0[1], $0[2], $0[3], $0[4], $0[5])
+    }
+}
+
+@Test func openRouterDownloadPublishRefusesToOverwriteExistingFileOrSymlink() throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let staged = directory.appending(path: "downloaded.tmp")
+    let destination = directory.appending(path: "published.bin")
+    let payload = Data("fresh-download".utf8)
+    try payload.write(to: staged)
+    try OpenRouterTransport.publishDownloadedFile(staged, to: destination)
+    #expect(try Data(contentsOf: destination) == payload)
+    #expect(!FileManager.default.fileExists(atPath: staged.path))
+
+    let second = directory.appending(path: "second.tmp")
+    try Data("overwrite-attempt".utf8).write(to: second)
+    var caught: NSError?
+    do {
+        try OpenRouterTransport.publishDownloadedFile(second, to: destination)
+    } catch {
+        caught = error as NSError
+    }
+    let existingError = try #require(caught)
+    #expect(existingError.domain == NSPOSIXErrorDomain)
+    #expect(existingError.code == Int(EEXIST))
+    #expect(try Data(contentsOf: destination) == payload)
+
+    let danglingLink = directory.appending(path: "dangling.bin")
+    try FileManager.default.createSymbolicLink(atPath: danglingLink.path, withDestinationPath: directory.appending(path: "missing-target").path)
+    var linkCaught: NSError?
+    do {
+        try OpenRouterTransport.publishDownloadedFile(second, to: danglingLink)
+    } catch {
+        linkCaught = error as NSError
+    }
+    let linkError = try #require(linkCaught)
+    #expect(linkError.domain == NSPOSIXErrorDomain)
+    #expect(linkError.code == Int(EEXIST))
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: danglingLink.path) == directory.appending(path: "missing-target").path)
 }
 private enum Fixture {
     static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")!
@@ -30,7 +126,9 @@ private enum Fixture {
         {"data":[
           {"id":"test/image","name":"Test Image","description":"A fixture.",
            "supported_parameters":{"quality":{"type":"enum","values":["low","high"]},"output_format":{"type":"enum","values":["png"]}}},
-          {"id":"test/vector","name":"Test Vector","supported_parameters":{"output_format":{"type":"enum","values":["svg"]}}}
+          {"id":"test/vector","name":"Test Vector","supported_parameters":{"output_format":{"type":"enum","values":["svg"]}}},
+          {"id":"test/cleanup","name":"Test Cleanup","input_modalities":[
+           {"type":"image","supported_inputs":{"references":{"min":1,"max":1}}}]}
         ]}
         """
     static let video = """
@@ -41,7 +139,9 @@ private enum Fixture {
           "duration_seconds_without_audio_720p":"0.18","cents_per_image_input":"1"}},
           {"id":"bytedance/seedance-2.0","name":"Seedance 2.0","supported_durations":null,
           "supported_resolutions":null,"pricing_skus":{"video_tokens":"0.000007",
-          "video_tokens_without_audio":"0.000007","video_tokens_with_video_input":"0.0000043"}}]}
+          "video_tokens_without_audio":"0.000007","video_tokens_with_video_input":"0.0000043"}},
+          {"id":"black-forest-labs/flux-video-edit","name":"FLUX Video Edit","provider_tag":"route-one",
+          "input_modalities":[{"type":"video"}],"pricing_skus":{"cents_per_second_output":"3"}}]}
         """
     static let genericEndpoint = """
         {"data":{"id":"test/video","endpoints":[{"name":"Provider | test/video-2026","tag":"route-one"}]}}
@@ -59,6 +159,7 @@ private actor RouterFixture: GenerationTransport {
     private var signedAttempts = 0
     private var authorizedVideo = false
     private var frameMetadataStripped = false
+    private var cleanupReference: String?
     private var changedPrice = false
 
     init(_ mode: ImageMode = .inline) { self.mode = mode }
@@ -68,6 +169,7 @@ private actor RouterFixture: GenerationTransport {
     }
 
     func increasePrice() { changedPrice = true }
+    func submittedCleanupReference() -> String? { cleanupReference }
 
     func send(_ request: URLRequest, maximumBytes: Int, allowRedirects: Bool) async throws -> GenerationHTTPResponse {
         let url = try #require(request.url)
@@ -108,6 +210,12 @@ private actor RouterFixture: GenerationTransport {
                   "supported_parameters":{"output_format":{"type":"enum","values":["svg"]}},
                   "pricing":[{"billable":"output_image","unit":"image","cost_usd":"0.08"}]}]}
                 """)
+        case ("GET", "/api/v1/images/models/test/cleanup/endpoints"):
+            return json("""
+                {"id":"test/cleanup","endpoints":[{"provider_tag":"route-one",
+                 "supported_parameters":{"input_references":{"min":1,"max":1}},
+                 "pricing":[{"billable":"output_image","unit":"image","cost_usd":"0.04"}]}]}
+                """)
         case ("GET", "/api/v1/videos/models"):
             return json(Fixture.video)
         case ("GET", "/api/v1/models/test/video/endpoints"):
@@ -127,6 +235,12 @@ private actor RouterFixture: GenerationTransport {
             #expect(provider?["only"] as? [String] == ["route-one"])
             #expect(provider?["allow_fallbacks"] as? Bool == false)
             #expect(payload?["n"] as? Int == 1)
+            if payload?["model"] as? String == "test/cleanup" {
+                let inputs = payload?["input_references"] as? [[String: Any]]
+                #expect(inputs?.count == 1)
+                let source = inputs?.first?["image_url"] as? [String: String]
+                cleanupReference = source?["url"]
+            }
             switch mode {
             case .ambiguous: throw GenerationError.connection
             case .rejected: return .init(status: 402)
@@ -155,6 +269,15 @@ private actor RouterFixture: GenerationTransport {
             let provider = payload?["provider"] as? [String: Any]
             #expect(provider?["only"] as? [String] == ["route-one"])
             #expect(provider?["allow_fallbacks"] == nil)
+            if payload?["model"] as? String == "black-forest-labs/flux-video-edit" {
+                #expect(payload?["duration"] == nil)
+                #expect(payload?["resolution"] == nil)
+                let inputs = payload?["input_references"] as? [[String: Any]]
+                #expect(inputs?.count == 1)
+                #expect(inputs?.first?["type"] as? String == "video_url")
+                let source = inputs?.first?["video_url"] as? [String: String]
+                cleanupReference = source?["url"]
+            }
             let frames = payload?["frame_images"] as? [[String: Any]]
             let ref = frames?.first?["image_url"] as? [String: String]
             frameMetadataStripped = frames?.first?["frame_type"] as? String == "first_frame" &&
@@ -202,7 +325,7 @@ private var imageRequest: GenerationRequest {
     let router = RouterFixture(.signed)
     let service = try GenerationService(apiKey: "mock-key", directory: directory, transport: router)
     let images = try await service.models(kind: .image)
-    #expect(images.map(\.id) == ["test/image"])
+    #expect(images.map(\.id) == ["test/image", "test/cleanup"])
     #expect(try await service.models(kind: .svg).map(\.id) == ["test/vector"])
     let details = try await service.details(for: try #require(images.first))
     #expect(details.providers == ["route-one", "route-two"])
@@ -437,4 +560,76 @@ private var imageRequest: GenerationRequest {
     #expect(try await service.job(job.id).state == .pending)
     #expect(try await service.wait(job.id).state == .ready)
     #expect(await router.observations().posts == 1)
+}
+
+@Test func openRouterCleanupSendsOnlyTheChosenFrameAfterApproval() async throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let router = RouterFixture()
+    let service = try GenerationService(apiKey: "mock-key", directory: directory, transport: router)
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
+    let frame = GenerationReference.VideoFrame(seconds: 0.5, input: .slog3Cine)
+    let editable = try await service.models(kind: .image).first { $0.id == "test/cleanup" }
+    #expect(editable?.maximumReferences == 1)
+    let request = GenerationRequest(modelID: "test/cleanup", kind: .image, prompt: "Reduce noise",
+                                    references: [.init(file: source, role: .reference, videoFrame: frame)])
+    let quote = try await service.plan(request)
+    #expect(quote.upperBoundUSD == cost("0.04"))
+    #expect(await router.observations().posts == 0)
+
+    let result = try await service.submit(quote, maxCostUSD: cost("0.04"))
+    #expect(result.state == .completed)
+    #expect(await router.observations().posts == 1)
+    let inline = try #require(await router.submittedCleanupReference())
+    let prefix = "data:image/jpeg;base64,"
+    #expect(inline.hasPrefix(prefix))
+    let bytes = try #require(Data(base64Encoded: String(inline.dropFirst(prefix.count))))
+    let image = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
+    #expect(CGImageSourceGetCount(image) == 1)
+    let properties = try #require(CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any])
+    #expect(properties[kCGImagePropertyGPSDictionary] == nil)
+}
+
+@Test func openRouterVideoEditPricesSourceLengthAndSendsTheApprovedClip() async throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let router = RouterFixture()
+    let service = try GenerationService(apiKey: "mock-key", directory: directory, transport: router)
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
+    let editor = try await service.models(kind: .video).first { $0.id == "black-forest-labs/flux-video-edit" }
+    #expect(editor?.referenceRoles == [.sourceVideo])
+    var request = GenerationRequest(modelID: try #require(editor?.id), kind: .video, prompt: "Reduce artifacts",
+                                    references: [.init(file: source, role: .sourceVideo)])
+    let seconds = try await GenerationMedia.videoEditDuration(source)
+    let quote = try await service.plan(request)
+    #expect(quote.request.duration == seconds)
+    #expect(quote.request.stripReferenceMetadata == false)
+    #expect(quote.upperBoundUSD == Decimal(seconds) * cost("0.03"))
+    #expect(await router.observations().posts == 0)
+
+    request.references = nil
+    await #expect(throws: GenerationError.self) { try await service.plan(request) }
+    #expect(await router.observations().posts == 0)
+
+    let job = try await service.submit(quote, maxCostUSD: try #require(quote.upperBoundUSD))
+    #expect(job.state == .pending)
+    let inline = try #require(await router.submittedCleanupReference())
+    let prefix = "data:video/mp4;base64,"
+    #expect(inline.hasPrefix(prefix))
+    #expect(try Data(base64Encoded: String(inline.dropFirst(prefix.count))) == Data(contentsOf: source))
+}
+
+@Test func generationCleanupDevelopsTheSonyRAWReferenceToJPEG() throws {
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appending(path: "Samples/Extra/Sony-RX100V-Flower.ARW")
+    let prefix = "data:image/jpeg;base64,"
+    let inline = try GenerationMedia.imageReference(source, stripMetadata: true)
+    #expect(inline.hasPrefix(prefix))
+    let bytes = try #require(Data(base64Encoded: String(inline.dropFirst(prefix.count))))
+    let image = try #require(CGImageSourceCreateWithData(bytes as CFData, nil))
+    let properties = try #require(CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any])
+    #expect(properties[kCGImagePropertyPixelWidth] as? Int == 1600)
+    #expect(properties[kCGImagePropertyGPSDictionary] == nil)
 }

@@ -5,6 +5,9 @@ import Foundation
 public enum StyleMaskMode: String, Codable, CaseIterable, Sendable {
     case whole
     case brush
+    case inverseBrush
+
+    public var usesBrush: Bool { self != .whole }
 }
 
 public struct StyleMaskPoint: Codable, Hashable, Sendable {
@@ -22,12 +25,15 @@ public struct StyleBrushStroke: Codable, Hashable, Sendable {
     public var radius: Double
     public var hardness: Double
     public var erases: Bool
+    public var feather: Double?
 
-    public init(points: [StyleMaskPoint], radius: Double, hardness: Double = 0.8, erases: Bool = false) {
+    public init(points: [StyleMaskPoint], radius: Double, hardness: Double = 0.8, erases: Bool = false,
+                feather: Double? = nil) {
         self.points = points
         self.radius = radius
         self.hardness = hardness
         self.erases = erases
+        self.feather = feather
     }
 }
 
@@ -93,9 +99,10 @@ extension GradeEngine {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let styleKey = layer.styleKey, let style = resolve(styleKey) else { continue }
             let mask: CIImage?
-            if layer.mask == .brush {
+            if layer.mask == .brush && layer.strokes.isEmpty { continue }
+            if layer.mask.usesBrush && !layer.strokes.isEmpty {
                 guard let raster = StyleMaskCache.shared.mask(for: layer, extent: image.extent) else { continue }
-                mask = raster
+                mask = layer.mask == .inverseBrush ? raster.applyingFilter("CIColorInvert") : raster
             } else {
                 mask = nil
             }
@@ -161,12 +168,16 @@ private final class StyleMaskCache: Sendable {
             path.addLines(between: points)
             let radius = min(0.5, stroke.radius) * Double(min(width, height))
             let hardness = PictureAdjustments.clamp(stroke.hardness, to: 0...1)
-            let bands = max(1, min(12, Int(ceil(radius * (1 - hardness)))))
+            let featherWidth = radius * PictureAdjustments.clamp(stroke.feather ?? 0, to: 0...1)
+            let outerRadius = radius + featherWidth
+            let softWidth = radius * (1 - hardness) + featherWidth
+            let bandLimit = featherWidth > 0 ? 24 : 12
+            let bands = max(1, min(bandLimit, Int(ceil(softWidth))))
             let color: CGFloat = stroke.erases ? 0 : 1
             for band in 1...bands {
                 let inset = Double(band) / Double(bands)
                 let alpha = 1 / CGFloat(bands - band + 1)
-                let bandRadius = max(0.5, radius * (1 - (1 - hardness) * inset))
+                let bandRadius = max(0.5, outerRadius - softWidth * inset)
                 if points.count == 1 {
                     context.setFillColor(gray: color, alpha: alpha)
                     context.fillEllipse(in: CGRect(x: first.x - bandRadius, y: first.y - bandRadius,

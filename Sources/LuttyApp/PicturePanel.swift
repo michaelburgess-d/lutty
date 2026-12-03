@@ -21,30 +21,44 @@ extension FrameCrop {
 
 struct PicturePanel: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var tutorials: GuidedTutorials
     @AppStorage("LuttyPictureShowPresets") private var showPresets = true
     @AppStorage("LuttyPictureShowAdjustments") private var showAdjustments = true
 
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
     var body: some View {
-        InspectorSection(title: "Crop Presets", symbol: "crop", expanded: $showPresets) {
+        InspectorSection(title: "Crop Presets", symbol: "crop", expanded: Binding(
+            get: {
+                if case .crop = tutorials.expected { return true }
+                return tutorials.expected == .applyCrop || showPresets
+            },
+            set: { showPresets = $0 }
+        )) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 4), spacing: 7) {
                 ForEach(FrameCrop.allCases) { preset in
                     let selected = workspace.activeCropPreset == preset
-                    Button { workspace.setCropPreset(preset) } label: {
+                    Button {
+                        workspace.setCropPreset(preset)
+                        if workspace.cropEditing, workspace.selection == tutorials.run?.source {
+                            tutorials.perform(.crop(preset))
+                        }
+                    } label: {
                         VStack(spacing: 4) {
                             aspectIcon(preset)
                                 .frame(height: 20)
                             Text(preset == .square ? "Square" : preset.rawValue)
-                                .font(.caption2.weight(selected ? .semibold : .regular))
+                                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                         }
                         .foregroundStyle(selected ? Color.accentColor : Color.primary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 49)
-                        .background(selected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05),
-                                    in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.10)))
+                        .background { LuttyTheme.optionSurface(selected: selected) }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -53,14 +67,20 @@ struct PicturePanel: View {
                     .optionTooltip(preset.displayName, detail: preset.ratio == nil
                         ? "Reset to the source frame and drag freely."
                         : "\(preset.rawValue) aspect ratio. Drag the handles to resize while keeping this ratio.")
+                    .tutorialTarget(.crop(preset), enabled: workspace.sourceSize != .zero)
                 }
             }
             .disabled(workspace.selection == nil)
             if workspace.cropEditing {
                 HStack {
                     LuttyIconButton(title: "Cancel Crop", systemImage: "xmark", shortcut: .cancelCrop, action: workspace.cancelCrop)
-                    LuttyIconButton(title: "Apply Crop", systemImage: "checkmark", shortcut: .commitCrop, prominent: true,
-                                    action: workspace.finishCrop)
+                    LuttyIconButton(title: "Apply Crop", systemImage: "checkmark", shortcut: .commitCrop, prominent: true) {
+                        workspace.finishCrop()
+                        if workspace.grade.crop == .square, workspace.selection == tutorials.run?.source {
+                            tutorials.perform(.applyCrop)
+                        }
+                    }
+                    .tutorialTarget(.applyCrop)
                 }
             } else {
                 LuttyIconButton(title: "Edit Crop", systemImage: "crop", shortcut: .crop, action: workspace.beginCrop)

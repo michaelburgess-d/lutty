@@ -4,13 +4,16 @@ import SwiftUI
 struct StyleBrushCanvas: View {
     let pictureFrame: CGRect
     let brush: StyleBrushSettings
+    let mask: StyleMaskMode
     let onStroke: (StyleBrushStroke) -> Void
 
     @StateObject private var interaction = Interaction()
 
-    init(pictureFrame: CGRect, brush: StyleBrushSettings, onStroke: @escaping (StyleBrushStroke) -> Void) {
+    init(pictureFrame: CGRect, brush: StyleBrushSettings, mask: StyleMaskMode,
+         onStroke: @escaping (StyleBrushStroke) -> Void) {
         self.pictureFrame = pictureFrame
         self.brush = brush
+        self.mask = mask
         self.onStroke = onStroke
     }
 
@@ -18,8 +21,9 @@ struct StyleBrushCanvas: View {
         if brush.enabled, pictureFrame.width > 0, pictureFrame.height > 0 {
             Canvas { canvas, size in
                 let shortSide = min(size.width, size.height)
-                let radius = (interaction.activeBrush?.radius ?? brush.radius) * shortSide
-                let color: Color = (interaction.activeBrush?.erases ?? brush.erases) ? .orange : .cyan
+                let settings = interaction.activeBrush ?? brush
+                let radius = settings.radius * shortSide
+                let color: Color = removesStyle(settings) ? .orange : .cyan
                 let points = interaction.points.map {
                     CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height)
                 }
@@ -34,6 +38,11 @@ struct StyleBrushCanvas: View {
                     }
                 }
                 if let cursor = interaction.cursor {
+                    if settings.feather > 0 {
+                        let outer = Path(ellipseIn: cursorFrame(at: cursor, radius: radius * (1 + settings.feather)))
+                        canvas.stroke(outer, with: .color(color.opacity(0.8)),
+                                      style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    }
                     let border = Path(ellipseIn: cursorFrame(at: cursor, radius: radius))
                     canvas.stroke(border, with: .color(.black.opacity(0.8)), lineWidth: 3)
                     canvas.stroke(border, with: .color(color), lineWidth: 1.5)
@@ -63,14 +72,19 @@ struct StyleBrushCanvas: View {
                     interaction.clearStroke()
                     guard !points.isEmpty else { return }
                     onStroke(StyleBrushStroke(points: points, radius: settings.radius,
-                                              hardness: settings.hardness, erases: settings.erases))
+                                              hardness: settings.hardness, erases: settings.erases,
+                                              feather: settings.feather > 0 ? settings.feather : nil))
                 })
             .onDisappear { interaction.clear() }
             .frame(width: pictureFrame.width, height: pictureFrame.height)
             .clipped()
             .position(x: pictureFrame.midX, y: pictureFrame.midY)
-            .accessibilityLabel(brush.erases ? "Erase style mask" : "Paint style mask")
+            .accessibilityLabel(removesStyle(brush) ? "Brush out style" : "Brush in style")
         }
+    }
+
+    private func removesStyle(_ settings: StyleBrushSettings) -> Bool {
+        settings.erases != (mask == .inverseBrush)
     }
 
     private func cursorFrame(at point: CGPoint, radius: CGFloat) -> CGRect {

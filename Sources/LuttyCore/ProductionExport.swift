@@ -48,6 +48,7 @@ public enum ProductionExport {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
+        guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         if MediaFormats.isMatroska(source), configuration.isVideo, !grade.timeline.changesPlayback {
             let clip = try await MatroskaMedia.inspect(source, ffprobe: FFmpegTools().ffprobe)
             guard clip.canPrepare, let track = clip.primary,
@@ -58,7 +59,8 @@ public enum ProductionExport {
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
             let result = try configuration.resolve(bounds: bounds, grade: grade, aspect: aspect, ext: ext,
                                                     duration: duration, fps: track.fps ?? 30,
-                                                    audioTrackCount: clip.acceptedAudio.count, sourceWarnings: clip.warnings)
+                                                    audioTrackCount: grade.audio.removed ? 0 : clip.acceptedAudio.count,
+                                                    sourceWarnings: clip.warnings)
             try ExportVideoSource.validateWriter(for: result)
             return result
         }
@@ -66,7 +68,8 @@ public enum ProductionExport {
             let video = try await ExportVideoSource(source, timeline: grade.timeline)
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                     duration: video.duration.seconds, fps: video.fps,
-                                                    audioTrackCount: video.audio.count, sourceWarnings: video.warnings)
+                                                    audioTrackCount: grade.audio.removed ? 0 : video.audio.count,
+                                                    sourceWarnings: video.warnings)
             try ExportVideoSource.validateWriter(for: result)
             return result
         }
@@ -81,6 +84,7 @@ public enum ProductionExport {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
+        guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         guard !FileManager.default.fileExists(atPath: destination.path) else {
             throw LuttyError.message("Output already exists at \(destination.path).")
         }
@@ -94,17 +98,22 @@ public enum ProductionExport {
         let grade = try await engine.preparedGrade(for: source, with: grade)
         if configuration.isVideo {
             let video = try await ExportVideoSource(source, timeline: grade.timeline)
+            let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
+            var loudness: AudioEditing.LoudnessAnalysis?
             var planningBytes = configuration.delivery.targetBytes
             for attempt in 0..<3 {
                 let plan = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                      duration: video.duration.seconds, fps: video.fps,
-                                                     audioTrackCount: video.audio.count, planningBytes: planningBytes,
+                                                     audioTrackCount: audioTrackCount, planningBytes: planningBytes,
                                                      sourceWarnings: video.warnings)
+                if plan.audioMode != .none, loudness == nil {
+                    loudness = try await AudioEditing.measureLoudness(for: video.asset, edits: grade.audio)
+                }
                 try await video.write(to: encodeDestination, configuration: configuration, plan: plan, grade: grade,
-                                      engine: engine, includeLocation: includeLocation, progress: progress)
+                                      engine: engine, loudness: loudness, includeLocation: includeLocation, progress: progress)
                 if let tools {
                     await progress?(.remuxing)
-                    let audioTracks = plan.audioMode == .none ? 0 : video.audio.count
+                    let audioTracks = plan.audioMode == .none ? 0 : audioTrackCount
                     try await MatroskaMedia.remux(encodeDestination, to: staging, plan: plan, audioTracks: audioTracks,
                                                   includeLocation: includeLocation, tools: tools)
                     try FileManager.default.removeItem(at: encodeDestination)

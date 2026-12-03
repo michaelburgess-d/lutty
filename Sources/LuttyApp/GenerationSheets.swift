@@ -33,9 +33,18 @@ struct GenerationReviewSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Files sent to OpenRouter").font(.callout.weight(.semibold))
                     ForEach(references, id: \.file) { reference in
-                        Label(reference.file.lastPathComponent, systemImage: "paperclip").lineLimit(1)
+                        if let frame = reference.videoFrame {
+                            Label("\(reference.file.lastPathComponent) · frame at \(frame.seconds.formatted(.number.precision(.fractionLength(2)))) s",
+                                  systemImage: "viewfinder").lineLimit(2)
+                        } else {
+                            Label(reference.file.lastPathComponent,
+                                  systemImage: reference.role == .sourceVideo ? "film" : "paperclip").lineLimit(1)
+                        }
                     }
-                    if quote.request.stripReferenceMetadata != false {
+                    if references.contains(where: { $0.role == .sourceVideo }) {
+                        Text("The complete MP4, including its audio and embedded metadata, is sent.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if quote.request.stripReferenceMetadata != false {
                         Text("Lutty removes supported metadata before upload.")
                             .font(.caption).foregroundStyle(.secondary)
                     }

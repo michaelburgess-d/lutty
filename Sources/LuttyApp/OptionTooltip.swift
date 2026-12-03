@@ -17,6 +17,7 @@ private struct OptionTooltip: ViewModifier {
     @StateObject private var anchor = TooltipAnchor()
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.guidedTutorials) private var tutorials
 
     func body(content: Content) -> some View {
         content
@@ -34,7 +35,7 @@ private struct OptionTooltip: ViewModifier {
     }
 
     private func show(keyboard: Bool) {
-        guard let view = anchor.view, let window = view.window else { return }
+        guard tutorials?.run == nil, let view = anchor.view, let window = view.window else { return }
         OptionTooltips.controller(for: window).schedule(anchor.id, view: view, title: title, detail: detail,
             placement: placement, action: action, keyboard: keyboard, reduceMotion: reduceMotion)
     }
@@ -182,17 +183,17 @@ private final class OptionTooltipWindow {
         let tip = NSHostingView(rootView: VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(LuttyTheme.primary)
                 if let shortcut {
                     Text(shortcut)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(LuttyTheme.accent)
                 }
             }
             if !detail.isEmpty {
                 Text(detail)
-                    .font(.system(size: 12))
+                    .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(3)
             }

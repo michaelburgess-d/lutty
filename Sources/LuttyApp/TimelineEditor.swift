@@ -7,11 +7,14 @@ struct TimelineEditor: View {
     var body: some View {
         let segments = workspace.timelineSegments
         HStack(spacing: 8) {
-            SplitAtPlayhead(workspace: workspace)
-            LuttyIconButton(title: "Delete Section", systemImage: "trash",
-                            detail: "Select a section, then click here or press Delete.",
-                            shortcut: .deleteSection, action: workspace.deleteTimelineSegment)
-                .disabled(!workspace.canDeleteTimelineSegment)
+            HStack(spacing: 6) {
+                SplitAtPlayhead(workspace: workspace)
+                LuttyIconButton(title: "Delete Section", systemImage: "trash",
+                                detail: "Select a section, then click here or press Delete.",
+                                shortcut: .deleteSection, action: workspace.deleteTimelineSegment)
+                    .disabled(!workspace.canDeleteTimelineSegment)
+            }
+            .frame(width: TimelineLaneLayout.leading, alignment: .leading)
             GeometryReader { proxy in
                 let scale = proxy.size.width / max(0.001, workspace.duration)
                 ZStack(alignment: .topLeading) {
@@ -63,24 +66,27 @@ struct TimelineEditor: View {
                 }
                 .help("Click to select, right-click to cut here, or double-click to delete a section.")
             }
-            .frame(height: 17)
-            Toggle("Ripple delete", isOn: Binding(get: { workspace.rippleDelete }, set: { workspace.rippleDelete = $0 }))
-                .help("Close the gap after deleting a section. Turn off to keep the original timing with black video and silence.")
-            LuttyIconMenu(title: "Timeline Sections", systemImage: "ellipsis.circle") {
-                ForEach(segments) { segment in
-                    Button(sectionLabel(segment)) {
-                        workspace.selectTimelineSegment(segment)
+            .frame(height: 29)
+            HStack(spacing: 6) {
+                Toggle("Ripple", isOn: Binding(get: { workspace.rippleDelete }, set: { workspace.rippleDelete = $0 }))
+                    .optionTooltip("Ripple Delete", detail: "Close the gap after deleting a section. Turn off to keep its original timing.")
+                LuttyIconMenu(title: "Timeline Sections", systemImage: "ellipsis.circle") {
+                    ForEach(segments) { segment in
+                        Button(sectionLabel(segment)) {
+                            workspace.selectTimelineSegment(segment)
+                        }
                     }
+                    Divider()
+                    Button("Reset All Cuts", action: workspace.resetTimeline)
+                        .disabled(!workspace.grade.timeline.hasEdits)
                 }
-                Divider()
-                Button("Reset All Cuts", action: workspace.resetTimeline)
-                    .disabled(!workspace.grade.timeline.hasEdits)
             }
+            .frame(width: TimelineLaneLayout.trailing, alignment: .trailing)
         }
-        .font(.caption)
+        .font(LuttyTheme.secondaryFont)
         .controlSize(.small)
-        .padding(.horizontal, 10)
-        .frame(height: 29)
+        .padding(.horizontal, TimelineLaneLayout.inset)
+        .frame(height: PreviewLayout.videoLaneHeight)
     }
 
     private func time(at x: CGFloat, width: CGFloat) -> Double {
@@ -102,10 +108,17 @@ private struct SplitAtPlayhead: View {
         LuttyIconButton(title: "Split at Playhead", systemImage: "scissors",
                         detail: "Add a cut at the current time.", shortcut: .split, action: workspace.splitTimeline)
             .disabled(workspace.playhead <= 0 || workspace.playhead >= workspace.duration)
+            .tutorialTarget(.split)
     }
 }
 
-private struct TimelineMarker: View {
+enum TimelineLaneLayout {
+    static let leading: CGFloat = 70
+    static let trailing: CGFloat = 108
+    static let inset: CGFloat = 10
+}
+
+struct TimelineMarker: View {
     let workspace: Workspace
     let width: CGFloat
     let scale: CGFloat

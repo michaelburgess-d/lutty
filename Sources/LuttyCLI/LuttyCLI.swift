@@ -172,6 +172,7 @@ struct LuttyCLI {
             return AutomationCommands.describe(workflow)
         case "export presets": return try json(Preset.all)
         case "export preset": return try json(Preset.named(command.arguments[0]))
+        case "tutorial list", "tutorial show", "tutorial verify": return try TutorialCommands.run(command)
         case "ui screenshot": return try await Screenshot.capture(command)
         case "ui action":
             let state = try workspace.map { try WorkspaceLock($0).load() }
@@ -198,6 +199,7 @@ struct LuttyCLI {
         }
         let manifest = try source.map(BatchInput.paths(from:)) ?? file.map { [WorkspaceState.path($0)] }
         if id == "media info" || id == "export plan" || id == "automation preview" ||
+            id == "view layout" || id == "audio waveform" ||
             (batchExport && command["dry-run"] != nil) {
             let snapshot = try WorkspaceLock(path).load()
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0

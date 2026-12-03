@@ -3,12 +3,21 @@ import SwiftUI
 
 struct StylesPanel: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var tutorials: GuidedTutorials
     @AppStorage("LuttyStylesShowPresets") private var showPresets = true
     @AppStorage("LuttyStylesShowAdjustments") private var showAdjustments = false
     @FocusState private var searchFocused: Bool
 
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
     var body: some View {
-        InspectorSection(title: "Style Library", symbol: "camera.filters", expanded: $showPresets) {
+        InspectorSection(title: "Style Library", symbol: "camera.filters", expanded: Binding(
+            get: { tutorialStyle != nil || showPresets },
+            set: { showPresets = $0 }
+        )) {
             HStack {
                 TextField("Search styles", text: $workspace.styleSearch)
                     .focused($searchFocused)
@@ -26,11 +35,11 @@ struct StylesPanel: View {
             LuttyPicker("Collection", selection: $workspace.styleCollection,
                         choices: [.init(nil, "All Styles")] + StyleCollection.allCases.map { .init($0, $0.rawValue) })
             if let notice = workspace.styleNotice {
-                Text(notice).font(.callout).foregroundStyle(LuttyTheme.secondary)
+                Text(notice).font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 7)], spacing: 7) {
                 StyleTile(title: "Original", look: nil, workspace: workspace)
-                ForEach(workspace.visibleStyles) { StyleTile(title: $0.title, look: $0, workspace: workspace) }
+                ForEach(styles) { StyleTile(title: $0.title, look: $0, workspace: workspace) }
                 ForEach(workspace.unsupportedStyles.keys.sorted { $0.path < $1.path }, id: \.self) { url in
                     Image(systemName: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -67,7 +76,7 @@ struct StylesPanel: View {
             }
             if let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off {
                 let exposure = adjustment.exposureStops.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)))
-                Text("Auto exposure \(exposure) EV").font(.callout).foregroundStyle(LuttyTheme.secondary)
+                Text("Auto exposure \(exposure) EV").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .help("White balance gains: " + adjustment.whiteBalanceGains.map {
                         $0.formatted(.number.precision(.fractionLength(2)))
                     }.joined(separator: " / "))
@@ -78,5 +87,16 @@ struct StylesPanel: View {
                 .disabled(workspace.selection == nil)
             RecipeControls(workspace: workspace, batch: false)
         }
+    }
+
+    private var tutorialStyle: Cube? {
+        guard case .style(let stock) = tutorials.expected else { return nil }
+        return workspace.stockStyles.first { $0.stockLook == stock }
+    }
+
+    private var styles: [Cube] {
+        let visible = workspace.visibleStyles
+        guard let tutorialStyle else { return visible }
+        return [tutorialStyle] + visible.filter { $0.id != tutorialStyle.id }
     }
 }

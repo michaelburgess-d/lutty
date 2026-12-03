@@ -9,9 +9,24 @@ enum Screenshot {
               FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw CLIError.failed("E_SCREENSHOT", "Build Lutty.app or provide its path with --app.")
         }
-        let requestedPage = command["page"] ?? "looks"
+        let fullscreen = command["preview-fullscreen"] != nil
+        let cleanup = command["cleanup"] != nil
+        let tutorial = try command["tutorial"].map { guide in
+            try command.choice(guide, from: TutorialGuide.allCases.map(\.rawValue), label: "tutorial")
+        }
+        guard [fullscreen, cleanup, tutorial != nil].filter({ $0 }).count <= 1 else {
+            throw CLIError.usage("Choose one screenshot mode.")
+        }
+        if (fullscreen || cleanup) && command["file"] == nil {
+            throw CLIError.usage("Provide --file to capture focused preview or cleanup.")
+        }
+        let requestedPage = if tutorial != nil { "help" } else if cleanup { "generation" }
+            else { command["page"] ?? (fullscreen ? "media" : "looks") }
         let page = try command.choice(requestedPage == "styles" ? "looks" : requestedPage,
-                                      from: ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings"], label: "page")
+                                      from: ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings", "help"], label: "page")
+        if fullscreen && !WorkspaceState.ViewState.editorPages.contains(page) {
+            throw CLIError.usage("Full-screen preview requires an editor page.")
+        }
         let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
         if let file = command["file"] {
             let url = URL(fileURLWithPath: WorkspaceState.path(file))
@@ -45,6 +60,9 @@ enum Screenshot {
             if let value = command[flag] { application.arguments?.append(contentsOf: ["--capture-" + flag, WorkspaceState.path(value)]) }
         }
         if let time { application.arguments?.append(contentsOf: ["--capture-time", String(time)]) }
+        if fullscreen { application.arguments?.append("--capture-preview-fullscreen") }
+        if cleanup { application.arguments?.append("--capture-cleanup") }
+        if let tutorial { application.arguments?.append(contentsOf: ["--capture-tutorial", tutorial]) }
         if backend == "content" { application.arguments?.append(contentsOf: ["--capture-content", capture.path]) }
         application.standardOutput = FileHandle.nullDevice
         application.standardError = FileHandle.nullDevice
@@ -79,7 +97,10 @@ enum Screenshot {
         guard (try? capture.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0 > 0 else {
             throw CLIError.failed("E_SCREENSHOT", "The app produced no screenshot pixels.")
         }
-        try fm.moveItem(at: capture, to: output)
-        return ["output": output.path, "page": page, "window": window, "backend": backend]
+        try Render.publish(capture, to: output)
+        var result: [String: Any] = ["output": output.path, "page": page, "window": window, "backend": backend,
+                                    "previewMode": fullscreen ? "fullscreen" : "editor", "cleanup": cleanup]
+        if let tutorial { result["tutorial"] = tutorial }
+        return result
     }
 }

@@ -36,6 +36,7 @@ struct Filmstrip: View {
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
+        .frame(height: PreviewLayout.filmstripHeight)
     }
 
     private func arrow(_ title: String, icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {

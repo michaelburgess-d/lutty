@@ -58,16 +58,16 @@ struct CustomExportControls: View {
             if settings.imageFormat == .jpeg || (targetSize && settings.imageFormat == .tiff) {
                 ColorPicker("JPEG background", selection: jpegBackground, supportsOpacity: false)
                     .help("Fills transparent pixels and any padding in a JPEG.")
-                if !targetSize { TextField("JPEG quality (0–1)", text: $settings.jpegQuality) }
+                if !targetSize { numberField("JPEG quality (0–1)", value: $settings.jpegQuality) }
             }
             if settings.imageFormat == .png {
                 Text(targetSize ? "PNG uses lossless encoding. Turn off Fit to Target Size to export PNG."
                                 : "Lossless PNG preserves transparency.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
             }
             if targetSize && settings.imageFormat == .tiff {
                 Text("Fit to Target Size writes JPEG.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
             }
         }
         if showsVideo {
@@ -80,22 +80,30 @@ struct CustomExportControls: View {
                             choices: MediaFormats.VideoContainer.allCases.map { .init($0, $0.rawValue.uppercased()) })
                 if settings.videoContainer == .mkv {
                     Text("MKV uses FFmpeg from Settings → Tools.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 }
                 if !targetSize {
-                    TextField("Video bitrate (Mbps)", text: $settings.videoBitrate)
+                    numberField("Video bitrate (Mbps)", value: $settings.videoBitrate)
                     if settings.videoBitsPerSecond == nil {
                         Text("Enter a bitrate from 0.1 to 500 Mbps.")
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
                     }
                 }
             } else {
                 LabeledContent("Container", value: "MOV")
             }
         }
-        TextField("Long edge (pixels)", text: $settings.longEdge, prompt: Text("Source size"))
+        numberField("Long edge (pixels)", value: $settings.longEdge, prompt: "Source size")
         LuttyPicker("Frame", selection: $settings.aspect, choices: [.init("original", "Original")] +
                     FrameCrop.allCases.filter { $0.ratio != nil }.map { .init($0.rawValue, $0.rawValue) })
+    }
+
+    private func numberField(_ title: String, value: Binding<String>, prompt: String? = nil) -> some View {
+        LabeledContent(title) {
+            TextField(title, text: value, prompt: prompt.map { Text($0) })
+                .multilineTextAlignment(.trailing)
+                .frame(width: 108)
+        }
     }
 
     private func codecTitle(_ codec: MediaFormats.VideoCodec) -> String {

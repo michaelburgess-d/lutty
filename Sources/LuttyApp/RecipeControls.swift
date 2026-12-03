@@ -20,24 +20,24 @@ struct RecipeControls: View {
         let library = workspace.workflow.recipes
         let current = batch ? workspace.workflow.batchRecipe : library.first { $0.id == state.selectedID }
         VStack(alignment: .leading, spacing: 8) {
-            Text("Edit Recipes").font(.subheadline.weight(.semibold))
+            Text("Edit Recipes").font(LuttyTheme.bodyFont.weight(.semibold))
             if !library.isEmpty {
                 LuttyPicker("Recipe", selection: selection,
                             choices: [.init(nil, "None")] + library.map { .init($0.id, $0.name) })
                 if let current {
                     groupChoices(current.groups, selected: groups)
-                    if !batch {
-                        LuttyIconMenu(title: "Apply Recipe", systemImage: "checkmark.circle") {
-                            Button("Current Media") { apply(current, to: workspace.selection.map { [$0] } ?? []) }
-                                .disabled(workspace.selection == nil)
-                            Button("Selected Media") { apply(current, to: workspace.mediaSelection) }
-                                .disabled(workspace.mediaSelection.isEmpty)
-                        }
-                        .disabled(state.included.isEmpty)
-                    }
                 }
             }
-            HStack {
+            HStack(spacing: 8) {
+                if let current, !batch {
+                    LuttyIconMenu(title: "Apply Recipe", systemImage: "checkmark.circle") {
+                        Button("Current Media") { apply(current, to: workspace.selection.map { [$0] } ?? []) }
+                            .disabled(workspace.selection == nil)
+                        Button("Selected Media") { apply(current, to: workspace.mediaSelection) }
+                            .disabled(workspace.mediaSelection.isEmpty)
+                    }
+                    .disabled(state.included.isEmpty)
+                }
                 LuttyIconButton(title: "Save as Recipe", systemImage: "plus.rectangle") {
                     state.name = ""
                     state.savedGroups = [.styles, .picture]
@@ -87,13 +87,14 @@ struct RecipeControls: View {
 
     private var saveForm: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Save Edit Recipe").font(.headline)
+            Text("Save Edit Recipe").font(LuttyTheme.sectionFont)
             TextField("Name", text: $state.name)
             groupChoices(Set(RecipeGroup.allCases), selected: $state.savedGroups)
             HStack {
-                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel) { state.saving = false }
+                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) { state.saving = false }
                 Spacer()
-                LuttyIconButton(title: "Save Recipe", systemImage: "checkmark", prominent: true, action: saveRecipe)
+                LuttyIconButton(title: "Save Recipe", systemImage: "checkmark", prominent: true,
+                                showsTitle: true, action: saveRecipe)
                     .keyboardShortcut(.defaultAction)
                     .disabled(state.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.savedGroups.isEmpty)
             }
@@ -119,12 +120,21 @@ struct RecipeControls: View {
         workspace.applySavedRecipe(recipe, groups: state.included, targets: targets)
     }
 
+    private static let importSizeLimit = 4 * 1024 * 1024
+
     private func importRecipe() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let recipe = try JSONDecoder().decode(PortableEditRecipe.self, from: Data(contentsOf: url))
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let limit = Self.importSizeLimit
+            let data = try handle.read(upToCount: limit + 1) ?? Data()
+            guard data.count <= limit else {
+                throw LuttyError.message("The edit recipe exceeds the 4 MiB limit.")
+            }
+            let recipe = try JSONDecoder().decode(PortableEditRecipe.self, from: data)
             guard recipe.version == 1, !recipe.groups.isEmpty else {
                 throw LuttyError.message("This file has no supported edit recipe.")
             }

@@ -2,24 +2,38 @@ import AppKit
 import ImageIO
 import SwiftUI
 
-struct TabHeading: View {
+struct LuttyPaneMasthead: View {
     let title: String
     let page: Page
-    var wide = false
     @ObservedObject private var settings = LuttySettings.shared
 
+    private static let wordmark = Bundle.main.url(forResource: "LuttyWordmark", withExtension: "png")
+        .flatMap(NSImage.init(contentsOf:))
+
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(title)
-                .font(wide ? .title2.weight(.semibold) : .title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 8)
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
+                Group {
+                    if let wordmark = Self.wordmark {
+                        Image(nsImage: wordmark).resizable().scaledToFit()
+                            .accessibilityHidden(true)
+                    } else {
+                        Text("Lutty").font(.custom("SnellRoundhand", size: 30)).accessibilityHidden(true)
+                    }
+                }
+                .frame(width: 126, height: 42, alignment: .leading)
+                Text(title)
+                    .font(LuttyTheme.titleFont)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if settings.showArt {
                 TabArtwork(page: page)
-                    .frame(width: wide ? 186 : 120, height: wide ? 82 : 61)
+                    .frame(width: 146, height: 90, alignment: .topTrailing)
             }
         }
-        .frame(minHeight: 29)
+        .frame(minHeight: 90, alignment: .top)
     }
 }
 
@@ -33,15 +47,14 @@ struct TabArtwork: View {
     }
 
     var body: some View {
-        GeometryReader { bounds in
+        ZStack(alignment: .topTrailing) {
             if let loaded = artwork.loaded, loaded.page == page {
                 Image(decorative: loaded.image, scale: 1)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: bounds.size.width, height: bounds.size.height, alignment: .topTrailing)
-                    .clipped()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
         .task(id: page) {
@@ -67,7 +80,7 @@ struct TabArtwork: View {
     private static let names: [Page: String] = [
         .media: "TabMedia", .looks: "TabStyles", .picture: "TabPicture", .text: "TabText",
         .export: "TabExport", .batch: "TabBatch", .settings: "TabSettings",
-        .generation: "TabGeneration", .automation: "TabAutomation", .workflows: "TabWorkflows",
+        .generation: "TabGeneration", .automation: "TabAutomation", .workflows: "TabWorkflows", .help: "TabHelp",
     ]
     private static let cache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()

@@ -15,6 +15,7 @@ struct Decision: Codable {
     var styleLayers: [StyleLayerDecision]?
     var textOverlays: [TextOverlay]?
     var timeline: TimelineEdits?
+    var audio: AudioEdits?
 
     init(file: String) {
         input = MediaFiles.input(for: URL(fileURLWithPath: file)).rawValue
@@ -51,6 +52,7 @@ struct Decision: Codable {
         }
         grade.textOverlays = textOverlays ?? []
         grade.timeline = timeline ?? TimelineEdits()
+        grade.audio = audio ?? AudioEdits()
         return grade
     }
 }
@@ -113,9 +115,22 @@ struct WorkspaceState: Codable {
 
     struct ViewState: Codable {
         var page = "media"
+        var previewMode: PreviewMode?
         var zoom = 1.0
         var zoomMode: String?
         var pan = [0.0, 0.0]
+
+        static let editorPages = ["media", "looks", "picture", "text", "export"]
+
+        mutating func navigate(to destination: String) {
+            if page != destination { previewMode = nil }
+            page = destination
+        }
+
+        mutating func setFullscreen(_ show: Bool) {
+            if show && !Self.editorPages.contains(page) { navigate(to: "media") }
+            previewMode = show ? .fullscreen : nil
+        }
     }
 
     struct Transport: Codable {

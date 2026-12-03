@@ -24,7 +24,7 @@ open dist/Lutty.app
 
 Maintainers can publish from a clean commit already pushed to GitHub with `./release.sh vMAJOR.MINOR.PATCH`. The script requires an authenticated `gh` CLI and publishes the universal app ZIP, its checksum, and the installer.
 
-Lutty starts in **Media**, where you can open a folder, add individual files with ⇧⌘I, or pick an example. The top of the right rail begins with **Batch** and **AI Generation**, followed by the editing tabs. **Automation**, **Workflows**, and **Settings** are at the bottom. Import styles in **Styles**, or drop media and styles into the window. Styles include built-in looks, LUTs, and the supported subset of Lightroom, RawTherapee, and darktable presets. The style tiles apply each look to a shared sample scene so you can compare their color and contrast. Hover to preview that style on your own media after the delay in Settings → Tools. Use the grave accent key to compare. **Auto** analyzes each still or samples the clip once.
+Lutty starts in **Media**, where you can open a folder, add individual files with ⇧⌘I, or pick an example. The right rail groups **Media** through **Export**, then **Batch** and **AI Generation** below a divider. **Automation**, **Workflows**, and **Settings** are at the bottom. Import styles in **Styles**, or drop media and styles into the window. Styles include built-in looks, LUTs, and the supported subset of Lightroom, RawTherapee, and darktable presets. The style tiles apply each look to a shared sample scene so you can compare their color and contrast. Hover to preview that style on your own media after the delay in Settings → Tools. Use the grave accent key to compare. **Auto** analyzes each still or samples the clip once.
 
 Choose **Import from Photos** in Media or Batch to add photos and clips from the system picker. Lutty copies the selected representations into its local library. Use **Save to Photos** on a compatible completed export to add a new asset to Apple Photos.
 
@@ -38,7 +38,7 @@ Opening **Picture** enters crop editing. Choose an aspect tile, then drag a corn
 
 On the video timeline, right-click the section strip to cut at that point or use the scissors at the playhead. Double-click a section to delete it, or select it and press Delete. Ripple delete closes the gap by default. Turn it off to leave black video and silence. Scroll vertically over the video to step through playback speeds. In **Text**, choose a preset for a title, caption, or watermark. Pick a font or alignment from the icon controls, then select and drag the overlay in the preview. Drag a resize handle to scale proportionally. Hold Shift to resize the axes independently. Each overlay row has its own delete button. Grab Frame saves or copies the current graded frame at full resolution.
 
-In **Export**, pick a preset and optionally fit the file to a target size. WhatsApp 480p offers a smaller video option. Custom supports JPEG, transparent PNG, and TIFF for stills, and MP4, MOV, and MKV with H.264 or HEVC for video. ProRes uses MOV. Install FFmpeg and FFprobe for MKV, and configure their paths under Settings → Tools if needed. Files save to `export/` beside the source by default. In **Batch**, select files or picks from the preview grid, apply a recipe or shared settings, and export to `export-batch/` beside each source. Quick Export reuses the last export setup, and completed jobs can be revealed in Finder. Undo, Redo, History, and Reset Edits sit next to Settings at the bottom of the right rail. Hold an arrow to open history, or use the scope menu to apply an edit from the current tab. Each slider also has an inline reset for its own value. The inner Settings rail opens Keyboard, Tools, and Appearance, including the Art toggle.
+In **Export**, pick a preset and optionally fit the file to a target size. WhatsApp 480p offers a smaller video option. Custom supports JPEG, transparent PNG, and TIFF for stills, and MP4, MOV, and MKV with H.264 or HEVC for video. ProRes uses MOV. Install FFmpeg and FFprobe for MKV, and configure their paths under Settings → Tools if needed. Files save to `export/` beside the source by default. In **Batch**, select files or picks from the preview grid, apply a recipe or shared settings, and export to `export-batch/` beside each source. Quick Export reuses the last export setup, and completed jobs can be revealed in Finder. Undo, Redo, History, and Reset Edits sit next to Settings at the bottom of the right rail. Hold an arrow to open history, or use the scope menu to apply an edit from the current tab. Each slider also has an inline reset for its own value. The Settings pane has a row for Keyboard, Tools, and Appearance, including the Art toggle.
 
 ## Command line
 
@@ -61,3 +61,15 @@ Regenerate the chart and LUTs with `python3 Scripts/generate-samples.py`. This r
 ## CLI integration testing
 
 [CLI.md](CLI.md) documents the versioned workspace workflow, command capability inventory, acceptance suites, and optional native screenshots. Build the app and CLI with `Scripts/build-app.sh`. The CLI tests run headlessly unless you opt into native visual coverage.
+
+## Profile app responsiveness
+
+Quit any running copy, then start the rebuilt app from the repository with profiling enabled.
+
+```sh
+open -n dist/Lutty.app --args --profiling
+```
+
+Reproduce the delay with your usual media and edits. The app writes a local JSON Lines log in `~/Library/Logs/Lutty/`. **Lutty Tools → Reveal Profiling Log** opens its folder. To choose the log file, append `--profile-output /absolute/path/to/new-file.jsonl`.
+
+Events use milliseconds from the start of the profiling session. Trace IDs associate requests with sampled layout, decoding and presentation events. The log includes UI run-loop gaps, render queue and GPU timing, dimensions, and edit counts. It contains no source paths, filenames, overlay text, prompts, or credentials.

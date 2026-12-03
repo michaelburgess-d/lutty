@@ -8,7 +8,7 @@ struct PictureAdjustmentControls: View {
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Tone and Detail").font(.subheadline.weight(.semibold))
+                Text("Tone and Detail").font(LuttyTheme.sectionFont)
                 Spacer()
                 LuttyIconButton(title: "Reset Picture Adjustments", systemImage: "arrow.counterclockwise") {
                     adjustments = PictureAdjustments()
@@ -48,15 +48,43 @@ struct PictureAdjustmentControls: View {
 
     private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double> = -1...1, step: Double = 0.01,
                         readout: String? = nil, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let displayValue = readout ?? value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
+        // Native stepped sliders take substantially longer to lay out on macOS.
+        // Keep the native continuous control and apply the edit's increment at the binding.
+        let position = Binding {
+            value.wrappedValue
+        } set: { proposed in
+            let steps = ((proposed - range.lowerBound) / step).rounded()
+            let next = min(range.upperBound, max(range.lowerBound, range.lowerBound + steps * step))
+            if next != value.wrappedValue { value.wrappedValue = next }
+        }
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                Text(title).font(.caption)
+                Text(title).font(LuttyTheme.secondaryFont)
                 Spacer()
-                Text(readout ?? value.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(displayValue)
+                    .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(.secondary)
             }
-            Slider(value: value, in: range, step: step, label: { Text(title) }, onEditingChanged: onEditingChanged)
+            Slider(value: position, in: range, label: { Text(title) }, onEditingChanged: onEditingChanged)
                 .labelsHidden()
+                .accessibilityValue(displayValue)
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: position.wrappedValue += step
+                    case .decrement: position.wrappedValue -= step
+                    @unknown default: break
+                    }
+                }
+                .onKeyPress(phases: [.down, .repeat]) { press in
+                    switch press.key {
+                    case .rightArrow, .upArrow: position.wrappedValue += step
+                    case .leftArrow, .downArrow: position.wrappedValue -= step
+                    case .home: position.wrappedValue = range.lowerBound
+                    case .end: position.wrappedValue = range.upperBound
+                    default: return .ignored
+                    }
+                    return .handled
+                }
                 .sliderReset(title, value: value, to: 0, onReset: { onEditingChanged(false) })
         }
         .optionTooltip(title, detail: detail)

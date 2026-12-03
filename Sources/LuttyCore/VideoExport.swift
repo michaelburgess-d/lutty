@@ -73,7 +73,7 @@ struct ExportVideoSource {
     }
 
     func write(to destination: URL, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
-               grade: Grade, engine: GradeEngine, includeLocation: Bool,
+               grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws {
         let reader = try AVAssetReader(asset: asset)
         let isProRes = plan.codec.hasPrefix("prores")
@@ -113,8 +113,10 @@ struct ExportVideoSource {
         var sound: [AudioPipe] = []
         if configuration.id != "prototype", plan.audioMode != .none {
             for audioTrack in audio {
+                let gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio, analysis: loudness)
                 sound.append(try await AudioPipe(track: audioTrack, bitrate: plan.audioBitrate,
-                                                 channels: plan.audioMode.channelCount, reader: reader, writer: writer))
+                                                 channels: plan.audioMode.channelCount, edits: grade.audio, gain: gain,
+                                                 reader: reader, writer: writer))
             }
         }
 
@@ -380,11 +382,11 @@ private final class ExportFrames {
 }
 
 private struct AudioPipe {
-    let output: AVAssetReaderTrackOutput
+    let output: AVAssetReaderOutput
     let input: AVAssetWriterInput
     var finished = false
 
-    init(track: AVAssetTrack, bitrate: Int?, channels requestedChannels: Int? = nil,
+    init(track: AVAssetTrack, bitrate: Int?, channels requestedChannels: Int? = nil, edits: AudioEdits, gain: Double,
          reader: AVAssetReader, writer: AVAssetWriter) async throws {
         let formats = try await track.load(.formatDescriptions)
         guard let format = formats.first, let stream = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
@@ -432,7 +434,16 @@ private struct AudioPipe {
            layoutSize > 0 {
             settings[AVChannelLayoutKey] = Data(bytes: layout, count: layoutSize)
         }
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: decodeSettings)
+        let output: AVAssetReaderOutput
+        if edits.isNeutral {
+            output = AVAssetReaderTrackOutput(track: track, outputSettings: decodeSettings)
+        } else {
+            let edited = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: decodeSettings)
+            let mix = AVMutableAudioMix()
+            mix.inputParameters = [try AudioEditing.inputParameters(for: track, edits: edits, gain: gain)]
+            edited.audioMix = mix
+            output = edited
+        }
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output), writer.canApply(outputSettings: settings, forMediaType: .audio) else {
             throw LuttyError.message("Could not set up audio export.")

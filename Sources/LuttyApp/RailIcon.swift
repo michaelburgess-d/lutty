@@ -8,7 +8,7 @@ struct RailIcon: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: compact ? 13 : 17, weight: .medium))
+            .font(.system(size: compact ? 14 : 18, weight: .medium))
             .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
             .opacity(dimmed ? 0.42 : 1)
             .frame(width: compact ? 21 : 36, height: compact ? 28 : 35)

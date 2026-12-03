@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Darwin
 import ImageIO
 import LuttyCore
 import SwiftUI
@@ -16,6 +17,7 @@ struct LuttyApp: App {
                 .frame(minWidth: 820, minHeight: 570)
                 .preferredColorScheme(.dark)
                 .task {
+                    LuttyProfiler.active?.monitorMainThread()
                     appDelegate.workspace = workspace
                     workspace.loadExamples()
                     await workspace.automation.load()
@@ -28,12 +30,18 @@ struct LuttyApp: App {
             CommandMenu("Lutty Tools") {
                 Button("Empty Preview Cache", action: workspace.clearPreviewCache)
                 Button("Copy Debug Info", action: workspace.copyDebugInfo)
+                if let profile = LuttyProfiler.active {
+                    Button("Reveal Profiling Log") { NSWorkspace.shared.activateFileViewerSelecting([profile.url]) }
+                }
                 Divider()
                 Button("Quick Export", action: workspace.quickExport)
                 Button("AI Generation") { workspace.page = .generation }
                 Button("Automation") { workspace.page = .automation }
                 Button("Workflows") { workspace.page = .workflows }
                 Button("Settings…") { workspace.page = .settings }
+            }
+            CommandGroup(replacing: .help) {
+                Button("Lutty Tutorials") { workspace.page = .help }
             }
             CommandGroup(after: .undoRedo) {
                 Button("Undo Edit") { workspace.applyHistory(.undo) }
@@ -62,6 +70,7 @@ enum Page: String, CaseIterable {
     case automation = "Automation"
     case workflows = "Workflows"
     case settings = "Settings"
+    case help = "Help"
 
     var icon: String {
         switch self {
@@ -75,6 +84,7 @@ enum Page: String, CaseIterable {
         case .automation: "flowchart"
         case .workflows: "folder"
         case .settings: "gearshape"
+        case .help: "questionmark.circle"
         }
     }
 
@@ -90,6 +100,7 @@ enum Page: String, CaseIterable {
         case .automation: "Record edits and build a workflow."
         case .workflows: "Browse saved workflows and send them to Batch."
         case .settings: "Configure keyboard shortcuts, tooltips and appearance."
+        case .help: "Learn Lutty with step-by-step tutorials."
         }
     }
 
@@ -101,7 +112,7 @@ enum Page: String, CaseIterable {
         }
     }
 
-    var shortcut: ShortcutAction {
+    var shortcut: ShortcutAction? {
         switch self {
         case .media: .mediaTab
         case .looks: .stylesTab
@@ -113,6 +124,7 @@ enum Page: String, CaseIterable {
         case .automation: .automationTab
         case .workflows: .workflowsTab
         case .settings: .settingsTab
+        case .help: nil
         }
     }
 }
@@ -131,14 +143,26 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
-                    workspaceContent(inspectorWidth: min(378, max(300, geometry.size.width - 480)))
-                    Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-                    navigationRail
+                    if workspace.previewFullscreen {
+                        editor
+                    } else {
+                        workspaceContent(inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
+                        Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+                        navigationRail
+                    }
+                }
+                .background {
+                    if let profile = LuttyProfiler.active, let trace = workspace.profileTabRequest {
+                        ProfileTabLayout(profiler: profile, page: workspace.page.automationName, trace: trace)
+                            .allowsHitTesting(false)
+                    }
                 }
             }
-            AutomationRecordingBadge(automation: workspace.automation)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            if workspace.exporting || workspace.status != workspace.selection?.lastPathComponent {
+            if !workspace.previewFullscreen {
+                AutomationRecordingBadge(automation: workspace.automation)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if !workspace.previewFullscreen && (workspace.exporting || workspace.status != workspace.selection?.lastPathComponent) {
                 Divider()
                 HStack {
                     Text(workspace.status)
@@ -147,7 +171,7 @@ struct WorkspaceView: View {
                     Spacer()
                     if workspace.exporting { ProgressView().controlSize(.small) }
                 }
-                .font(.caption)
+                .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
@@ -156,7 +180,14 @@ struct WorkspaceView: View {
         .background(LuttyTheme.canvas)
         .tint(LuttyTheme.accent)
         .foregroundStyle(LuttyTheme.primary)
+        .font(LuttyTheme.bodyFont)
         .luttyFormControls()
+        .overlayPreferenceValue(TutorialTargetPreference.self) { targets in
+            TutorialCoach(workspace: workspace, anchors: targets)
+        }
+        .environment(\.guidedTutorials, workspace.tutorials)
+        .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
+        .background(PreviewWindowProbe(workspace: workspace))
         .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
     }
 
@@ -164,85 +195,111 @@ struct WorkspaceView: View {
     private func workspaceContent(inspectorWidth: CGFloat) -> some View {
         switch workspace.page {
         case .settings:
-            fullPage(LuttySettingsPanel(section: navigation.settingsSection))
-            Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-            settingsRail
+            fullPage(LuttySettingsPanel(section: $navigation.settingsSection, paneWidth: inspectorWidth))
         case .generation:
-            fullPage(GenerationPanel(workspace: workspace, model: workspace.generation))
+            fullPage(GenerationPanel(workspace: workspace, model: workspace.generation, paneWidth: inspectorWidth))
         case .automation:
-            fullPage(AutomationPanel(workspace: workspace, automation: workspace.automation))
+            fullPage(AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth))
         case .workflows:
-            fullPage(WorkflowsPanel(workspace: workspace, automation: workspace.automation))
+            fullPage(WorkflowsPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth))
+        case .help:
+            fullPage(TutorialPanel(workspace: workspace, paneWidth: inspectorWidth))
         default:
-            if workspace.page == .batch {
-                BatchBrowser(workspace: workspace)
-            } else {
-                editor
+            LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page) {
+                if workspace.page == .batch {
+                    BatchBrowser(workspace: workspace)
+                } else {
+                    editor
+                }
+            } inspector: {
+                editorControls
             }
-            Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-            inspector.frame(width: inspectorWidth)
         }
     }
 
     private func fullPage<Content: View>(_ content: Content) -> some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(LuttyTheme.inspector)
+            .background(LuttyTheme.canvas)
             .background {
                 if workspace.awaitingCapture { SettingsCaptureProbe(workspace: workspace) }
             }
     }
 
     private var editor: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Color.black
-                if let snapshot = workspace.captureImage {
-                    Image(nsImage: snapshot)
-                        .resizable()
-                        .accessibilityHidden(true)
-                } else if workspace.selection != nil {
-                    Viewer(workspace: workspace)
-                } else {
-                    GeometryReader { geometry in
-                        if settings.showArt, let artwork = Self.backdrop {
-                            Image(nsImage: artwork)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geometry.size.width, height: geometry.size.height)
-                                .clipped()
-                                .accessibilityHidden(true)
-                        }
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                previewCanvas
+                    .frame(height: workspace.previewHeight(in: geometry.size))
+                if workspace.isVideo {
+                    HStack(spacing: 4) {
+                        TransportView(workspace: workspace)
+                        VideoFrameActions(workspace: workspace).padding(.trailing, 8)
                     }
-                    VStack(spacing: 14) {
-                        Image(systemName: "photo.on.rectangle.angled").font(.system(size: 34))
-                        Text("Drop photos, videos, folders, or style files")
-                            .foregroundStyle(.secondary)
-                        LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab) {
-                            workspace.page = .media
-                        }
+                    .background(LuttyTheme.rail)
+                    VStack(spacing: 0) {
+                        TimelineEditor(workspace: workspace)
+                        AudioTimeline(workspace: workspace)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .center)
+                    .background(LuttyTheme.rail)
+                }
+                if !workspace.previewFullscreen && !workspace.visibleMedia.isEmpty {
+                    Filmstrip(workspace: workspace)
+                        .background(LuttyTheme.rail)
+                }
+            }
+        }
+    }
+
+    private var previewCanvas: some View {
+        ZStack {
+            Color.black
+            if let snapshot = workspace.captureImage {
+                Image(nsImage: snapshot)
+                    .resizable()
+                    .accessibilityHidden(true)
+            } else if workspace.selection != nil {
+                Viewer(workspace: workspace)
+            } else {
+                GeometryReader { geometry in
+                    if settings.showArt, let artwork = Self.backdrop {
+                        Image(nsImage: artwork)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .clipped()
+                            .accessibilityHidden(true)
                     }
                 }
-                if workspace.cropEditing { CropOverlay(workspace: workspace) }
-                if workspace.brushEditing {
-                    GeometryReader { proxy in
-                        StyleBrushCanvas(pictureFrame: workspace.fittedSourceFrame(in: proxy.size),
-                                         brush: workspace.styleBrush, onStroke: workspace.addStroke)
+                VStack(spacing: 14) {
+                    Image(systemName: "photo.on.rectangle.angled").font(.system(size: 34))
+                    Text("Drop photos, videos, folders, or style files")
+                        .foregroundStyle(.secondary)
+                    LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab) {
+                        workspace.page = .media
                     }
                 }
             }
-            if workspace.isVideo {
-                HStack(spacing: 4) {
-                    TransportView(workspace: workspace)
-                    VideoFrameActions(workspace: workspace).padding(.trailing, 8)
+            if workspace.cropEditing { CropOverlay(workspace: workspace) }
+            if let mask = workspace.activeBrushMask {
+                GeometryReader { proxy in
+                    StyleBrushCanvas(pictureFrame: workspace.fittedSourceFrame(in: proxy.size),
+                                     brush: workspace.styleBrush, mask: mask, onStroke: workspace.addStroke)
                 }
-                .background(LuttyTheme.rail)
-                TimelineEditor(workspace: workspace)
-                    .background(LuttyTheme.rail)
             }
-            if !workspace.visibleMedia.isEmpty {
-                Filmstrip(workspace: workspace)
-                    .background(LuttyTheme.rail)
+        }
+        .overlay(alignment: .topTrailing) {
+            if workspace.selection != nil {
+                HStack(spacing: 6) {
+                    if !workspace.previewFullscreen {
+                        LuttyIconButton(title: "Clean Up", systemImage: "wand.and.stars",
+                                        detail: "Open AI cleanup for the selected media.",
+                                        action: workspace.openCleanup)
+                    }
+                    PreviewFullscreenButton(workspace: workspace)
+                }
+                .padding(9)
             }
         }
     }
@@ -250,46 +307,38 @@ struct WorkspaceView: View {
     private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")
         .flatMap(NSImage.init(contentsOf:))
 
-    private static let editingTabs: [Page] = [.batch, .generation, .media, .looks, .picture, .text, .export]
+    private static let editingTabs: [Page] = [.media, .looks, .picture, .text, .export]
+    private static let utilityTabs: [Page] = [.batch, .generation]
 
     private var navigationRail: some View {
         VStack(spacing: 6) {
             GeometryReader { geometry in
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(Self.editingTabs, id: \.self) { tab($0) }
-                        Spacer(minLength: 6)
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            ForEach(Self.editingTabs, id: \.self) { tab($0) }
+                            Divider().padding(.horizontal, 5)
+                            ForEach(Self.utilityTabs, id: \.self) { tab($0) }
+                            backgroundJobsButton
+                            tab(.automation)
+                            tab(.workflows)
+                            tab(.settings)
+                            tab(.help)
+                            Spacer(minLength: 6)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                     }
-                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
-                }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
-            }
-            BackgroundJobsButton(jobs: workspace.jobs) { kind in
-                switch kind {
-                case .export: workspace.page = .export
-                case .generation: workspace.page = .generation
-                case .photos, .media: workspace.page = .media
-                case .automation: workspace.page = .automation
+                    .scrollIndicators(.automatic)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .tutorialViewport(.rail)
+                    .modifier(TutorialAutoScroll(tutorials: workspace.tutorials, area: .rail, proxy: scroll))
                 }
             }
             Divider().padding(.horizontal, 5)
-            VStack(spacing: 6) {
-                HistoryBar(history: workspace.editHistory, scope: workspace.currentEditScope,
-                           showHistory: $workspace.showEditHistory) { direction, scope, target in
-                    workspace.applyHistory(direction, scope: scope, through: target)
-                }
-                tab(.automation)
-                tab(.workflows)
-                Button(action: workspace.resetCurrentEdits) {
-                    RailIcon(symbol: "arrow.counterclockwise", dimmed: workspace.selection == nil)
-                }
-                .buttonStyle(.plain)
-                .disabled(workspace.selection == nil)
-                .accessibilityLabel("Reset Edits")
-                .optionTooltip("Reset Edits", detail: "Restore the current asset’s original edit settings. Undo can restore your edits.",
-                               placement: .left, action: .resetEdits)
-                tab(.settings)
+            HistoryBar(history: workspace.editHistory, scope: workspace.currentEditScope,
+                       showHistory: $workspace.showEditHistory,
+                       canReset: workspace.selection != nil, reset: workspace.resetCurrentEdits) { direction, scope, target in
+                workspace.applyHistory(direction, scope: scope, through: target)
             }
         }
         .padding(.vertical, 9)
@@ -297,32 +346,22 @@ struct WorkspaceView: View {
         .background(LuttyTheme.rail)
     }
 
-    private var settingsRail: some View {
-        VStack(spacing: 6) {
-            ForEach(SettingsSection.allCases) { section in
-                let active = navigation.settingsSection == section
-                Button {
-                    OptionTooltips.dismissAll()
-                    navigation.settingsSection = section
-                } label: {
-                    RailIcon(symbol: section.icon, selected: active)
-                }
-                .buttonStyle(.plain)
-                .optionTooltip(section.rawValue, detail: section.detail, placement: .left)
-                .accessibilityLabel(section.rawValue)
-                .accessibilityAddTraits(active ? .isSelected : [])
+    private var backgroundJobsButton: some View {
+        BackgroundJobsButton(jobs: workspace.jobs) { kind in
+            switch kind {
+            case .export: workspace.page = .export
+            case .generation: workspace.page = .generation
+            case .photos, .media: workspace.page = .media
+            case .automation: workspace.page = .automation
             }
-            Spacer(minLength: 0)
         }
-        .padding(.vertical, 9)
-        .frame(width: LuttyTheme.railWidth)
-        .background(LuttyTheme.rail)
     }
 
     private func tab(_ page: Page) -> some View {
         let active = workspace.page == page
         return Button {
             workspace.page = page
+            workspace.tutorials.perform(.tab(page))
         } label: {
             RailIcon(symbol: page.icon, selected: active)
         }
@@ -330,33 +369,26 @@ struct WorkspaceView: View {
         .optionTooltip(page.rawValue, detail: page.detail, placement: .left, action: page.shortcut)
         .accessibilityLabel(page.rawValue)
         .accessibilityAddTraits(active ? .isSelected : [])
+        .tutorialTarget(.tab(page))
     }
 
-    private var inspector: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                TabHeading(title: workspace.page.rawValue, page: workspace.page)
-                switch workspace.page {
-                case .media:
-                    MediaPanel(workspace: workspace)
-                case .looks:
-                    StylesPanel(workspace: workspace)
-                case .picture:
-                    PicturePanel(workspace: workspace)
-                case .text:
-                    TextPanel(workspace: workspace)
-                case .export:
-                    ExportPanel(workspace: workspace)
-                case .batch:
-                    BatchPanel(workspace: workspace)
-                case .generation, .automation, .workflows, .settings:
-                    EmptyView()
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
+    @ViewBuilder private var editorControls: some View {
+        switch workspace.page {
+        case .media:
+            MediaPanel(workspace: workspace)
+        case .looks:
+            StylesPanel(workspace: workspace)
+        case .picture:
+            PicturePanel(workspace: workspace)
+        case .text:
+            TextPanel(workspace: workspace)
+        case .export:
+            ExportPanel(workspace: workspace)
+        case .batch:
+            BatchPanel(workspace: workspace)
+        case .generation, .automation, .workflows, .settings, .help:
+            EmptyView()
         }
-        .background(LuttyTheme.inspector)
     }
 }
 
@@ -371,6 +403,76 @@ final class Workspace: ObservableObject {
     lazy var generation = GenerationWorkspace(jobMonitor: jobs)
     let automation = AutomationWorkspace()
     let photos = PhotosWorkspace()
+    let tutorials = GuidedTutorials()
+    @Published private(set) var nativeFullscreen = false
+    @Published private(set) var previewMode = PreviewMode.editor
+    var previewFullscreen: Bool { !previewMode.showsEditorChrome }
+    private weak var previewWindow: NSWindow?
+    private var requestedNativeFullscreen = false
+
+    func connectPreviewWindow(_ window: NSWindow) {
+        previewWindow = window
+        let active = window.styleMask.contains(.fullScreen)
+        if nativeFullscreen != active { updateNativeFullscreen(active, window: window) }
+    }
+
+    func updateNativeFullscreen(_ active: Bool, window: NSWindow) {
+        guard previewWindow === window else { return }
+        if nativeFullscreen != active { nativeFullscreen = active }
+        if !active {
+            requestedNativeFullscreen = false
+            if previewFullscreen { previewMode = .editor }
+        }
+    }
+
+    func togglePreviewFullscreen() {
+        if previewFullscreen {
+            leavePreviewFullscreen()
+        } else if selection != nil {
+            previewMode = .fullscreen
+            if let window = previewWindow, !nativeFullscreen {
+                requestedNativeFullscreen = true
+                window.toggleFullScreen(nil)
+            }
+        }
+    }
+
+    private func leavePreviewFullscreen() {
+        guard previewFullscreen else { return }
+        previewMode = .editor
+        if requestedNativeFullscreen {
+            requestedNativeFullscreen = false
+            previewWindow?.toggleFullScreen(nil)
+        }
+    }
+
+    func previewHeight(in size: CGSize) -> CGFloat {
+        let displaySize: CGSize
+        if page == .export, let plan = exportPreviewPlan {
+            displaySize = CGSize(width: plan.width, height: plan.height)
+        } else if cropEditing || brushEditing {
+            displaySize = sourceSize
+        } else {
+            displaySize = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
+        }
+        return PreviewLayout.canvasHeight(in: size, video: isVideo, displaySize: displaySize,
+                                          mode: previewMode, hasFilmstrip: !visibleMedia.isEmpty)
+    }
+
+    func openCleanup() { openCleanup(at: playhead) }
+
+    private func openCleanup(at editedTime: Double) {
+        guard let selection else { return }
+        let sourceTime = if isVideo && isCaptureSession && sourceDuration == 0 {
+            editedTime
+        } else if isVideo {
+            grade.timeline.sourceTime(at: editedTime, sourceDuration: sourceDuration)
+        } else {
+            nil as Double?
+        }
+        generation.openCleanup(source: selection, playhead: sourceTime, input: grade.input)
+        page = .generation
+    }
     @Published private(set) var selection: URL?
     @Published private(set) var media: [URL] = [] { didSet { invalidateMediaLists() } }
     @Published private(set) var examples: [URL] = [] { didSet { cachedExamples = nil } }
@@ -447,6 +549,7 @@ final class Workspace: ObservableObject {
         guard examples.contains(url) else { return name }
         return switch name {
         case "Lavender-Rec709": "Lavender · Rec.709"
+        case "Lavender-Stereo-Demo": "Lavender · Stereo"
         case "Lavender-SLog3-Cine-Derived": "Lavender · S-Log3"
         case "SLog3-Cine-MovingChart": "Moving color chart"
         case "Sony-a7IV": "Sony a7 IV · RAW"
@@ -471,10 +574,14 @@ final class Workspace: ObservableObject {
     @Published var selectedTextOverlay: UUID?
     @Published var styleBrush = StyleBrushSettings()
 
-    var brushEditing: Bool {
-        page == .looks && styleBrush.enabled && sourceSize.width > 0 && sourceSize.height > 0 &&
-            grade.styleLayers.contains { $0.id == selectedStyleLayer && $0.mask == .brush && $0.enabled && $0.styleKey != nil }
+    var activeBrushMask: StyleMaskMode? {
+        guard page == .looks, styleBrush.enabled, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+        return grade.styleLayers.first {
+            $0.id == selectedStyleLayer && $0.mask.usesBrush && $0.enabled && $0.styleKey != nil
+        }?.mask
     }
+
+    var brushEditing: Bool { activeBrushMask != nil }
 
     var styleLayerChoices: [StyleLayerChoice] {
         (stockStyles + looks).compactMap { cube in
@@ -648,6 +755,88 @@ final class Workspace: ObservableObject {
     @Published private(set) var sourceDuration = 0.0 {
         didSet { refreshTimelineSegments() }
     }
+    @Published private(set) var audioWaveform: StereoWaveform?
+    @Published private(set) var audioChannelCount = 0
+    @Published private(set) var audioLaneStatus = "Reading audio…"
+    @Published var showAudioTools = false
+    private var waveformTask: Task<Void, Never>?
+    private var audioMixTask: Task<Void, Never>?
+    private var loudnessAnalysis: AudioEditing.LoudnessAnalysis?
+
+    func openAudioTools() {
+        guard isVideo else { return }
+        page = .media
+        showAudioTools = true
+    }
+
+    private func resetAudioPreview() {
+        waveformTask?.cancel()
+        audioMixTask?.cancel()
+        loudnessAnalysis = nil
+        audioWaveform = nil
+        audioChannelCount = 0
+        audioLaneStatus = "Reading audio…"
+    }
+
+    private func loadAudioWaveform(for item: AVPlayerItem) {
+        waveformTask?.cancel()
+        waveformTask = Task { [weak self, weak item] in
+            guard let self, let item else { return }
+            do {
+                let channels = try await AudioEditing.channelCount(for: item.asset)
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                audioChannelCount = channels
+                if channels == 0 {
+                    audioLaneStatus = "No audio track"
+                    return
+                }
+                let waveform = try await AudioEditing.waveform(for: item.asset, bins: 360)
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                audioWaveform = waveform
+                audioLaneStatus = waveform == nil ? "Waveform unavailable" : ""
+            } catch {
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                audioLaneStatus = "Waveform unavailable"
+            }
+        }
+    }
+
+    private func updatePlayerMute() {
+        player.isMuted = grade.audio.muted || grade.audio.removed || !(speed > 0 && speed <= 3)
+    }
+
+    private func refreshAudioMix() {
+        updatePlayerMute()
+        audioMixTask?.cancel()
+        guard let item = player.currentItem else { return }
+        let edits = grade.audio
+        if edits.isNeutral {
+            item.audioMix = nil
+            return
+        }
+        audioMixTask = Task { [weak self, weak item] in
+            guard let self, let item else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(80))
+                let asset = item.asset
+                let analysis: AudioEditing.LoudnessAnalysis?
+                if !edits.normalizeLoudness {
+                    analysis = nil
+                } else if let cached = loudnessAnalysis, cached.matches(asset, edits: edits) {
+                    analysis = cached
+                } else {
+                    analysis = try await AudioEditing.measureLoudness(for: asset, edits: edits)
+                }
+                let mix = try await AudioEditing.playbackMix(for: asset, edits: edits, analysis: analysis)
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                if let analysis { loudnessAnalysis = analysis }
+                item.audioMix = mix
+            } catch {
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                status = "Audio preview: \(error.localizedDescription)"
+            }
+        }
+    }
     @Published var selectedTimelineSegment: UUID?
     private var gapFrame = false
     var showingTimelineGap: Bool { gapFrame }
@@ -700,6 +889,7 @@ final class Workspace: ObservableObject {
             var next = grade
             guard let segment = next.timeline.split(at: cursor, sourceDuration: length) else { return }
             edit("Split Section", scope: .timeline, grade: next)
+            if tutorials.run?.source == selected { tutorials.perform(.split) }
             selectedTimelineSegment = segment
             scrub(to: cursor, precise: true)
         }
@@ -804,16 +994,33 @@ final class Workspace: ObservableObject {
     }
     @Published private(set) var playing = false
 
+    private(set) var profileTabRequest: UInt64?
+    private(set) var profilePreviewRequest: UInt64?
+    private var profileSeekWaitingForFrame: UInt64?
+    private var profileLastSeek: UInt64 = 0
+    private var profileScrub: UInt64?
+
     @Published var page = Page.media {
         didSet {
             guard oldValue != page else { return }
+            leavePreviewFullscreen()
+            let profile = LuttyProfiler.active
+            let pageName = page.automationName
+            let trace = profile?.begin("tab.request", page: pageName, outcome: oldValue.automationName)
+            profileTabRequest = trace
+            profilePreviewRequest = trace
+            defer {
+                if let trace {
+                    profile?.record("tab.state", trace: trace, since: trace, page: pageName)
+                }
+            }
             shortcuts.cancelHeld()
             OptionTooltips.dismissAll()
             compareMode = nil
             if oldValue == .picture, cropEditing { finishCrop() }
             if oldValue == .looks { cancelStylePreview() }
             if page == .picture { beginCrop() }
-            if [.batch, .generation, .automation, .workflows, .settings].contains(page), playing {
+            if [.batch, .generation, .automation, .workflows, .settings, .help].contains(page), playing {
                 stopTransport()
                 invalidateNavigation()
             }
@@ -822,12 +1029,13 @@ final class Workspace: ObservableObject {
     @Published var grade = Grade() {
         didSet {
             if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
+            if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
             if oldValue.input != grade.input || oldValue.look?.id != grade.look?.id ||
                 oldValue.technicalLook?.id != grade.technicalLook?.id || oldValue.strength != grade.strength ||
                 oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
                 oldValue.autoMode != grade.autoMode || oldValue.picture != grade.picture ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
-                oldValue.timeline != grade.timeline {
+                oldValue.timeline != grade.timeline || oldValue.audio != grade.audio {
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
                     let merge = editIntent == nil ? continuousEditKey(from: oldValue) : nil
@@ -860,7 +1068,7 @@ final class Workspace: ObservableObject {
     var cropDragStart: CGRect?
     @Published var speed = 1.0 {
         didSet {
-            player.isMuted = speed != 1
+            updatePlayerMute()
             if playing {
                 invalidateNavigation()
                 startTransport()
@@ -915,6 +1123,8 @@ final class Workspace: ObservableObject {
     var isVideo: Bool { selection.map(GradeEngine.isVideo) ?? false }
 
     init() {
+        profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
+        profilePreviewRequest = profileTabRequest
         playerObservation = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15),
                                                            queue: .main) { [weak self] time in
             Task { @MainActor in
@@ -969,6 +1179,14 @@ final class Workspace: ObservableObject {
                 }
                 grade.look = looks.first { $0.title == look.title } ?? look
             }
+        }
+        if isCaptureSession && selection != nil {
+            if arguments.contains("--capture-preview-fullscreen") { previewMode = .fullscreen }
+            if arguments.contains("--capture-cleanup") { openCleanup(at: captureTargetTime ?? 0) }
+        }
+        if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
+            page = .help
+            tutorials.begin(guide)
         }
     }
 
@@ -1053,7 +1271,7 @@ final class Workspace: ObservableObject {
         guard let settings = url == selection ? grade : decisions[url] else { return false }
         return settings.look != nil || settings.styleLayers.contains(where: { $0.enabled && $0.styleKey != nil }) ||
             settings.crop != .original || settings.cropRectangle != nil || settings.picture != PictureAdjustments() ||
-            !settings.textOverlays.isEmpty || settings.timeline.hasEdits
+            !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
     }
 
     func loadMediaThumbnail(_ url: URL, allowsUnregistered: Bool = false) async {
@@ -1184,6 +1402,12 @@ final class Workspace: ObservableObject {
             selectionAnchor = url
         }
         guard selection != url else { return }
+        if let profile = LuttyProfiler.active {
+            let kind = url.map { GradeEngine.isVideo($0) ? "video" : "still" } ?? "none"
+            profilePreviewRequest = profile.begin("media.select", page: page.automationName, outcome: kind)
+            profileSeekWaitingForFrame = nil
+            profileScrub = nil
+        }
         updateSavedDecision()
         switchingMedia = true
         defer { switchingMedia = false }
@@ -1197,6 +1421,8 @@ final class Workspace: ObservableObject {
         loadedAutoKey = nil
         if let selection { decisions[selection] = grade }
         loadTask?.cancel()
+        resetAudioPreview()
+        showAudioTools = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         queuedSeek = nil
@@ -1226,14 +1452,18 @@ final class Workspace: ObservableObject {
         selection = url
         grade = Grade()
         matroskaOpenFailed = false
-        guard let url else { return }
+        guard let url else { leavePreviewFullscreen(); return }
         grade = resolvedGrade(for: url, includingSelection: false)
         status = url.lastPathComponent
         if isVideo { loadVideo(url) } else { loadStill(url) }
     }
 
     private func loadStill(_ url: URL) {
+        let profile = LuttyProfiler.active
+        let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "still")
         loadTask = Task {
+            var outcome = "cancelled"
+            defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
             do {
                 let engine = previewEngine
                 let image = try await Task.detached { try engine.openStill(url, preview: true) }.value
@@ -1241,18 +1471,25 @@ final class Workspace: ObservableObject {
                 stillImage = image
                 frameRevision += 1
                 sourceSize = image.extent.size
+                outcome = "ready"
             } catch where !Task.isCancelled {
                 status = error.localizedDescription
+                outcome = "failed"
             } catch {}
         }
     }
 
     private func loadVideo(_ url: URL, startingAt: Double? = nil) {
+        resetAudioPreview()
+        let profile = LuttyProfiler.active
+        let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "video")
         let preparingMatroska = MediaFormats.isMatroska(url)
         matroskaOpenFailed = false
         if preparingMatroska { status = "Preparing \(url.lastPathComponent)…" }
         let background = preparingMatroska ? jobs.start(url.lastPathComponent, kind: .media, detail: "Preparing MKV") : nil
         let task = Task { [self] in
+            var outcome = "cancelled"
+            defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
             do {
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
@@ -1274,14 +1511,17 @@ final class Workspace: ObservableObject {
                 duration = grade.timeline.duration(sourceDuration: sourceDuration)
                 let output = AVPlayerItemVideoOutput(pixelBufferAttributes: GradeEngine.videoPixelSettings)
                 let item = AVPlayerItem(asset: editedAsset)
+                item.audioTimePitchAlgorithm = .spectral
                 item.add(output)
                 videoOutput = output
                 player.replaceCurrentItem(with: item)
+                outcome = "ready"
                 if preparingMatroska {
                     status = prepared.warnings.isEmpty ? url.lastPathComponent : prepared.warnings.joined(separator: " ")
                 }
                 if let background { jobs.finish(background, detail: prepared.warnings.first) }
-                player.isMuted = speed != 1
+                refreshAudioMix()
+                loadAudioWaveform(for: item)
                 if let time = startingAt ?? captureTargetTime { seek(to: time) }
                 endObservation = NotificationCenter.default.addObserver(
                     forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
@@ -1299,6 +1539,7 @@ final class Workspace: ObservableObject {
                                 detail: cancelled ? nil : error.localizedDescription)
                 }
                 if !cancelled {
+                    outcome = "failed"
                     matroskaOpenFailed = preparingMatroska
                     status = error.localizedDescription
                 }
@@ -1323,6 +1564,7 @@ final class Workspace: ObservableObject {
 
     func frame(using engine: GradeEngine) -> CIImage? {
         guard let videoOutput else { return stillImage }
+        let previousRevision = frameRevision
         let time = videoOutput.itemTime(forHostTime: CACurrentMediaTime())
         let itemTime = time.isNumeric ? time : player.currentTime()
         let previousGap = gapFrame
@@ -1341,6 +1583,11 @@ final class Workspace: ObservableObject {
             lastPixels = pixels
             frameRevision += 1
             if displayTime.isNumeric { lastFrameTime = displayTime.seconds }
+        }
+        if (gapFrame || frameRevision != previousRevision), let trace = profileSeekWaitingForFrame {
+            profileSeekWaitingForFrame = nil
+            profilePreviewRequest = max(trace, profilePreviewRequest ?? 0)
+            LuttyProfiler.active?.record("seek.frame", trace: trace, since: trace, page: page.automationName)
         }
         let input = grade.input
         if let decodedFrame, decodedFrame.input == input { return decodedFrame.image }
@@ -1374,7 +1621,7 @@ final class Workspace: ObservableObject {
     func recordCaptureWindow(_ window: NSWindow?, image: CGImage?) {
         guard let captureReceipt, awaitingCapture, let window, window.windowNumber > 0 else { return }
         if let captureContent {
-            guard image != nil || [.batch, .settings, .generation, .automation, .workflows].contains(page) else { return }
+            guard image != nil || [.batch, .settings, .generation, .automation, .workflows, .help].contains(page) else { return }
             captureComplete = true
             if let image {
                 // Replace the Metal surface before AppKit captures the hosting view.
@@ -1388,19 +1635,37 @@ final class Workspace: ObservableObject {
                 content.cacheDisplay(in: bounds, to: bitmap)
                 guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
                 do {
-                    try data.write(to: captureContent, options: .atomic)
-                    try String(window.windowNumber).write(to: captureReceipt, atomically: true, encoding: .utf8)
+                    try Self.writeCaptureOutput(data, to: captureContent)
+                    try Self.writeCaptureOutput(Data(String(window.windowNumber).utf8), to: captureReceipt)
                 } catch {
                     self.status = error.localizedDescription
                 }
             }
         } else {
             do {
-                try String(window.windowNumber).write(to: captureReceipt, atomically: true, encoding: .utf8)
+                try Self.writeCaptureOutput(Data(String(window.windowNumber).utf8), to: captureReceipt)
                 captureComplete = true
             } catch {
                 status = error.localizedDescription
             }
+        }
+    }
+
+    private static func writeCaptureOutput(_ data: Data, to destination: URL) throws {
+        let staging = destination.deletingLastPathComponent()
+            .appending(path: ".lutty-capture-\(UUID().uuidString)")
+        try data.write(to: staging, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let code: Int32 = try staging.withUnsafeFileSystemRepresentation { stagedPath in
+            try destination.withUnsafeFileSystemRepresentation { outputPath in
+                guard let stagedPath, let outputPath else {
+                    throw LuttyError.message("Invalid capture output path.")
+                }
+                return renamex_np(stagedPath, outputPath, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+            }
+        }
+        if code != 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: destination.path])
         }
     }
 
@@ -1418,6 +1683,7 @@ final class Workspace: ObservableObject {
         }
         invalidateNavigation()
         playing = true
+        if tutorials.run?.source == selection { tutorials.perform(.play) }
         if speed > 0 && playhead >= duration - 0.04 || speed < 0 && playhead <= 0.04 {
             let target = speed > 0 ? 0 : duration
             let revision = navigationRevision
@@ -1489,11 +1755,29 @@ final class Workspace: ObservableObject {
         guard !seeking, let target = queuedSeek, let item = player.currentItem else { return }
         queuedSeek = nil
         seeking = true
+        let profile = LuttyProfiler.active
+        var sampledTrace: UInt64?
+        if let profile {
+            let now = DispatchTime.now().uptimeNanoseconds
+            if target.precise || now - profileLastSeek >= 250_000_000 {
+                profileLastSeek = now
+                sampledTrace = profile.begin("seek.start", page: page.automationName,
+                                             outcome: target.precise ? "precise" : "approximate")
+            }
+        }
+        let profileTrace = sampledTrace
         let tolerance: CMTime = target.precise ? .zero : CMTime(value: 1, timescale: 20)
         item.seek(to: target.time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] landed in
+            if let profileTrace {
+                profile?.record("seek.callback", trace: profileTrace, since: profileTrace,
+                                outcome: landed ? "landed" : "interrupted")
+            }
             Task { @MainActor in
                 guard let self, self.player.currentItem === item else { return }
                 self.seeking = false
+                if landed {
+                    self.profileSeekWaitingForFrame = profileTrace
+                }
                 if self.queuedSeek != nil {
                     self.processSeek()
                 } else if landed && self.playing && !self.scrubbing && self.steppedPlayback == nil {
@@ -1504,6 +1788,7 @@ final class Workspace: ObservableObject {
     }
 
     func beginScrubbing() {
+        profileScrub = LuttyProfiler.active?.begin("scrub.press", page: page.automationName)
         invalidateNavigation()
         scrubbing = true
         steppedPlayback?.cancel()
@@ -1512,8 +1797,13 @@ final class Workspace: ObservableObject {
     }
 
     func endScrubbing(at seconds: Double) {
+        if let trace = profileScrub {
+            LuttyProfiler.active?.record("scrub.release", trace: trace, since: trace, page: page.automationName)
+            profileScrub = nil
+        }
         scrubbing = false
         scrub(to: seconds, precise: true)
+        if seconds > 0, seconds < duration, tutorials.run?.source == selection { tutorials.perform(.scrub) }
     }
 
     private func invalidateNavigation() {
@@ -1626,7 +1916,7 @@ final class Workspace: ObservableObject {
         case .export: scopes.insert(.export)
         case .batch: scopes.insert(.batch)
         case .generation: scopes.insert(.generation); return scopes
-        case .automation, .workflows, .settings: return scopes
+        case .automation, .workflows, .settings, .help: return scopes
         }
         if page == .media || page == .batch { scopes.insert(.browser) }
         if selection != nil { scopes.insert(.asset) }
@@ -1640,6 +1930,15 @@ final class Workspace: ObservableObject {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
+        if event.type == .keyDown, event.keyCode == 53 {
+            if previewFullscreen { leavePreviewFullscreen(); return true }
+            if tutorials.expected != nil, NSApp.modalWindow == nil {
+                cancelCrop()
+                tutorials.cancel()
+                page = .help
+                return true
+            }
+        }
         guard let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) else { return false }
         if match.phase == .suppressedRepeat { return true }
         if match.phase == .released {
@@ -1737,7 +2036,10 @@ final class Workspace: ObservableObject {
         case .toggleBrush:
             if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }),
                layer.enabled && layer.styleKey != nil {
-                changeSelectedLayer { $0.mask = .brush }
+                if !layer.mask.usesBrush {
+                    changeSelectedLayer { $0.mask = .brush }
+                    styleBrush.erases = false
+                }
                 styleBrush.enabled.toggle()
             }
         case .undoStroke: changeSelectedLayer { _ = $0.strokes.popLast() }
@@ -1844,6 +2146,7 @@ final class Workspace: ObservableObject {
 
     private func labelEdit(from original: Grade) -> (label: String, scope: EditScope) {
         if original.timeline != grade.timeline { return ("Edit Timeline", .timeline) }
+        if original.audio != grade.audio { return ("Adjust Audio", .audio) }
         if original.textOverlays != grade.textOverlays { return ("Edit Text Overlays", .text) }
         if original.crop != grade.crop || original.cropRectangle != grade.cropRectangle { return ("Change Crop", .picture) }
         if original.picture != grade.picture { return ("Adjust Picture", .picture) }
@@ -1855,6 +2158,14 @@ final class Workspace: ObservableObject {
     }
 
     private func continuousEditKey(from original: Grade) -> String? {
+        if original.audio != grade.audio {
+            let controls: [(String, KeyPath<AudioEdits, Double>)] = [
+                ("gain", \.gainDB), ("bass", \.bassDB), ("mid", \.midDB),
+                ("treble", \.trebleDB), ("noise", \.noiseReduction),
+            ]
+            let changed = controls.filter { original.audio[keyPath: $0.1] != grade.audio[keyPath: $0.1] }
+            if changed.count == 1, let control = changed.first { return "audio.\(control.0)" }
+        }
         if original.picture != grade.picture {
             let controls: [(String, KeyPath<PictureAdjustments, Double>)] = [
                 ("exposure", \.exposure), ("contrast", \.contrast), ("brilliance", \.brilliance),
@@ -2192,6 +2503,7 @@ final class Workspace: ObservableObject {
         restored.styleLayers = edit.styleLayers ?? []
         restored.textOverlays = edit.textOverlays ?? []
         restored.timeline = edit.timeline ?? TimelineEdits()
+        restored.audio = edit.audio ?? AudioEdits()
         return restored
     }
 
@@ -2207,7 +2519,8 @@ final class Workspace: ObservableObject {
         snapshot.edits[file.path] = .init(bookmark: bookmark, input: decision.input.rawValue, look: styleToken(decision.look),
             technical: styleToken(decision.technicalLook), strength: decision.strength, crop: decision.crop.rawValue,
             rectangle: decision.cropRectangle, auto: decision.autoMode.rawValue, picture: decision.picture,
-            styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline)
+            styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
+            audio: decision.audio.isNeutral ? nil : decision.audio)
     }
 
     private func updateSavedDecision() {
@@ -2305,6 +2618,9 @@ final class Workspace: ObservableObject {
             grade.autoAdjustment = cached
             return
         }
+        let profile = LuttyProfiler.active
+        let trace = profile?.begin("auto.start", page: page.automationName)
+        defer { profile?.record("auto.end", trace: trace, since: trace, outcome: Task.isCancelled ? "cancelled" : nil) }
         var settings = grade
         settings.autoAdjustment = nil
         grade.autoAdjustment = nil
@@ -2511,7 +2827,11 @@ final class Workspace: ObservableObject {
             }
             exportJobs[index].status = .rendering
             jobs.run(job.id, detail: "Preparing export")
+            let profile = LuttyProfiler.active
+            let trace = profile?.begin("export.start", page: page.automationName, outcome: job.preset.rawValue)
             exportTasks[job.id] = Task.detached(priority: .userInitiated) { [weak self] in
+                var outcome = "cancelled"
+                defer { profile?.record("export.end", trace: trace, since: trace, outcome: outcome) }
                 do {
                     try await ProductionExport.run(source: job.source, grade: job.grade, destination: job.destination,
                         preset: job.preset.rawValue, aspect: job.aspect.rawValue, includeLocation: job.location,
@@ -2519,12 +2839,14 @@ final class Workspace: ObservableObject {
                             await self?.reportExportProgress(progress, id: job.id)
                         }
                     await self?.finishExport(job.id, status: .done, error: nil)
+                    outcome = "done"
                 } catch is CancellationError {
                     await self?.finishExport(job.id, status: .cancelled, error: nil)
                 } catch {
                     if Task.isCancelled {
                         await self?.finishExport(job.id, status: .cancelled, error: nil)
                     } else {
+                        outcome = "failed"
                         await self?.finishExport(job.id, status: .failed, error: error.localizedDescription,
                                                  diskFull: ExportFailure.isDiskFull(error))
                     }

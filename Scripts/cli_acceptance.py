@@ -250,6 +250,55 @@ def edit_regional_style_layers(cli, root):
     assert max(abs(restored - untouched) for restored, untouched in zip(erased, outside)) <= 10
 
 
+def edit_inverse_brush_and_feather(cli, root):
+    cli.call("workspace", "init")
+    source = root / "color.mp4"
+    solid_color_fixture(source, "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p")
+    cli.call("media", "add", source)
+    cli.call("grade", "auto", "off")
+    points = [(0.25, 0.25), (0.4, 0.25), (0.65, 0.25)]
+    stroke = {"points": [{"x": 0.25, "y": 0.20}, {"x": 0.25, "y": 0.30}],
+              "radius": 0.17, "hardness": 1, "erases": False}
+
+    def render(name, mask, strokes):
+        layer = {"styleKey": "mono", "mask": mask, "strokes": strokes}
+        cli.call("edit", "recipe", dumps({"styleLayers": [layer]}))
+        frame = root / f"{name}.png"
+        cli.call("view", "render", frame, "--width", 160, "--height", 96, "--time", 0.5)
+        return sampled_colors(frame, *points)
+
+    def chroma(pixel):
+        return max(pixel) - min(pixel)
+
+    full = render("empty-inverse", "inverseBrush", [])
+    assert all(chroma(pixel) <= 3 for pixel in full), full
+    hard = render("hard-inverse", "inverseBrush", [stroke])
+    assert chroma(hard[0]) > 40 and hard[1:] == full[1:], hard
+
+    feathered = dict(stroke, feather=1.0)
+    soft = render("feather-inverse", "inverseBrush", [feathered])
+    assert soft[0] == hard[0] and soft[2] == full[2], soft
+    assert 8 < chroma(soft[1]) < chroma(soft[0]) - 8, soft
+    normal = render("feather-normal", "brush", [feathered])
+    assert normal[0] == full[0] and normal[2] == hard[0], normal
+    assert 8 < chroma(normal[1]) < chroma(normal[2]) - 8, normal
+    restored = render("restored-inverse", "inverseBrush", [feathered, dict(stroke, radius=0.06, erases=True)])
+    assert restored[0] == full[0] and restored[1:] == soft[1:], restored
+
+    recipe = root / "inverse.json"
+    cli.call("recipe", "save", "Inverse feather", recipe, "--groups", "styles")
+    cli.call("edit", "recipe", dumps({"styleLayers": []}))
+    cli.call("edit", "recipe", "--recipe-file", recipe)
+    [layer] = cli.call("grade", "show")["styleLayers"]
+    assert layer["mask"] == "inverseBrush" and layer["strokes"][0]["feather"] == 1
+    assert "feather" not in layer["strokes"][1], layer
+    [job] = cli.call("export", "run", root / "out", "--preset", "custom")["jobs"]
+    assert job["status"] == "done", job
+    exported = sampled_colors(job["output"], *points)
+    assert chroma(exported[0]) <= 7 and chroma(exported[2]) <= 7, exported
+    assert abs(chroma(exported[1]) - chroma(restored[1])) <= 8, (exported, restored)
+
+
 def actual_zoom(cli, root):
     setup(cli)
     assert cli.call("view", "zoom", "actual")["zoomMode"] == "actual"
@@ -1131,6 +1180,7 @@ def scenarios():
           for name in ("rich-contrast", "vibrant", "warm", "cool", "mono")],
         ("live-look-thumbnails", thumbnails), ("free-crop", crop), ("crop-pixel-nudge", nudge), ("creative-crop-ratios", creative_crop_ratios),
         ("edit-picture", edit_picture), ("edit-regional-style-layers", edit_regional_style_layers),
+        ("edit-inverse-brush-and-feather", edit_inverse_brush_and_feather),
         ("actual-size-zoom", actual_zoom), ("variable-frame-step", variable_frame_step), ("timeline-cuts", timeline_cuts),
         *[(f"play-{rate}x", lambda c, t, rate=rate: fast_play(c, t, rate))
           for rate in (-1, -1.5, -2, -3, -4, -8, 4, 8)],

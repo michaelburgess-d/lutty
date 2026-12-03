@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import CoreVideo
+import Darwin
 import Foundation
 import LuttyCore
 
@@ -69,12 +70,51 @@ struct Render {
                                                       colorSpace: GradeEngine.sRGB)
         default: throw CLIError.usage("Use a .jpg, .jpeg, or .png output path.")
         }
-        try FileManager.default.moveItem(at: staging, to: url)
+        try Self.publish(staging, to: url)
     }
 
     static func requireNewFile(_ url: URL) throws {
-        guard !FileManager.default.fileExists(atPath: url.path) else {
+        var info = stat()
+        let exists = url.withUnsafeFileSystemRepresentation { path in
+            path.map { lstat($0, &info) == 0 } ?? false
+        }
+        guard !exists else {
             throw CLIError.failed("E_EXISTS", "Output already exists at \(url.path).")
+        }
+    }
+
+    static func publish(_ staging: URL, to destination: URL) throws {
+        let code = renameExclusive(from: staging, to: destination)
+        if code == 0 { return }
+        if code == EEXIST {
+            throw CLIError.failed("E_EXISTS", "Output already exists at \(destination.path).")
+        }
+        if code == EXDEV {
+            let ext = destination.pathExtension
+            let suffix = ext.isEmpty ? "" : ".\(ext)"
+            let localStaging = destination.deletingLastPathComponent()
+                .appending(path: ".lutty-publish-\(UUID().uuidString)\(suffix)")
+            defer { try? FileManager.default.removeItem(at: localStaging) }
+            try FileManager.default.copyItem(at: staging, to: localStaging)
+            let retryCode = renameExclusive(from: localStaging, to: destination)
+            if retryCode == 0 {
+                try? FileManager.default.removeItem(at: staging)
+                return
+            }
+            if retryCode == EEXIST {
+                throw CLIError.failed("E_EXISTS", "Output already exists at \(destination.path).")
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: retryCode) ?? .EIO)
+        }
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+
+    private static func renameExclusive(from source: URL, to destination: URL) -> Int32 {
+        source.withUnsafeFileSystemRepresentation { from in
+            destination.withUnsafeFileSystemRepresentation { to in
+                guard let from, let to else { return EINVAL }
+                return renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+            }
         }
     }
 

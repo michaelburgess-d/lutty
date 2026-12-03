@@ -5,6 +5,8 @@ struct HistoryBar: View {
     let history: EditHistory
     let scope: EditScope?
     @Binding var showHistory: Bool
+    let canReset: Bool
+    let reset: () -> Void
     let apply: (EditDirection, EditScope?, UUID?) -> Void
 
     @StateObject private var navigation = Navigation()
@@ -17,10 +19,6 @@ struct HistoryBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 2) {
-                arrow(.undo, icon: "arrow.uturn.backward")
-                arrow(.redo, icon: "arrow.uturn.forward")
-            }
             Button {
                 open(.undo)
             } label: {
@@ -30,6 +28,18 @@ struct HistoryBar: View {
             .accessibilityLabel("Edit History")
             .optionTooltip("Edit History", detail: "Choose all edits, the current tab, or the timeline in the history panel.",
                            placement: .left, action: .showHistory)
+            Button(action: reset) {
+                RailIcon(symbol: "arrow.counterclockwise", dimmed: !canReset)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canReset)
+            .accessibilityLabel("Reset Edits")
+            .optionTooltip("Reset Edits", detail: "Restore the original edit settings. Undo can restore your edits.",
+                           placement: .left, action: .resetEdits)
+            HStack(spacing: 2) {
+                arrow(.undo, icon: "arrow.uturn.backward")
+                arrow(.redo, icon: "arrow.uturn.forward")
+            }
         }
         .controlSize(.small)
         .popover(isPresented: $showHistory, arrowEdge: .leading) { historyPanel }
@@ -69,7 +79,8 @@ struct HistoryBar: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 LuttySegments(title: "History direction", selection: $navigation.direction,
-                              choices: [.init(.undo, "Undo"), .init(.redo, "Redo")])
+                              choices: [.init(.undo, "Undo"), .init(.redo, "Redo")],
+                              symbol: { $0 == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward" })
                 LuttyPicker("History scope", selection: $navigation.scope, choices: scopes, showsTitle: false)
             }
 

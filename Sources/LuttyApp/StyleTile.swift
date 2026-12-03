@@ -68,11 +68,18 @@ struct StyleTile: View {
                 }
             }
         }
+        .tutorialTarget(look?.stockLook.map(TutorialTarget.style), enabled: workspace.selection != nil)
     }
 
     private func activate(modifiers: NSEvent.ModifierFlags) {
         workspace.activateStyleTile(look)
-        if modifiers.contains(.option) { workspace.applyStyle(to: workspace.mediaSelection) }
+        if let stock = look?.stockLook, workspace.tutorials.expected == .style(stock) {
+            if let source = workspace.tutorials.run?.source, workspace.selection == source {
+                workspace.tutorials.perform(.style(stock))
+            }
+        } else if modifiers.contains(.option) {
+            workspace.applyStyle(to: workspace.mediaSelection)
+        }
     }
 
     private var tooltip: String {
@@ -97,7 +104,7 @@ struct StyleTile: View {
     private func tile(layer: StyleLayerDecision?, enabled: Bool) -> some View {
         VStack(spacing: 0) {
             Text(title.uppercased())
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .tracking(0.3)
                 .lineLimit(2)
                 .minimumScaleFactor(0.85)
@@ -105,7 +112,7 @@ struct StyleTile: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 5)
                 .frame(maxWidth: .infinity)
-                .frame(height: 35)
+                .frame(height: 40)
                 .background(Color(white: 0.065))
 
             GeometryReader { bounds in
@@ -123,8 +130,8 @@ struct StyleTile: View {
             .overlay(alignment: .bottom) {
                 HStack(spacing: 0) {
                     Image(systemName: symbol)
-                        .font(.system(size: 9, weight: .semibold))
-                        .frame(width: 18, height: 17)
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 21, height: 20)
                         .background(.black.opacity(0.83), in: .rect(cornerRadius: 4))
                     Spacer(minLength: 2)
                     if layer != nil || enabled || look?.partial == true {
@@ -142,18 +149,18 @@ struct StyleTile: View {
         HStack(spacing: 3) {
             if let layer {
                 Text(layer.strength, format: .percent.precision(.fractionLength(0)))
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .opacity(enabled ? 1 : 0.7)
             }
             if enabled {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
             } else if look?.partial == true {
                 Circle().fill(.orange).frame(width: 5, height: 5)
             }
         }
         .padding(.horizontal, 4)
-        .frame(height: 17)
+        .frame(height: 20)
         .background(.black.opacity(0.83), in: .rect(cornerRadius: 4))
     }
 }

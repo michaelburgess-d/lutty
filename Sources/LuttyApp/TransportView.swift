@@ -5,30 +5,32 @@ struct TransportView: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             Button(workspace.playing ? "Pause" : "Play",
                    systemImage: workspace.playing ? "pause.fill" : "play.fill", action: workspace.togglePlayback)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
                 .frame(width: 26, height: 26)
                 .help(workspace.playing ? "Pause" : "Play")
+                .tutorialTarget(.play)
             TimelineControl(workspace: workspace)
+                .tutorialTarget(.scrub)
                 .sliderReset("Playhead", value: Binding(get: { workspace.playhead },
                     set: { workspace.scrub(to: $0, precise: true) }), to: 0)
             Text("\(timecode(workspace.playhead)) / \(timecode(workspace.duration))")
-                .font(.system(size: 10, design: .monospaced))
+                .font(.system(size: 11, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .fixedSize()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .accessibilityLabel("Playhead \(timecode(workspace.playhead)) of \(timecode(workspace.duration))")
             Divider().frame(height: 16)
             SpeedControl(speed: $workspace.speed)
                 .sliderReset("Playback Speed", value: $workspace.speed, to: 1)
-                .frame(minWidth: 150, idealWidth: 210, maxWidth: 210)
                 .frame(height: 27)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
+        .padding(.horizontal, 8)
+        .frame(height: PreviewLayout.transportHeight)
     }
 
     private func timecode(_ seconds: Double) -> String {
@@ -67,7 +69,7 @@ private struct TimelineControl: View {
                 })
 
         }
-        .frame(minWidth: 70, maxWidth: .infinity)
+        .frame(minWidth: 65, maxWidth: .infinity)
         .frame(height: 25)
         .accessibilityLabel("Playhead")
         .accessibilityValue("\(workspace.playhead.formatted(.number.precision(.fractionLength(2)))) seconds")
@@ -87,31 +89,25 @@ private struct TimelineControl: View {
 private struct SpeedControl: View {
     @Binding var speed: Double
     private let rates = PlaybackRates.forward
-    private let captions = ["0.1×", "0.33×", "1×", "1.5×", "2×", "3×"]
 
     var body: some View {
-        GeometryReader { geometry in
-            let inset = 15.0
-            let width = max(1, geometry.size.width - 2 * inset)
-            let step = width / Double(rates.count - 1)
-            let selected = rates.firstIndex(of: speed)
+        let speedText = speed.formatted(.number.precision(.fractionLength(0...2)))
+        let trackWidth = 76.0
+        let inset = 4.0
+        let lineWidth = trackWidth - 2 * inset
+        let step = lineWidth / Double(rates.count - 1)
+        let selected = rates.firstIndex(of: speed)
+        HStack(spacing: 6) {
             ZStack {
                 Capsule().fill(.white.opacity(0.18))
-                    .frame(width: width, height: 2)
-                    .position(x: geometry.size.width / 2, y: 8)
+                    .frame(width: lineWidth, height: 2)
                 ForEach(rates.indices, id: \.self) { index in
-                    let x = inset + Double(index) * step
                     Circle().fill(index == selected ? Color.white : Color.secondary)
                         .frame(width: index == selected ? 8 : 3, height: index == selected ? 8 : 3)
-                        .position(x: x, y: 8)
-                    Text(captions[index])
-                        .font(.system(size: 10, weight: index == selected ? .semibold : .regular))
-                        .foregroundStyle(index == selected ? Color.primary : Color.primary.opacity(0.72))
-                        .fixedSize()
-                        .position(x: x, y: 21)
+                        .position(x: inset + Double(index) * step, y: 13.5)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: trackWidth, height: 27)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -119,13 +115,22 @@ private struct SpeedControl: View {
                     let rate = rates[min(rates.count - 1, max(0, index))]
                     if speed != rate { speed = rate }
                 })
+            Text("\(speedText)×")
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.9)
+                .frame(width: 36, alignment: .leading)
         }
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Playback speed")
-        .accessibilityValue("\(speed.formatted()) times")
+        .accessibilityValue("\(speedText) times")
         .accessibilityAdjustableAction { direction in
-            guard let index = rates.firstIndex(of: speed) else { return }
-            if direction == .increment, index < rates.count - 1 { speed = rates[index + 1] }
-            if direction == .decrement, index > 0 { speed = rates[index - 1] }
+            switch direction {
+            case .increment: speed = PlaybackRates.forwardStep(from: speed, by: 1)
+            case .decrement: speed = PlaybackRates.forwardStep(from: speed, by: -1)
+            @unknown default: break
+            }
         }
         .help("Playback speed")
     }

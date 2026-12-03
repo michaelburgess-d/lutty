@@ -69,6 +69,8 @@ enum WorkspaceInteraction {
     case deleteOverlay(Int)
     case timelineCut(Double)
     case timelineDelete(TimelineDelete)
+    case fullscreen(String)
+    case openCleanup
     case history(History)
     case sequence([WorkspaceInteraction])
 
@@ -105,6 +107,9 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let overlayCount: Int
     let timelineDuration: Double?
     let history: [UIActionEdits.HistoryEntry]
+    let previewMode: PreviewMode
+    let cleanupSource: String?
+    let cleanupSourceTime: Double?
 }
 
 struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
@@ -116,6 +121,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var compare: String?
     private var cropDraft: CGRect?
     private var shortcutAction: ShortcutAction?
+    private var cleanupSource: String?
+    private var cleanupSourceTime: Double?
 
     init(state: WorkspaceState, shortcuts: ShortcutProfile) {
         self.state = state
@@ -137,7 +144,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             crop: cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: cropDraft != nil,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
-            timelineDuration: source.flatMap { edits.duration(for: $0, in: state) }, history: edits.entries
+            timelineDuration: source.flatMap { edits.duration(for: $0, in: state) }, history: edits.entries,
+            previewMode: state.view.previewMode ?? .editor, cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime
         )
     }
 
@@ -163,7 +171,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             state.transport.playing = false
         case .dragCrop(let rectangle):
             cropDraft = rectangle
-            state.view.page = "picture"
+            state.view.navigate(to: "picture")
             state.transport.playing = false
         case .styleClick(let click):
             previewLook = nil
@@ -180,6 +188,22 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if let time = try await edits.deleteSection(at: deletion.time, ripple: deletion.ripple ?? true, in: state) {
                 state.transport.time = time
             }
+        case .fullscreen(let choice):
+            let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)
+            if show, state.current == nil { throw CLIError.usage("Select media before opening full-screen preview.") }
+            state.view.setFullscreen(show)
+        case .openCleanup:
+            let file = try state.item()
+            let source = URL(fileURLWithPath: file)
+            cleanupSource = file
+            cleanupSourceTime = nil
+            if GradeEngine.isVideo(source) {
+                let timeline = edits.editedGrade(for: source)?.timeline ?? state.decision(file).timeline ?? TimelineEdits()
+                let duration = try await GradeEngine.videoInfo(source).duration
+                cleanupSourceTime = timeline.sourceTime(at: state.transport.time, sourceDuration: duration)
+            }
+            state.view.navigate(to: "generation")
+            state.transport.playing = false
         case .history(let request):
             let scope = request.scope.flatMap(EditScope.init(rawValue:))
             try edits.apply(request.direction == "undo" ? .undo : .redo, scope: scope, through: request.through)
@@ -201,6 +225,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             return
         }
         guard event.modal != true, event.composingText != true else { return }
+        if event.chords.contains(ShortcutChord("escape")), state.view.previewMode == .fullscreen {
+            state.view.setFullscreen(false)
+            return
+        }
         if let file = event.file, event.editingText != true {
             let path = WorkspaceState.path(file)
             if !state.files.contains(path) { try state.add([path], drop: false) }
@@ -215,14 +243,14 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         guard let matched, event.isRepeat != true || matched.repeats else { return }
         shortcutAction = matched
         if let page = shortcutPages[matched] {
-            state.view.page = page
+            state.view.navigate(to: page)
             compare = nil
             previewLook = nil
             return
         }
         switch matched {
         case .openInPicture:
-            if state.current != nil, state.view.page == "media" { state.view.page = "picture" }
+            if state.current != nil, state.view.page == "media" { state.view.navigate(to: "picture") }
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia:
             let files = state.filtered()
             guard state.view.page == "media", !files.isEmpty else { return }
@@ -264,7 +292,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let page = state.view.page == "looks" ? "styles" : state.view.page
         var scopes: Set<ShortcutScope> = [.global]
         if let tab = ShortcutScope(rawValue: page) { scopes.insert(tab) }
-        if ["settings", "generation", "automation", "workflows"].contains(page) { return scopes }
+        if ["settings", "generation", "automation", "workflows", "help"].contains(page) { return scopes }
         if page == "media" || page == "batch" { scopes.insert(.browser) }
         if let current = state.current {
             scopes.insert(.asset)
@@ -332,6 +360,7 @@ extension AdditionalCommands {
 
     private static func uiInteraction(_ command: Invocation) throws -> WorkspaceInteraction {
         let action = command.arguments[0]
+        if action == "open-cleanup", command["value"] == nil { return .openCleanup }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
         return try uiInteraction(action: action, data: Data(value.utf8), command: command)
     }
@@ -400,6 +429,12 @@ extension AdditionalCommands {
                 throw CLIError.usage("History takes an undo or redo direction, optional scope, and optional through sequence.")
             }
             return .history(history)
+        case "fullscreen":
+            guard let choice = try? decoder.decode(String.self, from: data), ["on", "off", "toggle"].contains(choice) else {
+                throw CLIError.usage("Fullscreen needs \"on\", \"off\", or \"toggle\".")
+            }
+            return .fullscreen(choice)
+        case "open-cleanup": return .openCleanup
         case "sequence":
             guard let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], (1...64).contains(steps.count) else {
                 throw CLIError.usage("Provide an array of one to 64 UI actions.")

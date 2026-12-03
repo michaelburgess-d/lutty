@@ -132,7 +132,7 @@ private struct AssetTile: View {
                     Spacer(minLength: 0)
                     if mark != .unmarked { Image(systemName: mark.icon).accessibilityLabel(mark.title) }
                 }
-                .font(.caption)
+                .font(LuttyTheme.secondaryFont)
             }
             .padding(6)
             .background(selected ? Color.accentColor.opacity(0.19) : Color.primary.opacity(0.05),

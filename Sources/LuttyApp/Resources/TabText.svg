@@ -1,16 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="560" viewBox="0 0 900 560">
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300">
   <defs>
-    <radialGradient id="field" cx="90%" cy="15%" r="65%" gradientTransform="translate(0 -.08) scale(1 1.5)">
-      <stop stop-color="#a28d6a" stop-opacity=".19"/>
-      <stop offset="1" stop-color="#a28d6a" stop-opacity="0"/>
+    <radialGradient id="field">
+      <stop stop-color="#af9d7f" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#af9d7f" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="900" height="560" fill="url(#field)"/>
-    <g transform="translate(604 61)" fill="none" stroke="#a28d6a">
-      <path d="M-36 15H311 M-36 97H311 M-36 165H311 M-36 209H311" stroke-width="2" stroke-opacity=".22"/>
-      <path d="M-11 6V228 M-1 6V228" stroke-width="2" stroke-opacity=".28"/>
-      <path d="M18 88h26l43-70 53 70h26 M59 65h64 M87 18v70" stroke-width="3" stroke-opacity=".51"/>
-      <path d="M19 146h267 M19 193h214 M19 235h149" stroke-width="3" stroke-opacity=".36"/>
-      <path d="M294 132v25 M241 180v23 M176 225v21" stroke-width="3" stroke-opacity=".40"/>
+  <ellipse cx="246" cy="146" rx="226" ry="146" fill="url(#field)"/>
+  <g transform="translate(-507.86 -44.12) scale(1.0167)">
+    <g transform="translate(604 61)" fill="none" stroke="#af9d7f">
+      <path d="M-36 15H311 M-36 97H311 M-36 165H311 M-36 209H311" stroke-width="3.10" stroke-opacity="0.33"/>
+      <path d="M-11 6V228 M-1 6V228" stroke-width="3.10" stroke-opacity="0.41"/>
+      <path d="M18 88h26l43-70 53 70h26 M59 65h64 M87 18v70" stroke-width="4.65" stroke-opacity="0.75"/>
+      <path d="M19 146h267 M19 193h214 M19 235h149" stroke-width="4.65" stroke-opacity="0.53"/>
+      <path d="M294 132v25 M241 180v23 M176 225v21" stroke-width="4.65" stroke-opacity="0.59"/>
     </g>
+  </g>
 </svg>

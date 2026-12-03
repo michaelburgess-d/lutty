@@ -227,7 +227,7 @@ enum MatroskaMedia {
                 let copy = copiedAudioCodecs.contains(track.name)
                 arguments += ["-map", "0:\(track.index)", "-c:a:\(outputIndex)", copy ? "copy" : "aac"]
                 if !copy { arguments += ["-b:a:\(outputIndex)", "192k"] }
-                if let language = track.tags?["language"], language.utf8.count <= 16 {
+                if let language = languageTag(from: track.tags) {
                     arguments += ["-metadata:s:a:\(outputIndex)", "language=" + language]
                 }
             }
@@ -305,12 +305,20 @@ enum MatroskaMedia {
         return SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func metadataValue(_ tags: [String: String], keys: [String]) -> String? {
+    static func metadataValue(_ tags: [String: String], keys: [String], maximumBytes: Int = 512) -> String? {
         for key in keys {
-            if let value = tags.first(where: { $0.key.lowercased() == key })?.value, value.utf8.count <= 512,
-               !value.utf8.contains(0) { return value }
+            guard let raw = tags.first(where: { $0.key.lowercased() == key })?.value,
+                  raw.utf8.count <= maximumBytes, !raw.utf8.contains(0) else { continue }
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty { return value }
         }
         return nil
+    }
+
+    static func languageTag(from tags: [String: String]?) -> String? {
+        guard let tags, let value = metadataValue(tags, keys: ["language"], maximumBytes: 16),
+              value.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else { return nil }
+        return value
     }
 }
 

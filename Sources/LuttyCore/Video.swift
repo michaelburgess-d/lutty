@@ -127,7 +127,7 @@ public extension GradeEngine {
         guard writer.status == .completed else {
             throw writer.error ?? LuttyError.message("Video export did not finish.")
         }
-        try FileManager.default.moveItem(at: staging, to: destination)
+        try ProductionExport.publish(staging, to: destination)
     }
 
     private func videoReader(_ asset: AVURLAsset) async throws

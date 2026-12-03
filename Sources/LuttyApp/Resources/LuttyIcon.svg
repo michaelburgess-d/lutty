@@ -1,13 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="512" height="512" viewBox="0 0 512 512">
   <title>Lutty</title>
   <defs>
-    <linearGradient id="tile" x2=".8" y2="1">
-      <stop stop-color="#36353d"/><stop offset="1" stop-color="#17181c"/>
+    <linearGradient id="graphite" x2="1" y2="1">
+      <stop stop-color="#191c28"/>
+      <stop offset=".55" stop-color="#101118"/>
+      <stop offset="1" stop-color="#08090d"/>
+    </linearGradient>
+    <radialGradient id="starlight" cx=".73" cy=".39" r=".68">
+      <stop stop-color="#7478a8" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#2d3049" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x2=".65" y2="1">
+      <stop stop-color="#626679"/>
+      <stop offset=".46" stop-color="#303341"/>
+      <stop offset="1" stop-color="#14151e"/>
     </linearGradient>
   </defs>
-  <rect x="26" y="26" width="460" height="460" rx="106" fill="url(#tile)" stroke="#45454c" stroke-width="4"/>
-  <!-- A folded L with a warm exposure edge and a violet shadow face. -->
-  <path d="M119 146 201 107 201 286 119 330Z" fill="#b39aca"/>
-  <path d="M119 330 201 286 400 234 319 318 157 364Q119 375 119 330Z" fill="#e6e1da"/>
-  <path d="M157 364 319 318 400 234 400 266 327 347 165 393Q130 401 120 360Q135 372 157 364Z" fill="#c99761"/>
+  <rect x="36" y="36" width="440" height="440" rx="112" fill="url(#graphite)"
+        stroke="url(#edge)" stroke-width="4"/>
+  <rect x="40" y="40" width="432" height="432" rx="108" fill="url(#starlight)"/>
+  <path d="M64 190v-20c0-58 47-105 105-105h34" fill="none" stroke="#c5c5e0"
+        stroke-width="2" stroke-linecap="round" opacity=".28"/>
+  <image x="57" y="181" width="410" height="137" xlink:href="LuttyWordmark.svg"/>
 </svg>

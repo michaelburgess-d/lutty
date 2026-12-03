@@ -1,7 +1,7 @@
 import Foundation
 
 public enum EditScope: String, CaseIterable, Identifiable, Sendable {
-    case media, styles, picture, text, timeline, batch
+    case media, styles, picture, text, timeline, audio, batch
 
     public var id: Self { self }
     public var title: String { rawValue.capitalized }
@@ -40,6 +40,9 @@ public struct EditHistoryChange: Sendable {
         case .picture: return "Adjust Picture"
         case .crop: return "Change Crop"
         case .timeline: return "Edit Timeline"
+        case .audio:
+            if after.audio.removed != before.audio.removed { return after.audio.removed ? "Delete Audio" : "Restore Audio" }
+            return "Adjust Audio"
         case .text:
             if after.textOverlays.count > before.textOverlays.count { return "Add Text Overlay" }
             if after.textOverlays.count < before.textOverlays.count { return "Delete Text Overlay" }
@@ -299,7 +302,7 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, styles, picture, crop, text, timeline
+    case input, auto, styles, picture, crop, text, timeline, audio
 
     var scope: EditScope {
         switch self {
@@ -307,6 +310,7 @@ private enum Field: CaseIterable, Sendable {
         case .picture, .crop: .picture
         case .text: .text
         case .timeline: .timeline
+        case .audio: .audio
         }
     }
 
@@ -318,6 +322,7 @@ private enum Field: CaseIterable, Sendable {
         case .picture: return .picture(grade.picture)
         case .crop: return .crop(grade.crop, grade.cropRectangle)
         case .text: return .text(grade.textOverlays)
+        case .audio: return .audio(grade.audio)
         case .timeline:
             var timeline = grade.timeline
             timeline.rippleDelete = true
@@ -334,6 +339,7 @@ private enum Value: Sendable, Equatable {
     case crop(FrameCrop, CGRect?)
     case text([TextOverlay])
     case timeline(TimelineEdits)
+    case audio(AudioEdits)
 
     private static func sameLook(_ lhs: Cube?, _ rhs: Cube?) -> Bool {
         switch (lhs, rhs) {
@@ -352,6 +358,7 @@ private enum Value: Sendable, Equatable {
         case let (.crop(a, x), .crop(b, y)): a == b && x == y
         case let (.text(a), .text(b)): a == b
         case let (.timeline(a), .timeline(b)): a == b
+        case let (.audio(a), .audio(b)): a == b
         default: false
         }
     }
@@ -374,6 +381,7 @@ private enum Value: Sendable, Equatable {
             grade.crop = crop
             grade.cropRectangle = rectangle
         case .text(let overlays): grade.textOverlays = overlays
+        case .audio(let edits): grade.audio = edits
         case .timeline(var timeline):
             timeline.rippleDelete = grade.timeline.rippleDelete
             grade.timeline = timeline

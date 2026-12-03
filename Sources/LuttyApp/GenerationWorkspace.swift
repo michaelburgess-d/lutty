@@ -4,56 +4,120 @@ import SwiftUI
 
 @MainActor
 final class GenerationWorkspace: ObservableObject {
-    @Published var kind = GenerationKind.image
-    @Published var prompt = ""
-    @Published var search = ""
-    @Published var selectedModelID: String?
-    @Published var provider = ""
-    @Published var resolution = ""
-    @Published var aspectRatio = ""
-    @Published var duration = 0
-    @Published var quality = ""
-    @Published var outputFormat = ""
-    @Published var audio: Bool?
-    @Published var references: [GenerationReference] = []
-    @Published var stripMetadata = true
     @Published private(set) var focusRequest = 0
-    @Published private(set) var models: [GenerationModel] = []
-    @Published private(set) var details: GenerationModel?
+    @Published private(set) var cleanupRequest = 0
+    @Published private(set) var cleanupSource: CleanupSource?
+    @Published private(set) var catalogRevision = 0
+    @Published private(set) var cleanupTarget: CleanupTarget = .image
+    @Published private(set) var activeDraft: GenerationDraft
     @Published private(set) var jobs: [GenerationJob] = []
     @Published private(set) var hasCredential = false
     @Published private(set) var keyUsage: GenerationKeyUsage?
     @Published private(set) var budget = GenerationBudget()
     @Published private(set) var waiting: Set<UUID> = []
-    @Published private(set) var loadingModels = false
     @Published private(set) var working = false
     @Published var message: String?
     @Published var quote: GenerationQuote?
 
     private let jobMonitor: BackgroundJobs
     private var service: GenerationService?
-    private var modelLoadID = UUID()
     private var reviewTask: Task<Void, Never>?
     private var submission: Task<Void, Never>?
     private var pending: [UUID: Task<Void, Never>] = [:]
 
+    enum CleanupTarget: String, Identifiable {
+        case image, frame, clip
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .image: "Photo"
+            case .frame: "Current Frame"
+            case .clip: "Full Clip"
+            }
+        }
+    }
+
+    struct CleanupSource {
+        let file: URL
+        let frame: GenerationReference.VideoFrame?
+
+        var isVideo: Bool { GradeEngine.isVideo(file) }
+        var isMP4: Bool { file.pathExtension.lowercased() == "mp4" }
+    }
+
+    private let drafts: [GenerationKind: GenerationDraft]
+    private let cleanupImage = GenerationDraft(.image, cleanup: true)
+    private let cleanupVideo = GenerationDraft(.video, cleanup: true)
+    private weak var reviewingDraft: GenerationDraft?
+    private var focusedRequest = 0
+    private var openedCleanupRequest = 0
+
     init(jobMonitor: BackgroundJobs) {
         self.jobMonitor = jobMonitor
+        let image = GenerationDraft(.image)
+        drafts = [.image: image, .video: GenerationDraft(.video), .svg: GenerationDraft(.svg)]
+        activeDraft = image
     }
 
-    var activeDetails: GenerationModel? {
-        guard let details, details.id == selectedModelID, details.kind == kind else { return nil }
-        return details
+    func draft(_ kind: GenerationKind) -> GenerationDraft { drafts[kind]! }
+
+    var cleanupDraft: GenerationDraft { cleanupTarget == .clip ? cleanupVideo : cleanupImage }
+
+    var canReview: Bool { canReview(activeDraft) }
+
+    func canReview(_ draft: GenerationDraft) -> Bool {
+        hasCredential && !working && draft.request(outputDirectory: nil) != nil
     }
 
-    var canReview: Bool {
-        guard let details = activeDetails else { return false }
-        return hasCredential && !working &&
-            (details.maximumReferences == 0 || references.count <= details.maximumReferences) &&
-            !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    func activate(_ draft: GenerationDraft) {
+        if activeDraft !== draft { activeDraft = draft }
     }
 
     func focusPrompt() { focusRequest += 1 }
+
+    func consumePromptFocus(for draft: GenerationDraft) -> Bool {
+        guard activeDraft === draft, focusedRequest != focusRequest else { return false }
+        focusedRequest = focusRequest
+        return true
+    }
+
+    func consumeCleanupOpen() -> Bool {
+        guard openedCleanupRequest != cleanupRequest else { return false }
+        openedCleanupRequest = cleanupRequest
+        return true
+    }
+
+    func openCleanup(source: URL, playhead: Double?, input: InputProfile = .display) {
+        let frame = playhead.map { GenerationReference.VideoFrame(seconds: $0, input: input) }
+        let selected = CleanupSource(file: source, frame: frame)
+        cleanupSource = selected
+        if selected.isVideo {
+            selectCleanupTarget(frame == nil && selected.isMP4 ? .clip : .frame)
+        } else {
+            selectCleanupTarget(.image)
+        }
+        cleanupRequest += 1
+    }
+
+    func selectCleanupTarget(_ target: CleanupTarget) {
+        guard let source = cleanupSource else { return }
+        cleanupTarget = target
+        cleanupImage.references = []
+        cleanupVideo.references = []
+        switch target {
+        case .image:
+            cleanupImage.references = [.init(file: source.file, role: .reference)]
+        case .frame:
+            if let frame = source.frame {
+                cleanupImage.references = [.init(file: source.file, role: .reference, videoFrame: frame)]
+            }
+        case .clip:
+            if source.isMP4 { cleanupVideo.references = [.init(file: source.file, role: .sourceVideo)] }
+        }
+        cleanupDraft.prompt = GenerationCleanupMode.denoise.prompt(for: cleanupDraft.kind)
+        activate(cleanupDraft)
+    }
 
     func open() async {
         guard service == nil else { return }
@@ -91,8 +155,7 @@ final class GenerationWorkspace: ObservableObject {
             installService(newService, hasKey: key != nil)
             Task {
                 async let refreshUsage: Void = refreshKeyUsage()
-                async let refreshModels: Void = loadModels(refresh: true)
-                _ = await (refreshUsage, refreshModels)
+                _ = await refreshUsage
             }
             return service != nil
         } catch {
@@ -107,10 +170,10 @@ final class GenerationWorkspace: ObservableObject {
         for id in pending.keys { stopWaiting(id) }
         pending.removeAll()
         waiting.removeAll()
-        modelLoadID = UUID()
-        models = []
-        clearModelOptions()
-        selectedModelID = nil
+        for draft in Array(drafts.values) + [cleanupImage, cleanupVideo] { draft.resetCatalog() }
+        catalogRevision += 1
+        quote = nil
+        reviewingDraft = nil
         service = newService
         hasCredential = hasKey
         keyUsage = nil
@@ -121,110 +184,38 @@ final class GenerationWorkspace: ObservableObject {
         }
     }
 
-    func loadModels(refresh: Bool = false) async {
+    func loadModels(for draft: GenerationDraft, refresh: Bool = false) async {
         if service == nil { await open() }
         guard let service, !Task.isCancelled else { return }
-        let loadID = UUID()
-        modelLoadID = loadID
-        let requested = kind
-        loadingModels = true
-        defer { if modelLoadID == loadID { loadingModels = false } }
-        do {
-            let catalog = try await service.models(kind: requested, refresh: refresh)
-            guard !Task.isCancelled, modelLoadID == loadID, kind == requested else { return }
-            models = catalog.sorted {
-                let first = $0.shelfPriority, second = $1.shelfPriority
-                return first == second ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : first < second
-            }
-            if !catalog.contains(where: { $0.id == selectedModelID }) {
-                selectedModelID = nil
-                clearModelOptions()
-            } else if activeDetails == nil {
-                await loadDetails()
-            }
-        } catch {
-            if !Task.isCancelled, modelLoadID == loadID { report(error) }
-        }
+        do { try await draft.loadModels(using: service, refresh: refresh) }
+        catch { if self.service === service, !Task.isCancelled { report(error) } }
     }
 
-    func loadDetails() async {
-        guard let service, let chosen = models.first(where: { $0.id == selectedModelID && $0.kind == kind }) else { return }
-        if details?.id == chosen.id, details?.kind == chosen.kind { return }
-        clearModelOptions()
-        do {
-            let resolved = try await service.details(for: chosen)
-            guard !Task.isCancelled, kind == chosen.kind, selectedModelID == chosen.id else { return }
-            details = resolved
-            updateReferenceRoles(resolved.referenceRoles)
-        } catch {
-            if !Task.isCancelled, selectedModelID == chosen.id { report(error) }
-        }
+    func loadDetails(for draft: GenerationDraft) async {
+        guard let service else { return }
+        do { try await draft.loadDetails(using: service) }
+        catch { if self.service === service, !Task.isCancelled { report(error) } }
     }
 
-    private func clearModelOptions() {
-        details = nil
-        provider = ""
-        quality = ""
-        resolution = ""
-        outputFormat = ""
-        aspectRatio = ""
-        duration = 0
-        audio = nil
-        quote = nil
+    func addReferences(_ files: [URL]) { addReferences(files, to: activeDraft) }
+
+    func addReferences(_ files: [URL], to draft: GenerationDraft) {
+        activate(draft)
+        if let notice = draft.addReferences(files) { message = notice }
     }
 
-    func addReferences(_ files: [URL]) {
-        guard let details = activeDetails, details.maximumReferences > 0 else {
-            message = "Choose a model that accepts reference files."
-            return
-        }
-        let available = max(0, details.maximumReferences - references.count)
-        let existing = Set(references.map(\.file))
-        var unique = existing
-        let validFiles = files.filter { $0.isFileURL && GradeEngine.isStill($0) }
-        if validFiles.count != files.count { message = "Choose still images for generation references." }
-        let additions = validFiles.map(\.standardizedFileURL).filter { unique.insert($0).inserted }
-        if additions.count > available {
-            message = "This model accepts up to \(details.maximumReferences) reference files."
-        }
-        references += additions.prefix(available).map { GenerationReference(file: $0) }
-        updateReferenceRoles(details.referenceRoles)
+    func invalidateQuote(for draft: GenerationDraft) {
+        if reviewingDraft === draft { quote = nil }
     }
 
-    func assignReferenceRole(_ role: GenerationReferenceRole?, to file: URL) {
-        guard let index = references.firstIndex(where: { $0.file == file }) else { return }
-        if kind == .video, let role, role != .reference, let other = references.firstIndex(where: { $0.file != file && $0.role == role }) {
-            references[other].role = references[index].role
-        }
-        references[index].role = role
-    }
-
-    private func updateReferenceRoles(_ roles: [GenerationReferenceRole]) {
-        var available = roles
-        for index in references.indices {
-            let current = references[index].role
-            let fallback: GenerationReferenceRole? = available.contains(.reference) ? .reference : available.first
-            let assigned = current.flatMap { available.contains($0) ? $0 : nil } ?? fallback
-            references[index].role = assigned
-            if kind == .video, let assigned, assigned != .reference { available.removeAll { $0 == assigned } }
-        }
-    }
-
-    func request(folder: URL?) -> GenerationRequest? {
-        guard let details = activeDetails else { return nil }
-        return GenerationRequest(modelID: details.id, kind: kind, prompt: prompt,
-                                 provider: option(provider), outputFormat: option(outputFormat),
-                                 resolution: option(resolution), aspectRatio: option(aspectRatio),
-                                 duration: duration == 0 ? nil : duration, quality: option(quality), generateAudio: audio,
-                                 references: details.maximumReferences > 0 && !references.isEmpty ? references : nil,
-                                 stripReferenceMetadata: stripMetadata,
-                                 outputDirectory: folder?.appending(path: "generated") ?? service?.defaultOutputDirectory)
-    }
-
-    func review(folder: URL?) {
-        guard let service, canReview, let candidate = request(folder: folder) else { return }
+    func review(folder: URL?, draft: GenerationDraft? = nil) {
+        let draft = draft ?? activeDraft
+        let output = folder?.appending(path: "generated") ?? service?.defaultOutputDirectory
+        guard let service, canReview(draft), let candidate = draft.request(outputDirectory: output) else { return }
+        activate(draft)
         working = true
         message = nil
+        reviewingDraft = draft
         let background = jobMonitor.start("Get generation estimate", kind: .generation)
         let task = Task {
             defer {
@@ -234,7 +225,7 @@ final class GenerationWorkspace: ObservableObject {
             do {
                 let reviewed = try await service.plan(candidate)
                 try Task.checkCancellation()
-                if self.service === service, candidate == request(folder: folder) { quote = reviewed }
+                if self.service === service, candidate == draft.request(outputDirectory: output) { quote = reviewed }
                 jobMonitor.finish(background)
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
@@ -396,8 +387,6 @@ final class GenerationWorkspace: ObservableObject {
         case .ready: (.paused, "Result ready to download.")
         }
     }
-
-    private func option(_ value: String) -> String? { value.isEmpty ? nil : value }
 
     private func report(_ error: Error) {
         if error is CancellationError { return }

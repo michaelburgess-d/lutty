@@ -6,89 +6,88 @@ import UniformTypeIdentifiers
 struct AutomationPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
+    let paneWidth: CGFloat
 
     var body: some View {
-        HStack(spacing: 0) {
-            library.frame(width: 215)
-            Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    TabHeading(title: "Automation", page: .automation, wide: true)
-                    editor
-                    runControls
-                    AutomationRunReport(automation: automation)
-                }
-                .frame(maxWidth: 760, alignment: .leading)
-                .padding(20)
-                .frame(maxWidth: .infinity)
+        LuttyWorkspaceSplit(width: paneWidth, page: .automation, inspectorTitle: "Library") {
+            LuttyWorkspacePage(title: "Automation") {
+                editor
+                runControls
+                AutomationRunReport(automation: automation)
             }
+        } inspector: {
+            library
         }
         .foregroundStyle(LuttyTheme.primary)
     }
 
-    private var library: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Workflows").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                LuttyIconButton(title: "New Workflow", systemImage: "plus") { automation.select(nil) }
-                    .disabled(!automation.canEdit || automation.unsaved || automation.running)
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    ForEach(automation.saved) { workflow in
-                        let selected = workflow.id == automation.draft.id
-                        Button { automation.select(workflow.id) } label: {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(workflow.name).lineLimit(1).font(.callout.weight(.semibold))
-                                    Text("\(workflow.steps.count) \(workflow.steps.count == 1 ? "step" : "steps")")
-                                        .font(.system(size: 12)).foregroundStyle(LuttyTheme.secondary)
-                                }
-                                Spacer()
-                                if selected {
-                                    Image(systemName: "checkmark").foregroundStyle(LuttyTheme.accent)
-                                }
+    @ViewBuilder private var library: some View {
+        HStack(spacing: 8) {
+            LuttyIconButton(title: "New Workflow", systemImage: "plus", showsTitle: true) { automation.select(nil) }
+            LuttyIconButton(title: "Import Workflow", systemImage: "square.and.arrow.down",
+                            showsTitle: true, action: importWorkflow)
+        }
+        .disabled(!automation.canEdit || automation.unsaved || automation.running)
+        if !automation.loaded {
+            ProgressView("Loading workflows…").controlSize(.small)
+        } else if automation.saved.isEmpty {
+            Text("No saved workflows yet.")
+                .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(automation.saved) { workflow in
+                    let selected = workflow.id == automation.draft.id
+                    Button { automation.select(workflow.id) } label: {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(workflow.name).lineLimit(1).font(LuttyTheme.bodyFont.weight(.semibold))
+                                Text("\(workflow.steps.count) \(workflow.steps.count == 1 ? "step" : "steps")")
+                                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                             }
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background {
-                                if selected { LuttyTheme.optionSurface(selected: true) }
+                            Spacer()
+                            if selected {
+                                Image(systemName: "checkmark").foregroundStyle(LuttyTheme.accent)
                             }
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .disabled(!automation.canEdit || automation.unsaved || automation.running)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background { LuttyTheme.optionSurface(selected: selected) }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .disabled(!automation.canEdit || automation.unsaved || automation.running)
                 }
             }
-            LuttyIconButton(title: "Import Workflow", systemImage: "square.and.arrow.down", action: importWorkflow)
-                .disabled(!automation.canEdit || automation.unsaved || automation.running)
         }
-        .padding(12)
-        .background(LuttyTheme.rail)
     }
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("Workflow Name", text: Binding(get: { automation.draft.name }, set: automation.rename))
-                .font(.title.weight(.semibold))
+                .font(LuttyTheme.sectionFont)
                 .disabled(!automation.canEdit)
             if let asset = automation.recordingAsset {
-                Label("Recording edits on \(asset.lastPathComponent)", systemImage: "record.circle")
-                    .foregroundStyle(.red)
-                LuttyIconButton(title: "Pause Recording", systemImage: "pause.fill", prominent: true, action: automation.pause)
+                HStack(spacing: 8) {
+                    Label("Recording edits on \(asset.lastPathComponent)", systemImage: "record.circle")
+                        .font(LuttyTheme.bodyFont)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    LuttyIconButton(title: "Pause Recording", systemImage: "pause.fill",
+                                    prominent: true, showsTitle: true, action: automation.pause)
+                }
             } else {
                 HStack {
-                    LuttyIconButton(title: "Record Workflow", systemImage: "record.circle") { beginRecording() }
+                    LuttyIconButton(title: "Record Workflow", systemImage: "record.circle",
+                                    showsTitle: true) { beginRecording() }
                         .disabled(workspace.selection == nil || !automation.canEdit || automation.running)
                     if !automation.draft.steps.isEmpty {
                         LuttyIconButton(title: "Record at Start", systemImage: "arrow.up.to.line") { beginRecording(at: 0) }
                             .disabled(workspace.selection == nil || !automation.canEdit || automation.running)
                     }
                     if automation.processingSteps || automation.saving { ProgressView().controlSize(.small) }
-                    Spacer()
+                    Spacer(minLength: 6)
                     LuttyIconMenu(title: "Manage Workflow", systemImage: "ellipsis.circle") {
                         Button("Export Workflow…", action: exportWorkflow)
                             .disabled(!automation.canEdit || automation.draft.steps.isEmpty)
@@ -99,20 +98,24 @@ struct AutomationPanel: View {
                                 .disabled(!automation.canEdit || automation.running)
                         }
                     }
-                    LuttyIconButton(title: "Save Workflow", systemImage: "checkmark", prominent: true, action: automation.save)
+                    LuttyIconButton(title: "Save Workflow", systemImage: "checkmark", prominent: true,
+                                    showsTitle: true, action: automation.save)
                         .disabled(!automation.canEdit || !automation.unsaved || automation.draft.steps.isEmpty)
                 }
                 if automation.draft.steps.isEmpty {
                     Text(workspace.selection == nil ? "Select a photo or video to record a workflow."
                          : "Press Record, edit the selected item, then pause to review its steps.")
-                        .font(.callout)
+                        .font(LuttyTheme.bodyFont)
                         .foregroundStyle(LuttyTheme.secondary)
                 }
             }
             let steps = automation.draft.steps
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                 HStack(spacing: 8) {
-                    Text(step.title).font(.callout.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(step.title)
+                        .font(LuttyTheme.bodyFont.weight(.medium))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if step.requiresVideo { Image(systemName: "film").help("Requires video") }
                     stepButton("Record After Step", icon: "record.circle") { beginRecording(at: index + 1) }
                         .disabled(workspace.selection == nil || automation.running)
@@ -122,7 +125,7 @@ struct AutomationPanel: View {
                         .disabled(index == steps.count - 1)
                     stepButton("Delete Step", icon: "trash") { automation.remove(step.id) }
                 }
-                .padding(9)
+                .padding(12)
                 .background { LuttyTheme.optionSurface(selected: false) }
                 .disabled(!automation.canEdit)
             }
@@ -179,7 +182,7 @@ struct AutomationRunReport: View {
 
     var body: some View {
         if let message = automation.message {
-            Text(message).font(.callout).textSelection(.enabled)
+            Text(message).font(LuttyTheme.bodyFont).textSelection(.enabled)
         }
         if !automation.report.isEmpty {
             DisclosureGroup("Results (\(automation.report.count))") {
@@ -190,7 +193,7 @@ struct AutomationRunReport: View {
                             Text(item.id.lastPathComponent).lineLimit(1)
                             if let error = item.error { Text(error).foregroundStyle(.secondary) }
                         }
-                        .font(.caption)
+                        .font(LuttyTheme.secondaryFont)
                     }
                 }
             }

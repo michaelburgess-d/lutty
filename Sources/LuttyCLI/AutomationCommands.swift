@@ -150,5 +150,6 @@ private extension Decision {
         styleLayers = grade.styleLayers.isEmpty && original.styleLayers == nil ? nil : grade.styleLayers
         textOverlays = grade.textOverlays.isEmpty && original.textOverlays == nil ? nil : grade.textOverlays
         timeline = grade.timeline == TimelineEdits() && original.timeline == nil ? nil : grade.timeline
+        audio = grade.audio.isNeutral && original.audio == nil ? nil : grade.audio
     }
 }

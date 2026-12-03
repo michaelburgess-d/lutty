@@ -18,20 +18,14 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var detail: String {
-        switch self {
-        case .keyboard: "Search, remap, or export shortcuts."
-        case .tools: "Adjust previews and tooltips, and configure FFmpeg."
-        case .appearance: "Set the theme and tab artwork."
-        }
-    }
 }
 
 struct LuttySettingsPanel: View {
-    let section: SettingsSection
+    @Binding var section: SettingsSection
+    let paneWidth: CGFloat
     @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var model = Model()
-    private static let shortcutRowHeight: CGFloat = 28
+    private static let shortcutRowHeight: CGFloat = 34
     private static let shortcutColumnCount = 4
 
     @MainActor
@@ -53,19 +47,29 @@ struct LuttySettingsPanel: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                TabHeading(title: section.rawValue, page: .settings, wide: true)
+        LuttyWorkspaceSplit(width: paneWidth, page: .settings) {
+            LuttyWorkspacePage(title: section.rawValue) {
                 switch section {
-                case .keyboard: keyboard
+                case .keyboard: keyboardGrid
                 case .tools: toolSettings
-                case .appearance: appearanceSettings
+                case .appearance: appearanceTheme
                 }
             }
-            .frame(maxWidth: section == .keyboard ? .infinity : 760, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
+        } inspector: {
+            VStack(alignment: .leading, spacing: 16) {
+                LuttySegments(title: "Settings sections", selection: $section,
+                              choices: SettingsSection.allCases.map { .init($0, $0.rawValue) },
+                              symbol: { $0.icon })
+
+                switch section {
+                case .keyboard:
+                    keyboardControls
+                case .tools:
+                    FFmpegControls(settings: settings)
+                case .appearance:
+                    appearanceControls
+                }
+            }
         }
         .foregroundStyle(LuttyTheme.primary)
         .onDisappear { cancelRecording() }
@@ -79,11 +83,10 @@ struct LuttySettingsPanel: View {
         }
     }
 
-    private var keyboard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var keyboardControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 TextField("Search shortcuts", text: $model.search)
-                    .frame(maxWidth: 260)
                 LuttyIconMenu(title: "Shortcut Profile", systemImage: "keyboard",
                               detail: "Import, export, or reset your shortcut profile.") {
                     Button("Import…") {
@@ -102,15 +105,16 @@ struct LuttySettingsPanel: View {
             }
             if let message = model.message {
                 Label(message, systemImage: "info.circle")
-                    .font(.callout)
+                    .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
             }
             if let assignment = model.pendingConflict {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("\(assignment.display) overlaps a binding for \(assignment.conflicts.map(\.title).joined(separator: ", ")).")
-                        .font(.callout)
+                        .font(LuttyTheme.bodyFont)
                     HStack {
-                        LuttyIconButton(title: "Replace Binding", systemImage: "checkmark", prominent: true) {
+                        LuttyIconButton(title: "Replace Binding", systemImage: "checkmark",
+                                        prominent: true, showsTitle: true) {
                             var profile = settings.shortcuts
                             for conflict in assignment.conflicts { profile.set(nil, for: conflict) }
                             if let chord = assignment.chord { profile.set(chord, for: assignment.action) }
@@ -118,17 +122,25 @@ struct LuttySettingsPanel: View {
                             settings.shortcuts = profile
                             model.pendingConflict = nil
                         }
-                        LuttyIconButton(title: "Cancel", systemImage: "xmark") { model.pendingConflict = nil }
+                        LuttyIconButton(title: "Cancel", systemImage: "xmark", showsTitle: true) {
+                            model.pendingConflict = nil
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
                 .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 8))
             }
-            let columns = shortcutColumns()
-            if columns.isEmpty {
-                Text("No matching shortcuts.").font(.callout).foregroundStyle(LuttyTheme.secondary)
-            } else {
+        }
+    }
+
+    @ViewBuilder
+    private var keyboardGrid: some View {
+        let columns = shortcutColumns()
+        if columns.isEmpty {
+            Text("No matching shortcuts.").font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+        } else {
+            ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 8) {
                     ForEach(0..<Self.shortcutColumnCount, id: \.self) { index in
                         VStack(alignment: .leading, spacing: 2) {
@@ -137,9 +149,10 @@ struct LuttySettingsPanel: View {
                                     switch row {
                                     case let .heading(group):
                                         Text(group.rawValue)
-                                            .font(.system(size: 14, weight: .semibold))
+                                            .font(LuttyTheme.sectionFont)
                                             .foregroundStyle(LuttyTheme.secondary)
                                             .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
                                             .frame(height: Self.shortcutRowHeight, alignment: .bottom)
                                             .accessibilityAddTraits(.isHeader)
                                     case let .action(action):
@@ -151,7 +164,10 @@ struct LuttySettingsPanel: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                 }
+                .containerRelativeFrame(.horizontal) { width, _ in max(640, width) }
+                .padding(.bottom, 8)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -202,16 +218,19 @@ struct LuttySettingsPanel: View {
 
     private func shortcutRow(_ action: ShortcutAction) -> some View {
         HStack(spacing: 4) {
-            Text(action.title.replacingOccurrences(of: "Go to ", with: "", options: .anchored))
-                .font(.system(size: 14))
+            Text(shortcutTitle(action))
+                .font(LuttyTheme.bodyFont)
                 .lineLimit(2)
                 .minimumScaleFactor(0.92)
+                .layoutPriority(1)
+                .accessibilityLabel(action.title)
                 .help(action.title)
             Spacer(minLength: 0)
             if model.recording == action {
                 Text("Press keys")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(LuttyTheme.accent)
+                    .fixedSize()
                     .background {
                         ShortcutRecorder(physical: model.physical) { chord in write(chord, for: action) }
                     }
@@ -220,15 +239,18 @@ struct LuttySettingsPanel: View {
                     .buttonStyle(.plain)
             } else {
                 Button { beginRecording(action, physical: false) } label: {
-                    Text(chordLabel(action))
-                        .font(.system(size: 12, design: .monospaced))
+                    Text(chordBadge(action))
+                        .font(.system(size: 13, design: .monospaced))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: 76, alignment: .trailing)
+                        .minimumScaleFactor(0.85)
+                        .frame(minWidth: 20, maxWidth: 61)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 3)
-                        .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 3))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Record shortcut for \(action.title)")
+                .accessibilityValue(chordLabel(action))
                 .help("Record a shortcut for \(action.title). Current binding: \(chordLabel(action)).")
                 Menu {
                     Button("Record Shortcut…") { beginRecording(action, physical: false) }
@@ -240,17 +262,43 @@ struct LuttySettingsPanel: View {
                 }
                 .menuIndicator(.hidden)
                 .menuStyle(.borderlessButton)
-                .frame(width: 15)
+                .frame(width: 17)
                 .accessibilityLabel("Shortcut options for \(action.title)")
                 .optionTooltip("Shortcut Options", detail: action.title)
             }
         }
         .padding(.horizontal, 5)
         .frame(height: Self.shortcutRowHeight)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 5))
         .onDisappear {
             if model.recording == action { cancelRecording() }
         }
+    }
+
+    private func shortcutTitle(_ action: ShortcutAction) -> String {
+        switch action {
+        case .extendPreviousMedia: "Extend to Previous"
+        case .extendNextMedia: "Extend to Next"
+        case .openInPicture: "Open in Picture"
+        case .slower: "Decrease Speed"
+        case .faster: "Increase Speed"
+        case .nudgeLeft: "Nudge Crop Left"
+        case .nudgeRight: "Nudge Crop Right"
+        case .nudgeUp: "Nudge Crop Up"
+        case .nudgeDown: "Nudge Crop Down"
+        case .resetPicture: "Reset Picture"
+        case .disableStyle: "Disable Style"
+        case .deleteOverlay: "Delete Overlay"
+        case .revealOutput: "Reveal Export"
+        case .focusGenerationPrompt: "Focus Prompt"
+        case .addGenerationReference: "Add Reference"
+        case .reviewGeneration: "Review Cost"
+        default: action.title.replacingOccurrences(of: "Go to ", with: "", options: .anchored)
+        }
+    }
+
+    private func chordBadge(_ action: ShortcutAction) -> String {
+        let label = chordLabel(action)
+        return label == "Unassigned" ? "–" : label.replacingOccurrences(of: " / ", with: "·")
     }
 
     private func chordLabel(_ action: ShortcutAction) -> String {
@@ -352,18 +400,42 @@ struct LuttySettingsPanel: View {
             .sliderReset("Style Preview Delay", value: $settings.stylePreviewDelay, to: LuttySettings.defaultStylePreviewDelay)
             Text(settings.stylePreviewDelay.formatted(.number.precision(.fractionLength(1))) + " seconds")
                 .foregroundStyle(LuttyTheme.secondary)
-            Divider()
-            FFmpegControls(settings: settings)
         }
     }
 
-    private var appearanceSettings: some View {
+    private var appearanceTheme: some View {
         VStack(alignment: .leading, spacing: 14) {
             LuttyPicker("Theme", selection: $settings.appearance,
                         choices: LuttyAppearance.allCases.map { .init($0, $0.title) })
             .fixedSize()
+            HStack(alignment: .top, spacing: 12) {
+                themeSwatch("Canvas", color: LuttyTheme.canvas)
+                themeSwatch("Inspector", color: LuttyTheme.inspector)
+                themeSwatch("Controls", color: LuttyTheme.raised)
+            }
+        }
+    }
+
+    private func themeSwatch(_ title: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(color)
+                .frame(height: 84)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider)
+                }
+                .accessibilityHidden(true)
+            Text(title)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var appearanceControls: some View {
+        VStack(alignment: .leading, spacing: 14) {
             Toggle("Tab Artwork", isOn: $settings.showArt)
-            LuttyIconButton(title: "Restore Appearance Defaults", systemImage: "arrow.counterclockwise") {
+            LuttyIconButton(title: "Restore Appearance Defaults", systemImage: "arrow.counterclockwise", showsTitle: true) {
                 settings.appearance = .nearBlack
                 settings.showArt = true
             }

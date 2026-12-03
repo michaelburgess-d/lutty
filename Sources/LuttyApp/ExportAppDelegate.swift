@@ -5,6 +5,10 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     weak var workspace: Workspace?
     private var deciding = false
 
+    func applicationWillTerminate(_ notification: Notification) {
+        LuttyProfiler.active?.finish()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let workspace, workspace.hasPendingExports else { return .terminateNow }
         guard !deciding else { return .terminateLater }

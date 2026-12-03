@@ -5,6 +5,7 @@ struct StyleBrushSettings: Equatable {
     var enabled = false
     var radius = 0.045
     var hardness = 0.8
+    var feather = 0.0
     var erases = false
 }
 
@@ -23,7 +24,7 @@ struct StyleLayerControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Style Layers").font(.subheadline.weight(.semibold))
+                Text("Style Layers").font(LuttyTheme.sectionFont)
                 Spacer()
                 LuttyIconButton(title: "Add Layer", systemImage: "plus",
                                 detail: "Add another style above the current stack.", action: addLayer)
@@ -46,7 +47,7 @@ struct StyleLayerControls: View {
                                 Text(layer.name).lineLimit(1)
                                     .foregroundStyle(selected ? Color.accentColor : Color.primary)
                                 Spacer()
-                                if layer.mask == .brush { Image(systemName: "paintbrush.pointed") }
+                                if layer.mask.usesBrush { Image(systemName: "paintbrush.pointed") }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 6).padding(.vertical, 4)
@@ -96,7 +97,7 @@ struct StyleLayerControls: View {
                 Text(layer.strength, format: .percent.precision(.fractionLength(0)))
                     .monospacedDigit().foregroundStyle(.secondary)
             }
-            .font(.caption)
+            .font(LuttyTheme.secondaryFont)
 
             if layer.styleKey != nil {
                 DisclosureGroup("Texture") {
@@ -105,17 +106,22 @@ struct StyleLayerControls: View {
                 }
             }
 
-            LuttyPicker("Mask", selection: maskBinding(layer), choices: [.init(.whole, "Whole Frame"), .init(.brush, "Brush")])
+            LuttyPicker("Mask", selection: maskBinding(layer),
+                        choices: [.init(.whole, "Whole Frame"), .init(.brush, "Brush"),
+                                  .init(.inverseBrush, "Inverse Brush")])
 
-            if layer.mask == .brush {
-                Toggle("Paint on Picture", isOn: $brush.enabled)
+            if layer.mask.usesBrush {
+                let inverse = layer.mask == .inverseBrush
+                Toggle(inverse ? "Brush Out Style" : "Paint on Picture", isOn: $brush.enabled)
                     .disabled(!layer.enabled || layer.styleKey == nil)
                 if brush.enabled {
                     brushSlider("Brush Size", value: $brush.radius, range: 0.005...0.2,
                                 defaultValue: StyleBrushSettings().radius)
                     brushSlider("Hardness", value: $brush.hardness, range: 0...1,
                                 defaultValue: StyleBrushSettings().hardness)
-                    Toggle("Erase", isOn: $brush.erases)
+                    brushSlider("Feather", value: $brush.feather, range: 0...1)
+                        .optionTooltip("Feather", detail: "Extend new strokes past the brush size with a soft edge.")
+                    Toggle(inverse ? "Restore Style" : "Erase", isOn: $brush.erases)
                 }
                 HStack {
                     LuttyIconButton(title: "Undo Stroke", systemImage: "arrow.uturn.backward", shortcut: .undoStroke) {
@@ -137,7 +143,7 @@ struct StyleLayerControls: View {
             Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
                 .monospacedDigit().foregroundStyle(.secondary)
         }
-        .font(.caption)
+        .font(LuttyTheme.secondaryFont)
     }
 
     private func layerButton(_ title: String, icon: String, detail: String,
@@ -215,7 +221,8 @@ struct StyleLayerControls: View {
         Binding {
             layers.first(where: { $0.id == layer.id })?.mask ?? layer.mask
         } set: { new in
-            brush.enabled = new == .brush && layer.enabled && layer.styleKey != nil
+            if new != layer.mask { brush.erases = false }
+            brush.enabled = new.usesBrush && layer.enabled && layer.styleKey != nil
             update(layer.id) { $0.mask = new }
         }
     }

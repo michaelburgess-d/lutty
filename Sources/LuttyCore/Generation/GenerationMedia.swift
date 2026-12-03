@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import Darwin
 import Foundation
 import ImageIO
@@ -7,13 +8,19 @@ import UniformTypeIdentifiers
 enum GenerationMedia {
     static let imageLimit = 25 * 1024 * 1024
     static let videoLimit = 256 * 1024 * 1024
+    static let videoEditLimit = 50 * 1024 * 1024
 
     static func imageReference(_ url: URL, stripMetadata: Bool) throws -> String {
         guard url.isFileURL else { throw GenerationError.invalidMedia }
         let properties = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard properties.isRegularFile == true, let size = properties.fileSize, size > 0,
-              size <= 64 * 1024 * 1024,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw GenerationError.invalidMedia }
+              size <= 128 * 1024 * 1024 else { throw GenerationError.invalidMedia }
+        if url.pathExtension.lowercased() == "arw" {
+            let engine = GradeEngine()
+            return try imageReference(PreviewMedia.scaled(engine.openStill(url, preview: true), longEdge: 1600),
+                                      context: engine.context)
+        }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw GenerationError.invalidMedia }
         if !stripMetadata, size <= 8 * 1024 * 1024,
            let ext = rasterExtension(source), let mime = UTType(filenameExtension: ext)?.preferredMIMEType {
             let data = try Data(contentsOf: url)
@@ -38,6 +45,47 @@ enum GenerationMedia {
         guard CGImageDestinationFinalize(out), bytes.length <= 8 * 1024 * 1024,
               let mime = type.preferredMIMEType else { throw GenerationError.invalidMedia }
         return "data:\(mime);base64,\((bytes as Data).base64EncodedString())"
+    }
+
+    static func frameReference(_ file: URL, frame: GenerationReference.VideoFrame) async throws -> String {
+        let decoded = try await VideoScrubber(source: file, longEdge: 1600, input: frame.input)
+            .frame(at: frame.seconds, precision: .exact)
+        var grade = Grade()
+        grade.input = frame.input
+        grade.autoMode = .off
+        let engine = GradeEngine()
+        return try imageReference(engine.render(decoded.image, with: grade), context: engine.context)
+    }
+
+    private static func imageReference(_ pixels: CIImage, context: CIContext) throws -> String {
+        guard let bytes = context.jpegRepresentation(
+            of: pixels, colorSpace: GradeEngine.sRGB,
+            options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.88]
+        ), bytes.count <= 8 * 1024 * 1024 else { throw GenerationError.invalidMedia }
+        return "data:image/jpeg;base64,\(bytes.base64EncodedString())"
+    }
+
+    static func videoEditDuration(_ file: URL) async throws -> Int {
+        guard file.pathExtension.lowercased() == "mp4",
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let bytes = values.fileSize, (1 ... videoEditLimit).contains(bytes),
+              (try? await videoExtension(at: file)) == "mp4" else {
+            throw GenerationError.invalidRequest("Choose an MP4 clip up to 50 MiB for FLUX Video Edit.")
+        }
+        let asset = AVURLAsset(url: file)
+        let duration = try await asset.load(.duration).seconds
+        guard duration.isFinite, duration > 0, duration <= 15 else {
+            throw GenerationError.invalidRequest("FLUX Video Edit accepts clips up to 15 seconds.")
+        }
+        return Int(ceil(duration))
+    }
+
+    static func videoEditReference(_ file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: videoEditLimit + 1),
+              !data.isEmpty, data.count <= videoEditLimit else { throw GenerationError.invalidMedia }
+        return "data:video/mp4;base64,\(data.base64EncodedString())"
     }
 
     static func imageExtension(at url: URL, expected kind: GenerationKind) throws -> String {

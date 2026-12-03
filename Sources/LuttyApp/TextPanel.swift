@@ -54,7 +54,7 @@ struct TextPanel: View {
                 ForEach(TextOverlay.Kind.allCases, id: \.self) { kind in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(rowTitle(kind))
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(LuttyTheme.sectionFont)
                             .foregroundStyle(LuttyTheme.secondary)
                             .accessibilityAddTraits(.isHeader)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 6)], spacing: 6) {
@@ -72,7 +72,7 @@ struct TextPanel: View {
             if let selected {
                 editor(selected)
             } else {
-                Text("Select an overlay or add a preset.").font(.callout).foregroundStyle(LuttyTheme.secondary)
+                Text("Select an overlay or add a preset.").font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             }
         }
     }
@@ -107,7 +107,7 @@ struct TextPanel: View {
     private func fontChoices(_ overlay: TextOverlay?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Font").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("Font").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if let overlay {
                     LuttyIconMenu(title: "More Fonts", systemImage: "textformat.size",
@@ -125,7 +125,7 @@ struct TextPanel: View {
                         if let overlay { update(overlay.id) { $0.fontName = font } }
                     } label: {
                         Text(label)
-                            .font(.custom(font, size: 15))
+                            .font(.custom(font, size: 16))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .frame(maxWidth: .infinity)
@@ -154,13 +154,13 @@ struct TextPanel: View {
             workspace.addTextOverlay(preset)
         } label: {
             VStack(spacing: 4) {
-                Image(systemName: preset.icon).font(.system(size: 13, weight: .medium))
+                Image(systemName: preset.icon).font(.system(size: 14, weight: .medium))
                     .foregroundStyle(LuttyTheme.secondary)
                 LuttyOptionLabel(title: preset.tileTitle, subtitle: preset.tileSubtitle)
             }
             .padding(.horizontal, 4)
             .frame(maxWidth: .infinity)
-            .frame(height: 64)
+            .frame(height: 78)
             .background { LuttyTheme.optionSurface(selected: false) }
             .contentShape(Rectangle())
         }
@@ -206,7 +206,7 @@ struct TextPanel: View {
             editSlider("Horizontal", value: position(overlay, axis: \.x), in: 0...1, defaultValue: defaults.position.x)
             editSlider("Vertical", value: position(overlay, axis: \.y), in: 0...1, defaultValue: defaults.position.y)
             Text("Drag text to move it, double-click to delete it, or drag a corner to resize. Hold Shift to scale each axis independently.")
-                .font(.caption)
+                .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(.secondary)
             DisclosureGroup("Canvas Scale") {
                 editSlider("Width", value: axisScale(overlay, key: \.scaleX), in: TextOverlay.canvasScaleRange,
@@ -288,7 +288,7 @@ struct TextPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
-        .help(title)
+        .optionTooltip(title, detail: "")
     }
 
     private func axisScale(_ overlay: TextOverlay, key: WritableKeyPath<TextOverlay, Double?>) -> Binding<Double> {

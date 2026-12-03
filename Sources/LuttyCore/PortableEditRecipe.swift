@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
-    case styles, picture, crop, auto
+    case styles, picture, crop, auto, audio
 
     public var title: String {
         switch self {
@@ -10,6 +10,7 @@ public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
         case .picture: "Picture Adjustments"
         case .crop: "Crop"
         case .auto: "Auto"
+        case .audio: "Audio"
         }
     }
 }
@@ -29,6 +30,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var picture: PictureAdjustments?
     private var crop: Crop?
     private var auto: AutoMode?
+    private var audio: AudioEdits?
     private var references: [String: String]?
 
     private struct Crop: Codable, Sendable {
@@ -48,6 +50,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if picture != nil { groups.insert(.picture) }
         if crop != nil { groups.insert(.crop) }
         if auto != nil { groups.insert(.auto) }
+        if audio != nil { groups.insert(.audio) }
         return groups
     }
 
@@ -62,6 +65,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if groups.contains(.picture) { picture = grade.picture }
         if groups.contains(.crop) { crop = Crop(aspect: grade.crop.rawValue, rectangle: grade.cropRectangle) }
         if groups.contains(.auto) { auto = grade.autoMode }
+        if groups.contains(.audio) { audio = grade.audio }
         guard groups.contains(.styles) else { return }
 
         var layers = grade.styleLayers
@@ -140,8 +144,10 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             }
             framing = (aspect, crop.rectangle)
         }
+        let sound = groups.contains(.audio) ? audio : nil
+        guard sound?.isValid ?? true else { throw LuttyError.message("The recipe's audio adjustments are out of range.") }
         return Prepared(layers: layers, styles: resolvedStyles, picture: groups.contains(.picture) ? picture : nil,
-                        framing: framing, auto: groups.contains(.auto) ? auto : nil)
+                        framing: framing, auto: groups.contains(.auto) ? auto : nil, audio: sound)
     }
 
     public func applying(to grade: Grade, groups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Grade {
@@ -154,6 +160,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         fileprivate let picture: PictureAdjustments?
         fileprivate let framing: (aspect: FrameCrop, rectangle: CGRect?)?
         fileprivate let auto: AutoMode?
+        fileprivate let audio: AudioEdits?
 
         public func applying(to existing: Grade) -> Grade {
             var grade = existing
@@ -164,6 +171,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 grade.layerStyles.merge(styles) { _, resolved in resolved }
             }
             if let picture { grade.picture = picture }
+            if let audio { grade.audio = audio }
             if let framing {
                 grade.crop = framing.aspect
                 grade.cropRectangle = framing.rectangle

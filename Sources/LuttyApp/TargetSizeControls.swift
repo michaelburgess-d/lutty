@@ -22,12 +22,12 @@ struct TargetSizeControls: View {
             }
             if budget.targetBytes == nil {
                 Text("Enter a size of at least 0.004096 MB.")
-                    .font(.caption)
+                    .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(.orange)
             } else if let plan, let loss = plan.qualityLoss, let ratio = plan.compressionRatio {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("\(loss.title) expected quality loss", systemImage: qualityIcon(loss))
-                        .font(.caption.weight(.semibold))
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(loss == .severe || loss == .extreme ? Color.orange : .secondary)
                     let ratioText = ratio < 0.1 ? "<0.1:1" :
                         "\(ratio.formatted(.number.precision(.fractionLength(0...1)))):1"
@@ -44,7 +44,7 @@ struct TargetSizeControls: View {
                         LabeledContent("Planned audio", value: audioDescription(plan))
                     }
                 }
-                .font(.caption)
+                .font(LuttyTheme.secondaryFont)
             }
         }
         if isVideo {

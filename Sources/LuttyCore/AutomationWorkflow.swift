@@ -111,6 +111,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let styles: AutomationStackChange<StyleLayerDecision>?
     private let text: AutomationStackChange<TextOverlay>?
     private let timeline: TimelineEdits.AutomationChange?
+    private let audio: AudioEdits.Change?
     fileprivate let dependencyNames: [String: String]
 
     private struct CropChange: Codable, Sendable {
@@ -129,7 +130,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     public var requiresVideo: Bool {
-        timeline != nil || input.flatMap(InputProfile.init(rawValue:))?.isLog == true ||
+        timeline != nil || audio != nil || input.flatMap(InputProfile.init(rawValue:))?.isLog == true ||
             text?.upserts.contains { $0.start != nil || $0.end != nil } == true
     }
 
@@ -159,6 +160,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         input = before.input == after.input ? nil : after.input.rawValue
         text = try .capture(before: before.textOverlays, after: after.textOverlays, fields: Self.textFields)
         timeline = after.timeline.automationChange(from: before.timeline, resetCuts: resetCuts)
+        audio = .init(before: before.audio, after: after.audio)
 
         let library = availableStyles.merging(after.layerStyles) { _, current in current }
         var keys: [String: String] = [:]
@@ -204,7 +206,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     private var isEmpty: Bool {
         picture == nil && crop == nil && auto == nil && input == nil && technical == nil && look == nil &&
-            strength == nil && styles == nil && text == nil && timeline == nil
+            strength == nil && styles == nil && text == nil && timeline == nil && audio == nil
     }
 
     fileprivate func validate() throws {
@@ -235,6 +237,13 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             try text.validate(fields: Self.textFields)
             guard text.upserts.allSatisfy(Self.validOverlay) else {
                 throw LuttyError.message("The workflow contains an invalid text overlay.")
+            }
+        }
+        if let audio {
+            var edits = AudioEdits()
+            audio.apply(to: &edits)
+            guard !audio.isEmpty, edits.isValid else {
+                throw LuttyError.message("The workflow contains invalid audio adjustments.")
             }
         }
         try timeline?.validate()
@@ -290,6 +299,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             grade.textOverlays = overlays
         }
         if let timeline { try grade.timeline.applyAutomationChange(timeline, sourceDuration: sourceDuration) }
+        audio?.apply(to: &grade.audio)
     }
 
     private func resolve(_ change: StyleChange, styles: [String: ResolvedAutomationStyle], into grade: inout Grade) throws -> Cube? {

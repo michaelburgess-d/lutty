@@ -8,11 +8,19 @@ struct LuttyIconButton: View {
     var shortcut: ShortcutAction?
     var role: ButtonRole?
     var prominent = false
+    var showsTitle = false
     let action: () -> Void
 
     var body: some View {
-        Button(title, systemImage: systemImage, role: role, action: action)
-            .labelStyle(.iconOnly)
+        Button(role: role, action: action) {
+            if showsTitle {
+                Label(title, systemImage: systemImage)
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .fixedSize(horizontal: true, vertical: false)
+            } else {
+                Image(systemName: systemImage)
+            }
+        }
             .buttonStyle(LuttyButtonStyle(prominent: prominent))
             .accessibilityLabel(title)
             .optionTooltip(title, detail: detail ?? "", action: shortcut)
@@ -28,7 +36,7 @@ struct LuttyButtonStyle: ButtonStyle {
             .foregroundStyle(configuration.role == .destructive ? Color.red :
                              prominent ? LuttyTheme.accent : LuttyTheme.primary)
             .padding(.horizontal, 8)
-            .frame(minWidth: 30, minHeight: 29)
+            .frame(minWidth: 32, minHeight: 32)
             .background { LuttyTheme.optionSurface(selected: prominent || configuration.isPressed) }
             .opacity(enabled ? 1 : 0.42)
     }
@@ -43,7 +51,7 @@ struct LuttyIconMenu<Content: View>: View {
     var body: some View {
         Menu(content: content) {
             Image(systemName: systemImage)
-                .frame(width: 30, height: 29)
+                .frame(width: 32, height: 32)
                 .background { LuttyTheme.optionSurface(selected: false) }
         }
         .menuStyle(.borderlessButton)
@@ -96,11 +104,11 @@ struct LuttyPicker<Value: Hashable>: View {
         } label: {
             HStack(spacing: 8) {
                 Text(current).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(LuttyTheme.secondary)
             }
             .padding(.horizontal, 8)
-            .frame(minHeight: 28)
+            .frame(minHeight: 31)
             .background { LuttyTheme.optionSurface(selected: false) }
         }
         .menuIndicator(.hidden)
@@ -115,20 +123,22 @@ struct LuttySegments<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let choices: [LuttyChoice<Value>]
+    let symbol: (Value) -> String
 
     var body: some View {
         HStack(spacing: 4) {
             ForEach(choices) { choice in
                 let selected = selection == choice.id
                 Button { selection = choice.id } label: {
-                    Text(choice.title)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, minHeight: 27)
+                    Image(systemName: symbol(choice.id))
+                        .font(LuttyTheme.bodyFont.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 30)
                         .background { LuttyTheme.optionSurface(selected: selected) }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(choice.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .optionTooltip(choice.title, detail: "")
             }
         }
         .accessibilityElement(children: .contain)
@@ -196,10 +206,10 @@ struct InspectorSection<Content: View>: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: symbol).foregroundStyle(LuttyTheme.accent)
-                    Text(title).font(.system(size: 14, weight: .semibold))
+                    Text(title).font(LuttyTheme.sectionFont)
                     Spacer()
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(LuttyTheme.secondary)
                 }
                 .padding(.vertical, 5)
@@ -210,8 +220,5 @@ struct InspectorSection<Content: View>: View {
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if expanded { content() }
         }
-        .padding(10)
-        .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 9))
-        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(LuttyTheme.divider).allowsHitTesting(false) }
     }
 }

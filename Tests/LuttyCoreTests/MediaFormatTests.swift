@@ -166,6 +166,32 @@ func matroskaPreparationKeepsPictureAndAudioAndExportsSelectedContainer() async 
     #expect(ContinuousClock.now - start < .seconds(3))
 }
 
+@Test func matroskaLanguageTagSanitizesAndRejectsUnsafeValues() {
+    #expect(MatroskaMedia.languageTag(from: ["language": "eng"]) == "eng")
+    #expect(MatroskaMedia.languageTag(from: ["language": "jpn"]) == "jpn")
+    #expect(MatroskaMedia.languageTag(from: ["language": "und"]) == "und")
+    #expect(MatroskaMedia.languageTag(from: ["language": "zh-Hant"]) == "zh-Hant")
+    #expect(MatroskaMedia.languageTag(from: ["LANGUAGE": " fra "]) == "fra")
+    #expect(MatroskaMedia.languageTag(from: ["language": String(repeating: "a", count: 16)]) == String(repeating: "a", count: 16))
+
+    #expect(MatroskaMedia.languageTag(from: nil) == nil)
+    #expect(MatroskaMedia.languageTag(from: [:]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": ""]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": "   \t\n "]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": "\0"]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": "eng\0bad"]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": "en\0"]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": String(repeating: "a", count: 17)]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": "en g"]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": "eng\nfoo"]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": "en\u{7f}g"]) == nil)
+    #expect(MatroskaMedia.languageTag(from: ["language": "français"]) == nil)
+
+    #expect(MatroskaMedia.metadataValue(["location": "+51.5-000.1/"], keys: ["location"]) == "+51.5-000.1/")
+    #expect(MatroskaMedia.metadataValue(["location": "   "], keys: ["location"]) == nil)
+    #expect(MatroskaMedia.metadataValue(["location": "+51.5\0bad"], keys: ["location"]) == nil)
+}
+
 private func makeMediaFormatScratch() throws -> URL {
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyFormats-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

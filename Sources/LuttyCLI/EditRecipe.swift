@@ -25,7 +25,7 @@ struct EditRecipe {
             self.fields = [:]
         } else {
             guard groups == nil else { throw CLIError.usage("--groups requires a portable edit recipe.") }
-            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "styleLayers", "textOverlays"])
+            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "styleLayers", "textOverlays", "audio"])
             self.fields = fields
             portable = nil
         }
@@ -36,7 +36,7 @@ struct EditRecipe {
         let names = value.split(separator: ",", omittingEmptySubsequences: false)
         return try Set(names.map { name in
             guard let group = RecipeGroup(rawValue: name.trimmingCharacters(in: .whitespaces)) else {
-                throw CLIError.usage("Recipe groups are styles, picture, crop, and auto.")
+                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, and audio.")
             }
             return group
         })
@@ -58,6 +58,9 @@ struct EditRecipe {
         }
         if let picture = fields["picture"] {
             result.picture = try Self.updating(input.picture ?? PictureAdjustments(), with: picture)
+        }
+        if let audio = fields["audio"] {
+            result.audio = try Self.updatingAudio(input.audio ?? AudioEdits(), with: audio)
         }
         if let layers = fields["styleLayers"] {
             guard let layers = layers as? [[String: Any]] else { throw CLIError.usage("Style layers must be an array.") }
@@ -112,7 +115,17 @@ struct EditRecipe {
             result.rectangle = changes.cropRectangle.map { [$0.origin.x, $0.origin.y, $0.width, $0.height] }
         }
         if groups.contains(.auto) { result.auto = changes.autoMode.rawValue }
+        if groups.contains(.audio) { result.audio = changes.audio }
         return result
+    }
+
+    static func updatingAudio(_ defaults: AudioEdits, with object: Any) throws -> AudioEdits {
+        if object is NSNull { return AudioEdits() }
+        let edits = try updating(defaults, with: object)
+        guard edits.isValid else {
+            throw CLIError.usage("Audio gain must be between -24 and 12 dB, EQ between -12 and 12 dB, and noise reduction between 0 and 1.")
+        }
+        return edits
     }
 
     private static func updating<Value: Codable>(_ defaults: Value, with object: Any,

@@ -5,19 +5,50 @@ public enum GenerationKind: String, Sendable, Codable, CaseIterable, Identifiabl
     public var id: Self { self }
 }
 
+public enum GenerationCleanupMode: String, Sendable {
+    case denoise, color, custom
+
+    public func prompt(for kind: GenerationKind) -> String {
+        let description: String
+        switch self {
+        case .denoise:
+            description = "Reduce visible noise, dust, and compression artifacts. Preserve natural texture and fine detail."
+        case .color:
+            description = "Correct unwanted color casts and gently recover washed-out shadows and highlights. Preserve natural skin tones and lighting."
+        case .custom:
+            return ""
+        }
+        return kind == .video ? description + " Preserve the source audio, framing, and camera movement." : description
+    }
+}
+
 public enum GenerationReferenceRole: String, Sendable, Codable, CaseIterable, Identifiable {
     case reference
     case firstFrame = "first_frame"
     case lastFrame = "last_frame"
+    case sourceVideo = "source_video"
     public var id: Self { self }
 }
 
 public struct GenerationReference: Sendable, Codable, Equatable {
+    public struct VideoFrame: Sendable, Codable, Equatable {
+        public let seconds: Double
+        public let input: InputProfile
+
+        public init(seconds: Double, input: InputProfile = .display) {
+            self.seconds = seconds
+            self.input = input
+        }
+    }
+
     public var file: URL
     public var role: GenerationReferenceRole?
-    public init(file: URL, role: GenerationReferenceRole? = nil) {
+    public var videoFrame: VideoFrame?
+
+    public init(file: URL, role: GenerationReferenceRole? = nil, videoFrame: VideoFrame? = nil) {
         self.file = file
         self.role = role
+        self.videoFrame = videoFrame
     }
 }
 

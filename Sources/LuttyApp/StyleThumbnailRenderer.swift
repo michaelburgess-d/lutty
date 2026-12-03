@@ -25,6 +25,9 @@ actor StyleThumbnailRenderer {
         reset(to: generation)
         let key = look.map { $0.id as NSUUID } ?? originalKey
         if let cached = images.object(forKey: key) { return cached }
+        let profile = LuttyProfiler.active
+        let started = profile.map { _ in DispatchTime.now().uptimeNanoseconds }
+        defer { profile?.record("styles.thumbnail", since: started, page: "looks") }
         guard let reference else { return nil }
         var grade = Grade()
         grade.autoMode = .off

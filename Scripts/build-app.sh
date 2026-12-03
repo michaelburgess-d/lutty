@@ -25,7 +25,22 @@ binaries=$(swift build "${build_args[@]}" --show-bin-path)
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$binaries/Lutty" "$bundle/Contents/MacOS/Lutty"
 install -m 755 "$binaries/lutty-cli" "$output_dir/lutty-cli"
-/usr/bin/ditto Samples "$bundle/Contents/Resources/Samples"
+bundled_samples="$bundle/Contents/Resources/Samples"
+rm -rf "$bundled_samples"
+mkdir -p "$bundled_samples/Looks" "$bundled_samples/Media" "$bundled_samples/Extra"
+sample_files=(
+    "Looks/Cool.cube"
+    "Looks/Warm.cube"
+    "Media/SLog3-Cine-MovingChart.mp4"
+    "Extra/Lavender-Rec709.mp4"
+    "Extra/Lavender-SLog3-Cine-Derived.mp4"
+    "Extra/Lavender-Stereo-Demo.mp4"
+    "Extra/Sony-RX100V-Flower.ARW"
+    "Extra/README.md"
+)
+for sample in "${sample_files[@]}"; do
+    install -m 644 "Samples/$sample" "$bundled_samples/$sample"
+done
 artwork="Sources/LuttyApp/Resources"
 assets="$bundle/Contents/Resources"
 scratch=$(mktemp -d)
@@ -39,7 +54,7 @@ done
 /usr/bin/iconutil -c icns "$iconset" -o "$assets/Lutty.icns"
 rsvg-convert "$artwork/ViewerBackdrop.svg" -o "$assets/ViewerBackdrop.png"
 install -m 644 "$artwork/LuttyIcon.svg" "$artwork/ViewerBackdrop.svg" "$assets/"
-for artwork_path in "$artwork"/Tab*.svg; do
+for artwork_path in "$artwork"/Tab*.svg "$artwork/LuttyWordmark.svg"; do
     name=$(basename "$artwork_path" .svg)
     rsvg-convert -w 760 "$artwork_path" -o "$assets/$name.png"
     install -m 644 "$artwork_path" "$assets/"

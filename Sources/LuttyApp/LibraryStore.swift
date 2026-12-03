@@ -21,6 +21,7 @@ struct LibrarySnapshot: Codable {
         var styleLayers: [StyleLayerDecision]? = nil
         var textOverlays: [TextOverlay]? = nil
         var timeline: TimelineEdits? = nil
+        var audio: AudioEdits? = nil
     }
 
     var edits: [String: Edit] = [:]

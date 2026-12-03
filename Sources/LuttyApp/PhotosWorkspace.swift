@@ -180,27 +180,30 @@ final class PhotosWorkspace: ObservableObject {
     }
 }
 
-struct PhotosImportControl: View {
+struct PhotosImportControl<Leading: View>: View {
     @ObservedObject private var photos: PhotosWorkspace
     @StateObject private var picker = Picker()
     let workspace: Workspace
     let forBatch: Bool
+    let leading: Leading
 
     private final class Picker: ObservableObject {
         @Published var presented = false
         @Published var selection: [PhotosPickerItem] = []
     }
 
-    init(workspace: Workspace, forBatch: Bool = false) {
+    init(workspace: Workspace, forBatch: Bool = false, @ViewBuilder leading: () -> Leading) {
         self.workspace = workspace
         self.forBatch = forBatch
+        self.leading = leading()
         _photos = ObservedObject(wrappedValue: workspace.photos)
     }
 
     var body: some View {
         let failures = photos.importFailures
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
+            HStack(spacing: 8) {
+                leading
                 LuttyIconButton(title: "Import from Photos", systemImage: "photo.on.rectangle.angled",
                                 detail: "Choose photos and videos from your Photos library.") {
                     picker.presented = true
@@ -218,14 +221,14 @@ struct PhotosImportControl: View {
                 }
             }
             if let message = photos.importMessage {
-                Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(3).help(message)
+                Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary).lineLimit(3).help(message)
             }
             if !failures.isEmpty {
                 DisclosureGroup("\(failures.count) Import Errors") {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 5) {
                             ForEach(failures.indices, id: \.self) { index in
-                                Text(failures[index]).font(.caption)
+                                Text(failures[index]).font(LuttyTheme.secondaryFont)
                             }
                         }
                     }
@@ -245,27 +248,35 @@ struct PhotosImportControl: View {
     }
 }
 
-struct PhotosSaveButton: View {
+struct PhotosExportActions<Leading: View>: View {
     @ObservedObject var photos: PhotosWorkspace
     let url: URL
     let exportID: UUID
     let jobs: BackgroundJobs
+    @ViewBuilder let leading: () -> Leading
 
     var body: some View {
-        if PhotosWorkspace.canSave(url) {
-            switch photos.saves[exportID] {
-            case .saving:
-                Label("Saving to Photos…", systemImage: "photo.badge.arrow.down")
-                    .font(.caption2).foregroundStyle(.secondary)
-            case .saved:
-                Label("Added to Photos", systemImage: "checkmark")
-                    .font(.caption2).foregroundStyle(.secondary)
-            case .failed(let message):
-                LuttyIconButton(title: "Retry Save to Photos", systemImage: "photo.badge.arrow.down", action: save)
-                Text(message).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            case nil:
-                LuttyIconButton(title: "Save to Photos", systemImage: "photo.badge.arrow.down", action: save)
-                    .disabled(!FileManager.default.isReadableFile(atPath: url.path))
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                leading()
+                if PhotosWorkspace.canSave(url) {
+                    switch photos.saves[exportID] {
+                    case .saving:
+                        Label("Saving to Photos…", systemImage: "photo.badge.arrow.down")
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                    case .saved:
+                        Label("Added to Photos", systemImage: "checkmark")
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                    case .failed, nil:
+                        LuttyIconButton(title: "Save to Photos", systemImage: "photo.badge.arrow.down",
+                                        showsTitle: true, action: save)
+                            .disabled(!FileManager.default.isReadableFile(atPath: url.path))
+                    }
+                }
+            }
+            if case let .failed(message) = photos.saves[exportID] {
+                Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

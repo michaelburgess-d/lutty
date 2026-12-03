@@ -251,7 +251,8 @@ def bundled_examples(cli, root):
     folder = SAMPLES / "Extra"
     listing = cli.call("media", "open", folder)
     assert {item["name"] for item in listing["items"]} == {
-        "Lavender-Rec709.mp4", "Lavender-SLog3-Cine-Derived.mp4", "Sony-RX100V-Flower.ARW"
+        "Lavender-Rec709.mp4", "Lavender-SLog3-Cine-Derived.mp4", "Lavender-Stereo-Demo.mp4",
+        "Sony-RX100V-Flower.ARW"
     }
     derived = folder / "Lavender-SLog3-Cine-Derived.mp4"
     cli.call("media", "select", derived)
@@ -263,6 +264,80 @@ def bundled_examples(cli, root):
     preview = root / "flower.jpg"
     cli.call("look", "compare", "normalized", preview)
     assert probe(preview)["width"] >= 4000
+
+
+def audio_editing(cli, root):
+    source = SAMPLES / "Extra/Lavender-Stereo-Demo.mp4"
+    cli.call("workspace", "init")
+    cli.call("media", "add", source, CHART)
+    cli.call("media", "select", source)
+    waveform = cli.call("audio", "waveform", "--bins", 64)
+    assert waveform["channelCount"] == 2
+    assert len(waveform["left"]) == len(waveform["right"]) == 64
+    assert max(waveform["left"]) > 0.05 and waveform["left"] != waveform["right"]
+    assert cli.call("audio", "waveform", "--file", CHART) == {"channelCount": 0, "left": [], "right": []}
+    cli.call("audio", "set", '{"voiceMode":"reduce","normalizeLoudness":true,"leftMuted":true,"bassDB":3}')
+    previous = cli.call("audio", "show")
+    assert previous["voiceMode"] == "reduce" and previous["normalizeLoudness"] and previous["leftMuted"]
+    cli.call("audio", "set", '{"gainDB":30}', expected=("E_USAGE", 2))
+    assert cli.call("audio", "show") == previous
+    recipe = root / "audio-recipe.json"
+    cli.call("recipe", "save", "Audio settings", recipe, "--groups", "audio")
+    cli.call("audio", "set", "null")
+    assert cli.call("audio", "show")["voiceMode"] == "off"
+    cli.call("edit", "recipe", "--recipe-file", recipe)
+    assert cli.call("audio", "show") == previous
+    cli.call("audio", "set", '{"removed":true}')
+    job = cli.call("export", "run", root / "out", "--preset", "whatsapp-480p")["jobs"][0]
+    assert job["status"] == "done", job
+    tracks = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+                                      "stream=index", "-of", "csv=p=0", job["output"]], timeout=20)
+    assert not tracks.strip()
+
+
+def preview_and_tutorial(cli, root):
+    cli.call("workspace", "init")
+    cli.call("view", "fullscreen", "on", expected=("E_USAGE", 2))
+    cli.call("media", "add", CHART)
+    cli.call("media", "select", CHART)
+    assert cli.call("view", "page", "help")["page"] == "help"
+    assert cli.call("view", "fullscreen", "on") == {"previewMode": "fullscreen", "page": "media"}
+    layout = cli.call("view", "layout", "--width", 900, "--height", 600)
+    assert not layout["showsInspector"] and not layout["showsRail"] and not layout["showsFilmstrip"]
+    assert layout["showsTransport"] and layout["canvasHeight"] == layout["transportTop"]
+    assert cli.call("ui", "action", "key", "--value", '{"key":"escape"}')["state"]["previewMode"] == "editor"
+    assert cli.call("view", "fullscreen", "off")["previewMode"] == "editor"
+    assert cli.call("view", "layout")["showsFilmstrip"]
+    steps = [dict(action="scrub", value=0.75), dict(action="open-cleanup", value=None)]
+    cleanup = cli.call("ui", "action", "sequence", "--value", json.dumps(steps))["state"]
+    assert cleanup["page"] == "generation" and cleanup["cleanupSource"] == str(CHART)
+    assert abs(cleanup["cleanupSourceTime"] - 0.75) < 0.01
+    cut = cli.call("timeline", "split", 1)
+    cli.call("timeline", "delete", cut["splitID"], "--keep-gap")
+    steps[0]["value"] = 1.5
+    cleanup = cli.call("ui", "action", "sequence", "--value", json.dumps(steps))["state"]
+    assert cleanup["page"] == "generation" and "cleanupSourceTime" not in cleanup
+
+    def tutorial(*args, **kwargs):
+        return cli.call("tutorial", *args, without_workspace=True, **kwargs)
+
+    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo"]
+    guide = tutorial("show", "video")
+    assert guide["stepCount"] == 14
+    assert [step["action"] for step in guide["steps"]] == [
+        "tab:media", "example:video", "play", "scrub", "split", "tab:looks", "style:warm", "tab:picture",
+        "crop:1:1", "apply-crop", "tab:export", "preset:whatsapp-480p", "export-scope", "export",
+    ]
+    events = root / "tutorial-events.json"
+    events.write_text(json.dumps([step["action"] for step in guide["steps"]]))
+    result = tutorial("verify", "video", events)
+    assert result == {"guide": "video", "complete": True, "completedSteps": 14, "totalSteps": 14, "ignoredEvents": 0}
+    events.write_text(json.dumps(["play", "tab:media", "split", "example:video"]))
+    result = tutorial("verify", "video", events)
+    assert not result["complete"] and result["completedSteps"] == 2 and result["ignoredEvents"] == 2
+    assert result["nextStep"]["action"] == "play"
+    events.write_text(json.dumps(["unknown"]))
+    tutorial("verify", "video", events, expected=("E_USAGE", 2))
 
 
 def generation_contract(cli, root):
@@ -292,12 +367,102 @@ def generation_contract(cli, root):
     assert generate("budget", "--per-job-usd", "off") == {"periodUSD": 2.50, "periodDays": 7}
 
 
+def cleanup_quotes(cli, root):
+    ledger = root / "generation"
+    ledger.mkdir()
+    (ledger / "images.json").write_text(json.dumps({"data": [{"id": "test/cleanup", "name": "Cleanup"}]}))
+    (ledger / "image-test@cleanup.json").write_text(json.dumps({"id": "test/cleanup", "endpoints": [{
+        "provider_tag": "test-provider", "supported_parameters": {"input_references": {"min": 1, "max": 1}},
+        "pricing": [{"billable": "output_image", "unit": "image", "cost_usd": 0.04}],
+    }]}))
+    clip_model = "black-forest-labs/flux-video-edit"
+    (ledger / "videos.json").write_text(json.dumps({"data": [{
+        "id": clip_model, "name": "FLUX Video Edit", "provider_tag": "test-provider",
+        "input_modalities": [{"type": "video"}], "pricing_skus": {"cents_per_second_output": "3"},
+    }]}))
+    env = {"OPENROUTER_API_KEY": "", "LUTTY_GENERATION_DIR": str(ledger)}
+
+    def generate(*args, **kwargs):
+        return cli.call("generate", *args, without_workspace=True, env_overrides=env, **kwargs)
+
+    photo = SAMPLES / "Extra/Sony-RX100V-Flower.ARW"
+    image_quote = generate("cleanup", photo, "--target", "photo", "--model", "test/cleanup")
+    assert image_quote["target"] == "photo" and image_quote["upperBoundUSD"] == 0.04
+    assert not any("metadata" in warning.lower() for warning in image_quote["warnings"]), image_quote
+    frame_quote = generate("cleanup", CHART, "--target", "frame", "--model", "test/cleanup",
+                           "--time", 0.75, "--input", "slog3-cine")
+    assert frame_quote["frameSeconds"] == 0.75 and frame_quote["input"] == "slog3Cine"
+    assert frame_quote["upperBoundUSD"] == 0.04
+    assert not any("metadata" in warning.lower() for warning in frame_quote["warnings"]), frame_quote
+    clip_quote = generate("cleanup", CHART, "--target", "clip", "--model", clip_model)
+    assert clip_quote["target"] == "clip"
+    assert abs(clip_quote["upperBoundUSD"] - clip_quote["duration"] * 0.03) < 1e-8
+    assert any("metadata" in warning.lower() for warning in clip_quote["warnings"]), clip_quote
+    plan_file = root / "plan-unstripped.json"
+    plan_file.write_text(json.dumps({
+        "modelID": "test/cleanup", "kind": "image", "prompt": "Keep metadata",
+        "references": [{"file": str(photo)}], "stripReferenceMetadata": False,
+    }))
+    unstripped_quote = generate("plan", plan_file)
+    assert any("metadata" in warning.lower() for warning in unstripped_quote["warnings"]), unstripped_quote
+    plan_file.write_text(json.dumps({
+        "modelID": "test/cleanup", "kind": "image", "prompt": "Strip metadata",
+        "references": [{"file": str(photo)}], "stripReferenceMetadata": True,
+    }))
+    stripped_quote = generate("plan", plan_file)
+    assert not any("metadata" in warning.lower() for warning in stripped_quote["warnings"]), stripped_quote
+    generate("cleanup", CHART, "--target", "frame", "--model", "test/cleanup", expected=("E_USAGE", 2))
+    generate("cleanup", photo, "--target", "photo", "--model", "test/cleanup", "--mode", "custom", expected=("E_USAGE", 2))
+    generate("cleanup", photo, "--target", "photo", "--model", "test/cleanup", "--max-cost-usd", 0.1,
+             expected=("E_GENERATION_KEY", 1))
+    assert generate("jobs") == {"jobs": []}
+
+
+def hardening(cli, root):
+    setup(cli)
+    # Dangling symlinks must be rejected early via lstat without creating targets.
+    missing_png = root / "missing-preview-target.png"
+    dangling_png = root / "dangling-preview.png"
+    dangling_png.symlink_to(missing_png)
+    cli.call("look", "preview", "Warm", dangling_png, expected=("E_EXISTS", 1))
+    assert dangling_png.is_symlink() and not missing_png.exists()
+
+    missing_debug = root / "missing-debug-target.json"
+    dangling_debug = root / "dangling-debug.json"
+    dangling_debug.symlink_to(missing_debug)
+    cli.call("debug", "info", dangling_debug, expected=("E_EXISTS", 1))
+    assert dangling_debug.is_symlink() and not missing_debug.exists()
+
+    debug_out = root / "debug.json"
+    cli.call("debug", "info", debug_out)
+    assert debug_out.is_file()
+    cli.call("debug", "info", debug_out, expected=("E_EXISTS", 1))
+
+    # Bounded reads reject oversized JSON option files (> 4 MiB) and manifests (> 16 MiB).
+    big_option = root / "oversized-option.json"
+    with big_option.open("wb") as stream:
+        stream.truncate(4 * 1024 * 1024 + 1)
+    cli.call("edit", "recipe", "--recipe-file", big_option, expected=("E_USAGE", 2))
+    cli.call("export", "batch", root / "out", "--settings-file", big_option, "--dry-run", expected=("E_USAGE", 2))
+
+    bad_utf8 = root / "bad-utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe")
+    cli.call("edit", "recipe", "--recipe-file", bad_utf8, expected=("E_USAGE", 2))
+
+    big_manifest = root / "oversized-manifest.txt"
+    with big_manifest.open("wb") as stream:
+        stream.truncate(16 * 1024 * 1024 + 1)
+    cli.call("export", "batch", root / "out", "--files-from", big_manifest, "--dry-run", expected=("E_USAGE", 2))
+    cli.call("export", "batch", root / "out", "--files-from", "-", "--dry-run",
+             stdin="a" * (16 * 1024 * 1024 + 1), expected=("E_USAGE", 2))
+
+
 def visual(cli, root, app):
     outputs = {}
     bundled = app / "Contents/Resources/Samples"
     files = {
-        "media": bundled / "Extra/Lavender-Rec709.mp4",
-        "looks": bundled / "Media/Sony-a7IV.ARW",
+        "media": bundled / "Extra/Lavender-Stereo-Demo.mp4",
+        "looks": bundled / "Extra/Sony-RX100V-Flower.ARW",
         "picture": bundled / "Extra/Lavender-SLog3-Cine-Derived.mp4",
         "text": bundled / "Extra/Lavender-Rec709.mp4",
         "export": bundled / "Extra/Lavender-Rec709.mp4",
@@ -306,6 +471,7 @@ def visual(cli, root, app):
         "automation": None,
         "workflows": None,
         "settings": bundled / "Extra/Lavender-Rec709.mp4",
+        "help": None,
     }
     for page, source in files.items():
         png = root / f"{page}.png"
@@ -324,10 +490,22 @@ def visual(cli, root, app):
     cli.call("ui", "screenshot", cool, "--app", app, "--page", "looks", "--file", files["looks"],
              "--look", bundled / "Looks/Cool.cube", "--backend", "content", without_workspace=True)
     assert digest(cool) != outputs["looks"]
+    preview = root / "full-screen-preview.png"
+    result = cli.call("ui", "screenshot", preview, "--app", app, "--file", files["media"],
+                      "--preview-fullscreen", "--backend", "content", without_workspace=True)
+    assert result["previewMode"] == "fullscreen" and digest(preview) != outputs["media"]
+    cleanup = root / "cleanup.png"
+    result = cli.call("ui", "screenshot", cleanup, "--app", app, "--file", files["media"], "--time", 1.5,
+                      "--cleanup", "--backend", "content", without_workspace=True)
+    assert result["page"] == "generation" and result["cleanup"] and digest(cleanup) != outputs["generation"]
+    tutorial = root / "tutorial.png"
+    result = cli.call("ui", "screenshot", tutorial, "--app", app, "--tutorial", "video",
+                      "--backend", "content", without_workspace=True)
+    assert result["page"] == "help" and result["tutorial"] == "video" and digest(tutorial) != outputs["help"]
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
-             generation_contract]
+             generation_contract, audio_editing, preview_and_tutorial, cleanup_quotes, hardening]
 
 
 def main():

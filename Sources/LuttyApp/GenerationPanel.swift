@@ -6,15 +6,15 @@ import UniformTypeIdentifiers
 struct GenerationPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
-    @FocusState private var promptFocused: Bool
+    let paneWidth: CGFloat
     @StateObject private var presentation = Presentation()
-    @AppStorage("LuttyGenerationShowModels") private var showModels = true
-    @AppStorage("LuttyGenerationShowOptions") private var showOptions = true
+    @AppStorage("LuttyGenerationExpandImage") private var imageOpen = true
+    @AppStorage("LuttyGenerationExpandVideo") private var videoOpen = false
+    @AppStorage("LuttyGenerationExpandSVG") private var svgOpen = false
+    @AppStorage("LuttyGenerationExpandCleanup") private var cleanupOpen = false
 
     @MainActor private final class Presentation: ObservableObject {
         @Published var sheet: SettingsSheet?
-        @Published var choosingReferences = false
-        @Published var modelLimit = 8
     }
 
     private enum SettingsSheet: String, Identifiable {
@@ -23,51 +23,43 @@ struct GenerationPanel: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    TabHeading(title: "AI Generation", page: .generation, wide: true)
-                    if let message = model.message { notice(message) }
-                    HStack {
-                        outputOptions
-                        Spacer()
-                        LuttyIconButton(title: model.hasCredential ? "OpenRouter Key" : "Connect OpenRouter",
-                                        systemImage: "key") { presentation.sheet = .key }
+        LuttyWorkspaceSplit(width: paneWidth, page: .generation, inspectorTitle: "Jobs") {
+            LuttyWorkspacePage(title: "AI Generation") {
+                if let message = model.message { notice(message) }
+                HStack(spacing: 10) {
+                    LuttyIconButton(title: model.hasCredential ? "OpenRouter Key" : "Connect OpenRouter",
+                                    systemImage: "key", showsTitle: true) { presentation.sheet = .key }
+                    LuttyIconButton(title: "Budget", systemImage: "gauge.medium", showsTitle: true) {
+                        presentation.sheet = .budget
                     }
-                    InspectorSection(title: "Models", symbol: "sparkle.magnifyingglass", expanded: $showModels) {
-                        modelCatalog
+                    if let cap = model.budget.perJobUSD {
+                        Text("\(generationMoney(cap)) per job")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
                     }
-                    if let details = model.activeDetails {
-                        InspectorSection(title: "Model Options", symbol: "slider.horizontal.3", expanded: $showOptions) {
-                            modelOptions(details)
-                        }
-                    }
-                    promptField
-                    referenceOptions
-                    reviewAction
+                    if model.working { ProgressView().controlSize(.small) }
                 }
-                .padding(18)
-                .frame(maxWidth: 720, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
+                InspectorSection(title: "Clean Up", symbol: "wand.and.stars", expanded: $cleanupOpen) {
+                    cleanupControls
+                }
+                ForEach(GenerationKind.allCases) { kind in
+                    Divider()
+                    InspectorSection(title: kind.title, symbol: kind.symbol, expanded: expansion(for: kind)) {
+                        GenerationDraftEditor(workspace: workspace, model: model, draft: model.draft(kind))
+                    }
+                }
             }
-            Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-            jobsPanel.frame(minWidth: 224, idealWidth: 260, maxWidth: 275)
+        } inspector: {
+            jobsPanel
         }
         .foregroundStyle(LuttyTheme.primary)
-        .task(id: model.kind) { if !workspace.isCaptureSession { await model.loadModels() } }
-        .task(id: model.selectedModelID) { await model.loadDetails() }
-        .onChange(of: model.focusRequest) { _, _ in promptFocused = true }
-        .onChange(of: model.search) { _, _ in presentation.modelLimit = 8 }
-        .onChange(of: model.kind) { _, _ in
-            model.search = ""
-            presentation.modelLimit = 8
+        .task { if !workspace.isCaptureSession { await model.open() } }
+        .onChange(of: model.cleanupRequest, initial: true) {
+            if model.consumeCleanupOpen() { cleanupOpen = true }
         }
-        .onChange(of: model.request(folder: workspace.currentFolder)) { _, _ in model.quote = nil }
-        .fileImporter(isPresented: $presentation.choosingReferences, allowedContentTypes: [.image], allowsMultipleSelection: true) {
-            switch $0 {
-            case let .success(files): model.addReferences(files)
-            case .failure: model.message = "The selected reference files could not be opened."
-            }
+        .onChange(of: model.focusRequest) {
+            if model.activeDraft.cleanup { cleanupOpen = true }
+            else { expansion(for: model.activeDraft.kind).wrappedValue = true }
         }
         .sheet(item: $presentation.sheet) { active in
             switch active {
@@ -80,248 +72,144 @@ struct GenerationPanel: View {
         }
     }
 
-    private var outputOptions: some View {
+    private func expansion(for kind: GenerationKind) -> Binding<Bool> {
+        switch kind {
+        case .image: $imageOpen
+        case .video: $videoOpen
+        case .svg: $svgOpen
+        }
+    }
+
+    @ViewBuilder private var cleanupControls: some View {
+        if let source = model.cleanupSource {
+            HStack(spacing: 10) {
+                Label(source.file.lastPathComponent, systemImage: source.isVideo ? "film" : "photo")
+                    .font(LuttyTheme.bodyFont.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if workspace.selection != source.file { useSelection }
+            }
+            if source.isVideo {
+                HStack(spacing: 8) {
+                    cleanupTarget(.frame, symbol: "viewfinder", available: source.frame != nil)
+                    cleanupTarget(.clip, symbol: "film", available: source.isMP4)
+                    if workspace.selection == source.file {
+                        LuttyIconButton(title: "Local Audio Tools", systemImage: "waveform",
+                                        detail: "Adjust noise, voice, equalizer and loudness on this Mac.", showsTitle: true) {
+                            workspace.openAudioTools()
+                        }
+                    }
+                }
+                Text(cleanupVideoNote(source))
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !model.cleanupDraft.references.isEmpty {
+                cleanupPresets
+                GenerationDraftEditor(workspace: workspace, model: model, draft: model.cleanupDraft)
+                    .id(model.cleanupTarget)
+            }
+        } else {
+            Text("Choose a photo or video in Media to clean up with an OpenRouter model.")
+                .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+            useSelection
+        }
+    }
+
+    private var cleanupPresets: some View {
         HStack(spacing: 8) {
-            ForEach(GenerationKind.allCases) { kind in
-                let active = kind == model.kind
-                Button { model.kind = kind } label: {
-                    Image(systemName: kind.symbol)
-                        .font(.system(size: 14, weight: .medium))
-                        .frame(width: 38)
-                        .padding(.vertical, 10)
-                        .background { LuttyTheme.optionSurface(selected: active) }
-                        .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(kind.title)
-                .accessibilityAddTraits(active ? .isSelected : [])
-                .optionTooltip(kind.title, detail: "Show models for \(kind.title.lowercased()) output.")
-            }
+            cleanupPreset("Denoise", symbol: "sparkles", mode: .denoise)
+            cleanupPreset("Restore Color", symbol: "circle.lefthalf.filled", mode: .color)
+            cleanupPreset("Custom", symbol: "square.and.pencil", mode: .custom)
         }
     }
 
-    private var filteredModels: [GenerationModel] {
-        model.models.filter {
-            $0.kind == model.kind && (model.search.isEmpty || $0.name.localizedCaseInsensitiveContains(model.search) ||
-                $0.id.localizedCaseInsensitiveContains(model.search))
+    private func cleanupPreset(_ title: String, symbol: String, mode: GenerationCleanupMode) -> some View {
+        let draft = model.cleanupDraft
+        let prompt = mode.prompt(for: draft.kind)
+        return LuttyIconButton(title: title, systemImage: symbol, detail: prompt, showsTitle: true) {
+            draft.prompt = prompt
+            model.activate(draft)
+            model.focusPrompt()
         }
     }
 
-    private var modelCatalog: some View {
-        let available = filteredModels
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                TextField("Search models", text: $model.search)
-                    .frame(maxWidth: 186)
-                LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise") {
-                    Task { await model.loadModels(refresh: true) }
-                }
-                    .disabled(model.loadingModels)
-            }
-            if model.loadingModels && available.isEmpty {
-                ProgressView("Loading models").controlSize(.small)
-            } else if available.isEmpty {
-                Text(model.search.isEmpty ? "No models are currently available for this output." : "No matching models.")
-                    .font(.callout).foregroundStyle(LuttyTheme.secondary)
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 143), spacing: 8)], spacing: 8) {
-                    ForEach(available.prefix(presentation.modelLimit)) { entry in modelTile(entry) }
-                }
-                if available.count > presentation.modelLimit {
-                    LuttyIconButton(title: "Show More Models", systemImage: "plus.square") { presentation.modelLimit += 12 }
-                }
-                if let selected = model.models.first(where: { $0.id == model.selectedModelID && $0.kind == model.kind }) {
-                    Text(selected.name)
-                        .font(.system(size: 12)).foregroundStyle(LuttyTheme.secondary)
-                        .help(selected.id)
-                }
-            }
+    private var useSelection: some View {
+        LuttyIconButton(title: "Use Selected Media", systemImage: "photo.badge.plus", showsTitle: true) {
+            workspace.openCleanup()
         }
+        .disabled(workspace.selection == nil)
     }
 
-    private func modelTile(_ entry: GenerationModel) -> some View {
-        let selected = entry.id == model.selectedModelID
-        let text = entry.tileText
-        return Button { model.selectedModelID = entry.id } label: {
-            VStack(spacing: 6) {
-                Image(systemName: entry.symbol).font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                LuttyOptionLabel(title: text.title, subtitle: text.subtitle)
-            }
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity)
-            .frame(height: 82)
-            .background { LuttyTheme.optionSurface(selected: selected) }
-            .contentShape(Rectangle())
+    private func cleanupTarget(_ target: GenerationWorkspace.CleanupTarget, symbol: String, available: Bool) -> some View {
+        let selected = target == model.cleanupTarget
+        return Button { model.selectCleanupTarget(target) } label: {
+            Label(target.title, systemImage: symbol)
+                .font(LuttyTheme.bodyFont.weight(.medium))
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
+                .background { LuttyTheme.optionSurface(selected: selected) }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(entry.name)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .optionTooltip(entry.name, detail: entry.description.isEmpty ? entry.id : String(entry.description.prefix(230)))
+        .disabled(!available)
     }
 
-    private func modelOptions(_ details: GenerationModel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if details.providers.count > 1 {
-                picker("Provider", selection: $model.provider, values: details.providers)
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 175), alignment: .leading)], alignment: .leading, spacing: 7) {
-                if !details.resolutions.isEmpty { picker("Resolution", selection: $model.resolution, values: details.resolutions) }
-                if !details.aspectRatios.isEmpty { picker("Aspect ratio", selection: $model.aspectRatio, values: details.aspectRatios) }
-                if !details.qualities.isEmpty { picker("Quality", selection: $model.quality, values: details.qualities) }
-                if !details.outputFormats.isEmpty, model.kind == .image {
-                    picker("File format", selection: $model.outputFormat, values: details.outputFormats)
-                }
-                if !details.durations.isEmpty {
-                    LuttyPicker("Duration", selection: $model.duration,
-                                choices: [.init(0, "Automatic")] + details.durations.map { .init($0, "\($0) s") })
-                }
-                if details.supportsAudio {
-                    LuttyPicker("Audio", selection: $model.audio,
-                                choices: [.init(nil, "Automatic"), .init(true, "On"), .init(false, "Off")])
-                }
-            }
-        }
-        .controlSize(.small)
-    }
-
-    private func picker(_ title: String, selection: Binding<String>, values: [String]) -> some View {
-        LuttyPicker(title, selection: selection, choices: [.init("", "Automatic")] + values.map { .init($0, $0) })
-    }
-
-    private var promptField: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Prompt").font(.headline).accessibilityAddTraits(.isHeader)
-            TextEditor(text: $model.prompt)
-                .font(.body)
-                .scrollContentBackground(.hidden)
-                .padding(5)
-                .frame(minHeight: 86, idealHeight: 98)
-                .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
-                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(promptFocused ? LuttyTheme.accent : LuttyTheme.divider) }
-                .focused($promptFocused)
-                .accessibilityLabel("Generation prompt")
+    private func cleanupVideoNote(_ source: GenerationWorkspace.CleanupSource) -> String {
+        switch model.cleanupTarget {
+        case .image: return ""
+        case .frame:
+            return source.frame != nil
+                ? "Sends one frame with the source color profile applied. For a full clip, use an MP4 up to 15 seconds and 50 MiB."
+                : "Move the playhead onto a frame in Media, then open Clean Up again."
+        case .clip:
+            return "FLUX Video Edit accepts MP4 up to 15 seconds and 50 MiB. The original file includes its audio and embedded metadata. Use Local Audio Tools to clean the audio track separately."
         }
     }
 
-    @ViewBuilder private var referenceOptions: some View {
-        if let details = model.activeDetails, details.maximumReferences > 0 || !model.references.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text("References").font(.headline)
-                    Spacer()
-                    if details.maximumReferences > 0 {
-                        LuttyIconButton(title: "Choose Reference Files", systemImage: "paperclip") {
-                            presentation.choosingReferences = true
-                        }
-                            .disabled(model.references.count >= details.maximumReferences)
-                        LuttyIconButton(title: "Use Selected Media", systemImage: "photo.badge.plus",
-                                        shortcut: .addGenerationReference) {
-                            if let selected = workspace.selection { model.addReferences([selected]) }
-                        }
-                        .disabled(workspace.selection.map(GradeEngine.isStill) != true ||
-                                  model.references.count >= details.maximumReferences)
-                    }
-                }
-                if details.maximumReferences == 0 {
-                    Text("This model does not accept references. The listed files will stay local.")
-                        .font(.caption).foregroundStyle(LuttyTheme.secondary)
-                } else if model.references.count > details.maximumReferences {
-                    Text("Remove references to meet this model’s limit of \(details.maximumReferences).")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                ForEach(model.references, id: \.file) { reference in
-                    let file = reference.file
-                    HStack {
-                        Label(file.lastPathComponent, systemImage: "doc").lineLimit(1)
-                        Spacer()
-                        if details.referenceRoles.count > 1 {
-                            LuttyPicker("Reference role", selection: role(for: file),
-                                        choices: details.referenceRoles.map { .init($0, $0.title) }, showsTitle: false)
-                        }
-                        LuttyIconButton(title: "Remove \(file.lastPathComponent)", systemImage: "xmark.circle") {
-                            model.references.removeAll { $0.file == file }
-                        }
-                    }
-                    .font(.callout)
-                }
-                if !model.references.isEmpty, details.maximumReferences > 0 {
-                    Toggle("Strip reference metadata before upload", isOn: $model.stripMetadata)
-                }
+    @ViewBuilder private var jobsPanel: some View {
+        LuttyIconButton(title: "Refresh Jobs", systemImage: "arrow.clockwise", showsTitle: true) {
+            Task { await model.refreshJobs() }
+        }
+        if model.jobs.isEmpty {
+            Text("Generated files and resumable jobs appear here.")
+                .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(model.jobs) { job in jobRow(job) }
             }
         }
-    }
-
-    private func role(for file: URL) -> Binding<GenerationReferenceRole?> {
-        Binding(get: { model.references.first { $0.file == file }?.role }, set: { role in
-            model.assignReferenceRole(role, to: file)
-        })
-    }
-
-    private var reviewAction: some View {
-        HStack {
-            LuttyIconButton(title: "Budget", systemImage: "gauge.medium") { presentation.sheet = .budget }
-            if let cap = model.budget.perJobUSD {
-                Text("\(generationMoney(cap)) per job")
-                    .font(.caption).foregroundStyle(LuttyTheme.secondary)
-            }
-            Spacer()
-            if model.working { ProgressView().controlSize(.small) }
-            LuttyIconButton(title: "Review Cost", systemImage: "checklist",
-                            detail: "Inspect the provider, price limit, and references before sending a paid job.",
-                            shortcut: .reviewGeneration, prominent: true) { model.review(folder: workspace.currentFolder) }
-                .disabled(!model.canReview)
-        }
-    }
-
-    private var jobsPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Jobs").font(.headline)
-                Spacer()
-                LuttyIconButton(title: "Refresh Local Jobs", systemImage: "arrow.clockwise") { Task { await model.refreshJobs() } }
-            }
-            if model.jobs.isEmpty {
-                Text("Generated files and resumable jobs appear here.")
-                    .font(.callout).foregroundStyle(LuttyTheme.secondary)
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(model.jobs) { job in jobRow(job) }
-                    }
-                }
-            }
-        }
-        .padding(13)
-        .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(LuttyTheme.rail)
     }
 
     private func jobRow(_ job: GenerationJob) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Label(job.modelID.split(separator: "/").last.map(String.init) ?? job.modelID, systemImage: job.kind.symbol)
-                .font(.callout.weight(.semibold)).lineLimit(1)
+                .font(LuttyTheme.bodyFont.weight(.semibold)).lineLimit(1)
             Text(job.state.title + " · " + job.createdAt.formatted(date: .abbreviated, time: .shortened))
-                .font(.caption).foregroundStyle(LuttyTheme.secondary)
+                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             if let cost = job.actualUSD {
-                Text("Actual \(generationMoney(cost))").font(.caption.monospacedDigit())
+                Text("Actual \(generationMoney(cost))").font(LuttyTheme.secondaryFont.monospacedDigit())
             } else if job.reservedUSD > 0 {
-                Text("Reserved \(generationMoney(job.reservedUSD))").font(.caption.monospacedDigit())
+                Text("Reserved \(generationMoney(job.reservedUSD))").font(LuttyTheme.secondaryFont.monospacedDigit())
             }
             if let message = job.message {
-                Text(message).font(.caption).foregroundStyle(LuttyTheme.secondary)
+                Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             }
             if model.waiting.contains(job.id) {
                 LuttyIconButton(title: "Stop Waiting", systemImage: "stop",
-                                detail: "Stop waiting on this Mac. Any remote job continues.") { model.stopWaiting(job.id) }
+                                detail: "Stop waiting on this Mac. Any remote job continues.",
+                                showsTitle: true) { model.stopWaiting(job.id) }
             } else {
                 switch job.state {
                 case .pending, .running:
-                    LuttyIconButton(title: "Resume Waiting", systemImage: "play") { model.startWaiting(job.id) }
+                    LuttyIconButton(title: "Resume Waiting", systemImage: "play",
+                                    showsTitle: true) { model.startWaiting(job.id) }
                         .disabled(!model.hasCredential)
                 case .ready:
-                    LuttyIconButton(title: "Download", systemImage: "arrow.down.to.line") { model.download(job.id) }
+                    LuttyIconButton(title: "Download", systemImage: "arrow.down.to.line",
+                                    showsTitle: true) { model.download(job.id) }
                 case .completed:
                     completedJob(job)
                 default: EmptyView()
@@ -329,7 +217,7 @@ struct GenerationPanel: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
+        .padding(12)
         .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 7))
     }
 
@@ -351,14 +239,15 @@ struct GenerationPanel: View {
         }
         HStack(spacing: 8) {
             if !media.isEmpty {
-                LuttyIconButton(title: "Edit Generated Media", systemImage: "square.and.pencil") {
+                LuttyIconButton(title: "Edit Media", systemImage: "square.and.pencil",
+                                detail: "Add the generated files to Media.", showsTitle: true) {
                     workspace.add(media)
                     if let first = media.first { workspace.select(first) }
                     workspace.page = .media
                 }
             }
             if !job.resultFiles.isEmpty {
-                LuttyIconButton(title: "Reveal in Finder", systemImage: "folder") {
+                LuttyIconButton(title: "Reveal in Finder", systemImage: "folder", showsTitle: true) {
                     NSWorkspace.shared.activateFileViewerSelecting(job.resultFiles)
                 }
             }
@@ -367,7 +256,7 @@ struct GenerationPanel: View {
 
     private func notice(_ message: String) -> some View {
         HStack {
-            Label(message, systemImage: "info.circle").font(.callout)
+            Label(message, systemImage: "info.circle").font(LuttyTheme.bodyFont)
             Spacer()
             LuttyIconButton(title: "Dismiss Notice", systemImage: "xmark") { model.message = nil }
         }
@@ -377,7 +266,7 @@ struct GenerationPanel: View {
 }
 
 extension GenerationKind {
-    fileprivate var title: String {
+    var title: String {
         switch self {
         case .image: "Image"
         case .video: "Video"
@@ -394,12 +283,13 @@ extension GenerationKind {
     }
 }
 
-private extension GenerationReferenceRole {
+extension GenerationReferenceRole {
     var title: String {
         switch self {
         case .reference: "Reference"
         case .firstFrame: "First frame"
         case .lastFrame: "Last frame"
+        case .sourceVideo: "Source video"
         }
     }
 }
@@ -444,7 +334,7 @@ extension GenerationModel {
     }
 }
 
-private extension GenerationModel {
+extension GenerationModel {
     var tileText: (title: String, subtitle: String) {
         let parts = name.split(separator: ":", maxSplits: 1)
             .map { $0.trimmingCharacters(in: .whitespaces) }

@@ -119,6 +119,8 @@ struct WorkspaceOperation {
             return (["output": output.path, "recipe": try json(recipe)], nil)
         case "timeline list", "timeline split", "timeline delete", "timeline reset":
             return try await editTimeline()
+        case "audio show", "audio set", "audio waveform":
+            return try await editAudio()
         case "picture nudge":
             return try await nudgeCrop()
         case "grade analyze":
@@ -150,8 +152,10 @@ struct WorkspaceOperation {
             return (try await exportPreview(), nil)
         case "look preview", "look compare", "view render":
             return (try await renderFrame(), nil)
-        case "view page", "view zoom", "view pan", "view status":
+        case "view page", "view zoom", "view pan", "view status", "view fullscreen":
             return try changeView()
+        case "view layout":
+            return (try await previewLayout(), nil)
         case "transport status", "transport seek", "transport scrub", "transport step",
              "transport speed", "transport play", "transport pause":
             return try await transport()
@@ -355,7 +359,13 @@ struct WorkspaceOperation {
         case "view status": return (try json(state.view), nil)
         case "view page":
             let page = args[0] == "styles" ? "looks" : args[0]
-            state.view.page = try command.choice(page, from: ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings"], label: "page")
+            state.view.navigate(to: try command.choice(page, from: ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings", "help"], label: "page"))
+        case "view fullscreen":
+            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: "full screen")
+            let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)
+            if show, state.current == nil { throw CLIError.usage("Select media before opening full-screen preview.") }
+            state.view.setFullscreen(show)
+            return (["previewMode": (state.view.previewMode ?? .editor).rawValue, "page": state.view.page], state)
         case "view zoom":
             switch args[0] {
             case "fit", "actual", "toggle":
@@ -371,6 +381,68 @@ struct WorkspaceOperation {
         default: break
         }
         return (try json(state.view), state)
+    }
+
+    private func previewLayout() async throws -> [String: Any] {
+        let width = try command.number(command["width"] ?? "800", in: 1...32_768, label: "width")
+        let height = try command.number(command["height"] ?? "600", in: 1...32_768, label: "height")
+        let mode = state.view.previewMode ?? .editor
+        let editor = WorkspaceState.ViewState.editorPages.contains(state.view.page)
+        let source = state.current.map { URL(fileURLWithPath: $0) }
+        let video = editor && (source.map(GradeEngine.isVideo) ?? false)
+        var displaySize = CGSize.zero
+        if video, let source {
+            let probe = try await MediaFormats.probe(source)
+            if let width = probe.width, let height = probe.height {
+                let input = CGRect(x: 0, y: 0, width: width, height: height)
+                let grade = try state.decision(source.path).grade(library: state.styleURLs)
+                displaySize = state.view.page == "picture" ? input.size : grade.cropBounds(in: input).size
+            }
+        }
+        let filmstrip = editor && !state.filtered().isEmpty
+        let canvasHeight = PreviewLayout.canvasHeight(in: CGSize(width: width, height: height),
+                                                      video: video, displaySize: displaySize,
+                                                      mode: mode, hasFilmstrip: filmstrip)
+        var layout: [String: Any] = [
+            "page": state.view.page, "previewMode": mode.rawValue, "showsInspector": mode.showsEditorChrome,
+            "showsRail": mode.showsEditorChrome, "showsFilmstrip": filmstrip && mode.showsEditorChrome,
+            "showsTransport": video,
+        ]
+        if editor {
+            layout["canvasHeight"] = canvasHeight
+            if video { layout["transportTop"] = canvasHeight }
+        }
+        return layout
+    }
+
+    private mutating func editAudio() async throws -> (Any, WorkspaceState?) {
+        if id == "audio set" {
+            let files = try state.scope(command["scope"] ?? "current")
+            guard files.allSatisfy({ GradeEngine.isVideo(URL(fileURLWithPath: $0)) }) else {
+                throw CLIError.usage("Audio settings require video assets.")
+            }
+            guard let updates = try? JSONSerialization.jsonObject(with: Data(args[0].utf8), options: [.fragmentsAllowed]) else {
+                throw CLIError.usage("Provide an audio settings JSON object or null to reset.")
+            }
+            var applied: [String: AudioEdits] = [:]
+            for file in files {
+                var decision = state.decision(file)
+                let edits = try EditRecipe.updatingAudio(decision.audio ?? AudioEdits(), with: updates)
+                decision.audio = edits
+                state.decisions[file] = decision
+                applied[file] = edits
+            }
+            return (["files": files, "audio": try json(applied)], state)
+        }
+        let file = try state.item(command["file"])
+        let source = URL(fileURLWithPath: file)
+        guard GradeEngine.isVideo(source) else { throw CLIError.usage("Choose a video.") }
+        let decision = state.decision(file)
+        if id == "audio show" { return (try json(decision.audio ?? AudioEdits()), nil) }
+        let bins = try command.integer(command["bins"] ?? "256", in: 1...2_048, label: "waveform bins")
+        let waveform = try await AudioEditing.waveform(from: source, timeline: decision.timeline ?? TimelineEdits(), bins: bins)
+        return (["channelCount": waveform?.channelCount ?? 0, "left": waveform?.left ?? [],
+                 "right": waveform?.right ?? []], nil)
     }
 
     private mutating func editTimeline() async throws -> (Any, WorkspaceState?) {

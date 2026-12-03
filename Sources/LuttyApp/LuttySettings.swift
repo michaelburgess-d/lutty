@@ -98,6 +98,15 @@ final class LuttySettings: ObservableObject {
 @MainActor
 enum LuttyTheme {
     static let railWidth: CGFloat = 48
+    static let paneInset: CGFloat = 18
+    static let bodyFont: Font = .system(size: 15)
+    static let secondaryFont: Font = .system(size: 13)
+    static let sectionFont: Font = .system(size: 16, weight: .semibold)
+    static let titleFont: Font = .system(size: 23, weight: .semibold)
+
+    static func inspectorWidth(windowWidth: CGFloat) -> CGFloat {
+        min(378, max(340, windowWidth - 480))
+    }
     static var canvas: Color { color(0x040405, 0x121315) }
     static var rail: Color { color(0x080809, 0x181A1D) }
     static var inspector: Color { color(0x0B0B0D, 0x202227) }
@@ -136,12 +145,12 @@ struct LuttyOptionLabel: View {
     var body: some View {
         VStack(spacing: 2) {
             Text(title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(LuttyTheme.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.92)
             Text(subtitle)
-                .font(.system(size: 12))
+                .font(.system(size: 14))
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(2)
         }

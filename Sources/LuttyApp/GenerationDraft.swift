@@ -1,0 +1,129 @@
+import Foundation
+import LuttyCore
+import SwiftUI
+
+@MainActor
+final class GenerationDraft: ObservableObject {
+    let kind: GenerationKind
+    let cleanup: Bool
+
+    @Published var prompt = ""
+    @Published var search = ""
+    @Published var provider = ""
+    @Published var resolution = ""
+    @Published var aspectRatio = ""
+    @Published var duration = 0
+    @Published var quality = ""
+    @Published var outputFormat = ""
+    @Published var audio: Bool?
+    @Published var references: [GenerationReference] = []
+    @Published var stripMetadata = true
+    @Published private(set) var selectedModelID: String?
+    @Published private(set) var catalog: [GenerationModel] = []
+    @Published private(set) var details: GenerationModel?
+    @Published private(set) var loading = false
+
+    private var catalogRequest = UUID()
+
+    init(_ kind: GenerationKind, cleanup: Bool = false) {
+        self.kind = kind
+        self.cleanup = cleanup
+    }
+
+    func resetCatalog() {
+        catalogRequest = UUID()
+        catalog = []
+        loading = false
+        selectModel(nil)
+    }
+
+    func loadModels(using service: GenerationService, refresh: Bool) async throws {
+        guard catalog.isEmpty || refresh else { return }
+        let request = UUID()
+        catalogRequest = request
+        loading = true
+        defer { if catalogRequest == request { loading = false } }
+        let models = try await service.models(kind: kind, refresh: refresh).filter { model in
+            let videoEditor = model.referenceRoles.contains(.sourceVideo)
+            if cleanup { return kind == .video ? videoEditor : model.maximumReferences > 0 }
+            return !videoEditor
+        }
+        guard !Task.isCancelled, catalogRequest == request else { return }
+        catalog = models.sorted {
+            let first = $0.shelfPriority, second = $1.shelfPriority
+            return first == second ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : first < second
+        }
+        if !models.contains(where: { $0.id == selectedModelID }) {
+            selectModel(cleanup ? catalog.first?.id : nil)
+        }
+    }
+
+    func selectModel(_ id: String?) {
+        guard selectedModelID != id else { return }
+        selectedModelID = id
+        details = nil
+        provider = ""
+        quality = ""
+        resolution = ""
+        outputFormat = ""
+        aspectRatio = ""
+        duration = 0
+        audio = nil
+    }
+
+    func loadDetails(using service: GenerationService) async throws {
+        guard let model = catalog.first(where: { $0.id == selectedModelID }), details?.id != model.id else { return }
+        let catalogVersion = catalogRequest
+        let resolved = try await service.details(for: model)
+        guard !Task.isCancelled, selectedModelID == resolved.id, catalogVersion == catalogRequest else { return }
+        details = resolved
+        if !cleanup { updateReferenceRoles(resolved.referenceRoles) }
+    }
+
+    func addReferences(_ files: [URL]) -> String? {
+        guard !cleanup, let details, details.maximumReferences > 0 else {
+            return "Choose a generation model that accepts still images."
+        }
+        let available = max(0, details.maximumReferences - references.count)
+        var unique = Set(references.map(\.file))
+        let valid = files.filter { $0.isFileURL && GradeEngine.isStill($0) }
+        let additions = valid.map(\.standardizedFileURL).filter { unique.insert($0).inserted }
+        references += additions.prefix(available).map { GenerationReference(file: $0) }
+        updateReferenceRoles(details.referenceRoles)
+        if valid.count != files.count { return "Choose still images for generation references." }
+        if additions.count > available { return "This model accepts up to \(details.maximumReferences) reference files." }
+        return nil
+    }
+
+    func assignReferenceRole(_ role: GenerationReferenceRole?, to file: URL) {
+        guard let index = references.firstIndex(where: { $0.file == file }) else { return }
+        if kind == .video, let role, role != .reference,
+           let other = references.firstIndex(where: { $0.file != file && $0.role == role }) {
+            references[other].role = references[index].role
+        }
+        references[index].role = role
+    }
+
+    private func updateReferenceRoles(_ roles: [GenerationReferenceRole]) {
+        var available = roles
+        for index in references.indices {
+            let fallback: GenerationReferenceRole? = available.contains(.reference) ? .reference : available.first
+            let role = references[index].role.flatMap { available.contains($0) ? $0 : nil } ?? fallback
+            references[index].role = role
+            if kind == .video, let role, role != .reference { available.removeAll { $0 == role } }
+        }
+    }
+
+    func request(outputDirectory: URL?) -> GenerationRequest? {
+        guard let details, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              references.count <= details.maximumReferences,
+              !cleanup || references.count == 1 else { return nil }
+        func option(_ value: String) -> String? { value.isEmpty ? nil : value }
+        return GenerationRequest(modelID: details.id, kind: kind, prompt: prompt,
+                                 provider: option(provider), outputFormat: option(outputFormat),
+                                 resolution: option(resolution), aspectRatio: option(aspectRatio),
+                                 duration: duration == 0 ? nil : duration, quality: option(quality), generateAudio: audio,
+                                 references: references.isEmpty ? nil : references, stripReferenceMetadata: stripMetadata,
+                                 outputDirectory: outputDirectory)
+    }
+}

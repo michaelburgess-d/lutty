@@ -12,7 +12,7 @@ public enum LuttyError: LocalizedError {
     }
 }
 
-public enum InputProfile: String, CaseIterable, Identifiable, Sendable {
+public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable {
     case display
     case slog3Cine
     case slog3Gamut3
@@ -82,6 +82,7 @@ public struct Grade: Sendable {
     public var layerStyles: [String: Cube] = [:]
     public var textOverlays: [TextOverlay] = []
     public var timeline = TimelineEdits()
+    public var audio = AudioEdits()
 
     public func cropBounds(in source: CGRect) -> CGRect {
         guard let cropRectangle, CropGeometry.isValid(cropRectangle) else { return crop.rectangle(in: source) }

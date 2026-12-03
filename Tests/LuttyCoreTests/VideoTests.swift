@@ -1,4 +1,5 @@
 import CoreImage
+import Darwin
 import Foundation
 import Testing
 @testable import LuttyCore
@@ -35,6 +36,33 @@ import Testing
             #expect(abs(Int(reference) - Int(measured)) <= 6)
         }
     }
+}
+
+@Test func exportVideoRefusesToOverwriteExistingDestination() async throws {
+    let samples = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "Samples")
+    let chart = samples.appending(path: "Media/SLog3-Cine-MovingChart.mp4")
+    let scratch = FileManager.default.temporaryDirectory.appending(path: "Lutty-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let output = scratch.appending(path: "existing.mp4")
+    let original = Data("existing-export".utf8)
+    try original.write(to: output)
+
+    let engine = GradeEngine()
+    var caught: NSError?
+    do {
+        try await engine.exportVideo(from: chart, with: Grade(), to: output, maximumDuration: 0.25)
+    } catch {
+        caught = error as NSError
+    }
+    let error = try #require(caught)
+    #expect(error.domain == NSPOSIXErrorDomain)
+    #expect(error.code == Int(EEXIST))
+    #expect(try Data(contentsOf: output) == original)
+    let leftovers = try FileManager.default.contentsOfDirectory(atPath: scratch.path)
+    #expect(!leftovers.contains(where: { $0.hasPrefix(".lutty-") }))
 }
 
 private func pixel(in image: CIImage, at bounds: CGRect, engine: GradeEngine) -> [UInt8] {

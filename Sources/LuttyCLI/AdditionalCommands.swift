@@ -120,7 +120,7 @@ enum AdditionalCommands {
         let staging = output.deletingLastPathComponent().appending(path: ".lutty-debug-\(UUID().uuidString)")
         defer { try? manager.removeItem(at: staging) }
         try data.write(to: staging, options: .withoutOverwriting)
-        try manager.moveItem(at: staging, to: output)
+        try Render.publish(staging, to: output)
         return ["output": output.path]
     }
 }

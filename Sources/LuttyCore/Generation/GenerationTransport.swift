@@ -55,8 +55,99 @@ public struct OpenRouterTransport: GenerationTransport {
     public func download(_ request: URLRequest, to destination: URL, maximumBytes: Int,
                          allowRedirects: Bool) async throws -> GenerationHTTPResponse {
         try await transfer(request, maximumBytes: maximumBytes, allowRedirects: allowRedirects) { file in
-            try FileManager.default.moveItem(at: file, to: destination)
+            try Self.publishDownloadedFile(file, to: destination)
             return Data()
+        }
+    }
+
+    static func publishDownloadedFile(_ file: URL, to destination: URL) throws {
+        let renamed = file.withUnsafeFileSystemRepresentation { sourcePath in
+            destination.withUnsafeFileSystemRepresentation { targetPath in
+                renamex_np(sourcePath, targetPath, UInt32(RENAME_EXCL))
+            }
+        }
+        if renamed == 0 { return }
+        let initialError = errno
+        guard initialError == EXDEV else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(initialError),
+                          userInfo: [NSFilePathErrorKey: destination.path])
+        }
+
+        // Cross-volume transfer: verify destination is absent, stage beside it with O_EXCL, then publish atomically.
+        var existing = stat()
+        if destination.withUnsafeFileSystemRepresentation({ lstat($0, &existing) }) == 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EEXIST),
+                          userInfo: [NSFilePathErrorKey: destination.path])
+        } else if errno != ENOENT {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                          userInfo: [NSFilePathErrorKey: destination.path])
+        }
+
+        let sourceFD = file.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard sourceFD >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: file.path])
+        }
+        defer { close(sourceFD) }
+        var sourceInfo = stat()
+        guard fstat(sourceFD, &sourceInfo) == 0, (sourceInfo.st_mode & S_IFMT) == S_IFREG else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM), userInfo: [NSFilePathErrorKey: file.path])
+        }
+
+        let staging = destination.deletingLastPathComponent()
+            .appending(path: ".lutty-download-\(UUID().uuidString)")
+        let targetFD = staging.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return open(path, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, 0o600)
+        }
+        guard targetFD >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: staging.path])
+        }
+        var targetClosed = false
+        defer {
+            if !targetClosed { close(targetFD) }
+            try? FileManager.default.removeItem(at: staging)
+        }
+
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        try buffer.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while true {
+                let count = Darwin.read(sourceFD, base, raw.count)
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                                  userInfo: [NSFilePathErrorKey: file.path])
+                }
+                if count == 0 { break }
+                var offset = 0
+                while offset < count {
+                    let written = Darwin.write(targetFD, base.advanced(by: offset), count - offset)
+                    if written < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                                      userInfo: [NSFilePathErrorKey: staging.path])
+                    }
+                    offset += written
+                }
+            }
+        }
+        if close(targetFD) != 0 {
+            targetClosed = true
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: staging.path])
+        }
+        targetClosed = true
+
+        let published = staging.withUnsafeFileSystemRepresentation { stagedPath in
+            destination.withUnsafeFileSystemRepresentation { targetPath in
+                renamex_np(stagedPath, targetPath, UInt32(RENAME_EXCL))
+            }
+        }
+        if published != 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                          userInfo: [NSFilePathErrorKey: destination.path])
         }
     }
 
@@ -158,7 +249,9 @@ enum GenerationURL {
                     permitted = withUnsafeBytes(of: value) { isPublicIPv4($0[0], $0[1], $0[2]) }
                 case AF_INET6 where Int(record.ai_addrlen) >= MemoryLayout<sockaddr_in6>.size:
                     let value = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
-                    permitted = withUnsafeBytes(of: value) { isPublicIPv6($0[0], $0[1], $0[2], $0[3]) }
+                    permitted = withUnsafeBytes(of: value) {
+                        isPublicIPv6($0[0], $0[1], $0[2], $0[3], $0[4], $0[5])
+                    }
                 default: permitted = false
                 }
                 guard permitted else { return false }
@@ -179,11 +272,18 @@ enum GenerationURL {
         }
     }
 
-    static func isPublicIPv6(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> Bool {
+    static func isPublicIPv6(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8,
+                             _ e: UInt8 = 0, _ f: UInt8 = 0) -> Bool {
+        // Reject special-purpose ranges in 2000::/3 rather than allowing anycast exceptions.
         // https://www.iana.org/assignments/iana-ipv6-special-registry
         guard (0x20...0x3f).contains(a) else { return false }
-        return switch (a, b, c, d) {
-        case (0x20, 1, 0...1, _), (0x20, 1, 0x0d, 0xb8), (0x20, 2, _, _), (0x3f, 0xff, 0...15, _): false
+        return switch (a, b, c, d, e, f) {
+        case (0x20, 1, 0...1, _, _, _),          // 2001::/23 (IETF Protocol Assignments)
+             (0x20, 1, 0x0d, 0xb8, _, _),        // 2001:db8::/32 (Documentation)
+             (0x20, 2, _, _, _, _),              // 2002::/16 (6to4)
+             (0x26, 0x20, 0x00, 0x4f, 0x80, 0),  // 2620:4f:8000::/48 (Direct Delegation AS112)
+             (0x3f, 0xff, 0...15, _, _, _):      // 3fff::/20 (Documentation)
+            false
         default: true
         }
     }

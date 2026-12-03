@@ -72,9 +72,7 @@ public struct PreviewCache: Sendable {
     public func get(_ key: Key) throws -> Data? {
         try locked {
             let url = directory.appending(path: key.filename)
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-            return data
+            return try readRegularFile(at: url, updateModificationTime: true)
         }
     }
 
@@ -83,8 +81,18 @@ public struct PreviewCache: Sendable {
         guard byteLimit > 0, data.count <= byteLimit else { return false }
         return try locked {
             let url = directory.appending(path: key.filename)
-            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let oldBytes = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+            var existing = stat()
+            let oldBytes: Int64
+            if url.withUnsafeFileSystemRepresentation({ lstat($0, &existing) }) == 0 {
+                guard (existing.st_mode & S_IFMT) == S_IFREG else {
+                    throw POSIXError((existing.st_mode & S_IFMT) == S_IFLNK ? .ELOOP : .EPERM)
+                }
+                oldBytes = Int64(existing.st_size)
+            } else if errno == ENOENT {
+                oldBytes = 0
+            } else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
             let growth = Int64(data.count) - oldBytes
             let roomForOtherEntries = byteLimit - Int64(data.count)
             var otherBytes = max(0, try accountedBytes() - oldBytes)
@@ -95,7 +103,7 @@ public struct PreviewCache: Sendable {
             // Record growth before publishing and shrinkage after it. A stopped writer can
             // overcount, and the next eviction or stats request reconciles the total.
             if growth > 0 { try recordBytes(updated) }
-            try data.write(to: url, options: .atomic)
+            try writeRegularFile(data, to: url)
             if growth <= 0 { try recordBytes(updated) }
             return true
         }
@@ -227,7 +235,8 @@ public struct PreviewCache: Sendable {
     private var accountingFile: URL { directory.appending(path: ".bytes") }
 
     private func accountedBytes() throws -> Int64 {
-        if let text = try? String(contentsOf: accountingFile, encoding: .utf8),
+        if let data = try? readRegularFile(at: accountingFile, updateModificationTime: false),
+           let text = String(data: data, encoding: .utf8),
            let count = Int64(text), count >= 0 { return count }
         let count = summarize(try entries()).bytes
         try recordBytes(count)
@@ -235,7 +244,75 @@ public struct PreviewCache: Sendable {
     }
 
     private func recordBytes(_ count: Int64) throws {
-        try String(count).write(to: accountingFile, atomically: true, encoding: .utf8)
+        try writeRegularFile(Data(String(count).utf8), to: accountingFile)
+    }
+
+    private func readRegularFile(at url: URL, updateModificationTime: Bool) throws -> Data? {
+        let descriptor = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard descriptor >= 0 else {
+            if errno == ENOENT || errno == ELOOP || errno == ENOTDIR { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        let data = try handle.readToEnd() ?? Data()
+        if updateModificationTime, futimens(descriptor, nil) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return data
+    }
+
+    private func writeRegularFile(_ data: Data, to destination: URL) throws {
+        var existing = stat()
+        if destination.withUnsafeFileSystemRepresentation({ lstat($0, &existing) }) == 0 {
+            guard (existing.st_mode & S_IFMT) == S_IFREG else {
+                throw POSIXError((existing.st_mode & S_IFMT) == S_IFLNK ? .ELOOP : .EPERM)
+            }
+        } else if errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+
+        let staging = directory.appending(path: ".tmp-\(UUID().uuidString)")
+        let descriptor = staging.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return open(path, O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC, 0o600)
+        }
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var closed = false
+        defer {
+            if !closed { close(descriptor) }
+            try? FileManager.default.removeItem(at: staging)
+        }
+        try data.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            var offset = 0
+            while offset < buffer.count {
+                let written = Darwin.write(descriptor, base.advanced(by: offset), buffer.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                offset += written
+            }
+        }
+        if close(descriptor) != 0 {
+            closed = true
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        closed = true
+        let renamed = staging.withUnsafeFileSystemRepresentation { stagedPath in
+            destination.withUnsafeFileSystemRepresentation { targetPath in
+                rename(stagedPath, targetPath)
+            }
+        }
+        if renamed != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private func prune(to limit: Int64, excluding replacement: String? = nil) throws -> [Entry] {
@@ -260,11 +337,19 @@ public struct PreviewCache: Sendable {
     }
 
     private func locked<T>(_ operation: () throws -> T) throws -> T {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let lock = directory.appending(path: ".lock").path
-        let descriptor = open(lock, O_CREAT | O_CLOEXEC | O_RDWR, 0o600)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let lock = directory.appending(path: ".lock")
+        let descriptor = lock.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return open(path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
+        }
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw POSIXError(.EPERM)
+        }
         while flock(descriptor, LOCK_EX) != 0 {
             if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }

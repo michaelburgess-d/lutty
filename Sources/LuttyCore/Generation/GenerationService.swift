@@ -90,7 +90,7 @@ public actor GenerationService {
               current.request == prior.request else { throw GenerationError.quoteChanged }
 
         // Finish local reads and validate before reserving against the paid request.
-        let body = try encodeBody(current)
+        let body = try await encodeBody(current)
         guard prior.expiresAt > Date() else { throw GenerationError.quoteExpired }
         try Task.checkCancellation()
         let job = GenerationJob(id: UUID(), createdAt: Date(), kind: current.request.kind, modelID: current.request.modelID,
@@ -209,7 +209,11 @@ public actor GenerationService {
                 throw GenerationError.invalidRequest("The requested provider has no verifiable price for this model.")
             }
             provider = candidate
-            try normalizeVideo(&request, model)
+            if model.isVideoEditor {
+                try await normalizeVideoEdit(&request)
+            } else {
+                try normalizeVideo(&request, model)
+            }
             prices = model.videoPrice(request)
         } else {
             if request.kind == .svg { request.outputFormat = "svg" }
@@ -241,6 +245,9 @@ public actor GenerationService {
         if let cap, prices.estimate == nil || prices.estimate != cap {
             warnings.append("The reservation uses the upper price across applicable catalog rates.")
         }
+        if model.isVideoEditor {
+            warnings.append("FLUX returns a separate clip at up to 720p and 24 fps.")
+        }
         return .init(request: request, provider: provider, estimatedUSD: prices.estimate, upperBoundUSD: cap,
                      expiresAt: Date().addingTimeInterval(quoteAge), warnings: warnings)
     }
@@ -255,8 +262,15 @@ public actor GenerationService {
             throw GenerationError.invalidRequest("Choose a local output directory.")
         }
         let refs = request.references ?? []
-        guard refs.count <= 16, refs.allSatisfy({ $0.file.isFileURL }) else {
-            throw GenerationError.invalidRequest("Choose up to 16 local image references.")
+        guard refs.count <= 16, refs.allSatisfy({ reference in
+            guard reference.file.isFileURL else { return false }
+            if let frame = reference.videoFrame {
+                return frame.seconds.isFinite && frame.seconds >= 0 && reference.role != .sourceVideo &&
+                    GradeEngine.isVideo(reference.file)
+            }
+            return true
+        }) else {
+            throw GenerationError.invalidRequest("Choose up to 16 valid local references.")
         }
         if request.kind != .video {
             guard request.duration == nil, request.generateAudio == nil,
@@ -267,6 +281,19 @@ public actor GenerationService {
                 throw GenerationError.invalidRequest("Select the SVG output kind for a vector model.")
             }
         }
+    }
+
+    private func normalizeVideoEdit(_ request: inout GenerationRequest) async throws {
+        guard let references = request.references, references.count == 1,
+              let source = references.first, source.role == .sourceVideo, source.videoFrame == nil,
+              request.resolution == nil, request.aspectRatio == nil, request.quality == nil,
+              request.generateAudio == nil, request.outputFormat == nil || request.outputFormat == "mp4",
+              request.prompt.count <= 4096 else {
+            throw GenerationError.invalidRequest("FLUX Video Edit needs one source clip and an edit prompt up to 4,096 characters.")
+        }
+        let seconds = try await GenerationMedia.videoEditDuration(source.file)
+        request.duration = seconds
+        request.stripReferenceMetadata = false
     }
 
     private func normalizeVideo(_ request: inout GenerationRequest, _ model: CatalogModel) throws {
@@ -334,7 +361,7 @@ public actor GenerationService {
         return matching.count == 1 ? matching.first?.tag : nil
     }
 
-    private func encodeBody(_ quote: GenerationQuote) throws -> Data {
+    private func encodeBody(_ quote: GenerationQuote) async throws -> Data {
         let value = quote.request
         let isVideo = value.kind == .video
         guard let provider = quote.provider else { throw GenerationError.uncertainCost }
@@ -344,7 +371,11 @@ public actor GenerationService {
         body["resolution"] = value.resolution
         body["aspect_ratio"] = value.aspectRatio
         if isVideo {
-            body["duration"] = value.duration
+            // The source determines duration for this endpoint. The normalized
+            // duration is used for pricing only.
+            if value.references?.contains(where: { $0.role == .sourceVideo }) != true {
+                body["duration"] = value.duration
+            }
             body["generate_audio"] = value.generateAudio
         } else {
             body["quality"] = value.quality
@@ -356,7 +387,18 @@ public actor GenerationService {
         var frames: [[String: Any]] = []
         var total = 0
         for reference in value.references ?? [] {
-            let url = try GenerationMedia.imageReference(reference.file, stripMetadata: value.stripReferenceMetadata ?? true)
+            try Task.checkCancellation()
+            if reference.role == .sourceVideo {
+                let source = try GenerationMedia.videoEditReference(reference.file)
+                inputs.append(["type": "video_url", "video_url": ["url": source]])
+                continue
+            }
+            let url: String
+            if let frame = reference.videoFrame {
+                url = try await GenerationMedia.frameReference(reference.file, frame: frame)
+            } else {
+                url = try GenerationMedia.imageReference(reference.file, stripMetadata: value.stripReferenceMetadata ?? true)
+            }
             total += url.utf8.count
             guard total <= 28 * 1024 * 1024 else { throw GenerationError.invalidMedia }
             var entry: [String: Any] = ["type": "image_url", "image_url": ["url": url]]

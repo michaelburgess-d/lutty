@@ -12,13 +12,12 @@ struct BatchPanel: View {
 
     var body: some View {
         Text("\(workspace.batchSelection.count) of \(workspace.media.count) selected")
-            .font(.caption).foregroundStyle(.secondary)
-        HStack {
+            .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+        PhotosImportControl(workspace: workspace, forBatch: true) {
             LuttyIconButton(title: "Select All", systemImage: "checklist") { workspace.batchSelection = Set(workspace.media) }
                 .disabled(workspace.media.isEmpty)
             LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, action: workspace.openFolder)
         }
-        PhotosImportControl(workspace: workspace, forBatch: true)
         AutomationBatchControls(workspace: workspace, automation: automation)
         if automation.batchWorkflow == nil {
             RecipeControls(workspace: workspace, batch: true)
@@ -34,14 +33,18 @@ struct BatchPanel: View {
                                  showsVideo: selected.isEmpty || selected.contains(where: GradeEngine.isVideo))
         }
         Text("Saves to export-batch/ alongside each source.")
-            .font(.caption).foregroundStyle(.secondary)
-        LuttyIconButton(title: "Export Batch", systemImage: "square.and.arrow.up", shortcut: .exportBatch,
-                        prominent: true, action: workspace.exportBatch)
-            .disabled(workspace.batchSelection.isEmpty || automation.running ||
-                (automation.batchWorkflow != nil ? !automation.canEdit :
-                    (workspace.workflow.batchRecipe != nil && workspace.workflow.batchRecipeGroups.isEmpty)))
-        if !workspace.exportJobs.isEmpty {
-            LuttyIconButton(title: "View Export Queue", systemImage: "list.bullet.clipboard") { workspace.page = .export }
+            .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            LuttyIconButton(title: "Export Batch", systemImage: "square.and.arrow.up", shortcut: .exportBatch,
+                            prominent: true, showsTitle: true, action: workspace.exportBatch)
+                .disabled(workspace.batchSelection.isEmpty || automation.running ||
+                    (automation.batchWorkflow != nil ? !automation.canEdit :
+                        (workspace.workflow.batchRecipe != nil && workspace.workflow.batchRecipeGroups.isEmpty)))
+            if !workspace.exportJobs.isEmpty {
+                LuttyIconButton(title: "Export Queue", systemImage: "list.bullet.clipboard", showsTitle: true) {
+                    workspace.page = .export
+                }
+            }
         }
     }
 

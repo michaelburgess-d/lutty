@@ -13,15 +13,31 @@ final class MediaPosters {
     }
 }
 
-enum MediaKind: String, CaseIterable { case all = "All", still = "Stills", video = "Video" }
+enum MediaKind: String, CaseIterable {
+    case all = "All", still = "Stills", video = "Video"
+
+    var symbol: String {
+        switch self {
+        case .all: "square.grid.2x2"
+        case .still: "photo"
+        case .video: "film"
+        }
+    }
+}
 enum MediaSort: String, CaseIterable { case name = "Name", modified = "Modified" }
 
 struct MediaPanel: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var tutorials: GuidedTutorials
     @FocusState private var searchFocused: Bool
 
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
     var body: some View {
-        HStack {
+        PhotosImportControl(workspace: workspace) {
             LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder,
                             action: workspace.openFolder)
             LuttyIconButton(title: "Add Media Files", systemImage: "plus", detail: "Choose photos or videos from disk.",
@@ -34,6 +50,7 @@ struct MediaPanel: View {
                 }
             }
             Spacer(minLength: 0)
+            PreviewFullscreenButton(workspace: workspace)
             LuttyIconButton(title: "Quick Export", systemImage: "bolt", detail: workspace.workflow.lastExport.map {
                 "\(ExportTarget(rawValue: $0.preset)?.title ?? $0.preset) · \($0.destination?.path ?? "Beside source")"
             } ?? "Choose an export preset first.", shortcut: .quickExport, action: workspace.quickExport)
@@ -43,12 +60,11 @@ struct MediaPanel: View {
                             shortcut: .resetEdits, action: workspace.resetCurrentEdits)
                 .disabled(workspace.selection == nil)
         }
-        PhotosImportControl(workspace: workspace)
         if workspace.matroskaOpenFailed {
             LuttyIconButton(title: "Retry Opening MKV", systemImage: "arrow.clockwise", action: workspace.retryMatroska)
         }
         TextField("Search filenames", text: $workspace.mediaSearch)
-                .focused($searchFocused)
+            .focused($searchFocused)
             .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
                 if request != 0 {
                     searchFocused = true
@@ -56,7 +72,7 @@ struct MediaPanel: View {
                 }
             }
         LuttySegments(title: "Media kind", selection: $workspace.mediaKind,
-                      choices: MediaKind.allCases.map { .init($0, $0.rawValue) })
+                      choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
         LuttyPicker("Sort", selection: $workspace.mediaSort, choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
         LuttyPicker("Mark", selection: Binding(
             get: { workspace.workflow.mediaMarkFilter },
@@ -66,12 +82,19 @@ struct MediaPanel: View {
             .disabled(!workspace.media.contains { workspace.workflow.mark(for: $0) == .pick })
         Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
             .onChange(of: workspace.includeSubfolders) { workspace.rescanFolder() }
-        let examples = workspace.workflow.visibleMarkedMedia(workspace.visibleExamples)
+        let guidedExample = tutorialExample
+        let visibleExamples = workspace.workflow.visibleMarkedMedia(workspace.visibleExamples)
+        let examples = guidedExample.map { wanted in [wanted.url] + visibleExamples.filter { $0 != wanted.url } }
+            ?? visibleExamples
         if !examples.isEmpty {
-            DisclosureGroup("Examples", isExpanded: $workspace.showExamples) {
+            DisclosureGroup("Examples", isExpanded: Binding(
+                get: { guidedExample != nil || workspace.showExamples },
+                set: { workspace.showExamples = $0 }
+            )) {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     ForEach(examples, id: \.self) { file in
-                        MediaTile(workspace: workspace, url: file, example: true)
+                        MediaTile(workspace: workspace, url: file, example: true,
+                                  guidedKind: guidedExample?.url == file ? guidedExample?.kind : nil)
                     }
                 }
                 .padding(.top, 5)
@@ -80,7 +103,7 @@ struct MediaPanel: View {
         let exampleSet = Set(workspace.examples)
         let folderMedia = workspace.visibleMedia.filter { !exampleSet.contains($0) }
         if !folderMedia.isEmpty {
-            Text(workspace.currentFolder?.lastPathComponent ?? "Opened media").font(.subheadline.weight(.semibold))
+            Text(workspace.currentFolder?.lastPathComponent ?? "Opened media").font(LuttyTheme.bodyFont.weight(.semibold))
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 ForEach(folderMedia, id: \.self) { file in
                     MediaTile(workspace: workspace, url: file)
@@ -89,7 +112,7 @@ struct MediaPanel: View {
         }
         if !workspace.missingFiles.isEmpty {
             Divider()
-            Text("Missing Media").font(.headline)
+            Text("Missing Media").font(LuttyTheme.sectionFont)
             ForEach(workspace.missingFiles, id: \.self) { url in
                 HStack {
                     Text(url.lastPathComponent).lineLimit(1)
@@ -101,12 +124,19 @@ struct MediaPanel: View {
         }
 
     }
+
+    private var tutorialExample: (url: URL, kind: TutorialExample)? {
+        guard case .example(let kind) = tutorials.expected,
+              let url = kind.preferred(in: workspace.examples) else { return nil }
+        return (url, kind)
+    }
 }
 
 private struct MediaTile: View {
     @ObservedObject var workspace: Workspace
     let url: URL
     var example = false
+    var guidedKind: TutorialExample?
 
     var body: some View {
         let mark = workspace.workflow.mark(for: url)
@@ -114,6 +144,9 @@ private struct MediaTile: View {
         Button {
             if example {
                 workspace.openExample(url)
+                if let guidedKind, workspace.selection == url {
+                    workspace.tutorials.perform(.example(guidedKind), source: url)
+                }
             } else {
                 workspace.chooseMedia(url, modifiers: NSEvent.modifierFlags)
             }
@@ -141,7 +174,7 @@ private struct MediaTile: View {
                         Circle().fill(Color.accentColor).frame(width: 4, height: 4)
                     }
                 }
-                .font(.system(size: 12, weight: .medium))
+                .font(LuttyTheme.secondaryFont.weight(.medium))
             }
             .padding(6)
             .background { LuttyTheme.optionSurface(selected: selected) }
@@ -149,6 +182,7 @@ private struct MediaTile: View {
         }
         .buttonStyle(.plain)
         .simultaneousGesture(TapGesture(count: 2).onEnded {
+            guard workspace.tutorials.expected == nil else { return }
             workspace.openExample(url)
             workspace.page = .picture
         })
@@ -159,5 +193,6 @@ private struct MediaTile: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .optionTooltip(workspace.mediaTitle(url), detail: url.lastPathComponent)
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
+        .tutorialTarget(guidedKind.map(TutorialTarget.example))
     }
 }

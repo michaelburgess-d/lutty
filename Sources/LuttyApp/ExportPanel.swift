@@ -131,34 +131,49 @@ struct AppExportJob: Identifiable {
 
 struct ExportPanel: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var tutorials: GuidedTutorials
     @AppStorage("LuttyExportShowPresets") private var showPresets = true
     @AppStorage("LuttyExportShowSettings") private var showSettings = true
 
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
     var body: some View {
-        InspectorSection(title: "Export Presets", symbol: "square.grid.2x2", expanded: $showPresets) {
+        InspectorSection(title: "Export Presets", symbol: "square.grid.2x2", expanded: Binding(
+            get: {
+                if case .preset = tutorials.expected { return true }
+                return showPresets
+            },
+            set: { showPresets = $0 }
+        )) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 2), spacing: 7) {
                 ForEach(ExportTarget.allCases) { target in
                     presetButton(target)
                 }
             }
         }
-        InspectorSection(title: "Output Settings", symbol: "slider.horizontal.3", expanded: $showSettings) {
+        InspectorSection(title: "Output Settings", symbol: "slider.horizontal.3", expanded: Binding(
+            get: { tutorials.expected == .exportScope || showSettings },
+            set: { showSettings = $0 }
+        )) {
             if let plan = workspace.exportPreviewPlan {
                 HStack {
                     Text("Output frame")
                     Spacer()
                     Text("\(plan.width) × \(plan.height)").monospacedDigit()
                 }
-                .font(.subheadline.weight(.medium))
+                .font(LuttyTheme.bodyFont.weight(.medium))
                 LabeledContent("Output format", value: plan.container.uppercased() + (plan.preservesAlpha ? " · Transparency" : ""))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 if let bytes = plan.estimatedBytes {
                     LabeledContent("Estimated size", value: bytes.formatted(.byteCount(style: .file)))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 }
                 ForEach(plan.warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(.caption2).foregroundStyle(.orange)
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
                 }
             }
             if workspace.exportTarget == .highDefVideo && !workspace.deliveryBudget.enabled {
@@ -176,95 +191,155 @@ struct ExportPanel: View {
             Text(workspace.exportAspect == .keep
                  ? "Keeps your crop inside the output frame. Bars fill any remaining space."
                  : "Trims the image to fill the output frame.")
-                .font(.caption).foregroundStyle(.secondary)
-            LuttyPicker("Media scope", selection: $workspace.exportScope,
-                        choices: AppExportScope.allCases.map { .init($0, $0.rawValue) })
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Destination")
-                    Spacer()
-                    LuttyIconButton(title: "Choose Destination Folder", systemImage: "folder", action: workspace.chooseExportFolder)
-                }
-                HStack {
-                    if workspace.exportDirectory == nil && workspace.exportScope != .current {
-                        Text("Each source’s export folder")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if let directory = workspace.mainExportDestination {
-                        Text(directory.path())
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                            .help(directory.path())
-                    }
-                    if workspace.exportDirectory != nil {
-                        Spacer()
-                        LuttyIconButton(title: "Use Default Destination", systemImage: "arrow.counterclockwise") {
-                            workspace.exportDirectory = nil
-                        }
+                .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+            LuttyPicker("Media scope", selection: Binding(
+                get: { workspace.exportScope },
+                set: { scope in
+                    workspace.exportScope = scope
+                    if scope == .current, workspace.selection == tutorials.run?.source {
+                        tutorials.perform(.exportScope)
                     }
                 }
-            }
+            ), choices: AppExportScope.allCases.map { .init($0, $0.rawValue) })
+                .tutorialTarget(.exportScope)
+            destinationControls
             Toggle("Include Location", isOn: $workspace.exportLocation)
         }
-        if let last = workspace.workflow.lastExport {
-            LuttyIconButton(title: "Quick Export", systemImage: "bolt", shortcut: .quickExport, action: workspace.quickExport)
-                .disabled(workspace.selection == nil)
-            Text("\(ExportTarget(rawValue: last.preset)?.title ?? last.preset) · \(last.destination?.path ?? "Beside source")")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up", prominent: true, action: workspace.export)
-        .disabled(workspace.selection == nil || (workspace.deliveryBudget.enabled &&
-            (workspace.deliveryBudget.targetBytes == nil ||
-             (workspace.exportTarget == .custom && !workspace.isVideo &&
-              workspace.customExport.imageFormat == .png && workspace.exportScope == .current))))
+        deliveryActions
         if !workspace.exportJobs.isEmpty {
             Divider()
-            Text("Queue").font(.headline)
-            LazyVStack(alignment: .leading, spacing: 10) {
+            Text("Export Queue").font(LuttyTheme.sectionFont)
+            LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(workspace.exportJobs) { job in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(job.destination.lastPathComponent).lineLimit(1).font(.callout.weight(.medium))
-                        Text(job.error ?? job.actualBytes.map {
-                            "Done · \($0.formatted(.byteCount(style: .file)))"
-                        } ?? job.status.rawValue.capitalized)
-                            .font(.system(size: 12)).foregroundStyle(LuttyTheme.secondary)
-                        if [.waiting, .rendering].contains(job.status) {
-                            LuttyIconButton(title: "Cancel Export", systemImage: "xmark") { workspace.cancelExport(job.id) }
-                        } else if [.failed, .cancelled].contains(job.status) {
-                            LuttyIconButton(title: "Retry Export", systemImage: "arrow.clockwise") { workspace.retryExport(job.id) }
-                        } else if job.status == .done {
-                            LuttyIconButton(title: "Reveal in Finder", systemImage: "folder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([job.destination])
-                            }
-                            .disabled(!FileManager.default.fileExists(atPath: job.destination.path))
-                            PhotosSaveButton(photos: workspace.photos, url: job.destination,
-                                             exportID: job.id, jobs: workspace.jobs)
-                        }
-                    }
-                    .help(job.destination.path)
-                    .contextMenu {
-                        if job.status == .done && FileManager.default.fileExists(atPath: job.destination.path) {
-                            Button("Reveal in Finder", systemImage: "folder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([job.destination])
-                            }
-                            Button("Copy Path", systemImage: "doc.on.doc") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(job.destination.path, forType: .string)
-                            }
-                        }
+                    exportJobRow(job)
+                }
+            }
+        }
+    }
+
+    private var destinationControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Destination").fontWeight(.medium)
+            if workspace.exportDirectory == nil && workspace.exportScope != .current {
+                Text("Each source’s export folder")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.secondary)
+            } else if let directory = workspace.mainExportDestination {
+                Text(directory.path())
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(directory.path())
+            }
+            HStack(spacing: 8) {
+                LuttyIconButton(title: "Choose Folder", systemImage: "folder", detail: "Choose an export destination.",
+                                showsTitle: true, action: workspace.chooseExportFolder)
+                if workspace.exportDirectory != nil {
+                    LuttyIconButton(title: "Use Default", systemImage: "arrow.counterclockwise",
+                                    detail: "Return to the default export destination.", showsTitle: true) {
+                        workspace.exportDirectory = nil
                     }
                 }
             }
         }
     }
+
+    private var deliveryActions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up", prominent: true,
+                                showsTitle: true, action: export)
+                    .disabled(!canExport || tutorials.run?.pendingExport != nil)
+                    .tutorialTarget(.export, enabled: canExport)
+                if workspace.workflow.lastExport != nil {
+                    LuttyIconButton(title: "Quick Export", systemImage: "bolt",
+                                    detail: "Export using your last settings.", shortcut: .quickExport,
+                                    showsTitle: true, action: workspace.quickExport)
+                        .disabled(workspace.selection == nil)
+                }
+            }
+            if let last = workspace.workflow.lastExport {
+                Text("Quick Export · \(ExportTarget(rawValue: last.preset)?.title ?? last.preset) · \(last.destination?.path ?? "Beside source")")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private var canExport: Bool {
+        guard workspace.selection != nil else { return false }
+        guard workspace.deliveryBudget.enabled else { return true }
+        return workspace.deliveryBudget.targetBytes != nil &&
+            !(workspace.exportTarget == .custom && !workspace.isVideo &&
+              workspace.customExport.imageFormat == .png && workspace.exportScope == .current)
+    }
+
+    private func export() {
+        guard tutorials.expected == .export else {
+            workspace.export()
+            return
+        }
+        guard let source = tutorials.run?.source, workspace.selection == source,
+              workspace.exportScope == .current else {
+            tutorials.exportFailed("Choose Current Media under Media scope to export the sample.")
+            return
+        }
+        let previousJobs = Set(workspace.exportJobs.map(\.id))
+        workspace.export()
+        if let job = workspace.exportJobs.first(where: { $0.source == source && !previousJobs.contains($0.id) }) {
+            tutorials.exportQueued(job)
+        } else {
+            tutorials.exportFailed(workspace.status)
+        }
+    }
+
+    private func exportJobRow(_ job: AppExportJob) -> some View {
+        let hasOutput = job.status == .done && FileManager.default.fileExists(atPath: job.destination.path)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(job.destination.lastPathComponent).lineLimit(1).font(LuttyTheme.bodyFont.weight(.semibold))
+            Text(job.error ?? job.actualBytes.map {
+                "Done · \($0.formatted(.byteCount(style: .file)))"
+            } ?? job.status.rawValue.capitalized)
+                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+            switch job.status {
+            case .waiting, .rendering:
+                LuttyIconButton(title: "Cancel Export", systemImage: "xmark", showsTitle: true) {
+                    workspace.cancelExport(job.id)
+                }
+            case .failed, .cancelled:
+                LuttyIconButton(title: "Retry Export", systemImage: "arrow.clockwise", showsTitle: true) {
+                    workspace.retryExport(job.id)
+                }
+            case .done:
+                PhotosExportActions(photos: workspace.photos, url: job.destination, exportID: job.id, jobs: workspace.jobs) {
+                    LuttyIconButton(title: "Show in Finder", systemImage: "folder", showsTitle: true) {
+                        NSWorkspace.shared.activateFileViewerSelecting([job.destination])
+                    }
+                    .disabled(!hasOutput)
+                }
+            }
+        }
+        .help(job.destination.path)
+        .contextMenu {
+            if hasOutput {
+                Button("Reveal in Finder", systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([job.destination])
+                }
+                Button("Copy Path", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(job.destination.path, forType: .string)
+                }
+            }
+        }
+    }
+
     private func presetButton(_ target: ExportTarget) -> some View {
         let selected = workspace.exportTarget == target
         return Button {
             workspace.exportTarget = target
+            if workspace.selection == tutorials.run?.source { tutorials.perform(.preset(target)) }
         } label: {
             VStack(spacing: 6) {
                 if target == .youtubeHD || target == .youtube4K {
@@ -283,7 +358,7 @@ struct ExportPanel: View {
             }
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity)
-            .frame(height: 75)
+            .frame(height: 81)
             .background { LuttyTheme.optionSurface(selected: selected) }
             .contentShape(Rectangle())
         }
@@ -292,6 +367,7 @@ struct ExportPanel: View {
         .accessibilityValue(target.summary)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .optionTooltip(target.title, detail: target.summary + " · " + target.detail)
+        .tutorialTarget(.preset(target))
     }
 
 }

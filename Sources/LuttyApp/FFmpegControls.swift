@@ -13,9 +13,10 @@ struct FFmpegControls: View {
     var body: some View {
         let capabilities = MediaFormats.capabilities
         Text("FFmpeg for MKV")
-            .font(.subheadline.weight(.semibold))
+            .font(LuttyTheme.sectionFont)
         Label(capabilities.ffmpegAvailable ? "MKV import and export available" : "FFmpeg and FFprobe are required for MKV",
               systemImage: capabilities.ffmpegAvailable ? "checkmark.circle" : "exclamationmark.circle")
+            .font(LuttyTheme.secondaryFont)
             .foregroundStyle(capabilities.ffmpegAvailable ? Color.secondary : .orange)
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
             GridRow {
@@ -35,8 +36,9 @@ struct FFmpegControls: View {
             paths.ffprobe = settings.ffprobePath ?? ""
         }
         HStack {
-            LuttyIconButton(title: "Apply Paths", systemImage: "checkmark", action: save)
-            LuttyIconButton(title: "Use Automatic Paths", systemImage: "arrow.counterclockwise") {
+            LuttyIconButton(title: "Apply Paths", systemImage: "checkmark", showsTitle: true, action: save)
+            LuttyIconButton(title: "Use Automatic", systemImage: "arrow.counterclockwise",
+                            detail: "Clear the custom FFmpeg and FFprobe paths.", showsTitle: true) {
                 paths.ffmpeg = ""
                 paths.ffprobe = ""
                 save()

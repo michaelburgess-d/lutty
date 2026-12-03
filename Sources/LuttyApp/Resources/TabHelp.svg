@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300">
+  <defs>
+    <radialGradient id="field">
+      <stop stop-color="#7f9acd" stop-opacity=".21"/>
+      <stop offset="1" stop-color="#7f9acd" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="275" cy="143" rx="191" ry="146" fill="url(#field)"/>
+  <g stroke="#8ca9db" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M73 210 154 185 189 105 273 136 308 66 405 91"
+          stroke-width="2" stroke-opacity=".51" stroke-dasharray="4 9"/>
+    <path d="M154 187 217 221 273 136 372 201 406 91"
+          stroke-width="2" stroke-opacity=".25"/>
+    <path d="M91 164c45-31 116-49 183-38 83 13 130 41 128 73-3 27-68 51-153 52-80 1-143-17-171-41"
+          stroke-width="1.7" stroke-opacity=".22"/>
+    <path d="M126 96c36-33 99-48 160-34 51 12 89 26 121 55"
+          stroke-width="1.7" stroke-opacity=".27"/>
+    <circle cx="154" cy="185" r="7" stroke-width="2" stroke-opacity=".54" fill="#0f1520"/>
+    <circle cx="189" cy="105" r="6.5" stroke-width="2" stroke-opacity=".72" fill="#111825"/>
+    <circle cx="273" cy="136" r="22" stroke-width="1.4" stroke-opacity=".31"/>
+    <circle cx="273" cy="136" r="12" stroke-width="2" stroke-opacity=".78" fill="#111825"/>
+    <circle cx="405" cy="91" r="6" stroke-width="2" stroke-opacity=".55" fill="#111825"/>
+    <path d="m308 55 2.6 8.4 8.4 2.6-8.4 2.6-2.6 8.4-2.6-8.4-8.4-2.6 8.4-2.6z"
+          stroke-width="1.4" stroke-opacity=".82" fill="#8ca9db" fill-opacity=".28"/>
+    <path d="M372 194v14m-7-7h14m-162 15v10m-5-5h10M73 205v10m-5-5h10"
+          stroke-width="1.4" stroke-opacity=".58"/>
+  </g>
+</svg>

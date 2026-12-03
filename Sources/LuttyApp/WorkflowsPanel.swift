@@ -4,79 +4,121 @@ import SwiftUI
 struct WorkflowsPanel: View {
     let workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
+    let paneWidth: CGFloat
+    @StateObject private var selection = Selection()
+
+    @MainActor private final class Selection: ObservableObject {
+        @Published var id: UUID?
+    }
+
+    private var selectedWorkflow: AutomationWorkflow? {
+        automation.saved.first { $0.id == selection.id } ?? automation.saved.first
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    TabHeading(title: "Workflows", page: .workflows, wide: true)
-                    Text("Open a saved workflow in Automation or apply it to a Batch.")
-                        .font(.callout)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
+        LuttyWorkspaceSplit(width: paneWidth, page: .workflows, inspectorTitle: "Details") {
+            LuttyWorkspacePage(title: "Workflows") {
                 if !automation.loaded {
                     ProgressView("Loading workflows…").controlSize(.small)
-                } else if automation.saved.isEmpty {
-                    Text(automation.message ?? "No saved workflows yet.")
-                        .font(.body)
-                        .foregroundStyle(LuttyTheme.secondary)
-                    LuttyIconButton(title: "Open Automation", systemImage: "flowchart") { workspace.page = .automation }
-                } else {
-                    LazyVStack(spacing: 8) {
+                } else if let selectedWorkflow {
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(automation.saved) { workflow in
-                            workflowRow(workflow)
+                            workflowRow(workflow, selected: workflow.id == selectedWorkflow.id)
                         }
+                    }
+                } else {
+                    Text(automation.message ?? "No saved workflows yet.")
+                        .font(LuttyTheme.bodyFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                    LuttyIconButton(title: "Open Automation", systemImage: "flowchart", showsTitle: true) {
+                        workspace.page = .automation
                     }
                 }
             }
-            .frame(maxWidth: 760, alignment: .leading)
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .top)
+        } inspector: {
+            if let selectedWorkflow {
+                workflowDetails(selectedWorkflow)
+            }
         }
     }
 
-    private func workflowRow(_ workflow: AutomationWorkflow) -> some View {
-        let canOpen = automation.canEdit && !automation.running &&
-            (!automation.unsaved || automation.draft.id == workflow.id)
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) {
-                workflowTitle(workflow)
-                Spacer(minLength: 12)
-                workflowActions(workflow, canOpen: canOpen)
+    private func workflowRow(_ workflow: AutomationWorkflow, selected: Bool) -> some View {
+        Button {
+            selection.id = workflow.id
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "flowchart")
+                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+                Text(workflow.name)
+                    .font(LuttyTheme.bodyFont.weight(.semibold))
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Text(stepCount(workflow))
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(LuttyTheme.accent)
+                        .accessibilityHidden(true)
+                }
             }
-            VStack(alignment: .leading, spacing: 10) {
-                workflowTitle(workflow)
-                workflowActions(workflow, canOpen: canOpen)
-            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { LuttyTheme.optionSurface(selected: selected) }
+            .contentShape(Rectangle())
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func workflowTitle(_ workflow: AutomationWorkflow) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "flowchart").foregroundStyle(LuttyTheme.secondary)
-                .accessibilityHidden(true)
+    private func workflowDetails(_ workflow: AutomationWorkflow) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(workflow.name).font(.body.weight(.semibold)).lineLimit(1)
-                Text("\(workflow.steps.count) \(workflow.steps.count == 1 ? "step" : "steps")")
-                    .font(.callout)
+                Text(workflow.name).font(LuttyTheme.sectionFont)
+                Text(stepCount(workflow))
+                    .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
             }
+            workflowActions(workflow)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(workflow.steps.enumerated()), id: \.element.id) { index, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(index + 1).")
+                            .monospacedDigit()
+                            .foregroundStyle(LuttyTheme.secondary)
+                        Text(step.title)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if step.requiresVideo {
+                            Image(systemName: "film")
+                                .accessibilityLabel("Requires video")
+                                .optionTooltip("Requires Video", detail: "This step applies to video assets.")
+                        }
+                    }
+                    .font(LuttyTheme.bodyFont)
+                }
+            }
         }
     }
 
-    private func workflowActions(_ workflow: AutomationWorkflow, canOpen: Bool) -> some View {
-        HStack {
+    private func stepCount(_ workflow: AutomationWorkflow) -> String {
+        "\(workflow.steps.count) \(workflow.steps.count == 1 ? "step" : "steps")"
+    }
+
+    private func workflowActions(_ workflow: AutomationWorkflow) -> some View {
+        let canOpen = automation.canEdit && !automation.running &&
+            (!automation.unsaved || automation.draft.id == workflow.id)
+        return HStack(spacing: 8) {
             LuttyIconButton(title: "Edit Workflow", systemImage: "square.and.pencil",
                             detail: canOpen ? "Open this workflow in Automation."
-                                : "Finish the active workflow or save your current draft before opening another.") {
+                                : "Finish the active workflow or save your current draft before opening another.",
+                            showsTitle: true) {
                 if automation.draft.id != workflow.id { automation.select(workflow.id) }
                 workspace.page = .automation
             }
             .disabled(!canOpen)
-            LuttyIconButton(title: "Use in Batch", systemImage: "square.stack") {
+            LuttyIconButton(title: "Use in Batch", systemImage: "square.stack", showsTitle: true) {
                 automation.batchWorkflowID = workflow.id
                 workspace.page = .batch
             }

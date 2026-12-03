@@ -6,7 +6,9 @@ enum GenerationCommands {
         let environment = ProcessInfo.processInfo.environment
         let id = command.command.id
         let ceiling: Decimal?
-        if id == "generate submit" {
+        if id == "generate cleanup" {
+            ceiling = try command["max-cost-usd"].map(dollars)
+        } else if id == "generate submit" {
             guard let amount = command["max-cost-usd"] else {
                 throw CLIError.usage("Provide --max-cost-usd to authorize a generation charge.")
             }
@@ -33,8 +35,27 @@ enum GenerationCommands {
                 let request = try request(command.arguments[0], workspace: workspace,
                                           defaultDirectory: service.defaultOutputDirectory)
                 let quote = try await service.plan(request)
-                if let ceiling { return try json(await service.submit(quote, maxCostUSD: ceiling)) }
+                if let ceiling {
+                    let job = try await service.submit(quote, maxCostUSD: ceiling)
+                    return try submitResult(job, quote: quote)
+                }
                 return try publicQuote(quote)
+            case "generate cleanup":
+                let request = try cleanupRequest(command, workspace: workspace, defaultDirectory: service.defaultOutputDirectory)
+                if ceiling != nil, key == nil { throw GenerationError.missingCredential }
+                let quote = try await service.plan(request)
+                if let ceiling {
+                    let job = try await service.submit(quote, maxCostUSD: ceiling)
+                    return try submitResult(job, quote: quote)
+                }
+                var result = try publicQuote(quote)
+                result["target"] = command["target"]
+                if let duration = quote.request.duration { result["duration"] = duration }
+                if let frame = quote.request.references?.first?.videoFrame {
+                    result["frameSeconds"] = frame.seconds
+                    result["input"] = frame.input.rawValue
+                }
+                return result
             case "generate jobs":
                 return ["jobs": try json(await service.jobs())]
             case "generate status":
@@ -81,16 +102,72 @@ enum GenerationCommands {
         catch { throw CLIError.usage("Invalid generation request JSON. See the request fields in CLI.md.") }
         let folder = file.deletingLastPathComponent()
         request.references = try request.references?.map { reference in
-            GenerationReference(file: try localURL(reference.file, relativeTo: folder), role: reference.role)
+            GenerationReference(file: try localURL(reference.file, relativeTo: folder), role: reference.role,
+                                videoFrame: reference.videoFrame)
         }
         if let destination = request.outputDirectory {
             request.outputDirectory = try localURL(destination, relativeTo: folder)
-        } else if let workspace, let project = try WorkspaceLock(workspace).load().folder {
-            request.outputDirectory = URL(fileURLWithPath: project, isDirectory: true).appending(path: "generated")
         } else {
-            request.outputDirectory = defaultDirectory
+            request.outputDirectory = try outputFolder(workspace: workspace, defaultDirectory: defaultDirectory)
         }
         return request
+    }
+
+    private static func cleanupRequest(_ command: Invocation, workspace: String?, defaultDirectory: URL) throws -> GenerationRequest {
+        guard let model = command["model"], !model.isEmpty, let target = command["target"] else {
+            throw CLIError.usage("Specify --target photo, frame, or clip and --model ID.")
+        }
+        guard let mode = GenerationCleanupMode(rawValue: command["mode"] ?? "denoise") else {
+            throw CLIError.usage("Use --mode denoise, color, or custom.")
+        }
+        let path = WorkspaceState.path(command.arguments[0])
+        let file = URL(fileURLWithPath: path)
+        guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            throw CLIError.usage("Choose an existing local media file.")
+        }
+        if target != "frame", command["time"] != nil || command["input"] != nil {
+            throw CLIError.usage("Use --time and --input with --target frame.")
+        }
+        let kind: GenerationKind
+        let reference: GenerationReference
+        switch target {
+        case "photo":
+            guard GradeEngine.isStill(file) else { throw CLIError.usage("Photo cleanup requires a still image.") }
+            kind = .image
+            reference = .init(file: file, role: .reference)
+        case "frame":
+            guard GradeEngine.isVideo(file), let time = command["time"].flatMap(Double.init),
+                  time.isFinite, time >= 0 else {
+                throw CLIError.usage("Frame cleanup requires a video and --time with nonnegative source seconds.")
+            }
+            let input: InputProfile
+            switch command["input"] ?? "display" {
+            case "display": input = .display
+            case "slog3-cine", "slog3Cine": input = .slog3Cine
+            case "slog3-gamut3", "slog3Gamut3": input = .slog3Gamut3
+            default: throw CLIError.usage("Use --input display, slog3-cine, or slog3-gamut3.")
+            }
+            kind = .image
+            reference = .init(file: file, role: .reference, videoFrame: .init(seconds: time, input: input))
+        case "clip":
+            guard file.pathExtension.lowercased() == "mp4" else {
+                throw CLIError.usage("Full-clip cleanup requires an MP4 file.")
+            }
+            kind = .video
+            reference = .init(file: file, role: .sourceVideo)
+        default:
+            throw CLIError.usage("Use --target photo, frame, or clip.")
+        }
+        let prompt = command["prompt"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? mode.prompt(for: kind)
+        guard !prompt.isEmpty else { throw CLIError.usage("Provide cleanup instructions with --prompt.") }
+        return GenerationRequest(modelID: model, kind: kind, prompt: prompt, references: [reference],
+                                 stripReferenceMetadata: target != "clip",
+                                 outputDirectory: try outputFolder(workspace: workspace, defaultDirectory: defaultDirectory))
+    }
+
+    private static func outputFolder(workspace: String?, defaultDirectory: URL) throws -> URL {
+        guard let workspace, let project = try WorkspaceLock(workspace).load().folder else { return defaultDirectory }
+        return URL(fileURLWithPath: project, isDirectory: true).appending(path: "generated")
     }
 
     private static func localURL(_ url: URL, relativeTo directory: URL) throws -> URL {
@@ -106,14 +183,41 @@ enum GenerationCommands {
     }
 
     private static func publicQuote(_ quote: GenerationQuote) throws -> [String: Any] {
+        var warnings = quote.warnings
+        if let warning = metadataWarning(for: quote),
+           !warnings.contains(where: { $0.localizedCaseInsensitiveContains("metadata") }) {
+            warnings.append(warning)
+        }
         var safe = ["modelID": quote.request.modelID, "kind": quote.request.kind.rawValue,
                     "referenceCount": (quote.request.references ?? []).count, "canSubmit": quote.canSubmit,
-                    "warnings": quote.warnings, "expiresAt": ISO8601DateFormatter().string(from: quote.expiresAt)] as [String: Any]
+                    "warnings": warnings, "expiresAt": ISO8601DateFormatter().string(from: quote.expiresAt)] as [String: Any]
         if let provider = quote.provider { safe["provider"] = provider }
         if let estimate = quote.estimatedUSD { safe["estimatedUSD"] = try json(estimate) }
         if let bound = quote.upperBoundUSD { safe["upperBoundUSD"] = try json(bound) }
         if let directory = quote.request.outputDirectory { safe["outputDirectory"] = directory.path }
         return safe
+    }
+
+    private static func submitResult(_ job: GenerationJob, quote: GenerationQuote) throws -> Any {
+        let encoded = try json(job)
+        guard let warning = metadataWarning(for: quote), var dictionary = encoded as? [String: Any] else {
+            return encoded
+        }
+        var warnings = (dictionary["warnings"] as? [String]) ?? []
+        if !warnings.contains(where: { $0.localizedCaseInsensitiveContains("metadata") }) {
+            warnings.append(warning)
+        }
+        dictionary["warnings"] = warnings
+        return dictionary
+    }
+
+    private static func metadataWarning(for quote: GenerationQuote) -> String? {
+        let references = quote.request.references ?? []
+        guard !references.isEmpty, quote.request.stripReferenceMetadata == false else { return nil }
+        if references.contains(where: { $0.role == .sourceVideo }) {
+            return "Reference metadata is not stripped: the complete MP4, including its audio and embedded metadata, is sent to OpenRouter."
+        }
+        return "Reference metadata is not stripped before upload to OpenRouter."
     }
 
     private static func budget(_ command: Invocation, service: GenerationService) async throws -> GenerationBudget {
