@@ -30,7 +30,9 @@ LUTTY_UNIVERSAL=1 LUTTY_VERSION="${tag#v}" LUTTY_BUILD_NUMBER="$(git rev-list --
     LUTTY_OUTPUT_DIR="$scratch" ./Scripts/build-app.sh
 
 bundle="$scratch/Lutty.app"
-/usr/bin/lipo -verify_arch arm64 x86_64 "$bundle/Contents/MacOS/Lutty"
+for architecture in arm64 x86_64; do
+    /usr/bin/lipo -verify_arch "$architecture" "$bundle/Contents/MacOS/Lutty"
+done
 /usr/bin/codesign --verify --deep --strict "$bundle"
 (
     cd "$scratch"
