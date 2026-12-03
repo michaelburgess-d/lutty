@@ -7,9 +7,7 @@ Lutty is a native macOS editor for styling stills and video. The SwiftUI app and
 Lutty runs on Apple silicon and Intel Macs with macOS 14 or later. Quit Lutty before updating.
 
 ```sh
-installer=$(mktemp -t lutty-install)
-curl --fail --silent --show-error --location "https://github.com/michaelburgess-d/lutty/releases/latest/download/install.sh" --output "$installer" && sudo /bin/bash "$installer"
-rm -f "$installer"
+(installer=$(mktemp -t lutty-install) && trap 'rm -f "$installer"' EXIT && curl -fsSL https://github.com/michaelburgess-d/lutty/releases/latest/download/install.sh -o "$installer" && sudo /bin/bash "$installer")
 ```
 
 The installer verifies the release archive's SHA-256 checksum, signs Lutty ad hoc on your Mac, and installs it in `/Applications`. Open Lutty from Applications when the script finishes. [GitHub releases](https://github.com/michaelburgess-d/lutty/releases)
