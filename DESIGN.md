@@ -1,0 +1,539 @@
+# Lutty
+
+| | |
+|---|---|
+| Status | Draft |
+| Date | 2026-12-03 |
+| Author | Michael Burgess |
+| Repo | `~/repo/lutty` · `michaelburgess-d/lutty` |
+| Platform | macOS 14+, Apple Silicon first |
+
+## Overview
+
+Lutty is a native macOS app for applying one saved look to a folder of stills and video, then exporting for a destination. The look is either a built-in heuristic (including an iPhone-style Auto), a stock grade, or a file (`.cube` first, then other LUT and style files the parser actually understands). The picture updates as the user moves through looks. Nothing is written back over the camera original.
+
+The grade is three explicit stages: normalize the capture (display-referred, or Sony S-Log3 into Rec.709), optional Auto, then one creative look. Crop, zoom, and playback are part of the same window. Export presets are named for the place the file is going: Instagram, YouTube, WhatsApp, a high-def still, a high-def master.
+
+## Background and motivation
+
+High-quality camera files do not carry a finished look. A Sony Alpha RAW (`.ARW`) is scene data. S-Log3 / S-Gamut3.Cine video is a log encoding, and the camera's Creative Look is disabled while that picture profile is selected. An iPhone Photographic Style is the opposite shape: a reusable recipe, with exposure still free to change per frame.
+
+The current tools each cover one slice:
+
+- Lightroom previews `.xmp` presets on RAW and can apply one on import. Its video tools do not implement an S-Log3 input transform.
+- DaVinci Resolve 21 grades log and RAW behind a page tab bar. It is the right color pipeline and the wrong weight for "pick a look, export for Instagram."
+- darktable previews a `.dtstyle` on hover and applies a `.cube` in the LUT 3D module. `darktable-cli` can batch that. It is not a video player.
+- Lattice (Video Village) previews a `.cube` on a still or a clip, compares several in a grid, and knows Sony log spaces. It does not browse a camera folder, crop, or export use-case files.
+- `ffmpeg` `lut3d` and `ffplay` preview a cube from the shell. An 8-bit pass bands 10-bit log. There is no look browser.
+
+Lutty is the missing folder workflow: open the card or the shoot folder, see the look on the current frame immediately, apply it to the selection, export a file whose settings match the destination.
+
+## Goals and non-goals
+
+### Goals
+
+- Open one folder of mixed stills and video, or drop files, folders, and look files on the window.
+- Switch looks with a preview that feels immediate: under 100 ms from selection change to an updated viewer when the graded preview texture is already on the GPU.
+- Browse looks as thumbnails of the **current** frame, not as abstract cubes.
+- Apply a look to the current item, the multi-selection, or the filtered folder. The apply is non-destructive.
+- Crop, zoom, pan, scrub, and play at 1×, 1.5×, 2×, and 3×, plus coarser faster and reverse speeds.
+- Export through named presets: Instagram feed, Instagram story/reel, YouTube, WhatsApp, high-def image, high-def video, and Custom.
+- Ship Auto, Auto Color, Auto Tone, and stock looks so the app is useful with an empty look folder.
+- Keep the S-Log3 normalize step and the creative LUT as separate stages so they are not applied twice by accident.
+
+### Non-goals for v1
+
+- Timeline editing, trimming, multicam, titles, audio mixing, or Fairlight-style sound. Audio plays along with the picture when present. It is not edited.
+- A catalog of every shoot on disk. One open folder is the library.
+- Matching Lightroom or Capture One color on Sony RAW. RAW goes through Apple's RAW pipeline.
+- Faithful playback of an entire darktable history stack, Lightroom mask stack, or RawTherapee profile. Partial parsers are explicit and badged.
+- Facial recognition, semantic scene detection, or an iPhone Neural Engine HDR merge.
+- Windows or iOS.
+- Accounts, cloud libraries, or upload.
+
+## Proposed design
+
+### Workspace
+
+One window. A Resolve-style page bar across the top. Four pages:
+
+| Page | Job |
+|---|---|
+| Media | Choose the folder and the item |
+| Looks | Choose the input profile, Auto, and the creative look |
+| Picture | Zoom, pan, crop, scrub, play |
+| Export | Pick a destination preset and run the batch |
+
+Selection, look, crop, input profile, and playhead live in one document model. Changing pages does not reset them.
+
+The viewer is persistent. On Looks, Picture, and Export it occupies the center. Media uses the same viewer as a large selected-item preview beside the grid, so a dropped LUT is visible without leaving the page. A filmstrip of the open folder sits under the viewer on every page.
+
+```mermaid
+flowchart LR
+  subgraph window [Lutty window]
+    tabs[Media / Looks / Picture / Export]
+    film[Filmstrip]
+    viewer[Viewer]
+    page[Page panel]
+  end
+  tabs --> page
+  tabs --> viewer
+  film --> viewer
+```
+
+Empty state, before a folder is open: a drop target that names the two things it accepts, media and looks, and a button that opens a folder. Recent folders are listed under the button.
+
+### Media page
+
+- Toolbar: Open Folder, Include Subfolders (off by default), filter chips All / Stills / Video, a search field on filename.
+- Grid of the folder. Cells show an embedded preview when the file has one (Sony `.ARW` embedded JPEG, video poster frame), the filename, a short badge for the input profile if it is log, and a dot if a look or crop is stored for that item.
+- Click selects. Shift-click and Command-click extend the selection. Arrow keys move the current item. The filmstrip mirrors the filtered order.
+- Double-click, or Enter, switches to Picture with that item.
+- Sorting: name, date modified. Default is name, because camera cards are chronological by name.
+- Subfolders: off means only the chosen directory. On means a breadth-first walk, skipping hidden directories and `Lutty Export`. A folder of more than 5,000 media files stops the walk and shows a count so a home directory drop cannot index the disk.
+
+Drop behavior:
+
+| Dropped item | Result |
+|---|---|
+| Media files | Added to an in-memory bin if no folder is open. If a folder is open, files already in the grid are selected there. Other files appear in a Dropped group with the same preview, edit, and export controls. The app references them in place. |
+| A directory | Becomes the open folder. |
+| A look file | Imports into the look library and becomes the hovered, then selected, creative look. |
+| A mix | Media follows the rule above. Look files import. |
+
+Recent folders: ten security-scoped bookmarks, shown in the empty state and in the File menu.
+
+### Looks page
+
+Left column is the look library. The center is the viewer. A narrow inspector on the right holds the switches that are not a look thumbnail.
+
+Look library sections, top to bottom:
+
+1. **Built-in.** The Auto menu sits above the stock creative looks. Choose from Natural, Rich Contrast, Vibrant, Warm, Cool, and Mono in the look grid.
+2. **Library.** Every imported `.cube` and other parsed file, grouped by the folder they were imported from.
+3. **Unsupported.** Files that were dropped and recognized by extension but failed the parser, each with the reason.
+
+Each creative cell renders the **current frame** through that look, at about 160 px on the long edge. The cell title is the look name. A badge reads `partial` when the parser applied only a subset.
+
+Interactions:
+
+- Moving the selection (click, arrows, hover-with-a-modifier) updates the viewer. Hover previews without committing. Click commits the creative slot for the current item. Option-click commits it for the whole multi-selection.
+- “Apply to Selection” and “Apply to Filtered” preview the target count and copy the creative look, strength, and Auto setting. An unchecked “Include input profile” option applies the profile to eligible clips and shows how many will change. Each item keeps its crop.
+- Strength, 0–100%, sits under the grid. 100% is the look. 0% is identity in the creative slot. Strength is part of the committed decision.
+- Hold the grave accent key to compare against the current input transform and Auto setting. Hold Shift with the same key to compare against the normalized capture alone.
+- Search matches look filename and the built-in names.
+
+Inspector:
+
+- Input profile: Display, S-Log3 / S-Gamut3.Cine, S-Log3 / S-Gamut3. Default for a new video item is Display. A folder default can be set from the inspector ("Use for new clips in this folder"). Stills that are RAW ignore the log profiles and decode as RAW. JPEG, HEIF, PNG, and TIFF are Display.
+- The Auto menu offers Folder Default, Auto, Auto Color, Auto Tone, and Off. Folder Default resolves to Auto for RAW and S-Log3 and Off for display-referred files unless the user sets a folder override.
+- The import inspector lets users assign a cube to either the creative slot or the input stage. A filename containing S-Log3 and 709 or LC-709 prompts the user to choose the role. For an input LUT, the user confirms the source gamut and that the LUT produces Rec.709. It then replaces the built-in S-Log3 conversion for that clip and leaves the creative slot available.
+
+### Picture page
+
+The viewer fills the window. The inspector becomes crop and transport.
+
+Zoom and pan:
+
+- Pinch, or Command-scroll, zooms. A hand tool or two-finger drag pans.
+- `1` fits the crop in the viewer. `2` is 100% of the preview texture. `0` toggles fit and 100%.
+- Range is from a fit that leaves a margin, out to 8× the preview texture.
+- While video is playing, zoom magnifies the playback texture. It does not trigger a higher-resolution redecode. When playback is paused, a still requests a sharper texture for the visible region, capped at the source pixel size for JPEG, HEIF, PNG, TIFF, and the embedded or developed RAW preview. A full RAW redevelop at screen size is requested if the user rests at 100% for 200 ms.
+- Zoom and pan are view state. They are not saved on the item and they are not burned into the export. Crop is saved and is burned in.
+
+Crop:
+
+- `C` toggles crop mode. The crop is a rectangle in source pixels, stored normalized so a preview-resolution interaction maps back to the file.
+- Aspect locks: Original, Free, 1:1, 4:5, 9:16, 16:9. Default is Original, meaning the full frame.
+- Rule-of-thirds grid while the crop is being dragged. Handles on corners and edges. Arrow keys nudge one source pixel. Shift-arrow nudges ten.
+- Choosing an export preset whose aspect differs from the current crop asks once: "Set the crop to 4:5?" with Set and Keep. The preset does not silently replace a crop the user already drew.
+- Export rasterizes the crop, then scales it proportionally. Keeping a crop with a different aspect fits it inside the fixed-size preset frame with black padding. The export preview includes the padding.
+
+Transport, under the viewer:
+
+- Timeline. Click or drag seeks. Hover over the timeline scrubs the picture without starting playback.
+- Play / pause on Space.
+- Speed chips: 1×, 1.5×, 2×, 3×. A menu on the speed chip adds 4× and 8×.
+- `J` / `K` / `L`. `K` pauses. `L` cycles 1×, 1.5×, 2×, 3×. `J` cycles −1×, −1.5×, −2×, −3×. Shift-`L` and Shift-`J` step to 4× then 8× in that direction.
+- `,` and `.` step one frame when paused.
+- The time readout is `current / duration` plus the speed.
+
+### Export page
+
+Preset cards, each named for the use case, with the concrete result under the name (for example "1080×1350 JPEG or H.264"). The current item is previewed through its crop in the destination aspect.
+
+| Preset | Still | Video | Pixels | Other |
+|---|---|---|---|---|
+| Instagram Feed | JPEG q 0.85, sRGB | H.264 High, ~8 Mbps, AAC 160 kbps, 30 fps | 1080×1350, default crop 4:5 | MP4 for video |
+| Instagram Story | JPEG q 0.85 | H.264 High, ~10 Mbps, AAC 160 kbps, 30 fps | 1080×1920, default crop 9:16 | Warn if duration exceeds 90 s. The whole clip is exported. |
+| YouTube 1080p | n/a, hidden for stills | H.264 High, yuv420p, AAC 320 kbps, Rec.709 | 1920×1080, default crop 16:9 | Keep 24, 25, or 30 fps. Other rates become 30. |
+| YouTube 4K | n/a | H.264 High, ~45 Mbps, AAC 320 kbps, Rec.709 | 3840×2160, default crop 16:9 | Keep 24, 25, 30, 50, or 60. Otherwise 30. |
+| WhatsApp | JPEG q 0.75, long edge 1280 | H.264, ~2.5 Mbps, AAC 96 kbps, long edge 1280 | Original aspect | If the estimated video size exceeds 16 MB, drop the video bitrate to 1.2 Mbps once and show the estimate. |
+| High-def image | 16-bit TIFF (ZIP) and a JPEG q 0.95 sibling | n/a, hidden for video | Cropped source pixel size | Copy EXIF where ImageIO can. |
+| High-def video | n/a | ProRes 422 in a `.mov` | Cropped source size, source fps | Rec.709 tags. A second radio, HEVC 10-bit at 0.5 bits per pixel per frame, is on the same card for when ProRes is too large. |
+| Custom | User JPEG quality or TIFF | User H.264 or HEVC bitrate, or ProRes 422 / 422 HQ | User long edge, user aspect | |
+
+Destination defaults to `<open folder>/Lutty Export/`, created on the first export. The user can pick another folder. The export filename is `<original-stem>__<preset-slug>.<ext>`. An existing file gets `-<n>` before the extension. The source path is never opened for writing.
+
+Batch: the current multi-selection, or the filtered folder if the selection is a single item and the user chooses "Filtered folder". Stills and video form one queue. Two still encodes run at once. One video encode runs at a time. Each row shows waiting, rendering, writing, done, or the error string. The queue survives a page change and is cancelled on quit only after a confirm if a job is running.
+
+The export inspector offers a location metadata switch. It defaults to off for sharing presets and on for high-def masters. JPEG and TIFF can retain supported EXIF fields. A `Lutty` keyword records the look name, strength, Auto setting, and input profile. Video can retain creation date through QuickTime metadata. GPS is copied only when the location switch is on and the output format supports it.
+
+### Color pipeline
+
+Every preview and every export uses the same graph. Preview and export differ in resolution and in the final scale, not in the order of operations.
+
+```mermaid
+flowchart TD
+  decode[Decode to float RGB]
+  input{Input profile}
+  display[Tag as display Rec.709]
+  slog[Inverse S-Log3, gamut matrix, Rec.709 OETF]
+  technical[Technical LUT to Rec.709]
+  raw[CIRAWFilter baseline develop]
+  auto{Auto enabled?}
+  heur[Heuristic Auto]
+  creative{Creative slot}
+  stock[Stock parametric look]
+  file[File LUT at strength]
+  ident[Identity]
+  crop[Crop]
+  scale[Scale to viewer or export size]
+
+  decode --> input
+  input -->|Display| display
+  input -->|S-Log3| slog
+  input -->|User-selected input LUT| technical
+  input -->|RAW still| raw
+  display --> auto
+  slog --> auto
+  technical --> auto
+  raw --> auto
+  auto -->|yes| heur --> creative
+  auto -->|no| creative
+  creative -->|stock| stock --> crop
+  creative -->|file| file --> crop
+  creative -->|Natural at 0 strength| ident --> crop
+  crop --> scale
+```
+
+The input stage produces floating-point display-referred Rec.709. Creative LUTs operate in that space. An assigned technical LUT receives the declared log encoding directly and produces Rec.709 for the remaining stages.
+
+S-Log3 is the published Sony curve, not a bundled `.cube`. The implementation is tested against Sony's published middle gray: code value 420/1023 (about 41% IRE) maps to scene-linear 0.18, then through the Rec.709 opto-electronic transfer. S-Gamut3.Cine and S-Gamut3 use the published matrices into Rec.709 primaries. A second neutral point checks highlight decoding. Chromatic test patches cover the two gamut matrices independently.
+
+Auto analyzes a 256 px long-edge proxy in linear light after the input transform. Auto applies all five steps below. Auto Color uses steps 1, 2, and 5. Auto Tone uses steps 1, 3, and 4.
+
+1. Ignore pixels below the 2nd percentile and above the 95th percentile of luminance.
+2. Gray-world white balance on what remains. Gains are clamped so no channel moves more than 1.5× relative to the others.
+3. Exposure moves the 50th percentile of luminance to linear 0.18, clamped to ±2 stops.
+4. Contrast sets the 0.5th percentile near a lifted black (linear 0.005) and the 98th percentile near a display white that is not hard-clipped (the shoulder keeps the top 2% of the original histogram from becoming 1.0).
+5. A fixed vibrance of 0.15 lifts saturation on pixels whose saturation is under 0.4, and does nothing above that.
+
+For video, measure up to five frames at evenly spaced points between 10% and 90% of the clip. Use the median of the resulting parameters for the entire clip to prevent changes in brightness or white balance during playback. Preview, scrub, and export use the same parameters. The inspector displays the exposure and white-balance adjustments for the selected mode.
+
+Stock looks are parametric and run after Auto, in the creative slot. Natural is identity. Rich Contrast is an S-curve with slightly lifted blacks and a warm shadow bias. Vibrant raises mid-tone saturation and leaves a hue window around orange (about 20°–45°) less boosted, so skin does not get the full saturation move. Warm and Cool are white-balance biases of about ±800 K in the grade, not a rewrite of camera white balance. Mono uses Rec.709 luminance weights. One creative occupant at a time: choosing a file look replaces the stock look, and choosing a stock look replaces the file look. Auto stays as it was.
+
+File LUT application is tetrahedral interpolation in float. Strength lerps the LUT output toward the input. Map input values into the cube’s declared domain and clamp at its bounds. Use [0, 1] for a cube with no declared domain.
+
+### Preview architecture
+
+```mermaid
+sequenceDiagram
+  participant UI
+  participant Cache
+  participant Decode
+  participant Metal
+  UI->>Cache: preview key for item, time, look, size
+  alt hit
+    Cache-->>UI: texture
+  else miss
+    UI->>Decode: frame at preview size
+    Decode-->>Metal: float RGB
+    Metal-->>Cache: graded texture
+    Cache-->>UI: texture
+  end
+```
+
+Layers:
+
+- **Session document.** The open folder, selection, and per-item decisions. In memory, mirrored to SQLite on change.
+- **Decode.** Stills: ImageIO for JPEG, HEIF, PNG, TIFF. RAW: the embedded preview for the grid immediately, then `CIRAWFilter` at preview size for the viewer. Video: `AVAssetImageGenerator` for posters and for scrubbing, `AVPlayer` for 1×–3× playback.
+- **Grade.** A Metal command buffer samples the float texture through the pipeline above. The LUT is a 3D texture. Stock looks and Auto are small compute kernels, not baked cubes, so strength and Auto can change without rebuilding a file.
+- **Cache.** `~/Library/Caches/Lutty/`, LRU, 2 GB. Key is file resource id, file size, modification time, look id, look file modification time, resolved Auto mode and parameter revision, input profile and technical LUT revision, strength, crop (for cropped thumbnails only), preview long edge, and source frame timestamp. Playback grades decoded frames at their presentation timestamps. Look-cell thumbnails do not update during playback. They refresh when playback pauses or a scrub gesture ends. That keeps the GPU on the viewer.
+
+Latency budget on an M-series Mac, viewer long edge ≤ 2048:
+
+| Event | Target |
+|---|---|
+| Look change, texture resident, LUT resident | < 16 ms GPU, < 100 ms to pixels on screen |
+| Look change, JPEG already decoded this session | < 100 ms |
+| First view of a JPEG in the folder | < 300 ms |
+| Grid cell from an ARW embedded JPEG | < 200 ms |
+| First CIRAW develop at preview size | < 500 ms |
+| Scrub seek to a nearby H.264/HEVC frame | < 150 ms when the keyframe is within about a second |
+
+Export ignores the preview cache and runs the same graph at the export pixel size. A 33-point or 65-point cube is the expected LUT size. A cube larger than 128 on a side is rejected.
+
+Look-cell generation is ordered by visibility in the look grid. Offscreen cells wait. Changing the current frame cancels queued cell renders.
+
+### Video playback and scrub
+
+| Speed | Mechanism |
+|---|---|
+| 1×, 1.5×, 2×, 3× forward | `AVPlayer.rate` |
+| −1×, −1.5×, −2×, −3× | `AVPlayer.rate` when the asset supports reverse. If playback stalls for more than 250 ms, fall through to stepped scrub. |
+| 4×, 8×, and failed reverse | A timer steps the playhead by `speed / nominalFrameRate` seconds and asks the image generator for that time. The picture is coarser. The speed chip stays accurate. |
+
+Scrubbing prefers `AVAssetImageGenerator` with a tolerance of half a frame when paused or dragging slowly, and a tolerance of about 0.25 s when the pointer is moving quickly, so a fast drag stays on the GPU budget. The generator's requested size is the viewer size, not the source size.
+
+Frame step uses the asset's nominal frame rate. If the track reports nothing usable, the step is 1/30 s.
+
+Audio follows `AVPlayer` at 1× only. Above 1× and in reverse, audio is muted. The transport does not offer an audio panel.
+
+### Look file support
+
+| Format | v1 | Behavior |
+|---|---|---|
+| `.cube` | Yes | 3D LUT, `LUT_3D_SIZE`, `DOMAIN_MIN/MAX` defaulting to 0 and 1. 1D cubes are applied as a per-channel curve. Title from `TITLE` or the filename. |
+| `.3dl` | Yes | Autodesk 3D LUT, 12-bit mesh scaled into 0–1. |
+| Hald CLUT `.png` | Yes | Square image whose side is a cube of N³ identity, applied like a cube. |
+| Built-in Auto and stock looks | Yes | Kernels, not files. |
+| `.xmp` Lightroom preset | Partial | Read `crs:` exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, saturation, vibrance, and the tone curve. Ignore masks, profiles, color mix, and local edits. Badge `partial`. If none of those fields exist, the file is listed as unsupported. |
+| `.pp3` RawTherapee | Partial | Read exposure, contrast, saturation, and the curve if present. Badge `partial`. |
+| `.dtstyle` | Partial | darktable style XML. Apply only `exposure`, `colorbalancergb` global sliders, and a `lut3d` module when the referenced cube is in the look library. Any other module puts the file in Unsupported with the module names listed. |
+| `.look`, `.drx`, ICC as a grade | No | Listed as unsupported with the extension. |
+
+Parsers never execute file contents. They read text or pixels up to a size cap (32 MB for a LUT or style file).
+
+### Data model
+
+Originals stay where they are. Lutty stores decisions in SQLite at `~/Library/Application Support/Lutty/library.sqlite`.
+
+```swift
+struct ItemDecision: Codable {
+    var fileBookmark: Data          // security-scoped bookmark
+    var fileSize: Int64
+    var modified: Date
+    var inputProfile: InputProfile  // display, Sony log, or Sony log with a technical LUT
+    var auto: AutoMode              // folderDefault, auto, color, tone, off
+    var creative: CreativeRef       // .stock(StockLook) or .file(LookID) or .natural
+    var strength: Float             // 0...1
+    var crop: NormalizedCrop        // full frame if unset
+}
+
+struct LookRecord: Codable {
+    var id: UUID
+    var bookmark: Data
+    var kind: LookKind              // cube, threeDL, hald, xmpPartial, pp3Partial, dtstylePartial
+    var displayName: String
+    var partial: Bool
+    var unsupportedReason: String?
+}
+```
+
+Identity of an item is the bookmark resolved to a path, checked against size and modification time. If the file moved and the bookmark still resolves, the decision follows. If the bookmark breaks, the decision is kept and the row is shown under Missing until the user locates the file.
+
+No sidecar is written next to camera files in v1. A read-only camera card still works.
+
+### Failure modes
+
+| Case | What the user sees |
+|---|---|
+| Sony monitoring cube imported for S-Log3 footage | The role prompt offers the input stage. The inspector shows the selected LUT and input gamut. |
+| Display input on actual S-Log3 footage | The picture stays flat. The input control is the fix, and the badge on the filmstrip stays "Display". |
+| JPEG with Auto left on | Auto's default for JPEG is off. If the user turns it on, the stop and gain readout shows the move. |
+| 8-bit banding | Preview and export grade in float. The export codec's bit depth is what can still band. High-def video defaults to ProRes 422. |
+| Unparsed style | The file sits in Unsupported with the reason. It cannot be applied. |
+| Mixed log and graded clips in one folder | Input profile is per item. Apply-to-filtered copies the profile only when the user includes it. The confirm names the count of items whose profile will change. |
+| RAW color differs from Lightroom | Accepted. The RAW path is `CIRAWFilter` baseline. No camera-matching profile is claimed. |
+| Decode failure | The cell shows the filename and the AVFoundation or ImageIO error. Export skips that item and continues the queue. |
+| Disk full during export | The queue pauses and identifies the failed item. Each job writes to a temporary sibling and publishes its final filename after the encoder finishes successfully. A failed job removes its temporary output and can be retried. |
+
+## Interfaces
+
+The grade graph is the boundary between UI and render. Pages do not call Metal.
+
+```swift
+struct GradeRequest {
+    var source: SourceFrame          // texture or pixel buffer, float RGB, display or scene as declared
+    var input: InputProfile
+    var auto: AutoParameters?       // resolved for the still or clip
+    var creative: CreativeRef
+    var strength: Float
+    var crop: NormalizedCrop
+    var outputLongEdge: Int
+}
+
+protocol GradeEngine {
+    func grade(_ request: GradeRequest) async throws -> GradedFrame
+}
+
+protocol LookParser {
+    func parse(url: URL) -> ParseResult   // .look(LookRecord, LUTData?) | .unsupported(String)
+}
+```
+
+`GradeEngine` is the only path that produces pixels for the viewer, the look cells, and the exporter. Tests call it with a synthetic ramp and a known cube.
+
+## Alternatives considered
+
+### Shell out to ffmpeg and darktable-cli
+
+A folder watcher would write a temporary still, call `ffmpeg` `lut3d` or `darktable-cli --style`, and reload the JPEG. This reuses correct file parsers and the S-Log3 cubes the user already has.
+
+Rejected as the interactive path. Process startup and a full encode miss the 100 ms look-switch target. Hovering a grid of forty looks would launch forty processes. `darktable-cli` also cannot play a clip or crop a timeline. A CLI export fallback can exist later for headless batch. It is not the app.
+
+### Drive DaVinci Resolve through its scripting API
+
+Resolve already has the page model, the log transform, and cube application. A script could load a folder, apply a still grade, and render presets.
+
+Rejected. Resolve must be installed and running, scripting is version-fragile, and a hover preview cannot round-trip through the Resolve process inside 100 ms. Lutty would be a panel in front of another app, which fails the "one window, folder in, file out" goal.
+
+### Native Swift, AVFoundation, Metal
+
+Chosen. One process owns the folder, the document, the GPU grade, playback, and the encoder. `AVAssetWriter` and VideoToolbox cover H.264, HEVC, and ProRes. ImageIO and `CIRAWFilter` cover the still types. The LUT kernel is small. The cost is that we implement S-Log3 and the partial style parsers ourselves, and RAW color will not match Adobe.
+
+## Security and privacy
+
+- No account, no network calls, no analytics. The app does not request a network entitlement in v1.
+- Media and looks are read through security-scoped bookmarks. Export writes only to the destination folder the user picked.
+- LUT and style files are data. The parsers do not interpret them as code, do not follow `LUT_3D_INPUT_RANGE` into a decoder plugin, and refuse files over 32 MB or cubes over 128³.
+- The cache contains decoded picture data. It lives in the user cache directory and is cleared from the app menu ("Empty Preview Cache").
+- Logs do not include pixel buffers, filenames of other users, or the contents of a LUT. They include the look kind, the error code, and a hash of the path.
+
+Sandbox: v1 is a Developer ID app with sandbox entitlements for user-selected files (`com.apple.security.files.user-selected.read-write`) and bookmarks (`com.apple.security.files.bookmarks.app-scope`). That keeps an App Store build possible later without a different file model.
+
+## Observability
+
+`os.Logger` subsystem `d.michaelburgess.lutty`, categories `parse`, `grade`, `decode`, `export`.
+
+Logged:
+
+- Parse failure: extension, byte size, reason code (`cubeSize`, `cubeDomain`, `xmlModuleUnsupported`, `truncated`).
+- Grade failure: which stage (decode, input, auto, lut, encode).
+- Export failure: preset id, OSStatus, whether the partial file was removed.
+- Cache eviction when the cap is hit, as a count, not a path list.
+
+A "Copy Debug Info" item in the menu copies the last 200 log lines and the app version. There is no crash uploader.
+
+## Rollout
+
+v1 ships as one Mac app behind the PR sequence at the bottom of this document. There is no feature flag service. The partial parsers are always on and always badged, so a bad parse is visible rather than gated.
+
+Rollback of a bad build is the previous Developer ID build. The SQLite schema is versioned. A newer app reads an older library. An older app refuses a newer library and says so, without rewriting it.
+
+## Risks
+
+| Risk | Severity | Mitigation |
+|---|---|---|
+| S-Log3 matrix or curve is slightly wrong and every log clip looks off | Major | Test the curve on published middle gray and a second neutral patch. Test the gamut matrix with chromatic patches for both Sony gamuts. Show the input profile on the filmstrip. |
+| Users assign a Sony monitoring cube as a creative look | Major | Prompt for the LUT role and display Input, Auto, and Look in the inspector. |
+| `CIRAWFilter` color disappoints next to Lightroom | Major | Stated in the UI the first time an `.ARW` is opened, one sentence, dismissible. Not papered over with a fake camera profile. |
+| Fast scrub on long-GOP HEVC misses the 150 ms target | Major | Wider generator tolerance while the pointer is moving. 4× and 8× are defined as stepped, not as realtime decode. |
+| Partial `.xmp` / `.dtstyle` support is mistaken for a full develop | Major | `partial` badge, and the inspector lists which fields were applied and which modules were skipped. |
+| Preview cache grows with 4K frame grabs | Minor | 2 GB LRU and an explicit empty command. |
+| Apply-to-filtered changes input profile on graded clips in the same folder | Major | Confirm dialog names how many profiles will change. |
+
+## Key decisions
+
+1. **One native app, not a wrapper around Resolve, darktable, or ffmpeg.** Hover preview at the stated latency requires an in-process GPU grade. CLI tools remain a possible later batch path, not the viewer.
+2. **Three-stage grade: input, Auto, one creative look.** This is the iPhone split between develop and style, and it is how a technical log transform and a Rec.709 cube stay from being stacked by accident.
+3. **Built-in S-Log3 normalization uses the Sony curve and gamut matrices.** An assigned technical LUT can supply Rec.709 for a clip. Creative cubes operate in Rec.709.
+4. **Auto combines histogram-based tonal and color adjustments.** RAW and log use Auto by default. Auto Color and Auto Tone are available independently.
+5. **Four pages, persistent viewer and filmstrip.** Media, Looks, Picture, and Export match the work (choose files, choose a look, adjust the frame, write the file) without a second window and without dropping the playhead on a page change.
+6. **Decisions live in an Application Support database. Originals are never written.** Camera cards can be read-only. No sidecar in v1.
+7. **`.cube` ships first, followed by `.3dl` and Hald PNG in v1.** Lightroom, RawTherapee, and darktable imports show which fields Lutty can apply or why the file is unsupported.
+8. **Export presets are use cases with fixed numbers.** Custom exists for everything else. The source file is not an output path.
+9. **Playback at 1×–3× is a player rate. Faster and failed reverse are stepped scrubs.** The control does not pretend a long-GOP file can decode at 8×.
+10. **Developer ID with sandbox file entitlements.** Local, no network, bookmarks from the first build.
+
+## Open questions
+
+None that block the PR sequence. Two choices were made here and can be reversed before the export PR if you want them reversed:
+
+- High-def video defaults to ProRes 422 rather than HEVC. HEVC 10-bit is the other radio on that same card.
+- Instagram Story exports the whole clip and only warns past 90 seconds. Trimming is out of v1.
+
+## PR plan
+
+Each PR is mergeable on its own and leaves the app building. Later PRs depend on earlier ones as listed. This document is the spec, not one of these PRs.
+
+### PR 1 — App shell and page bar
+
+- Files: `Lutty.xcodeproj`, `Lutty/App`, `Lutty/Pages`, `Lutty/Viewer/EmptyViewer.swift`
+- Dependencies: none
+- Description: SwiftUI app, four-page bar, empty viewer, empty filmstrip, menu with Open Folder disabled behind a command. Window state restores the last page index only.
+
+### PR 2 — Open a folder and drag media
+
+- Files: `Lutty/Media/FolderSession.swift`, `Lutty/Media/Grid.swift`, `Lutty/Media/Filmstrip.swift`, `Lutty/Bookmarks.swift`
+- Dependencies: PR 1
+- Description: Security-scoped folder bookmark, grid and filmstrip, still/video filter, subfolder toggle, drag-and-drop of files and folders, recent folders. Cells use a generic icon until PR 3.
+
+### PR 3 — Still viewer, zoom, and pan
+
+- Files: `Lutty/Viewer/StillDecoder.swift`, `Lutty/Viewer/ZoomPan.swift`
+- Dependencies: PR 2
+- Description: ImageIO decode of JPEG, HEIF, PNG, TIFF, and the ARW embedded preview. Fit and 100%, pinch zoom, pan. Keyboard `1`, `2`, and `0`.
+
+### PR 4 — Video play, scrub, and speed
+
+- Files: `Lutty/Viewer/Player.swift`, `Lutty/Viewer/Scrubber.swift`, `Lutty/Viewer/Transport.swift`
+- Dependencies: PR 3
+- Description: `AVPlayer` for 1×, 1.5×, 2×, 3×. Timeline hover-scrub and drag. `J`/`K`/`L`. Frame step. 4× and 8× stepped playback. Audio only at 1×.
+
+### PR 5 — Cube parser and Metal grade
+
+- Files: `Lutty/Grade/CubeParser.swift`, `Lutty/Grade/GradeEngine.swift`, `Lutty/Grade/LUT.metal`, `Lutty/Grade/GradeEngineTests.swift`
+- Dependencies: PR 3
+- Description: Parse `.cube`, upload a 3D texture, tetrahedral sample, strength mix. Viewer shows the graded still. Tests cover a known identity cube and a known gain cube. Can land in parallel with PR 4, and must merge before PR 6.
+
+### PR 6 — Look library, live thumbnails, compare
+
+- Files: `Lutty/Looks/LookLibrary.swift`, `Lutty/Looks/LookGrid.swift`, `Lutty/Cache/PreviewCache.swift`
+- Dependencies: PR 4, PR 5
+- Description: Import cubes by drop or folder. Cells show the current frame. Hover previews, click commits for the item, Option-click commits for the selection. Hold `\`` to bypass the creative slot. LRU preview cache.
+
+### PR 7 — Input profiles, Auto, and stock looks
+
+- Files: `Lutty/Grade/SLog3.swift`, `Lutty/Grade/Auto.swift`, `Lutty/Grade/StockLooks.swift`, tests beside them
+- Dependencies: PR 5
+- Description: S-Log3 inverse and both gamut matrices, with the middle-gray test. Auto, Auto Color, and Auto Tone with parameter readouts and clip-level analysis. Six stock looks. Auto defaults to enabled for RAW and log. Add the input LUT role and gamut selector. Can merge after PR 5 and wire into the inspector in PR 6's UI, or land just after PR 6.
+
+### PR 8 — Crop
+
+- Files: `Lutty/Viewer/Crop.swift`
+- Dependencies: PR 3
+- Description: Normalized crop, aspect locks, thirds overlay, keyboard nudge. Viewer and later export honor it. Independent of the grade PRs aside from the viewer.
+
+### PR 9 — Decision store
+
+- Files: `Lutty/Store/LibraryStore.swift`, `Lutty/Store/Schema.sql`
+- Dependencies: PR 2, PR 6, PR 7, PR 8
+- Description: SQLite decisions for input, Auto, creative look, strength, and crop. Bookmarks. Missing-file state. Apply to the filtered folder with the profile-change confirm.
+
+### PR 10 — Export presets and queue
+
+- Files: `Lutty/Export/Presets.swift`, `Lutty/Export/StillExporter.swift`, `Lutty/Export/VideoExporter.swift`, `Lutty/Export/Queue.swift`
+- Dependencies: PR 7, PR 8, PR 9
+- Description: The preset table in this document, destination folder, non-overwrite filenames, still and video encode through the same `GradeEngine`, batch queue, EXIF copy and the Lutty keyword, WhatsApp size retry, story duration warning.
+
+### PR 11 — 3DL, Hald, and partial style parsers
+
+- Files: `Lutty/Grade/ThreeDLParser.swift`, `Lutty/Grade/HaldParser.swift`, `Lutty/Grade/PartialStyles.swift`
+- Dependencies: PR 6
+- Description: `.3dl` and Hald PNG as full LUTs. Partial `.xmp`, `.pp3`, and `.dtstyle` with the `partial` badge and the unsupported-module list. Size caps.
+
+### PR 12 — Preview performance pass
+
+- Files: touch `PreviewCache`, `LookGrid`, `Player`
+- Dependencies: PR 6, PR 10
+- Description: Visible-cell priority, cancel on frame change, frozen look thumbnails during playback, scrub tolerance while the pointer moves quickly. Check the latency table on an M-series Mac with a folder of JPEG, one ARW, and one 10-bit HEVC clip.
+
+## References
+
+- Sony, *Technical Summary for S-Gamut3.Cine/S-Log3 and S-Gamut3/S-Log3*. Middle gray at 41% IRE is the test point for the inverse curve.
+- darktable user manual, `darktable-cli` and the LUT 3D module. A `.cube` is display-referred and clips to 0–1. A `.dtstyle` is a history stack, which is why Lutty only maps a subset.
+- Video Village, Lattice. Prior art for cube preview, grid compare, and Quick Look. Lutty does not try to be a LUT laboratory. It adds the folder, the crop, and the use-case export.
+- DaVinci Resolve page bar. The interaction model for "one window, several jobs, shared playhead." Lutty's pages are Media, Looks, Picture, and Export.
+- FFmpeg `lut3d` filter. Tetrahedral interpolation is the method the Metal kernel should match closely enough that a cube preview agrees with an `ffmpeg` render of the same display-referred frame.
