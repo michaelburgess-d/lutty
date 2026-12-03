@@ -1,0 +1,506 @@
+@preconcurrency import AVFoundation
+import CoreImage
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import LuttyCore
+
+// MARK: Fixtures
+
+private func scratchDirectory() throws -> URL {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyUnify-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    return directory
+}
+
+private let chart = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
+
+/// A PNG filled with horizontal colour bands (sRGB components, bottom to top).
+private func still(_ url: URL, width: Int = 320, height: Int = 240, bands: [(Double, Double, Double)]) throws {
+    let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: GradeEngine.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let bandHeight = CGFloat(height) / CGFloat(bands.count)
+    for (index, color) in bands.enumerated() {
+        context.setFillColor(CGColor(colorSpace: GradeEngine.sRGB, components: [color.0, color.1, color.2, 1])!)
+        context.fill(CGRect(x: 0, y: CGFloat(index) * bandHeight, width: CGFloat(width), height: bandHeight + 1))
+    }
+    let image = try #require(context.makeImage())
+    let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    #expect(CGImageDestinationFinalize(destination))
+}
+
+/// Stereo float PCM written as WAV. `sample` maps a time in seconds to one amplitude for both channels.
+private func wave(_ url: URL, seconds: Double, sample: (Double) -> Float) throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+    let frames = AVAudioFrameCount(seconds * 48_000)
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+    buffer.frameLength = frames
+    let channels = try #require(buffer.floatChannelData)
+    for index in 0..<Int(frames) {
+        let value = sample(Double(index) / 48_000)
+        channels[0][index] = value
+        channels[1][index] = value
+    }
+    let file = try AVAudioFile(forWriting: url, settings: format.settings)
+    try file.write(from: buffer)
+}
+
+private func sine(_ frequency: Double, _ amplitude: Float) -> (Double) -> Float {
+    { amplitude * Float(sin(2 * .pi * frequency * $0)) }
+}
+
+/// A kick-and-click track at a steady tempo.
+private func clicks(bpm: Double, offset: Double = 0) -> (Double) -> Float {
+    let period = 60 / bpm
+    return { time in
+        guard time >= offset else { return 0 }
+        let phase = (time - offset).truncatingRemainder(dividingBy: period)
+        guard phase < 0.08 else { return 0 }
+        let decay = Float(exp(-phase * 60))
+        return decay * Float(0.7 * sin(2 * .pi * 70 * phase) + 0.3 * sin(2 * .pi * 2_500 * phase))
+    }
+}
+
+/// A short H.264 clip at 30 fps with a slowly changing solid colour and optional AAC stereo audio.
+private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil, in directory: URL) async throws {
+    let writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension == "mov" ? .mov : .mp4)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 96,
+    ])
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 96,
+    ])
+    writer.add(input)
+    var sound: AVAssetWriterInput?
+    var description = AudioStreamBasicDescription(
+        mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+        mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+    var format: CMAudioFormatDescription?
+    CMAudioFormatDescriptionCreate(allocator: nil, asbd: &description, layoutSize: 0, layout: nil, magicCookieSize: 0,
+                                   magicCookie: nil, extensions: nil, formatDescriptionOut: &format)
+    if audio != nil {
+        let soundInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128_000,
+        ], sourceFormatHint: format)
+        writer.add(soundInput)
+        sound = soundInput
+    }
+    #expect(writer.startWriting())
+    writer.startSession(atSourceTime: .zero)
+    let context = CIContext()
+    let frames = Int(seconds * 30)
+    let samples = Int(seconds * 48_000)
+    var frame = 0
+    var sample = 0
+    while frame < frames || (sound != nil && sample < samples) {
+        var progressed = false
+        if frame < frames, input.isReadyForMoreMediaData {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, try #require(adaptor.pixelBufferPool), &buffer)
+            let pixels = try #require(buffer)
+            let level = 0.3 + 0.4 * Double(frame) / Double(frames)
+            context.render(CIImage(color: CIColor(red: level, green: 0.5, blue: 1 - level))
+                .cropped(to: CGRect(x: 0, y: 0, width: 160, height: 96)), to: pixels)
+            #expect(adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)))
+            frame += 1
+            if frame == frames { input.markAsFinished() }
+            progressed = true
+        }
+        if let sound, let audio, sample < samples, sound.isReadyForMoreMediaData {
+            let count = min(4_096, samples - sample)
+            var values = [Float](repeating: 0, count: count * 2)
+            for index in 0..<count {
+                let value = audio(Double(sample + index) / 48_000)
+                values[index * 2] = value
+                values[index * 2 + 1] = value
+            }
+            var block: CMBlockBuffer?
+            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: count * 8, blockAllocator: nil,
+                                               customBlockSource: nil, offsetToData: 0, dataLength: count * 8,
+                                               flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+            let data = try #require(block)
+            values.withUnsafeBytes { _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: data,
+                                                                       offsetIntoDestination: 0, dataLength: count * 8) }
+            var buffer: CMSampleBuffer?
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: nil, dataBuffer: data, formatDescription: try #require(format), sampleCount: count,
+                presentationTimeStamp: CMTime(value: CMTimeValue(sample), timescale: 48_000), packetDescriptions: nil,
+                sampleBufferOut: &buffer)
+            #expect(sound.append(try #require(buffer)))
+            sample += count
+            if sample == samples { sound.markAsFinished() }
+            progressed = true
+        }
+        if !progressed { try await Task.sleep(for: .milliseconds(2)) }
+    }
+    await writer.finishWriting()
+    #expect(writer.status == .completed)
+}
+
+private func rgb(_ image: CIImage, x: Double, y: Double, engine: GradeEngine) -> [Float] {
+    var pixel = [Float](repeating: 0, count: 4)
+    let point = CGRect(x: (image.extent.width * x).rounded(), y: (image.extent.height * y).rounded(), width: 1, height: 1)
+    pixel.withUnsafeMutableBytes { buffer in
+        engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: 16, bounds: point, format: .RGBAf,
+                              colorSpace: GradeEngine.rec709)
+    }
+    return Array(pixel.prefix(3))
+}
+
+private func chroma(_ pixel: [Float]) -> Float { (pixel.max() ?? 0) - (pixel.min() ?? 0) }
+
+private struct OutputInfo {
+    let width: Int
+    let height: Int
+    let fps: Float
+    let duration: Double
+    let videoDuration: Double
+    let audioDuration: Double?
+}
+
+private func inspect(_ url: URL) async throws -> OutputInfo {
+    let asset = AVURLAsset(url: url)
+    let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let (size, fps, range) = try await video.load(.naturalSize, .nominalFrameRate, .timeRange)
+    let audio = try await asset.loadTracks(withMediaType: .audio).first
+    let audioRange = try await audio?.load(.timeRange)
+    return OutputInfo(width: Int(size.width), height: Int(size.height), fps: fps, duration: try await asset.load(.duration).seconds,
+                      videoDuration: range.duration.seconds, audioDuration: audioRange?.duration.seconds)
+}
+
+/// Amplitude of one frequency over a stretch of decoded stereo audio (Goertzel on the left channel).
+private func level(of frequency: Double, in samples: [Float], from start: Double, to end: Double) -> Double {
+    let first = Int(start * 48_000)
+    let last = min(samples.count / 2, Int(end * 48_000))
+    guard last > first else { return 0 }
+    let coefficient = 2 * cos(2 * .pi * frequency / 48_000)
+    var (previous, earlier) = (0.0, 0.0)
+    for index in first..<last {
+        let value = Double(samples[index * 2]) + coefficient * previous - earlier
+        earlier = previous
+        previous = value
+    }
+    let power = previous * previous + earlier * earlier - coefficient * previous * earlier
+    return 2 * sqrt(max(0, power)) / Double(last - first)
+}
+
+private func decodedAudio(_ url: URL) async throws -> [Float] {
+    let asset = AVURLAsset(url: url)
+    let tracks = try await asset.loadTracks(withMediaType: .audio)
+    let reader = try UnifyPCMReader(asset: asset, tracks: tracks, rate: 48_000, channels: 2)
+    var samples: [Float] = []
+    while let chunk = try reader.next() { samples += chunk.samples }
+    return samples
+}
+
+private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
+    var options = UnifyOptions(style: style)
+    options.draft = true
+    options.canvas = .square1080
+    options.framing = .fill
+    return options
+}
+
+// MARK: Analysis
+
+@Test func unifyAnalysisClassifiesBrightnessAndDetectsEdits() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let dark = directory.appending(path: "dark.png")
+    let bright = directory.appending(path: "bright.png")
+    try still(dark, bands: [(0.08, 0.08, 0.1)])
+    try still(bright, width: 200, height: 300, bands: [(0.9, 0.88, 0.85)])
+    var edited = Grade()
+    edited.look = Cube(stock: .warm)
+    var cropped = Grade()
+    cropped.crop = .square
+    let items = try await Unify.analyze([UnifySource(url: dark), UnifySource(url: bright, grade: edited),
+                                         UnifySource(url: dark, grade: cropped)])
+    #expect(items.map(\.brightness) == [.dark, .bright, .dark])
+    #expect(items[0].meanLuma < 0.15 && items[1].meanLuma > 0.75)
+    #expect(items[0].kind == .photo && items[0].width == 320 && items[0].height == 240)
+    #expect(items[2].width == 240 && items[2].height == 240)
+    #expect(!items[0].hasEdits && items[1].hasEdits)
+    #expect(items[0].captureDate != nil)
+
+    await #expect(throws: LuttyError.self) {
+        try await Unify.analyze([UnifySource(url: directory.appending(path: "notes.txt"))])
+    }
+}
+
+@Test func unifyAnalysisMeasuresClipDurationAndAudio() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let talking = directory.appending(path: "talking.mov")
+    try await clip(talking, seconds: 2, audio: { $0 < 0.5 ? 0 : sine(440, 0.3)($0) }, in: directory)
+    let silent = directory.appending(path: "silent.mp4")
+    try await clip(silent, seconds: 1, in: directory)
+    let items = try await Unify.analyze([UnifySource(url: talking), UnifySource(url: silent)])
+    #expect(items[0].kind == .clip && abs((items[0].duration ?? 0) - 2) < 0.05 && items[0].fps == 30)
+    #expect(items[0].hasAudio && !items[1].hasAudio && items[1].activity == nil)
+    #expect(items[0].width == 160 && items[0].height == 96)
+    #expect(abs((items[0].soundStart ?? 0) - 0.5) < 0.06 && abs((items[0].soundEnd ?? 0) - 2) < 0.06)
+
+    var muted = Grade()
+    muted.audio.muted = true
+    #expect(try await !Unify.analyze([UnifySource(url: talking, grade: muted)])[0].hasAudio)
+}
+
+@Test func unifyBeatTrackerFindsAKnownTempo() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let track = directory.appending(path: "clicks.wav")
+    try wave(track, seconds: 10, sample: clicks(bpm: 120, offset: 0.1))
+    let result = try await Unify.analyzeSoundtrack(track)
+    let tempo = try #require(result.tempo)
+    #expect(abs(tempo - 120) <= 2)
+    #expect(abs(result.duration - 10) < 0.01)
+    let later = result.beats.filter { $0 > 1 }
+    #expect(later.count >= 16)
+    for beat in later {
+        let grid = 0.1 + ((beat - 0.1) / 0.5).rounded() * 0.5
+        #expect(abs(beat - grid) <= 0.03, "beat \(beat) is off the grid at \(grid)")
+    }
+
+    let quiet = directory.appending(path: "silence.wav")
+    try wave(quiet, seconds: 5) { _ in 0 }
+    let silence = try await Unify.analyzeSoundtrack(quiet)
+    #expect(silence.beats.isEmpty && silence.tempo == nil && abs(silence.duration - 5) < 0.01)
+    let picture = try await Unify.analyzeSoundtrack(chart)
+    #expect(picture.beats.isEmpty && picture.duration > 3)
+}
+
+// MARK: Rendering
+
+@Test func unifyRendersPhotosToTheExpectedFile() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var sources: [UnifySource] = []
+    for (index, color) in [(0.9, 0.2, 0.2), (0.2, 0.8, 0.3), (0.2, 0.3, 0.9)].enumerated() {
+        let url = directory.appending(path: "photo\(index).png")
+        try still(url, width: 480, height: 320, bands: [color, (0.9, 0.9, 0.8)])
+        sources.append(UnifySource(url: url))
+    }
+    var options = UnifyOptions(style: .slideshow)
+    options.draft = true
+    options.photoSeconds = 1.2
+    options.captions = .name
+    options.endCard = UnifyCard(title: "Fin", seconds: 1, background: .picture)
+    let project = try await Unify.prepare(sources, options: options)
+    #expect(!project.plan.hasAudio && project.plan.width == 960 && project.plan.height == 540)
+    let output = directory.appending(path: "slideshow.mp4")
+    let progress = ProgressLog()
+    let result = try await Unify.render(sources: sources, plan: project.plan, options: options, to: output) {
+        await progress.add($0)
+    }
+    let info = try await inspect(output)
+    #expect(info.width == 960 && info.height == 540 && abs(info.fps - 30) < 0.1)
+    #expect(abs(info.duration - project.plan.duration) <= 1.0 / 30 + 1e-6)
+    #expect(info.audioDuration == nil && !result.hasAudio)
+    #expect(result.frameCount == project.plan.frameCount && result.fileSize > 0)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix(".") }.isEmpty)
+    let reported = await progress.values
+    #expect(reported.last == 1 && reported == reported.sorted())
+
+    await #expect(throws: LuttyError.self) {
+        try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
+    }
+    await #expect(throws: LuttyError.self) {
+        try await Unify.render(sources: sources, plan: project.plan, options: options,
+                               to: directory.appending(path: "movie.mov"))
+    }
+    await #expect(throws: LuttyError.self) {
+        try await Unify.render(sources: Array(sources.prefix(1)), plan: project.plan, options: options,
+                               to: directory.appending(path: "mismatch.mp4"))
+    }
+}
+
+private actor ProgressLog {
+    var values: [Double] = []
+    func add(_ value: Double) { values.append(value) }
+}
+
+@Test func unifyCancellationLeavesNoFiles() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appending(path: "photo.png")
+    try still(url, bands: [(0.5, 0.4, 0.3)])
+    var options = UnifyOptions(style: .screensaver)
+    options.draft = true
+    let sources = Array(repeating: UnifySource(url: url), count: 4)
+    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
+    let output = directory.appending(path: "cancelled.mp4")
+    let task = Task { try await Unify.render(sources: sources, plan: plan, options: options, to: output) }
+    try await Task.sleep(for: .milliseconds(300))
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    let left = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+    #expect(left == ["photo.png"], "\(left)")
+}
+
+@Test func unifyRendersPhotosAndLogClipsTogether() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let photo = directory.appending(path: "photo.png")
+    try still(photo, width: 300, height: 400, bands: [(0.7, 0.5, 0.3), (0.3, 0.5, 0.7)])
+    var log = Grade()
+    log.input = .slog3Cine
+    let sources = [UnifySource(url: photo), UnifySource(url: chart, grade: log)]
+    var options = UnifyOptions(style: .cinematic)
+    options.draft = true
+    options.photoSeconds = 1.5
+    options.maxClipSeconds = 2
+    let project = try await Unify.prepare(sources, options: options)
+    #expect(project.plan.segments.map(\.kind) == [.photo, .clip])
+    #expect(project.plan.segments[1].sourceStart == 1 && project.plan.letterbox)
+    let output = directory.appending(path: "mixed.mp4")
+    try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
+    let info = try await inspect(output)
+    #expect(info.width == 960 && info.height == 540)
+    #expect(abs(info.duration - project.plan.duration) <= 1.0 / 30 + 1e-6)
+
+    // Letterbox bars on a landscape canvas, picture inside.
+    let engine = GradeEngine()
+    let frame = try await Unify.frame(sources: sources, plan: project.plan, options: options, at: 2.5, engine: engine)
+    #expect(frame.extent.size == CGSize(width: 960, height: 540))
+    #expect((rgb(frame, x: 0.5, y: 0.03, engine: engine).max() ?? 1) < 0.01)
+    #expect((rgb(frame, x: 0.5, y: 0.5, engine: engine).max() ?? 0) > 0.05)
+}
+
+@Test func unifyDissolveBlendsNeighbouringSegments() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let red = directory.appending(path: "red.png")
+    let blue = directory.appending(path: "blue.png")
+    try still(red, bands: [(1, 0, 0)])
+    try still(blue, bands: [(0, 0, 1)])
+    let sources = [UnifySource(url: red), UnifySource(url: blue)]
+    var options = draftOptions(.slideshow)
+    options.styling = .keepEdits
+    options.motion = UnifyMotion.none
+    options.photoSeconds = 2
+    options.transitionSeconds = 0.8
+    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
+    let engine = GradeEngine()
+    let middle = plan.segments[1].start + 0.4
+    let blend = rgb(try await Unify.frame(sources: sources, plan: plan, options: options, at: middle, engine: engine),
+                    x: 0.5, y: 0.5, engine: engine)
+    let before = rgb(try await Unify.frame(sources: sources, plan: plan, options: options, at: 1, engine: engine),
+                     x: 0.5, y: 0.5, engine: engine)
+    let after = rgb(try await Unify.frame(sources: sources, plan: plan, options: options, at: 2.5, engine: engine),
+                    x: 0.5, y: 0.5, engine: engine)
+    #expect(before[0] > 0.9 && before[2] < 0.1 && after[2] > 0.9 && after[0] < 0.1)
+    #expect(abs(blend[0] - 0.5) < 0.12 && abs(blend[2] - 0.5) < 0.12, "\(blend) \(before) \(after)")
+}
+
+@Test func unifyNightVibeTurnsBrightColourfulStillsMonochrome() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appending(path: "pastel.png")
+    try still(url, bands: [(1, 0.75, 0.8), (0.75, 0.95, 1), (1, 0.95, 0.6)])
+    let sources = [UnifySource(url: url)]
+    let options = draftOptions(.nightVibe)
+    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
+    #expect(plan.segments[0].brightness == .bright && plan.segments[0].look?.stockLook == .starkMono)
+    let engine = GradeEngine()
+    let frame = try await Unify.frame(sources: sources, plan: plan, options: options, at: plan.duration / 2, engine: engine)
+    for y in [0.2, 0.5, 0.8] {
+        #expect(chroma(rgb(frame, x: 0.5, y: y, engine: engine)) < 0.03)
+    }
+}
+
+@Test func unifyBeforeAfterWipesFromOriginalToFinishedGrade() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appending(path: "orange.png")
+    try still(url, bands: [(0.95, 0.55, 0.1)])
+    var mono = Grade()
+    mono.look = Cube(stock: .starkMono)
+    let sources = [UnifySource(url: url, grade: mono)]
+    let options = draftOptions(.beforeAfter)
+    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
+    let segment = plan.segments[0]
+    let comparison = try #require(segment.comparison)
+    #expect(segment.grading == .edits && plan.warnings.isEmpty)
+    let engine = GradeEngine()
+    func frame(_ time: Double) async throws -> CIImage {
+        try await Unify.frame(sources: sources, plan: plan, options: options, at: time, engine: engine)
+    }
+    let early = try await frame(comparison.beforeEnd * 0.8)
+    let late = try await frame(comparison.wipeEnd + 0.5)
+    #expect(chroma(rgb(early, x: 0.5, y: 0.5, engine: engine)) > 0.5)
+    #expect(chroma(rgb(late, x: 0.5, y: 0.5, engine: engine)) < 0.03)
+    let wiping = try await frame((comparison.beforeEnd + comparison.wipeEnd) / 2)
+    #expect(chroma(rgb(wiping, x: 0.2, y: 0.5, engine: engine)) < 0.03)
+    #expect(chroma(rgb(wiping, x: 0.8, y: 0.5, engine: engine)) > 0.5)
+}
+
+@Test func unifyMixesClipAudioUnderADuckedSoundtrack() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let photo = directory.appending(path: "photo.png")
+    try still(photo, bands: [(0.4, 0.5, 0.6)])
+    let talking = directory.appending(path: "talking.mov")
+    try await clip(talking, seconds: 2.5, audio: sine(1_000, 0.25), in: directory)
+    let music = directory.appending(path: "music.wav")
+    try wave(music, seconds: 1.5, sample: sine(220, 0.3))
+    let sources = [UnifySource(url: photo), UnifySource(url: talking)]
+    var options = draftOptions(.slideshow)
+    options.photoSeconds = 2
+    options.transition = .cut
+    options.audio.soundtrack = music
+    options.audio.fadeOutSeconds = 0.3
+    let project = try await Unify.prepare(sources, options: options)
+    #expect(project.plan.hasAudio && project.plan.segments[1].playsAudio)
+    let output = directory.appending(path: "mix.mp4")
+    let result = try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
+    #expect(result.hasAudio)
+    let info = try await inspect(output)
+    let audioDuration = try #require(info.audioDuration)
+    #expect(abs(audioDuration - project.plan.duration) < 0.05)
+    #expect(abs(info.videoDuration - project.plan.duration) <= 1.0 / 30 + 1e-6)
+
+    let samples = try await decodedAudio(output)
+    #expect(samples.allSatisfy { abs($0) <= 1 })
+    let musicAlone = level(of: 220, in: samples, from: 0.6, to: 1.6)
+    let musicUnderClip = level(of: 220, in: samples, from: 2.6, to: 3.6)
+    let speech = level(of: 1_000, in: samples, from: 2.6, to: 3.6)
+    // The soundtrack loops past its 1.5 s length and drops by about 9.5 dB while the clip plays.
+    #expect(musicAlone > 0.1)
+    #expect(speech > 0.05)
+    #expect(musicUnderClip < musicAlone * 0.5 && musicUnderClip > musicAlone * 0.15)
+    #expect(level(of: 1_000, in: samples, from: 0.6, to: 1.6) < 0.01)
+}
+
+@Test func unifyBeatSyncRenderFollowsTheClickTrack() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var sources: [UnifySource] = []
+    for index in 0..<3 {
+        let url = directory.appending(path: "photo\(index).png")
+        try still(url, bands: [(0.2 + 0.3 * Double(index), 0.5, 0.4)])
+        sources.append(UnifySource(url: url))
+    }
+    let track = directory.appending(path: "clicks.wav")
+    try wave(track, seconds: 8, sample: clicks(bpm: 120, offset: 0.25))
+    var options = draftOptions(.beatSync)
+    options.photoSeconds = 1
+    options.audio.soundtrack = track
+    let project = try await Unify.prepare(sources, options: options)
+    #expect(project.plan.beatSynced && project.soundtrack?.beats.isEmpty == false)
+    #expect(project.plan.segments.dropFirst().allSatisfy { segment in
+        project.soundtrack?.beats.contains { abs($0 - segment.start) < 0.5 / 30 } == true
+    })
+    let output = directory.appending(path: "beats.mp4")
+    try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
+    let info = try await inspect(output)
+    #expect(info.audioDuration != nil)
+    #expect(abs(info.duration - project.plan.duration) <= 1.0 / 30 + 0.03)
+    let samples = try await decodedAudio(output)
+    #expect((samples.map(abs).max() ?? 0) > 0.1)
+}
