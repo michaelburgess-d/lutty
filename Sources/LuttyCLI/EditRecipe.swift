@@ -121,11 +121,48 @@ struct EditRecipe {
 
     static func updatingAudio(_ defaults: AudioEdits, with object: Any) throws -> AudioEdits {
         if object is NSNull { return AudioEdits() }
-        let edits = try updating(defaults, with: object)
+        guard var updates = object as? [String: Any] else {
+            throw CLIError.usage("Audio settings must be a JSON object.")
+        }
+        let bands = AudioEdits.EQBand.allCases
+        var equalized = defaults
+        for band in bands {
+            if let value = updates.removeValue(forKey: band.settingsKey) {
+                equalized.setEQGain(try eqGain(value), for: band, channel: .both)
+            }
+        }
+        for channel in [AudioEdits.EQChannel.left, .right] {
+            let key = channel.rawValue + "EQ"
+            guard let value = updates.removeValue(forKey: key) else { continue }
+            if value is NSNull {
+                for band in bands {
+                    equalized.setEQGain(equalized.eqGain(for: band, channel: .both), for: band, channel: channel)
+                }
+                continue
+            }
+            guard let values = value as? [String: Any] else {
+                throw CLIError.usage("\(key) must be a JSON object or null.")
+            }
+            try checkKeys(values, allowed: Set(bands.map(\.settingsKey)))
+            for band in bands {
+                guard let value = values[band.settingsKey] else { continue }
+                let gain = value is NSNull ? equalized.eqGain(for: band, channel: .both) : try eqGain(value)
+                equalized.setEQGain(gain, for: band, channel: channel)
+            }
+        }
+        let edits = try updating(equalized, with: updates)
         guard edits.isValid else {
             throw CLIError.usage("Audio gain must be between -24 and 12 dB, EQ between -12 and 12 dB, and noise reduction between 0 and 1.")
         }
         return edits
+    }
+
+    private static func eqGain(_ value: Any) throws -> Double {
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+        guard let gain = try? JSONDecoder().decode(Double.self, from: data), AudioEdits.eqRange.contains(gain) else {
+            throw CLIError.usage("EQ gains must be between -12 and 12 dB.")
+        }
+        return gain
     }
 
     private static func updating<Value: Codable>(_ defaults: Value, with object: Any,

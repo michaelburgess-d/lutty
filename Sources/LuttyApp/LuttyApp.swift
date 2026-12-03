@@ -63,6 +63,7 @@ enum Page: String, CaseIterable {
     case media = "Media"
     case looks = "Styles"
     case picture = "Picture"
+    case audio = "Audio"
     case text = "Text"
     case export = "Export"
     case batch = "Batch"
@@ -77,6 +78,7 @@ enum Page: String, CaseIterable {
         case .media: "photo.on.rectangle.angled"
         case .looks: "camera.filters"
         case .picture: "crop"
+        case .audio: "waveform"
         case .text: "textformat"
         case .export: "square.and.arrow.up"
         case .batch: "square.stack"
@@ -93,6 +95,7 @@ enum Page: String, CaseIterable {
         case .media: "Open folders and browse photos, videos, and examples."
         case .looks: "Import, browse, and apply styles and color transforms."
         case .picture: "Crop the selected picture or clip and adjust the viewer zoom."
+        case .audio: "Adjust stereo EQ, levels, loudness and voice cleanup."
         case .text: "Add titles, text overlays, and watermarks."
         case .export: "Choose an output preset, framing, and destination."
         case .batch: "Apply shared picture settings and export multiple files."
@@ -117,6 +120,7 @@ enum Page: String, CaseIterable {
         case .media: .mediaTab
         case .looks: .stylesTab
         case .picture: .pictureTab
+        case .audio: .audioTab
         case .text: .textTab
         case .export: .exportTab
         case .batch: .batchTab
@@ -143,10 +147,8 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
-                    if workspace.previewFullscreen {
-                        editor
-                    } else {
-                        workspaceContent(inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
+                    workspaceContent(inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
+                    if !workspace.previewFullscreen {
                         Rectangle().fill(LuttyTheme.divider).frame(width: 1)
                         navigationRail
                     }
@@ -205,7 +207,7 @@ struct WorkspaceView: View {
         case .help:
             fullPage(TutorialPanel(workspace: workspace, paneWidth: inspectorWidth))
         default:
-            LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page) {
+            LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, showsInspector: !workspace.previewFullscreen) {
                 if workspace.page == .batch {
                     BatchBrowser(workspace: workspace)
                 } else {
@@ -228,9 +230,10 @@ struct WorkspaceView: View {
 
     private var editor: some View {
         GeometryReader { geometry in
+            let layout = workspace.previewLayout(in: geometry.size)
             VStack(spacing: 0) {
                 previewCanvas
-                    .frame(height: workspace.previewHeight(in: geometry.size))
+                    .frame(height: layout.canvasHeight)
                 if workspace.isVideo {
                     HStack(spacing: 4) {
                         TransportView(workspace: workspace)
@@ -241,11 +244,15 @@ struct WorkspaceView: View {
                         TimelineEditor(workspace: workspace)
                         AudioTimeline(workspace: workspace)
                     }
-                    .frame(maxHeight: .infinity, alignment: .center)
                     .background(LuttyTheme.rail)
                 }
-                if !workspace.previewFullscreen && !workspace.visibleMedia.isEmpty {
+                if layout.styleCarouselHeight > 0 {
+                    PhotoStyleCarousel(workspace: workspace)
+                        .frame(height: layout.styleCarouselHeight)
+                }
+                if layout.filmstripHeight > 0 {
                     Filmstrip(workspace: workspace)
+                        .frame(height: layout.filmstripHeight)
                         .background(LuttyTheme.rail)
                 }
             }
@@ -307,7 +314,7 @@ struct WorkspaceView: View {
     private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")
         .flatMap(NSImage.init(contentsOf:))
 
-    private static let editingTabs: [Page] = [.media, .looks, .picture, .text, .export]
+    private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .export]
     private static let utilityTabs: [Page] = [.batch, .generation]
 
     private var navigationRail: some View {
@@ -380,6 +387,8 @@ struct WorkspaceView: View {
             StylesPanel(workspace: workspace)
         case .picture:
             PicturePanel(workspace: workspace)
+        case .audio:
+            AudioPanel(workspace: workspace)
         case .text:
             TextPanel(workspace: workspace)
         case .export:
@@ -406,9 +415,17 @@ final class Workspace: ObservableObject {
     let tutorials = GuidedTutorials()
     @Published private(set) var nativeFullscreen = false
     @Published private(set) var previewMode = PreviewMode.editor
+    @Published var previewGallery = UserDefaults.standard.string(forKey: "LuttyPreviewGallery")
+        .flatMap(PreviewGallery.init(rawValue:)) ?? .filmstrip {
+        didSet { UserDefaults.standard.set(previewGallery.rawValue, forKey: "LuttyPreviewGallery") }
+    }
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }
     private weak var previewWindow: NSWindow?
     private var requestedNativeFullscreen = false
+    private var previewTransition: PreviewTransition?
+    private var previewTransitionTimeout: Task<Void, Never>?
+
+    private enum PreviewTransition { case entering, leaving }
 
     func connectPreviewWindow(_ window: NSWindow) {
         previewWindow = window
@@ -419,34 +436,68 @@ final class Workspace: ObservableObject {
     func updateNativeFullscreen(_ active: Bool, window: NSWindow) {
         guard previewWindow === window else { return }
         if nativeFullscreen != active { nativeFullscreen = active }
-        if !active {
+        if active, previewTransition == .entering {
+            previewTransitionTimeout?.cancel()
+            previewTransition = nil
+            if requestedNativeFullscreen { previewMode = .fullscreen }
+        } else if !active {
+            previewTransitionTimeout?.cancel()
+            previewTransition = nil
             requestedNativeFullscreen = false
             if previewFullscreen { previewMode = .editor }
         }
     }
 
     func togglePreviewFullscreen() {
+        guard previewTransition == nil else { return }
         if previewFullscreen {
             leavePreviewFullscreen()
         } else if selection != nil {
-            previewMode = .fullscreen
-            if let window = previewWindow, !nativeFullscreen {
+            cancelStylePreview()
+            if let window = previewWindow, window.isVisible, !nativeFullscreen {
                 requestedNativeFullscreen = true
-                window.toggleFullScreen(nil)
+                transitionNativePreview(.entering, in: window)
+            } else {
+                previewMode = .fullscreen
             }
         }
     }
 
     private func leavePreviewFullscreen() {
+        if previewTransition == .entering { requestedNativeFullscreen = false }
         guard previewFullscreen else { return }
-        previewMode = .editor
-        if requestedNativeFullscreen {
+        if requestedNativeFullscreen, let window = previewWindow, window.isVisible {
             requestedNativeFullscreen = false
-            previewWindow?.toggleFullScreen(nil)
+            transitionNativePreview(.leaving, in: window)
+        } else {
+            previewMode = .editor
         }
     }
 
-    func previewHeight(in size: CGSize) -> CGFloat {
+    private func transitionNativePreview(_ direction: PreviewTransition, in window: NSWindow) {
+        previewTransition = direction
+        window.toggleFullScreen(nil)
+        // AppKit can reject a transition. Restore a usable layout if no completion arrives.
+        previewTransitionTimeout?.cancel()
+        previewTransitionTimeout = Task { [weak self, weak window] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, let window, window === previewWindow,
+                  previewTransition == direction else { return }
+            nativeFullscreen = window.styleMask.contains(.fullScreen)
+            previewTransition = nil
+            if direction == .entering, requestedNativeFullscreen, selection != nil {
+                requestedNativeFullscreen = nativeFullscreen
+                previewMode = .fullscreen
+            } else {
+                requestedNativeFullscreen = false
+                previewMode = .editor
+            }
+        }
+    }
+
+    var hasPhotoStyles: Bool { page == .media && selection != nil && !isVideo && !previewFullscreen }
+
+    func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
         let displaySize: CGSize
         if page == .export, let plan = exportPreviewPlan {
             displaySize = CGSize(width: plan.width, height: plan.height)
@@ -455,8 +506,20 @@ final class Workspace: ObservableObject {
         } else {
             displaySize = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
         }
-        return PreviewLayout.canvasHeight(in: size, video: isVideo, displaySize: displaySize,
-                                          mode: previewMode, hasFilmstrip: !visibleMedia.isEmpty)
+        return LuttyCore.PreviewLayout(in: size, video: isVideo, displaySize: displaySize, mode: previewMode,
+                                       hasFilmstrip: !visibleMedia.isEmpty, hasPhotoStyles: hasPhotoStyles,
+                                       mediaGallery: page == .media ? previewGallery : nil)
+    }
+
+    func doubleClickPreview() {
+        guard page == .media, selection != nil else { return }
+        togglePreviewFullscreen()
+    }
+
+    func pauseMediaPreview() {
+        guard page == .media, isVideo, playing else { return }
+        stopTransport()
+        invalidateNavigation()
     }
 
     func openCleanup() { openCleanup(at: playhead) }
@@ -550,6 +613,7 @@ final class Workspace: ObservableObject {
         return switch name {
         case "Lavender-Rec709": "Lavender · Rec.709"
         case "Lavender-Stereo-Demo": "Lavender · Stereo"
+        case "Pacific-Arena-Cove-Stereo": "Pacific Ocean · Stereo"
         case "Lavender-SLog3-Cine-Derived": "Lavender · S-Log3"
         case "SLog3-Cine-MovingChart": "Moving color chart"
         case "Sony-a7IV": "Sony a7 IV · RAW"
@@ -648,17 +712,16 @@ final class Workspace: ObservableObject {
                 let label = mode == .only ? "Choose " : (enabled ? "Enable " : "Disable ")
                 edit(label + look.title, scope: .styles, grade: settings)
             }
-        } else if mode == .only, applyingCreativeStyles {
-            promoteLegacyStyle(in: &settings)
+        } else if mode == .only, settings.look != nil || !settings.styleLayers.isEmpty {
             settings.look = nil
             mode.apply(key: nil, name: "", to: &settings.styleLayers)
             selectedStyleLayer = nil
-            edit("Disable Creative Styles", scope: .styles, grade: settings)
+            edit("Clear Style Layers", scope: .styles, grade: settings)
         }
     }
 
     func scheduleStylePreview(_ look: Cube?) {
-        guard page == .looks, let source = selection else { return }
+        guard page == .looks || hasPhotoStyles, let source = selection else { return }
         cancelStylePreview()
         let id = look?.id ?? originalStyleID
         pendingStylePreviewID = id
@@ -666,7 +729,7 @@ final class Workspace: ObservableObject {
         styleHoverTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) }
             catch { return }
-            guard let self, self.page == .looks, self.selection == source,
+            guard let self, self.page == .looks || self.hasPhotoStyles, self.selection == source,
                   self.pendingStylePreviewID == id, !Task.isCancelled else { return }
             self.styleHoverPreview = StyleHoverPreview(id: id, look: look)
             self.styleHoverTask = nil
@@ -729,6 +792,7 @@ final class Workspace: ObservableObject {
     }
 
     @Published private(set) var status = "Open a folder or drop files to start."
+    @Published private(set) var previewLoadFailed = false
     @Published private(set) var matroskaOpenFailed = false
     @Published private(set) var exporting = false
     @Published var exportTarget = ExportTarget.instagramFeed {
@@ -758,15 +822,13 @@ final class Workspace: ObservableObject {
     @Published private(set) var audioWaveform: StereoWaveform?
     @Published private(set) var audioChannelCount = 0
     @Published private(set) var audioLaneStatus = "Reading audio…"
-    @Published var showAudioTools = false
     private var waveformTask: Task<Void, Never>?
     private var audioMixTask: Task<Void, Never>?
     private var loudnessAnalysis: AudioEditing.LoudnessAnalysis?
 
     func openAudioTools() {
         guard isVideo else { return }
-        page = .media
-        showAudioTools = true
+        page = .audio
     }
 
     private func resetAudioPreview() {
@@ -1018,7 +1080,7 @@ final class Workspace: ObservableObject {
             OptionTooltips.dismissAll()
             compareMode = nil
             if oldValue == .picture, cropEditing { finishCrop() }
-            if oldValue == .looks { cancelStylePreview() }
+            if oldValue == .looks || oldValue == .media { cancelStylePreview() }
             if page == .picture { beginCrop() }
             if [.batch, .generation, .automation, .workflows, .settings, .help].contains(page), playing {
                 stopTransport()
@@ -1422,7 +1484,6 @@ final class Workspace: ObservableObject {
         if let selection { decisions[selection] = grade }
         loadTask?.cancel()
         resetAudioPreview()
-        showAudioTools = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         queuedSeek = nil
@@ -1452,6 +1513,7 @@ final class Workspace: ObservableObject {
         selection = url
         grade = Grade()
         matroskaOpenFailed = false
+        previewLoadFailed = false
         guard let url else { leavePreviewFullscreen(); return }
         grade = resolvedGrade(for: url, includingSelection: false)
         status = url.lastPathComponent
@@ -1473,6 +1535,7 @@ final class Workspace: ObservableObject {
                 sourceSize = image.extent.size
                 outcome = "ready"
             } catch where !Task.isCancelled {
+                previewLoadFailed = true
                 status = error.localizedDescription
                 outcome = "failed"
             } catch {}
@@ -1481,6 +1544,7 @@ final class Workspace: ObservableObject {
 
     private func loadVideo(_ url: URL, startingAt: Double? = nil) {
         resetAudioPreview()
+        previewLoadFailed = false
         let profile = LuttyProfiler.active
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "video")
         let preparingMatroska = MediaFormats.isMatroska(url)
@@ -1541,6 +1605,7 @@ final class Workspace: ObservableObject {
                 if !cancelled {
                     outcome = "failed"
                     matroskaOpenFailed = preparingMatroska
+                    previewLoadFailed = true
                     status = error.localizedDescription
                 }
             }
@@ -1551,6 +1616,7 @@ final class Workspace: ObservableObject {
                 task.cancel()
                 if self?.selection == url {
                     self?.matroskaOpenFailed = true
+                    self?.previewLoadFailed = true
                     self?.status = "MKV preparation cancelled."
                 }
             }
@@ -1620,6 +1686,7 @@ final class Workspace: ObservableObject {
 
     func recordCaptureWindow(_ window: NSWindow?, image: CGImage?) {
         guard let captureReceipt, awaitingCapture, let window, window.windowNumber > 0 else { return }
+        if page == .audio, isVideo, audioChannelCount == 0, audioLaneStatus == "Reading audio…" { return }
         if let captureContent {
             guard image != nil || [.batch, .settings, .generation, .automation, .workflows, .help].contains(page) else { return }
             captureComplete = true
@@ -1912,6 +1979,7 @@ final class Workspace: ObservableObject {
         case .media: scopes.insert(.media)
         case .looks: scopes.insert(.styles)
         case .picture: scopes.insert(.picture)
+        case .audio: scopes.insert(.audio)
         case .text: scopes.insert(.text)
         case .export: scopes.insert(.export)
         case .batch: scopes.insert(.batch)
@@ -1976,6 +2044,7 @@ final class Workspace: ObservableObject {
         case .mediaTab: page = .media
         case .stylesTab: page = .looks
         case .pictureTab, .openInPicture: page = .picture
+        case .audioTab: page = .audio
         case .textTab: page = .text
         case .exportTab: page = .export
         case .batchTab: page = .batch
@@ -2138,6 +2207,7 @@ final class Workspace: ObservableObject {
         case .media: .media
         case .looks: .styles
         case .picture: .picture
+        case .audio: .audio
         case .text: .text
         case .batch: .batch
         default: nil
@@ -2159,12 +2229,16 @@ final class Workspace: ObservableObject {
 
     private func continuousEditKey(from original: Grade) -> String? {
         if original.audio != grade.audio {
-            let controls: [(String, KeyPath<AudioEdits, Double>)] = [
-                ("gain", \.gainDB), ("bass", \.bassDB), ("mid", \.midDB),
-                ("treble", \.trebleDB), ("noise", \.noiseReduction),
-            ]
-            let changed = controls.filter { original.audio[keyPath: $0.1] != grade.audio[keyPath: $0.1] }
-            if changed.count == 1, let control = changed.first { return "audio.\(control.0)" }
+            let before = original.audio
+            let after = grade.audio
+            if before.gainDB != after.gainDB, before.noiseReduction == after.noiseReduction { return "audio.gain" }
+            if before.noiseReduction != after.noiseReduction, before.gainDB == after.gainDB { return "audio.noise" }
+            let changed = AudioEdits.EQBand.allCases.filter { band in
+                AudioEdits.EQChannel.allCases.contains { channel in
+                    before.eqGain(for: band, channel: channel) != after.eqGain(for: band, channel: channel)
+                }
+            }
+            if changed.count == 1, let band = changed.first { return "audio.eq.\(band.rawValue)" }
         }
         if original.picture != grade.picture {
             let controls: [(String, KeyPath<PictureAdjustments, Double>)] = [

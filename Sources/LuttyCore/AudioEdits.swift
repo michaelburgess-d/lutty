@@ -29,14 +29,20 @@ public struct AudioEdits: Codable, Equatable, Sendable {
     public var trebleDB = 0.0
     public var noiseReduction = 0.0
     public var voiceMode: VoiceMode = .off
+    public var lowMidDB: Double?
+    public var highMidDB: Double?
+    public var leftEQ: ChannelEQ?
+    public var rightEQ: ChannelEQ?
 
     public init() {}
 
     public var isNeutral: Bool { self == Self() }
 
     public var isValid: Bool {
-        Self.gainRange.contains(gainDB) && Self.eqRange.contains(bassDB) && Self.eqRange.contains(midDB) &&
-            Self.eqRange.contains(trebleDB) && Self.noiseRange.contains(noiseReduction)
+        Self.gainRange.contains(gainDB) && Self.noiseRange.contains(noiseReduction) &&
+            EQBand.allCases.allSatisfy { band in
+                EQChannel.allCases.allSatisfy { Self.eqRange.contains(eqGain(for: band, channel: $0)) }
+            }
     }
 
     var silencesTrack: Bool { muted || removed || (leftMuted && rightMuted) }
@@ -61,12 +67,17 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         var bassDB: Double?
         var midDB: Double?
         var trebleDB: Double?
+        var lowMidDB: Double?
+        var highMidDB: Double?
+        var leftEQ: ChannelEQChange?
+        var rightEQ: ChannelEQChange?
         var noiseReduction: Double?
         var voiceMode: VoiceMode?
 
         var isEmpty: Bool {
             muted == nil && removed == nil && leftMuted == nil && rightMuted == nil && normalizeLoudness == nil &&
-                gainDB == nil && bassDB == nil && midDB == nil && trebleDB == nil && noiseReduction == nil && voiceMode == nil
+                gainDB == nil && bassDB == nil && midDB == nil && trebleDB == nil && lowMidDB == nil && highMidDB == nil &&
+                leftEQ == nil && rightEQ == nil && noiseReduction == nil && voiceMode == nil
         }
 
         init?(before: AudioEdits, after: AudioEdits) {
@@ -83,6 +94,10 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             bassDB = changed(\.bassDB)
             midDB = changed(\.midDB)
             trebleDB = changed(\.trebleDB)
+            lowMidDB = before.lowMidDB == after.lowMidDB ? nil : after.lowMidDB ?? 0
+            highMidDB = before.highMidDB == after.highMidDB ? nil : after.highMidDB ?? 0
+            leftEQ = ChannelEQChange(before: before.leftEQ, after: after.leftEQ)
+            rightEQ = ChannelEQChange(before: before.rightEQ, after: after.rightEQ)
             noiseReduction = changed(\.noiseReduction)
             voiceMode = changed(\.voiceMode)
         }
@@ -97,6 +112,10 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             if let bassDB { audio.bassDB = bassDB }
             if let midDB { audio.midDB = midDB }
             if let trebleDB { audio.trebleDB = trebleDB }
+            if let lowMidDB { audio.lowMidDB = lowMidDB == 0 ? nil : lowMidDB }
+            if let highMidDB { audio.highMidDB = highMidDB == 0 ? nil : highMidDB }
+            leftEQ?.apply(to: &audio.leftEQ)
+            rightEQ?.apply(to: &audio.rightEQ)
             if let noiseReduction { audio.noiseReduction = noiseReduction }
             if let voiceMode { audio.voiceMode = voiceMode }
         }

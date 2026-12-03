@@ -116,11 +116,13 @@ struct WorkspaceState: Codable {
     struct ViewState: Codable {
         var page = "media"
         var previewMode: PreviewMode?
+        var previewGallery: PreviewGallery?
         var zoom = 1.0
         var zoomMode: String?
         var pan = [0.0, 0.0]
 
-        static let editorPages = ["media", "looks", "picture", "text", "export"]
+        static let editorPages = ["media", "looks", "picture", "audio", "text", "export"]
+        static let pages = editorPages + ["batch", "generation", "automation", "workflows", "settings", "help"]
 
         mutating func navigate(to destination: String) {
             if page != destination { previewMode = nil }

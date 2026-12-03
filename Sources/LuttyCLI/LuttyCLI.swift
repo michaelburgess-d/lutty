@@ -134,6 +134,11 @@ struct LuttyCLI {
         switch command.command.id {
         case "text presets":
             return TextPreset.allCases.map { ["id": $0.rawValue, "name": $0.title, "kind": $0.kind.rawValue] }
+        case "audio presets":
+            return AudioEQPreset.allCases.map { preset in
+                ["id": preset.rawValue, "name": preset.title,
+                 "gains": Dictionary(uniqueKeysWithValues: zip(AudioEdits.EQBand.allCases.map(\.settingsKey), preset.gains))] as [String: Any]
+            }
         case "shortcuts list":
             let profile = try command["profile"].map(loadShortcutProfile) ?? ShortcutProfile()
             let problems = profile.validationProblems()

@@ -38,10 +38,10 @@ public enum GopassCredential {
         throw Failure.missing
     }
 
-    enum Failure: LocalizedError, Equatable {
+    public enum Failure: LocalizedError, Equatable {
         case unavailable, missing, unlock, invalid, timeout
 
-        var errorDescription: String? {
+        public var errorDescription: String? {
             switch self {
             case .unavailable: "Lutty could not start gopass. Check that it is installed in a standard executable directory."
             case .missing: "No OpenRouter key was found at either gopass entry."

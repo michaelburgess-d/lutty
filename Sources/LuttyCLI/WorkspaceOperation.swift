@@ -119,7 +119,7 @@ struct WorkspaceOperation {
             return (["output": output.path, "recipe": try json(recipe)], nil)
         case "timeline list", "timeline split", "timeline delete", "timeline reset":
             return try await editTimeline()
-        case "audio show", "audio set", "audio waveform":
+        case "audio show", "audio set", "audio preset", "audio waveform":
             return try await editAudio()
         case "picture nudge":
             return try await nudgeCrop()
@@ -152,7 +152,7 @@ struct WorkspaceOperation {
             return (try await exportPreview(), nil)
         case "look preview", "look compare", "view render":
             return (try await renderFrame(), nil)
-        case "view page", "view zoom", "view pan", "view status", "view fullscreen":
+        case "view page", "view zoom", "view pan", "view status", "view fullscreen", "view gallery":
             return try changeView()
         case "view layout":
             return (try await previewLayout(), nil)
@@ -359,13 +359,16 @@ struct WorkspaceOperation {
         case "view status": return (try json(state.view), nil)
         case "view page":
             let page = args[0] == "styles" ? "looks" : args[0]
-            state.view.navigate(to: try command.choice(page, from: ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings", "help"], label: "page"))
+            state.view.navigate(to: try command.choice(page, from: WorkspaceState.ViewState.pages, label: "page"))
         case "view fullscreen":
             let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: "full screen")
             let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)
             if show, state.current == nil { throw CLIError.usage("Select media before opening full-screen preview.") }
             state.view.setFullscreen(show)
             return (["previewMode": (state.view.previewMode ?? .editor).rawValue, "page": state.view.page], state)
+        case "view gallery":
+            let mode = try command.choice(args[0], from: PreviewGallery.allCases.map(\.rawValue), label: "media gallery")
+            state.view.previewGallery = PreviewGallery(rawValue: mode)
         case "view zoom":
             switch args[0] {
             case "fit", "actual", "toggle":
@@ -390,8 +393,9 @@ struct WorkspaceOperation {
         let editor = WorkspaceState.ViewState.editorPages.contains(state.view.page)
         let source = state.current.map { URL(fileURLWithPath: $0) }
         let video = editor && (source.map(GradeEngine.isVideo) ?? false)
+        let photoStyles = state.view.page == "media" && (source.map(GradeEngine.isStill) ?? false)
         var displaySize = CGSize.zero
-        if video, let source {
+        if (video || photoStyles), let source {
             let probe = try await MediaFormats.probe(source)
             if let width = probe.width, let height = probe.height {
                 let input = CGRect(x: 0, y: 0, width: width, height: height)
@@ -400,34 +404,59 @@ struct WorkspaceOperation {
             }
         }
         let filmstrip = editor && !state.filtered().isEmpty
-        let canvasHeight = PreviewLayout.canvasHeight(in: CGSize(width: width, height: height),
-                                                      video: video, displaySize: displaySize,
-                                                      mode: mode, hasFilmstrip: filmstrip)
+        let gallery = state.view.page == "media" ? state.view.previewGallery ?? .filmstrip : nil
+        let preview = PreviewLayout(in: CGSize(width: width, height: height), video: video,
+                                    displaySize: displaySize, mode: mode, hasFilmstrip: filmstrip,
+                                    hasPhotoStyles: photoStyles, mediaGallery: gallery)
         var layout: [String: Any] = [
             "page": state.view.page, "previewMode": mode.rawValue, "showsInspector": mode.showsEditorChrome,
-            "showsRail": mode.showsEditorChrome, "showsFilmstrip": filmstrip && mode.showsEditorChrome,
-            "showsTransport": video,
+            "showsRail": mode.showsEditorChrome, "showsFilmstrip": preview.filmstripHeight > 0,
+            "showsTransport": video, "showsStyleCarousel": preview.styleCarouselHeight > 0,
         ]
         if editor {
-            layout["canvasHeight"] = canvasHeight
-            if video { layout["transportTop"] = canvasHeight }
+            layout["canvasHeight"] = preview.canvasHeight
+            layout["filmstripHeight"] = preview.filmstripHeight
+            layout["styleCarouselHeight"] = preview.styleCarouselHeight
+            if let gallery { layout["previewGallery"] = gallery.rawValue }
+            if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.canvasHeight }
+            if video {
+                layout["transportTop"] = preview.canvasHeight
+                layout["timelineTop"] = preview.canvasHeight + PreviewLayout.transportHeight
+                layout["audioLaneTop"] = preview.canvasHeight + PreviewLayout.transportHeight + PreviewLayout.videoLaneHeight
+            }
         }
         return layout
     }
 
     private mutating func editAudio() async throws -> (Any, WorkspaceState?) {
-        if id == "audio set" {
+        if id == "audio set" || id == "audio preset" {
             let files = try state.scope(command["scope"] ?? "current")
             guard files.allSatisfy({ GradeEngine.isVideo(URL(fileURLWithPath: $0)) }) else {
                 throw CLIError.usage("Audio settings require video assets.")
             }
-            guard let updates = try? JSONSerialization.jsonObject(with: Data(args[0].utf8), options: [.fragmentsAllowed]) else {
-                throw CLIError.usage("Provide an audio settings JSON object or null to reset.")
+            let update: (AudioEdits) throws -> AudioEdits
+            if id == "audio preset" {
+                guard let preset = AudioEQPreset(rawValue: args[0].lowercased()) else {
+                    throw CLIError.usage("Choose an EQ preset from audio presets.")
+                }
+                guard let channel = AudioEdits.EQChannel(rawValue: command["channel"] ?? "both") else {
+                    throw CLIError.usage("Use both, left, or right for audio channels.")
+                }
+                update = { audio in
+                    var edited = audio
+                    preset.apply(to: &edited, channel: channel)
+                    return edited
+                }
+            } else {
+                guard let updates = try? JSONSerialization.jsonObject(with: Data(args[0].utf8), options: [.fragmentsAllowed]) else {
+                    throw CLIError.usage("Provide an audio settings JSON object or null to reset.")
+                }
+                update = { try EditRecipe.updatingAudio($0, with: updates) }
             }
             var applied: [String: AudioEdits] = [:]
             for file in files {
                 var decision = state.decision(file)
-                let edits = try EditRecipe.updatingAudio(decision.audio ?? AudioEdits(), with: updates)
+                let edits = try update(decision.audio ?? AudioEdits())
                 decision.audio = edits
                 state.decisions[file] = decision
                 applied[file] = edits

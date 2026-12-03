@@ -9,6 +9,7 @@ import Testing
     var edited = original
     edited.audio.voiceMode = .isolate
     edited.audio.leftMuted = true
+    edited.audio.setEQGain(4, for: .highMid, channel: .left)
 
     let change = EditHistoryChange(media: source, before: original, after: edited)
     #expect(change.inferredScope == .audio)
@@ -29,10 +30,66 @@ import Testing
     let prepared = try workflow.prepared(availableStyles: [:])
     var other = Grade()
     other.audio.midDB = 3
+    other.audio.setEQGain(-2, for: .lowMid, channel: .left)
+    other.audio.setEQGain(3, for: .highMid, channel: .right)
     let replayed = try prepared.apply(to: other, isVideo: true)
     #expect(replayed.audio.voiceMode == .isolate && replayed.audio.leftMuted)
     #expect(replayed.audio.midDB == 3)
+    #expect(replayed.audio.eqGain(for: .highMid, channel: .left) == 4)
+    #expect(replayed.audio.eqGain(for: .highMid, channel: .right) == 3)
+    #expect(replayed.audio.eqGain(for: .lowMid, channel: .left) == -2)
     #expect(throws: LuttyError.self) { try prepared.apply(to: other, isVideo: false) }
+}
+
+@Test func equalizerLinksOneBandAndDecodesOriginalAudioSettings() throws {
+    let original = Data("""
+    {"muted":false,"removed":false,"leftMuted":false,"rightMuted":false,"normalizeLoudness":false,
+     "gainDB":0,"bassDB":3,"midDB":0,"trebleDB":0,"noiseReduction":0,"voiceMode":"off"}
+    """.utf8)
+    var edits = try JSONDecoder().decode(AudioEdits.self, from: original)
+    #expect(edits.eqGain(for: .bass, channel: .left) == 3)
+    #expect(edits.eqGain(for: .bass, channel: .right) == 3)
+    #expect(edits.eqGain(for: .lowMid, channel: .both) == 0)
+
+    edits.setEQGain(-6, for: .bass, channel: .left)
+    edits.setEQGain(8, for: .bass, channel: .right)
+    edits.setEQGain(5, for: .highMid, channel: .right)
+    edits.setEQGain(2, for: .bass, channel: .both)
+    #expect(edits.leftEQ == nil)
+    #expect(edits.rightEQ?.bassDB == nil)
+    #expect(edits.eqGain(for: .bass, channel: .left) == 2)
+    #expect(edits.eqGain(for: .bass, channel: .right) == 2)
+    #expect(edits.eqGain(for: .highMid, channel: .right) == 5)
+    #expect(try JSONDecoder().decode(AudioEdits.self, from: JSONEncoder().encode(edits)) == edits)
+}
+
+@Test func lowMidAndHighMidFilterTheSelectedChannels() {
+    let start = 2_000
+    let frames = 9_600
+    func peaks(at frequency: Double, edits: AudioEdits) -> (left: Float, right: Float) {
+        let tone = (0..<frames).flatMap { frame in
+            let value = Float(0.12 * sin(2 * .pi * frequency * Double(frame) / 48_000))
+            return [value, value]
+        }
+        let samples = processPCM(tone, channels: 2, edits: edits)
+        let left = (start..<frames).map { abs(samples[2 * $0]) }.max() ?? 0
+        let right = (start..<frames).map { abs(samples[2 * $0 + 1]) }.max() ?? 0
+        return (left, right)
+    }
+
+    var edits = AudioEdits()
+    edits.setEQGain(9, for: .lowMid, channel: .left)
+    edits.setEQGain(-9, for: .highMid, channel: .right)
+    let lowMid = peaks(at: AudioEdits.EQBand.lowMid.frequencyHz, edits: edits)
+    #expect(lowMid.left > 0.32)
+    #expect(abs(lowMid.right - 0.12) < 0.01)
+    let highMid = peaks(at: AudioEdits.EQBand.highMid.frequencyHz, edits: edits)
+    #expect(abs(highMid.left - 0.12) < 0.01)
+    #expect(highMid.right < 0.05)
+
+    edits.setEQGain(-9, for: .lowMid, channel: .both)
+    let linked = peaks(at: AudioEdits.EQBand.lowMid.frequencyHz, edits: edits)
+    #expect(linked.left < 0.05 && linked.right < 0.05)
 }
 
 @Test func stereoVoiceToolsSeparateCenteredAndSideSound() {
@@ -122,6 +179,15 @@ import Testing
 
     let asset = AVURLAsset(url: source)
     var grade = Grade()
+    grade.audio.setEQGain(9, for: .lowMid, channel: .left)
+    grade.audio.setEQGain(-9, for: .mid, channel: .right)
+    let equalized = directory.appending(path: "equalized.mp4")
+    try await ProductionExport.run(source: source, grade: grade, destination: equalized, preset: "custom",
+                                   aspect: "keep", includeLocation: false, settings: ["format": "mp4", "codec": "h264"])
+    let exportedEQ = try #require(await AudioEditing.waveform(from: equalized))
+    #expect((exportedEQ.left.max() ?? 0) > 0.29)
+    #expect((exportedEQ.right.max() ?? 1) < 0.073)
+    grade.audio = AudioEdits()
     grade.audio.normalizeLoudness = true
     grade.audio.leftMuted = true
     let analysis = try #require(await AudioEditing.measureLoudness(for: asset, edits: grade.audio))

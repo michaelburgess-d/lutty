@@ -62,23 +62,26 @@ struct AudioBiquad {
 /// A streaming processor shared by the player tap, loudness analysis and export.
 struct AudioProcessor {
     private struct Channel {
-        var bass: AudioBiquad?
-        var mid: AudioBiquad?
-        var treble: AudioBiquad?
+        var equalizer: [AudioBiquad]
         var noiseHighPass: AudioBiquad?
         var envelope = 0.0
 
-        init(edits: AudioEdits, rate: Double, noise: Double) {
-            if edits.bassDB != 0 { bass = .init(.lowShelf, frequency: 180, sampleRate: rate, gainDB: edits.bassDB) }
-            if edits.midDB != 0 { mid = .init(.peak, frequency: 1_250, sampleRate: rate, gainDB: edits.midDB) }
-            if edits.trebleDB != 0 { treble = .init(.highShelf, frequency: 4_500, sampleRate: rate, gainDB: edits.trebleDB) }
+        init(edits: AudioEdits, channel: AudioEdits.EQChannel, rate: Double, noise: Double) {
+            equalizer = AudioEdits.EQBand.allCases.compactMap { band in
+                let gain = edits.eqGain(for: band, channel: channel)
+                guard gain != 0 else { return nil }
+                let shape: AudioBiquad.Shape = switch band {
+                case .bass: .lowShelf
+                case .treble: .highShelf
+                case .lowMid, .mid, .highMid: .peak
+                }
+                return AudioBiquad(shape, frequency: band.frequencyHz, sampleRate: rate, gainDB: gain)
+            }
             if noise > 0 { noiseHighPass = .init(.highPass, frequency: 40 + 45 * noise, sampleRate: rate) }
         }
 
         mutating func reset() {
-            bass?.reset()
-            mid?.reset()
-            treble?.reset()
+            for index in equalizer.indices { equalizer[index].reset() }
             noiseHighPass?.reset()
             envelope = 0
         }
@@ -90,9 +93,8 @@ struct AudioProcessor {
                 let quiet = max(0, 1 - envelope / (0.007 + 0.018 * noise))
                 value *= 1 - (0.88 * noise * quiet * quiet)
             }
-            value = bass?.next(value) ?? value
-            value = mid?.next(value) ?? value
-            return treble?.next(value) ?? value
+            for index in equalizer.indices { value = equalizer[index].next(value) }
+            return value
         }
     }
 
@@ -107,9 +109,17 @@ struct AudioProcessor {
     init(edits: AudioEdits, rate: Double, channels: Int, normalizedGain: Double = 1) {
         self.edits = edits
         gain = pow(10, edits.gainDB / 20) * normalizedGain
-        noise = max(edits.noiseReduction, edits.voiceMode == .off ? 0 : 0.28)
+        let noise = max(edits.noiseReduction, edits.voiceMode == .off ? 0 : 0.28)
+        self.noise = noise
         release = exp(-1 / (0.09 * rate))
-        self.channels = Array(repeating: Channel(edits: edits, rate: rate, noise: noise), count: channels)
+        self.channels = (0..<channels).map { index in
+            let channel: AudioEdits.EQChannel = switch index {
+            case 0: .left
+            case 1: .right
+            default: .both
+            }
+            return Channel(edits: edits, channel: channel, rate: rate, noise: noise)
+        }
         voiceHighPass = .init(.highPass, frequency: 115, sampleRate: rate)
         voiceLowPass = .init(.lowPass, frequency: 4_500, sampleRate: rate)
     }

@@ -5,6 +5,13 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     weak var workspace: Workspace?
     private var deciding = false
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let file = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+              let resource = Bundle.main.resourceURL?.appending(path: file),
+              let icon = NSImage(contentsOf: resource) else { return }
+        NSApplication.shared.applicationIconImage = icon
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         LuttyProfiler.active?.finish()
     }

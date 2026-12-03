@@ -23,7 +23,7 @@ enum Screenshot {
         let requestedPage = if tutorial != nil { "help" } else if cleanup { "generation" }
             else { command["page"] ?? (fullscreen ? "media" : "looks") }
         let page = try command.choice(requestedPage == "styles" ? "looks" : requestedPage,
-                                      from: ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings", "help"], label: "page")
+                                      from: WorkspaceState.ViewState.pages, label: "page")
         if fullscreen && !WorkspaceState.ViewState.editorPages.contains(page) {
             throw CLIError.usage("Full-screen preview requires an editor page.")
         }

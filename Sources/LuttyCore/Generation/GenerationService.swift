@@ -6,7 +6,7 @@ public actor GenerationService {
     private let transport: any GenerationTransport
     private let ledger: GenerationLedger
     private let origin: URL
-    private let apiKey: String?
+    private let loadAPIKey: (@Sendable () async throws -> String)?
     private let files = FileManager.default
     private let clock = ContinuousClock()
     private let jsonLimit = 2 * 1024 * 1024
@@ -15,7 +15,8 @@ public actor GenerationService {
 
     public init(apiKey: String?, directory: URL? = nil,
                 transport: any GenerationTransport = OpenRouterTransport(),
-                origin: URL = URL(string: "https://openrouter.ai")!) throws {
+                origin: URL = URL(string: "https://openrouter.ai")!,
+                loadAPIKey: (@Sendable () async throws -> String)? = nil) throws {
         guard origin.scheme == "https", let host = origin.host, GenerationURL.hosts.contains(host),
               origin.path.isEmpty || origin.path == "/", origin.query == nil, origin.fragment == nil,
               GenerationURL.isPublicHTTPS(origin) else {
@@ -26,14 +27,12 @@ public actor GenerationService {
         guard root.isFileURL else { throw GenerationError.storage }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmed, !trimmed.isEmpty {
-            guard trimmed.utf8.count <= 1024, trimmed.utf8.allSatisfy({ (33 ... 126).contains($0) }) else {
-                throw GenerationError.invalidRequest("Enter a valid OpenRouter API key.")
-            }
-            self.apiKey = trimmed
+        if let loadAPIKey {
+            self.loadAPIKey = loadAPIKey
+        } else if let key = try Self.validatedKey(apiKey) {
+            self.loadAPIKey = { key }
         } else {
-            self.apiKey = nil
+            self.loadAPIKey = nil
         }
         self.directory = root
         self.origin = origin
@@ -79,7 +78,7 @@ public actor GenerationService {
 
     public func submit(_ prior: GenerationQuote, maxCostUSD: Decimal,
                        budget: GenerationBudget = .init()) async throws -> GenerationJob {
-        guard apiKey != nil else { throw GenerationError.missingCredential }
+        guard loadAPIKey != nil else { throw GenerationError.missingCredential }
         guard prior.expiresAt > Date() else { throw GenerationError.quoteExpired }
         guard let oldCap = prior.upperBoundUSD, prior.canSubmit else { throw GenerationError.uncertainCost }
         guard maxCostUSD.isFinite, maxCostUSD >= 0, maxCostUSD <= 100_000, oldCap <= maxCostUSD else {
@@ -91,6 +90,12 @@ public actor GenerationService {
 
         // Finish local reads and validate before reserving against the paid request.
         let body = try await encodeBody(current)
+        let isVideo = current.request.kind == .video
+        let endpoint = isVideo ? "/api/v1/videos" : "/api/v1/images"
+        var request = try await apiRequest(url(endpoint), withKey: true)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         guard prior.expiresAt > Date() else { throw GenerationError.quoteExpired }
         try Task.checkCancellation()
         let job = GenerationJob(id: UUID(), createdAt: Date(), kind: current.request.kind, modelID: current.request.modelID,
@@ -98,12 +103,6 @@ public actor GenerationService {
         let record = StoredGenerationJob(job: job, destination: current.request.outputDirectory ?? defaultOutputDirectory)
         try ledger.reserve(record, narrowedBy: budget)
 
-        let isVideo = job.kind == .video
-        let endpoint = isVideo ? "/api/v1/videos" : "/api/v1/images"
-        var request = try apiRequest(url(endpoint), withKey: true)
-        request.httpMethod = "POST"
-        request.httpBody = body
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let result: GenerationHTTPResponse
         do {
             result = try await response(request, maximumBytes: isVideo ? jsonLimit : GenerationMedia.imageLimit * 2)
@@ -176,7 +175,7 @@ public actor GenerationService {
         let signed = remote.urls?.first.flatMap(URL.init(string:)).flatMap { try? publicRequest($0) }
         if let path = remote.unsignedUrls?.first,
            let content = URL(string: path), GenerationURL.isJob(content, origin: origin, id: remoteID, content: true) {
-            let request = try apiRequest(content, withKey: true)
+            let request = try await apiRequest(content, withKey: true)
             do {
                 try await download(request, to: temporary, max: GenerationMedia.videoLimit, isSigned: false)
                 fetched = true
@@ -503,7 +502,7 @@ public actor GenerationService {
     private func poll(_ stored: StoredGenerationJob) async throws -> RemoteVideo {
         guard let poll = stored.pollURL, let id = stored.job.remoteID, validRemoteID(id),
               GenerationURL.isJob(poll, origin: origin, id: id) else { throw GenerationError.downloadUnavailable }
-        let request = try apiRequest(poll, withKey: true)
+        let request = try await apiRequest(poll, withKey: true)
         let result: RemoteVideo = try await decode(response(request).body)
         guard result.id == id else { throw GenerationError.invalidResponse }
         return result
@@ -541,7 +540,7 @@ public actor GenerationService {
 
     private func reconcile(_ stored: StoredGenerationJob) async throws -> StoredGenerationJob {
         guard stored.job.state.isTerminal, stored.job.actualUSD == nil,
-              let id = stored.generationID, validRemoteID(id), apiKey != nil else { return stored }
+              let id = stored.generationID, validRemoteID(id), loadAPIKey != nil else { return stored }
         let path = "/api/v1/generation?id=" + id
         if let metadata: UsageResponse = try? await get(path, withKey: true), let amount = metadata.data.totalCost?.value {
             return try ledger.update(stored.job.id) {
@@ -640,11 +639,22 @@ public actor GenerationService {
         return value
     }
 
-    private func apiRequest(_ url: URL, withKey: Bool) throws -> URLRequest {
+    private static func validatedKey(_ value: String?) throws -> String? {
+        guard let key = value?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
+        guard key.utf8.count <= 1024, key.utf8.allSatisfy({ (33 ... 126).contains($0) }) else {
+            throw GenerationError.invalidRequest("Enter a valid OpenRouter API key.")
+        }
+        return key
+    }
+
+    private func apiRequest(_ url: URL, withKey: Bool) async throws -> URLRequest {
         guard GenerationURL.isAPI(url, origin: origin) else { throw GenerationError.invalidResponse }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         if withKey {
-            guard let apiKey else { throw GenerationError.missingCredential }
+            guard let loadAPIKey, let apiKey = try await Self.validatedKey(loadAPIKey()) else {
+                throw GenerationError.missingCredential
+            }
+            try Task.checkCancellation()
             request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization")
         }
         return request

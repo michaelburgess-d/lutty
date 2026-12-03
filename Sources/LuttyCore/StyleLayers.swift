@@ -60,7 +60,7 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A catalog tile targets a whole-frame layer. Brush layers are retained even when a tile is chosen alone.
+/// A catalog tile selects or toggles a whole-frame style layer.
 public enum StyleTileSelection {
     case only
     case toggle
@@ -68,23 +68,23 @@ public enum StyleTileSelection {
     @discardableResult
     public func apply(key: String?, name: String, to layers: inout [StyleLayerDecision]) -> UUID? {
         guard let key else {
-            if self == .only {
-                for index in layers.indices where layers[index].enabled { layers[index].enabled = false }
-            }
+            if self == .only { layers.removeAll() }
             return nil
         }
-        let index: Int
-        if let existing = layers.firstIndex(where: { $0.styleKey == key && $0.mask == .whole }) {
-            index = existing
-            if self == .toggle { layers[index].enabled.toggle() }
-        } else {
-            index = layers.count
-            layers.append(StyleLayerDecision(name: name, styleKey: key))
-        }
+        let existing = layers.firstIndex { $0.styleKey == key && $0.mask == .whole }
         if self == .only {
-            for layerIndex in layers.indices { layers[layerIndex].enabled = layerIndex == index }
+            var chosen = existing.map { layers[$0] } ?? StyleLayerDecision(name: name, styleKey: key)
+            chosen.enabled = true
+            layers = [chosen]
+            return chosen.id
         }
-        return layers[index].id
+        if let existing {
+            layers[existing].enabled.toggle()
+            return layers[existing].id
+        }
+        let added = StyleLayerDecision(name: name, styleKey: key)
+        layers.append(added)
+        return added.id
     }
 }
 

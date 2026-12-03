@@ -252,8 +252,13 @@ def bundled_examples(cli, root):
     listing = cli.call("media", "open", folder)
     assert {item["name"] for item in listing["items"]} == {
         "Lavender-Rec709.mp4", "Lavender-SLog3-Cine-Derived.mp4", "Lavender-Stereo-Demo.mp4",
-        "Sony-RX100V-Flower.ARW"
+        "Pacific-Arena-Cove-Stereo.mp4", "Sony-RX100V-Flower.ARW",
     }
+    clip = folder / "Pacific-Arena-Cove-Stereo.mp4"
+    cli.call("media", "select", clip)
+    waveform = cli.call("audio", "waveform", "--bins", 64)
+    assert waveform["channelCount"] == 2 and len(waveform["left"]) == len(waveform["right"]) == 64
+    assert max(waveform["left"]) > 0.05 and max(abs(l - r) for l, r in zip(waveform["left"], waveform["right"])) > 0.03
     derived = folder / "Lavender-SLog3-Cine-Derived.mp4"
     cli.call("media", "select", derived)
     assert cli.call("grade", "show")["input"] == "slog3Cine"
@@ -277,9 +282,16 @@ def audio_editing(cli, root):
     assert max(waveform["left"]) > 0.05 and waveform["left"] != waveform["right"]
     assert cli.call("audio", "waveform", "--file", CHART) == {"channelCount": 0, "left": [], "right": []}
     cli.call("audio", "set", '{"voiceMode":"reduce","normalizeLoudness":true,"leftMuted":true,"bassDB":3}')
+    cli.call("audio", "set", '{"lowMidDB":2,"leftEQ":{"bassDB":6,"highMidDB":-2},"rightEQ":{"bassDB":-4,"trebleDB":3}}')
+    cli.call("audio", "set", '{"leftEQ":{"midDB":1},"rightEQ":{"lowMidDB":4}}')
     previous = cli.call("audio", "show")
     assert previous["voiceMode"] == "reduce" and previous["normalizeLoudness"] and previous["leftMuted"]
+    assert previous["bassDB"] == 3 and previous["lowMidDB"] == 2
+    assert previous["leftEQ"] == {"bassDB": 6, "highMidDB": -2, "midDB": 1}
+    assert previous["rightEQ"] == {"bassDB": -4, "trebleDB": 3, "lowMidDB": 4}
     cli.call("audio", "set", '{"gainDB":30}', expected=("E_USAGE", 2))
+    cli.call("audio", "set", '{"leftEQ":{"bassDB":13}}', expected=("E_USAGE", 2))
+    cli.call("audio", "set", '{"rightEQ":{"midDB":true}}', expected=("E_USAGE", 2))
     assert cli.call("audio", "show") == previous
     recipe = root / "audio-recipe.json"
     cli.call("recipe", "save", "Audio settings", recipe, "--groups", "audio")
@@ -287,6 +299,22 @@ def audio_editing(cli, root):
     assert cli.call("audio", "show")["voiceMode"] == "off"
     cli.call("edit", "recipe", "--recipe-file", recipe)
     assert cli.call("audio", "show") == previous
+    cli.call("audio", "set", '{"bassDB":-2,"highMidDB":-1,"rightEQ":{"lowMidDB":null}}')
+    linked = cli.call("audio", "show")
+    assert linked["bassDB"] == -2 and linked["highMidDB"] == -1
+    assert linked["leftEQ"] == {"midDB": 1} and linked["rightEQ"] == {"trebleDB": 3}
+    cli.call("audio", "set", '{"leftEQ":null}')
+    assert "leftEQ" not in cli.call("audio", "show")
+    presets = {item["id"]: item for item in cli.call("audio", "presets", without_workspace=True)}
+    assert {"flat", "treble", "bass", "w", "v", "voice", "jazz", "rock", "classical"} <= presets.keys()
+    cli.call("audio", "preset", "voice", "--channel", "left")
+    voice = cli.call("audio", "show")
+    assert voice["leftEQ"]["highMidDB"] == presets["voice"]["gains"]["highMidDB"]
+    assert voice["rightEQ"] == {"trebleDB": 3} and voice["voiceMode"] == "reduce"
+    cli.call("audio", "preset", "flat")
+    flat = cli.call("audio", "show")
+    assert "leftEQ" not in flat and "rightEQ" not in flat and flat["leftMuted"]
+    assert flat["bassDB"] == flat["midDB"] == flat["trebleDB"] == 0
     cli.call("audio", "set", '{"removed":true}')
     job = cli.call("export", "run", root / "out", "--preset", "whatsapp-480p")["jobs"][0]
     assert job["status"] == "done", job
@@ -338,6 +366,50 @@ def preview_and_tutorial(cli, root):
     assert result["nextStep"]["action"] == "play"
     events.write_text(json.dumps(["unknown"]))
     tutorial("verify", "video", events, expected=("E_USAGE", 2))
+
+
+def media_preview_layout(cli, root):
+    cli.call("workspace", "init")
+    photo = SAMPLES / "Extra/Sony-RX100V-Flower.ARW"
+    clip = SAMPLES / "Extra/Pacific-Arena-Cove-Stereo.mp4"
+    cli.call("media", "add", photo, clip)
+    cli.call("media", "select", clip)
+    video = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert video["filmstripHeight"] >= 88 and not video["showsStyleCarousel"]
+    assert video["timelineTop"] - video["transportTop"] == 34
+    assert video["audioLaneTop"] - video["timelineTop"] == 40
+    click = {"action": "preview-double-click", "value": None}
+    play = {"action": "key", "value": {"key": "space"}}
+    pause = {"action": "preview-single-click", "value": None}
+    paused = cli.call("ui", "action", "sequence", "--value", json.dumps([play, pause]))["state"]
+    assert not paused["playing"] and paused["previewMode"] == "editor"
+    playing = cli.call("ui", "action", "sequence", "--value", json.dumps([play, click]))["state"]
+    assert playing["playing"] and playing["previewMode"] == "fullscreen"
+    assert cli.call("ui", "action", "preview-double-click")["state"]["previewMode"] == "fullscreen"
+    assert cli.call("ui", "action", "sequence", "--value", json.dumps([click, click]))["state"]["previewMode"] == "editor"
+    audio = cli.call("ui", "action", "key", "--value", '{"key":"0","command":true}')
+    assert audio["state"]["page"] == "audio"
+    assert cli.call("view", "page", "audio")["page"] == "audio"
+    assert cli.call("ui", "action", "preview-double-click")["state"]["previewMode"] == "editor"
+    cli.call("view", "page", "media")
+    cli.call("media", "select", photo)
+    layout = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert layout["showsStyleCarousel"] and layout["styleCarouselHeight"] > 100
+    assert layout["styleCarouselTop"] == video["transportTop"]
+    assert layout["filmstripHeight"] == video["filmstripHeight"]
+    assert layout["styleCarouselHeight"] == 132
+    assert abs(layout["canvasHeight"] + layout["styleCarouselHeight"] + layout["filmstripHeight"] - 700) < 0.01
+    before = digest(cli.workspace)
+    hover = cli.call("ui", "action", "hover-look", "--value", '"warm"')["state"]
+    assert hover["previewLook"] == "warm" and not hover["lookCommitted"]
+    assert digest(cli.workspace) == before
+    assert cli.call("ui", "action", "toggle-media-grid")["state"]["previewGallery"] == "grid"
+    assert cli.call("view", "gallery", "grid")["previewGallery"] == "grid"
+    grid = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert grid["previewGallery"] == "grid" and grid["filmstripHeight"] > layout["filmstripHeight"]
+    cli.call("view", "fullscreen", "on")
+    focused = cli.call("view", "layout", "--height", 700)
+    assert focused["canvasHeight"] == 700 and not focused["showsStyleCarousel"] and not focused["showsFilmstrip"]
 
 
 def generation_contract(cli, root):
@@ -461,9 +533,10 @@ def visual(cli, root, app):
     outputs = {}
     bundled = app / "Contents/Resources/Samples"
     files = {
-        "media": bundled / "Extra/Lavender-Stereo-Demo.mp4",
+        "media": bundled / "Extra/Pacific-Arena-Cove-Stereo.mp4",
         "looks": bundled / "Extra/Sony-RX100V-Flower.ARW",
         "picture": bundled / "Extra/Lavender-SLog3-Cine-Derived.mp4",
+        "audio": bundled / "Extra/Pacific-Arena-Cove-Stereo.mp4",
         "text": bundled / "Extra/Lavender-Rec709.mp4",
         "export": bundled / "Extra/Lavender-Rec709.mp4",
         "batch": bundled / "Extra/Lavender-Rec709.mp4",
@@ -486,6 +559,10 @@ def visual(cli, root, app):
         assert size["width"] >= 820 and size["height"] >= 570, (page, size)
         outputs[page] = digest(png)
     assert len(set(outputs.values())) == len(files)
+    photo = root / "media-photo-style-carousel.png"
+    result = cli.call("ui", "screenshot", photo, "--app", app, "--page", "media", "--file", files["looks"],
+                      "--backend", "content", without_workspace=True)
+    assert result["page"] == "media" and digest(photo) != outputs["media"]
     cool = root / "looks-cool.png"
     cli.call("ui", "screenshot", cool, "--app", app, "--page", "looks", "--file", files["looks"],
              "--look", bundled / "Looks/Cool.cube", "--backend", "content", without_workspace=True)
@@ -505,7 +582,7 @@ def visual(cli, root, app):
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
-             generation_contract, audio_editing, preview_and_tutorial, cleanup_quotes, hardening]
+             generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, cleanup_quotes, hardening]
 
 
 def main():

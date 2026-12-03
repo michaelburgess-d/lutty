@@ -70,6 +70,9 @@ enum WorkspaceInteraction {
     case timelineCut(Double)
     case timelineDelete(TimelineDelete)
     case fullscreen(String)
+    case previewDoubleClick
+    case previewSingleClick
+    case toggleMediaGrid
     case openCleanup
     case history(History)
     case sequence([WorkspaceInteraction])
@@ -108,6 +111,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let timelineDuration: Double?
     let history: [UIActionEdits.HistoryEntry]
     let previewMode: PreviewMode
+    let previewGallery: PreviewGallery
     let cleanupSource: String?
     let cleanupSourceTime: Double?
 }
@@ -145,7 +149,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) }, history: edits.entries,
-            previewMode: state.view.previewMode ?? .editor, cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime
+            previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.previewGallery ?? .filmstrip,
+            cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime
         )
     }
 
@@ -192,6 +197,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)
             if show, state.current == nil { throw CLIError.usage("Select media before opening full-screen preview.") }
             state.view.setFullscreen(show)
+        case .previewDoubleClick:
+            if state.view.page == "media", state.current != nil {
+                state.view.setFullscreen(state.view.previewMode != .fullscreen)
+            }
+        case .previewSingleClick:
+            if state.view.page == "media", let current = state.current, GradeEngine.isVideo(URL(fileURLWithPath: current)) {
+                state.transport.playing = false
+            }
+        case .toggleMediaGrid:
+            if state.view.page == "media" {
+                state.view.previewGallery = state.view.previewGallery == .grid ? .filmstrip : .grid
+            }
         case .openCleanup:
             let file = try state.item()
             let source = URL(fileURLWithPath: file)
@@ -283,7 +300,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var comparePhysicalCode: UInt16?
 
     private let shortcutPages: [ShortcutAction: String] = [
-        .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .textTab: "text",
+        .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .audioTab: "audio", .textTab: "text",
         .exportTab: "export", .batchTab: "batch", .generationTab: "generation", .automationTab: "automation",
         .workflowsTab: "workflows", .settingsTab: "settings",
     ]
@@ -361,6 +378,9 @@ extension AdditionalCommands {
     private static func uiInteraction(_ command: Invocation) throws -> WorkspaceInteraction {
         let action = command.arguments[0]
         if action == "open-cleanup", command["value"] == nil { return .openCleanup }
+        if action == "preview-double-click", command["value"] == nil { return .previewDoubleClick }
+        if action == "preview-single-click", command["value"] == nil { return .previewSingleClick }
+        if action == "toggle-media-grid", command["value"] == nil { return .toggleMediaGrid }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
         return try uiInteraction(action: action, data: Data(value.utf8), command: command)
     }
@@ -434,6 +454,9 @@ extension AdditionalCommands {
                 throw CLIError.usage("Fullscreen needs \"on\", \"off\", or \"toggle\".")
             }
             return .fullscreen(choice)
+        case "preview-double-click": return .previewDoubleClick
+        case "preview-single-click": return .previewSingleClick
+        case "toggle-media-grid": return .toggleMediaGrid
         case "open-cleanup": return .openCleanup
         case "sequence":
             guard let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], (1...64).contains(steps.count) else {

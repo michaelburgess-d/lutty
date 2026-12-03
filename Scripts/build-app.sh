@@ -11,7 +11,7 @@ if [[ ${LUTTY_UNIVERSAL:-0} == 1 ]]; then
     build_args+=(--arch arm64 --arch x86_64)
 fi
 version=${LUTTY_VERSION:-0.1.0}
-build_number=${LUTTY_BUILD_NUMBER:-1}
+build_number=${LUTTY_BUILD_NUMBER:-2}
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then
     printf '%s\n' 'Use a version such as 0.1.0 and a positive integer build number.' >&2
     exit 1
@@ -35,6 +35,7 @@ sample_files=(
     "Extra/Lavender-Rec709.mp4"
     "Extra/Lavender-SLog3-Cine-Derived.mp4"
     "Extra/Lavender-Stereo-Demo.mp4"
+    "Extra/Pacific-Arena-Cove-Stereo.mp4"
     "Extra/Sony-RX100V-Flower.ARW"
     "Extra/README.md"
 )
@@ -51,7 +52,10 @@ for size in 16 32 128 256 512; do
     rsvg-convert -w "$size" -h "$size" "$artwork/LuttyIcon.svg" -o "$iconset/icon_${size}x${size}.png"
     rsvg-convert -w "$((size * 2))" -h "$((size * 2))" "$artwork/LuttyIcon.svg" -o "$iconset/icon_${size}x${size}@2x.png"
 done
-/usr/bin/iconutil -c icns "$iconset" -o "$assets/Lutty.icns"
+/usr/bin/iconutil -c icns "$iconset" -o "$assets/Lutty-Wordmark.icns"
+if [[ -f "$assets/Lutty.icns" ]]; then
+    mv "$assets/Lutty.icns" "$scratch/Lutty-previous.icns"
+fi
 rsvg-convert "$artwork/ViewerBackdrop.svg" -o "$assets/ViewerBackdrop.png"
 install -m 644 "$artwork/LuttyIcon.svg" "$artwork/ViewerBackdrop.svg" "$assets/"
 for artwork_path in "$artwork"/Tab*.svg "$artwork/LuttyWordmark.svg"; do
@@ -67,7 +71,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>Lutty</string>
     <key>CFBundleIdentifier</key><string>com.michaelburgess-d.lutty</string>
     <key>CFBundleName</key><string>Lutty</string>
-    <key>CFBundleIconFile</key><string>Lutty.icns</string>
+    <key>CFBundleIconFile</key><string>Lutty-Wordmark.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$build_number</string>
@@ -78,4 +82,5 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 codesign --force --sign - "$bundle"
+touch "$bundle"
 printf '%s\n' "$bundle"

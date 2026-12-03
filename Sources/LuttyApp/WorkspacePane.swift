@@ -5,6 +5,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
     let width: CGFloat
     let page: Page
     var inspectorTitle: String?
+    var showsInspector = true
     @ViewBuilder let content: () -> Main
     @ViewBuilder let inspector: () -> Inspector
 
@@ -12,27 +13,33 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
         HStack(alignment: .top, spacing: 0) {
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-            VStack(spacing: 0) {
-                LuttyPaneMasthead(title: inspectorTitle ?? page.rawValue, page: page)
-                    .padding(.horizontal, LuttyTheme.paneInset)
-                    .padding(.top, 11)
-                    .padding(.bottom, 8)
-                Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-                    .padding(.horizontal, LuttyTheme.paneInset)
-                ScrollViewReader { proxy in
-                    if let tutorials {
-                        inspectorScroll
-                            .modifier(TutorialAutoScroll(tutorials: tutorials, area: .inspector, proxy: proxy))
-                    } else {
-                        inspectorScroll
-                    }
-                }
-                .frame(maxHeight: .infinity)
+            if showsInspector {
+                Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+                inspectorPane
             }
-            .frame(width: width)
-            .background(LuttyTheme.inspector)
         }
+    }
+
+    private var inspectorPane: some View {
+        VStack(spacing: 0) {
+            LuttyPaneMasthead(title: inspectorTitle ?? page.rawValue, page: page)
+                .padding(.horizontal, LuttyTheme.paneInset)
+                .padding(.top, 11)
+                .padding(.bottom, 8)
+            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+                .padding(.horizontal, LuttyTheme.paneInset)
+            ScrollViewReader { proxy in
+                if let tutorials {
+                    inspectorScroll
+                        .modifier(TutorialAutoScroll(tutorials: tutorials, area: .inspector, proxy: proxy))
+                } else {
+                    inspectorScroll
+                }
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .frame(width: width)
+        .background(LuttyTheme.inspector)
     }
 
     private var inspectorScroll: some View {

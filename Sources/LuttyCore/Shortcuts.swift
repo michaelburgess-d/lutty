@@ -1,11 +1,11 @@
 import Foundation
 
 public enum ShortcutScope: String, Codable, Hashable, Sendable {
-    case global, asset, media, browser, picture, crop, styles, text, batch, export, video, timelineSelection, overlaySelection, generation
+    case global, asset, media, browser, picture, crop, styles, audio, text, batch, export, video, timelineSelection, overlaySelection, generation
 
     private var page: Self? {
         switch self {
-        case .media, .picture, .styles, .text, .batch, .export, .generation: self
+        case .media, .picture, .styles, .audio, .text, .batch, .export, .generation: self
         case .crop: .picture
         case .overlaySelection: .text
         default: nil
@@ -97,7 +97,7 @@ public struct ShortcutChord: Codable, Hashable, Sendable {
 }
 
 public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
-    case openFolder, importMedia, importStyles, mediaTab, stylesTab, pictureTab, textTab, exportTab, batchTab, settingsTab
+    case openFolder, importMedia, importStyles, mediaTab, stylesTab, pictureTab, audioTab, textTab, exportTab, batchTab, settingsTab
     case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, selectVisible, clearSelection
     case markPick, markReject, clearMark
     case playPause, stop, previousFrame, nextFrame, slower, faster, shuttleReverse, shuttleForward, fastReverse, fastForward
@@ -111,7 +111,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
 
     public var worksWhileTyping: Bool {
         switch self {
-        case .openFolder, .importMedia, .importStyles, .settingsTab, .mediaTab, .stylesTab, .pictureTab, .textTab, .exportTab,
+        case .openFolder, .importMedia, .importStyles, .settingsTab, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch:
             true
         default: false
@@ -136,7 +136,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
 
     public var group: Group {
         switch self {
-        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .textTab, .exportTab, .batchTab,
+        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .batchTab,
              .generationTab, .automationTab, .workflowsTab, .settingsTab:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
@@ -171,6 +171,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .mediaTab: "Go to Media"
         case .stylesTab: "Go to Styles"
         case .pictureTab: "Go to Picture"
+        case .audioTab: "Go to Audio"
         case .textTab: "Go to Text"
         case .exportTab: "Go to Export"
         case .batchTab: "Go to Batch"
@@ -266,7 +267,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
-        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .textTab, .exportTab, .batchTab,
+        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .batchTab,
              .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits:
             .global
@@ -292,6 +293,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .mediaTab: [.init("1", .command)]
         case .stylesTab: [.init("2", .command)]
         case .pictureTab: [.init("3", .command)]
+        case .audioTab: [.init("0", .command)]
         case .textTab: [.init("4", .command)]
         case .exportTab: [.init("5", .command)]
         case .batchTab: [.init("6", .command)]

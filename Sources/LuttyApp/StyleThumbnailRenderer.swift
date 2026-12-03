@@ -4,10 +4,15 @@ import LuttyCore
 
 /// Renders style cards on demand, one at a time, independently of the editor preview.
 actor StyleThumbnailRenderer {
+    struct Photo: Sendable {
+        let revision: Int
+        let image: CIImage
+    }
+
     private lazy var engine = GradeEngine()
     private lazy var reference = Self.makeReference()
-    private let images = NSCache<NSUUID, CGImage>()
-    private let originalKey = NSUUID()
+    private let images = NSCache<NSString, CGImage>()
+    private var currentPhoto: Photo?
     private var cacheGeneration = 0
 
     init() {
@@ -18,25 +23,40 @@ actor StyleThumbnailRenderer {
         guard generation > cacheGeneration else { return }
         cacheGeneration = generation
         images.removeAllObjects()
+        currentPhoto = nil
     }
 
-    func image(for look: Cube?, generation: Int) -> CGImage? {
+    func image(for look: Cube?, generation: Int, photo: Photo? = nil) -> CGImage? {
         guard !Task.isCancelled, generation >= cacheGeneration else { return nil }
         reset(to: generation)
-        let key = look.map { $0.id as NSUUID } ?? originalKey
+        let sourceKey = photo.map { String($0.revision) } ?? "sample"
+        let key = "\(sourceKey)/\(look?.id.uuidString ?? "original")" as NSString
         if let cached = images.object(forKey: key) { return cached }
         let profile = LuttyProfiler.active
         let started = profile.map { _ in DispatchTime.now().uptimeNanoseconds }
         defer { profile?.record("styles.thumbnail", since: started, page: "looks") }
-        guard let reference else { return nil }
+        guard let source = photo.flatMap({ photoReference($0) }) ?? reference else { return nil }
         var grade = Grade()
         grade.autoMode = .off
         grade.look = look
         grade.strength = 1
-        let graded = engine.render(reference, with: grade)
+        let graded = engine.render(source, with: grade)
         guard let image = engine.context.createCGImage(graded, from: graded.extent,
                                                        format: .RGBA8, colorSpace: GradeEngine.sRGB) else { return nil }
         images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+
+    private func photoReference(_ photo: Photo) -> CIImage? {
+        if let currentPhoto, currentPhoto.revision == photo.revision { return currentPhoto.image }
+        let size = photo.image.extent.size
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
+        let scale = min(1, 260 / max(size.width, size.height))
+        let resized = photo.image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let bitmap = engine.context.createCGImage(resized, from: resized.extent,
+                                                        format: .RGBA8, colorSpace: GradeEngine.sRGB) else { return nil }
+        let image = CIImage(cgImage: bitmap)
+        currentPhoto = Photo(revision: photo.revision, image: image)
         return image
     }
 

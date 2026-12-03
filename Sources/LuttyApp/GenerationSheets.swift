@@ -94,7 +94,9 @@ struct GenerationKeySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("OpenRouter Key").font(.title3.weight(.semibold))
-            if model.hasCredential {
+            if model.credentialSource == .gopass {
+                Label(model.hasCredential ? "Connected through gopass" : "gopass selected", systemImage: "lock.shield")
+            } else if model.hasCredential {
                 Label("Key saved in macOS Keychain", systemImage: "checkmark.shield")
             } else {
                 Text("Enter a generation key from your OpenRouter account.").foregroundStyle(.secondary)
@@ -108,9 +110,12 @@ struct GenerationKeySheet: View {
                         LuttyIconButton(title: "Cancel Lookup", systemImage: "xmark", role: .cancel) { lookup.cancel() }
                     }
                 }
-                Text("Lutty looks for `lutty/openrouter-api-key` first, then `openrouter/api-key`. The key is saved in macOS Keychain.")
+                Text("Lutty looks for `lutty/openrouter-api-key` first, then `openrouter/api-key`. Each authenticated request reads directly from gopass. Lutty only remembers your source choice.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if model.credentialSource != .gopass && !model.hasCredential {
+                Button("Use Saved Keychain Key", systemImage: "key") { connectFromKeychain() }.disabled(busy)
             }
             if let usage = model.keyUsage {
                 LabeledContent("Remote key cap", value: usage.limitUSD.map(generationMoney) ?? "None set")
@@ -119,9 +124,12 @@ struct GenerationKeySheet: View {
             if busy { ProgressView().controlSize(.small) }
             if let message = model.message { Text(message).font(.callout).foregroundStyle(.secondary) }
             HStack {
-                if model.hasCredential {
-                    LuttyIconButton(title: "Forget Key", systemImage: "trash", role: .destructive) { updateKey(nil) }
+                if model.credentialSource != .disconnected {
+                    LuttyIconButton(title: model.credentialSource == .gopass ? "Disconnect gopass" : "Forget Key",
+                                    systemImage: "trash", role: .destructive) { updateKey(nil) }
                         .disabled(busy)
+                }
+                if model.hasCredential {
                     LuttyIconButton(title: "Check Remote Cap", systemImage: "gauge.medium") {
                         Task { await model.refreshKeyUsage() }
                     }
@@ -145,9 +153,18 @@ struct GenerationKeySheet: View {
     private func connectFromGopass() {
         guard !busy else { return }
         draft.lookup = Task {
-            let key = await model.keyFromGopass()
+            let connected = await model.connectFromGopass()
             draft.lookup = nil
-            if let key, !Task.isCancelled { updateKey(key) }
+            if connected, !Task.isCancelled { dismiss() }
+        }
+    }
+
+    private func connectFromKeychain() {
+        draft.saving = true
+        Task {
+            let connected = await model.connectFromKeychain()
+            draft.saving = false
+            if connected { dismiss() }
         }
     }
 

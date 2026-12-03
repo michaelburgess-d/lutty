@@ -73,6 +73,48 @@ import Testing
     await #expect(throws: CancellationError.self) { _ = try await lookup.value }
 }
 
+@Test func gopassLoadsRotatedCredentialsForEveryAuthenticatedRequest() async throws {
+    let fixture = try GopassFixture("""
+        if [ -s "$LUTTY_TEST_KEY_FILE" ]; then
+          /bin/cat "$LUTTY_TEST_KEY_FILE"
+        else
+          echo 'Fixture password store is locked' >&2
+          exit 1
+        fi
+        """)
+    defer { fixture.remove() }
+    let stored = fixture.directory.appending(path: "fixture-key")
+    try Data("testing-first\n".utf8).write(to: stored)
+    let transport = KeyUsageFixture()
+    let service = try GenerationService(apiKey: nil, directory: fixture.directory, transport: transport,
+                                        loadAPIKey: {
+        try await GopassCredential.read(executable: fixture.executable,
+                                       environment: ["LUTTY_TEST_KEY_FILE": stored.path], timeout: .seconds(2))
+    })
+    #expect(try await service.keyUsage().limitUSD == 1)
+    try Data("testing-rotated\n".utf8).write(to: stored)
+    #expect(try await service.keyUsage().limitUSD == 2)
+    try FileManager.default.removeItem(at: stored)
+    await #expect(throws: GopassCredential.Failure.unlock) { _ = try await service.keyUsage() }
+    #expect(await transport.requests == 2)
+}
+
+private actor KeyUsageFixture: GenerationTransport {
+    private(set) var requests = 0
+
+    func send(_ request: URLRequest, maximumBytes: Int, allowRedirects: Bool) async throws -> GenerationHTTPResponse {
+        requests += 1
+        #expect(request.url?.path == "/api/v1/key")
+        #expect(!allowRedirects)
+        let limit = switch request.value(forHTTPHeaderField: "Authorization") {
+        case "Bearer testing-first": 1
+        case "Bearer testing-rotated": 2
+        default: 0
+        }
+        return .init(status: 200, body: Data("{\"data\":{\"limit\":\(limit)}}".utf8))
+    }
+}
+
 private struct GopassFixture {
     let directory: URL
     let executable: URL

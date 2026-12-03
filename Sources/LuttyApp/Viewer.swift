@@ -47,10 +47,22 @@ final class CanvasView: MTKView {
     weak var renderer: Renderer?
     let textInteraction = TextCanvasInteraction()
     private var speedScrollDistance = 0.0
+    private var previewPress: CGPoint?
+    private var pendingPause: Task<Void, Never>?
 
     override var acceptsFirstResponder: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        if let workspace = renderer?.workspace, workspace.page == .media {
+            previewPress = nil
+            if event.clickCount >= 2 {
+                pendingPause?.cancel()
+                if event.clickCount == 2 { workspace.doubleClickPreview() }
+            } else {
+                previewPress = event.locationInWindow
+            }
+            return
+        }
         if let workspace = renderer?.workspace,
            textInteraction.begin(at: textPoint(for: event), clickCount: event.clickCount, workspace: workspace) {
             window?.makeFirstResponder(self)
@@ -61,6 +73,21 @@ final class CanvasView: MTKView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let workspace = renderer?.workspace, workspace.page == .media {
+            let click = previewPress != nil && event.clickCount == 1 &&
+                bounds.contains(convert(event.locationInWindow, from: nil))
+            previewPress = nil
+            if click, workspace.isVideo, workspace.playing {
+                pendingPause?.cancel()
+                let source = workspace.selection
+                pendingPause = Task { [weak workspace] in
+                    try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+                    guard !Task.isCancelled, let workspace, workspace.selection == source else { return }
+                    workspace.pauseMediaPreview()
+                }
+            }
+            return
+        }
         if let workspace = renderer?.workspace,
            textInteraction.end(at: textPoint(for: event), shift: event.modifierFlags.contains(.shift),
                                workspace: workspace) {
@@ -176,6 +203,9 @@ final class CanvasView: MTKView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let press = previewPress, hypot(press.x - event.locationInWindow.x, press.y - event.locationInWindow.y) > 4 {
+            previewPress = nil
+        }
         if textInteraction.move(to: textPoint(for: event), shift: event.modifierFlags.contains(.shift)) {
             redrawText()
             return
@@ -265,6 +295,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let bounds = CGRect(origin: .zero, size: view.drawableSize)
         guard bounds.width > 0, bounds.height > 0 else { return }
         let source = workspace.frame(using: engine)
+        // Keep the surface's previous frame while the next asset is still decoding.
+        guard source != nil || workspace.previewLoadFailed else { return }
         let page = profile.map { _ in workspace.page.automationName }
         let logicalTrace = source == nil ? nil : workspace.profilePreviewRequest
         let newTrace = logicalTrace != nil && logicalTrace != profileLastTrace

@@ -78,7 +78,7 @@ struct TabArtwork: View {
     }
 
     private static let names: [Page: String] = [
-        .media: "TabMedia", .looks: "TabStyles", .picture: "TabPicture", .text: "TabText",
+        .media: "TabMedia", .looks: "TabStyles", .picture: "TabPicture", .audio: "TabAudio", .text: "TabText",
         .export: "TabExport", .batch: "TabBatch", .settings: "TabSettings",
         .generation: "TabGeneration", .automation: "TabAutomation", .workflows: "TabWorkflows", .help: "TabHelp",
     ]

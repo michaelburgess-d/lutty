@@ -28,13 +28,9 @@ struct AudioTimeline: View {
                 Text(workspace.audioChannelCount == 1 ? "Mono" : "Audio")
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
-                LuttyIconButton(title: "Audio Adjustments", systemImage: "slider.horizontal.3",
-                                detail: "Set loudness, equalizer, noise reduction and voice processing.") {
-                    workspace.showAudioTools.toggle()
-                }
-                .popover(isPresented: $workspace.showAudioTools, arrowEdge: .top) {
-                    AudioAdjustmentsPanel(workspace: workspace)
-                }
+                LuttyIconButton(title: "Open Audio", systemImage: "slider.horizontal.3",
+                                detail: "Set loudness, equalizer, noise reduction and voice processing.",
+                                shortcut: .audioTab, action: workspace.openAudioTools)
             }
             .frame(width: TimelineLaneLayout.trailing, alignment: .trailing)
         }
@@ -119,67 +115,6 @@ private struct AudioWaveformLane: View {
                 .padding(3)
                 .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3))
                 .padding(.leading, 4)
-        }
-    }
-}
-
-private struct AudioAdjustmentsPanel: View {
-    @ObservedObject var workspace: Workspace
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Audio").font(LuttyTheme.sectionFont)
-            LuttyPicker("Playback speed", selection: $workspace.speed, choices: PlaybackRates.forward.map { rate in
-                LuttyChoice(rate, rate.formatted(.number.precision(.fractionLength(0...2))) + "×")
-            })
-            if workspace.audioChannelCount > 0 {
-                VStack(alignment: .leading, spacing: 10) {
-                    if workspace.audioChannelCount > 1 {
-                        HStack(spacing: 14) {
-                            Toggle("Mute left", isOn: $workspace.grade.audio.leftMuted)
-                            Toggle("Mute right", isOn: $workspace.grade.audio.rightMuted)
-                        }
-                    }
-                    Toggle("Normalize loudness", isOn: $workspace.grade.audio.normalizeLoudness)
-                    LuttyPicker("Voice", selection: $workspace.grade.audio.voiceMode,
-                                choices: AudioEdits.VoiceMode.allCases.map { LuttyChoice($0, $0.title) })
-                    adjustment("Noise reduction", value: $workspace.grade.audio.noiseReduction, range: AudioEdits.noiseRange, percent: true)
-                    adjustment("Gain", value: $workspace.grade.audio.gainDB, range: AudioEdits.gainRange)
-                    Text("Equalizer").font(LuttyTheme.sectionFont)
-                    adjustment("Bass", value: $workspace.grade.audio.bassDB, range: AudioEdits.eqRange)
-                    adjustment("Mid", value: $workspace.grade.audio.midDB, range: AudioEdits.eqRange)
-                    adjustment("Treble", value: $workspace.grade.audio.trebleDB, range: AudioEdits.eqRange)
-                    LuttyIconButton(title: "Reset Audio", systemImage: "arrow.counterclockwise", showsTitle: true) {
-                        workspace.grade.audio = AudioEdits()
-                    }
-                    .disabled(workspace.grade.audio.isNeutral)
-                }
-                .disabled(workspace.grade.audio.removed)
-            } else {
-                Text(workspace.audioLaneStatus).foregroundStyle(LuttyTheme.secondary)
-            }
-        }
-        .padding(16)
-        .frame(width: 310)
-        .background(LuttyTheme.inspector)
-        .luttyFormControls()
-    }
-
-    private func adjustment(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, percent: Bool = false) -> some View {
-        let rounded = Binding(get: { value.wrappedValue }, set: { newValue in
-            let precision = percent ? 100.0 : 2.0
-            let next = (newValue * precision).rounded() / precision
-            if next != value.wrappedValue { value.wrappedValue = next }
-        })
-        return VStack(alignment: .leading, spacing: 3) {
-            LabeledContent(title) {
-                Text(percent ? value.wrappedValue.formatted(.percent.precision(.fractionLength(0))) :
-                        value.wrappedValue.formatted(.number.precision(.fractionLength(1))) + " dB")
-                    .monospacedDigit()
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
-            Slider(value: rounded, in: range) { Text(title) }
-                .sliderReset(title, value: value, to: 0)
         }
     }
 }

@@ -6,6 +6,7 @@ struct StyleTile: View {
     let title: String
     let look: Cube?
     @ObservedObject var workspace: Workspace
+    var photo: StyleThumbnailRenderer.Photo?
     @StateObject private var state = TileState()
 
     private final class TileState: ObservableObject {
@@ -13,28 +14,28 @@ struct StyleTile: View {
         @Published var preview: CGImage?
     }
 
+    private struct ThumbnailKey: Equatable {
+        let generation: Int
+        let revision: Int?
+    }
+
     var body: some View {
         let layer = look.flatMap(workspace.tileStyle)
         let enabled = layer?.enabled ?? (look == nil && !workspace.applyingCreativeStyles)
         let selected = layer.map { $0.id == workspace.selectedStyleLayer } ?? false
-        Button {
-            activate(modifiers: NSEvent.modifierFlags)
-        } label: {
-            tile(layer: layer, enabled: enabled)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(selected ? Color.accentColor : .white.opacity(enabled ? 0.45 : 0.15),
-                                      lineWidth: selected ? 1.7 : 1)
-                }
-                .contentShape(Rectangle())
+        tile(enabled: enabled, strength: enabled ? layer?.strength : nil)
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(selected ? Color.accentColor : .white.opacity(enabled ? 0.45 : 0.15),
+                              lineWidth: selected ? 1.7 : 1)
         }
-        .buttonStyle(.plain)
+        .contentShape(Rectangle())
         .overlay {
             if workspace.selection != nil {
-                EditorClicks(
-                    single: { activate(modifiers: $0.modifiers) },
+                StyleTilePointer(
+                    single: { activate(modifiers: $0) },
                     double: look.map { style in
-                        { _ in workspace.activateStyleTile(style, mode: .toggle) }
+                        { workspace.activateStyleTile(style, mode: .toggle) }
                     }
                 )
                 .accessibilityHidden(true)
@@ -53,20 +54,29 @@ struct StyleTile: View {
             else { workspace.endStylePreview(look) }
         }
         .onDisappear { workspace.endStylePreview(look) }
-        .task(id: workspace.styleThumbnailGeneration, priority: .utility) {
+        .task(id: ThumbnailKey(generation: workspace.styleThumbnailGeneration, revision: photo?.revision), priority: .utility) {
             let generation = workspace.styleThumbnailGeneration
-            let image = await workspace.styleThumbnails.image(for: look, generation: generation)
+            let image = await workspace.styleThumbnails.image(for: look, generation: generation, photo: photo)
             if !Task.isCancelled, generation == workspace.styleThumbnailGeneration { state.preview = image }
         }
-        .accessibilityLabel(title)
-        .accessibilityValue(label(for: layer))
-        .accessibilityAddTraits(enabled ? .isSelected : [])
-        .accessibilityActions {
-            if let look {
-                Button(enabled ? "Disable Style" : "Add Style to Stack") {
-                    workspace.activateStyleTile(look, mode: .toggle)
+        .focusable(workspace.selection != nil)
+        .onKeyPress(keys: [.return, .space]) { event in
+            guard workspace.selection != nil, event.phase == .down else { return .ignored }
+            activate(modifiers: [])
+            return .handled
+        }
+        .accessibilityRepresentation {
+            Button(title) { activate(modifiers: []) }
+                .disabled(workspace.selection == nil)
+                .accessibilityValue(label(for: layer))
+                .accessibilityAddTraits(enabled ? .isSelected : [])
+                .accessibilityActions {
+                    if let look {
+                        Button(enabled ? "Disable Style" : "Add Style to Stack") {
+                            workspace.activateStyleTile(look, mode: .toggle)
+                        }
+                    }
                 }
-            }
         }
         .tutorialTarget(look?.stockLook.map(TutorialTarget.style), enabled: workspace.selection != nil)
     }
@@ -83,13 +93,14 @@ struct StyleTile: View {
     }
 
     private var tooltip: String {
-        guard look != nil else { return "Turn off all creative style layers. Their strength and masks are kept." }
-        return workspace.styleTooltip(title, look: look) + "\nFull-strength sample. Hover for live preview. Double-click to stack."
+        guard look != nil else { return "Clear the style stack. Undo restores the previous layers." }
+        return workspace.styleTooltip(title, look: look) + "\nHover to preview on the current media. Double-click to stack."
     }
 
     private func label(for layer: StyleLayerDecision?) -> String {
         guard let layer else { return "" }
-        return (layer.enabled ? "On, " : "Off, ") + layer.strength.formatted(.percent.precision(.fractionLength(0)))
+        guard layer.enabled else { return "Off" }
+        return "On, " + layer.strength.formatted(.percent.precision(.fractionLength(0)))
     }
 
     private var symbol: String {
@@ -101,7 +112,7 @@ struct StyleTile: View {
         }
     }
 
-    private func tile(layer: StyleLayerDecision?, enabled: Bool) -> some View {
+    private func tile(enabled: Bool, strength: Double?) -> some View {
         VStack(spacing: 0) {
             Text(title.uppercased())
                 .font(.system(size: 14, weight: .semibold))
@@ -134,8 +145,8 @@ struct StyleTile: View {
                         .frame(width: 21, height: 20)
                         .background(.black.opacity(0.83), in: .rect(cornerRadius: 4))
                     Spacer(minLength: 2)
-                    if layer != nil || enabled || look?.partial == true {
-                        stateBadge(layer: layer, enabled: enabled)
+                    if enabled || look?.partial == true {
+                        stateBadge(enabled: enabled, strength: strength)
                     }
                 }
                 .foregroundStyle(.white)
@@ -145,14 +156,13 @@ struct StyleTile: View {
         .clipShape(.rect(cornerRadius: 8))
     }
 
-    private func stateBadge(layer: StyleLayerDecision?, enabled: Bool) -> some View {
+    private func stateBadge(enabled: Bool, strength: Double?) -> some View {
         HStack(spacing: 3) {
-            if let layer {
-                Text(layer.strength, format: .percent.precision(.fractionLength(0)))
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .opacity(enabled ? 1 : 0.7)
-            }
             if enabled {
+                if let strength {
+                    Text(strength, format: .percent.precision(.fractionLength(0)))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                }
                 Image(systemName: "checkmark")
                     .font(.system(size: 10, weight: .bold))
             } else if look?.partial == true {

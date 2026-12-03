@@ -374,6 +374,20 @@ private var imageRequest: GenerationRequest {
     #expect(await uncertain.observations().posts == 0)
 }
 
+@Test func openRouterLookupFailureLeavesNoChargeReservation() async throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let router = RouterFixture()
+    let service = try GenerationService(apiKey: nil, directory: directory, transport: router,
+                                        loadAPIKey: { throw GopassCredential.Failure.unlock })
+    let quote = try await service.plan(imageRequest)
+    await #expect(throws: GopassCredential.Failure.unlock) {
+        _ = try await service.submit(quote, maxCostUSD: cost("0.02"))
+    }
+    #expect(try await service.jobs().isEmpty)
+    #expect(await router.observations().posts == 0)
+}
+
 @Test func openRouterBudgetIsSharedAndAmbiguousPostIsNeverRetried() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

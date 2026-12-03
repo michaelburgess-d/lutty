@@ -12,6 +12,7 @@ final class GenerationWorkspace: ObservableObject {
     @Published private(set) var activeDraft: GenerationDraft
     @Published private(set) var jobs: [GenerationJob] = []
     @Published private(set) var hasCredential = false
+    @Published private(set) var credentialSource: CredentialSource
     @Published private(set) var keyUsage: GenerationKeyUsage?
     @Published private(set) var budget = GenerationBudget()
     @Published private(set) var waiting: Set<UUID> = []
@@ -20,10 +21,19 @@ final class GenerationWorkspace: ObservableObject {
     @Published var quote: GenerationQuote?
 
     private let jobMonitor: BackgroundJobs
+    private let defaults: UserDefaults
     private var service: GenerationService?
+    private var preparingGopass = false
+    private var checkingGopass: GenerationService?
     private var reviewTask: Task<Void, Never>?
     private var submission: Task<Void, Never>?
     private var pending: [UUID: Task<Void, Never>] = [:]
+
+    enum CredentialSource: String {
+        case disconnected, keychain, gopass
+
+        static let preference = "LuttyOpenRouterCredentialSource"
+    }
 
     enum CleanupTarget: String, Identifiable {
         case image, frame, clip
@@ -53,8 +63,11 @@ final class GenerationWorkspace: ObservableObject {
     private var focusedRequest = 0
     private var openedCleanupRequest = 0
 
-    init(jobMonitor: BackgroundJobs) {
+    init(jobMonitor: BackgroundJobs, defaults: UserDefaults = .standard) {
         self.jobMonitor = jobMonitor
+        self.defaults = defaults
+        credentialSource = defaults.string(forKey: CredentialSource.preference)
+            .flatMap(CredentialSource.init(rawValue:)) ?? .disconnected
         let image = GenerationDraft(.image)
         drafts = [.image: image, .video: GenerationDraft(.video), .svg: GenerationDraft(.svg)]
         activeDraft = image
@@ -120,64 +133,133 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func open() async {
-        guard service == nil else { return }
+        if let service {
+            if credentialSource == .gopass, !hasCredential {
+                _ = await checkGopass(for: service)
+            }
+            return
+        }
+        let source = credentialSource
+        if source == .gopass {
+            _ = await openGopass()
+            return
+        }
         do {
             let (newService, hasKey) = try await Task.detached {
-                let key = try GenerationCredential.load()
+                let key = source == .keychain ? try GenerationCredential.load() : nil
                 return (try GenerationService(apiKey: key), key != nil)
             }.value
-            guard !Task.isCancelled, service == nil else { return }
+            guard !Task.isCancelled, service == nil, credentialSource == source else { return }
             installService(newService, hasKey: hasKey)
             if hasKey { Task { await refreshKeyUsage() } }
-        } catch { report(error) }
-    }
-
-    func keyFromGopass() async -> String? {
-        message = nil
-        do {
-            return try await GopassCredential.read()
-        } catch is CancellationError {
-            return nil
         } catch {
-            message = error.localizedDescription
-            return nil
+            guard service == nil, credentialSource == source else { return }
+            if let anonymous = try? await Task.detached(operation: { try GenerationService(apiKey: nil) }).value,
+               service == nil, credentialSource == source {
+                installService(anonymous, hasKey: false)
+            }
+            if credentialSource == source { report(error) }
         }
     }
 
-    func updateKey(_ key: String?) async -> Bool {
+    func connectFromGopass() async -> Bool {
+        guard !preparingGopass else { return false }
+        selectCredentialSource(.gopass)
+        if service != nil { installService(nil, hasKey: false) }
+        return await openGopass()
+    }
+
+    private func openGopass() async -> Bool {
+        guard !preparingGopass else { return false }
+        preparingGopass = true
+        defer { preparingGopass = false }
         do {
             let newService = try await Task.detached {
-                let service = try GenerationService(apiKey: key)
-                if let key { try GenerationCredential.save(key) }
-                else { try GenerationCredential.remove() }
-                return service
+                try GenerationService(apiKey: nil, loadAPIKey: { try await GopassCredential.read() })
             }.value
-            installService(newService, hasKey: key != nil)
-            Task {
-                async let refreshUsage: Void = refreshKeyUsage()
-                _ = await refreshUsage
-            }
-            return service != nil
+            guard !Task.isCancelled, credentialSource == .gopass, service == nil else { return false }
+            installService(newService, hasKey: false)
+            return await checkGopass(for: newService)
+        } catch {
+            if credentialSource == .gopass { report(error) }
+            return false
+        }
+    }
+
+    private func checkGopass(for generation: GenerationService) async -> Bool {
+        guard checkingGopass !== generation else { return false }
+        checkingGopass = generation
+        defer {
+            if checkingGopass === generation { checkingGopass = nil }
+        }
+        do {
+            _ = try await GopassCredential.read()
+            guard !Task.isCancelled, service === generation else { return false }
+            hasCredential = true
+            message = nil
+            Task { await refreshKeyUsage() }
+            return true
+        } catch {
+            if service === generation { report(error) }
+            return false
+        }
+    }
+
+    func connectFromKeychain() async -> Bool {
+        do {
+            let newService = try await Task.detached {
+                guard let key = try GenerationCredential.load() else { throw GenerationError.missingCredential }
+                return try GenerationService(apiKey: key)
+            }.value
+            selectCredentialSource(.keychain)
+            installService(newService, hasKey: true)
+            Task { await refreshKeyUsage() }
+            return true
         } catch {
             report(error)
             return false
         }
     }
 
-    private func installService(_ newService: GenerationService, hasKey: Bool) {
+    func updateKey(_ key: String?) async -> Bool {
+        let removeFromKeychain = credentialSource == .keychain
+        do {
+            let newService = try await Task.detached {
+                let service = try GenerationService(apiKey: key)
+                if let key { try GenerationCredential.save(key) }
+                else if removeFromKeychain { try GenerationCredential.remove() }
+                return service
+            }.value
+            selectCredentialSource(key == nil ? .disconnected : .keychain)
+            installService(newService, hasKey: key != nil)
+            if key != nil { Task { await refreshKeyUsage() } }
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    private func selectCredentialSource(_ source: CredentialSource) {
+        credentialSource = source
+        defaults.set(source.rawValue, forKey: CredentialSource.preference)
+    }
+
+    private func installService(_ newService: GenerationService?, hasKey: Bool) {
         reviewTask?.cancel()
         submission?.cancel()
         for id in pending.keys { stopWaiting(id) }
         pending.removeAll()
         waiting.removeAll()
-        for draft in Array(drafts.values) + [cleanupImage, cleanupVideo] { draft.resetCatalog() }
-        catalogRevision += 1
         quote = nil
         reviewingDraft = nil
         service = newService
         hasCredential = hasKey
         keyUsage = nil
         message = nil
+        guard newService != nil else { return }
+        for draft in Array(drafts.values) + [cleanupImage, cleanupVideo] { draft.resetCatalog() }
+        catalogRevision += 1
         Task {
             await refreshJobs()
             await refreshBudget()
@@ -390,6 +472,7 @@ final class GenerationWorkspace: ObservableObject {
 
     private func report(_ error: Error) {
         if error is CancellationError { return }
-        message = (error as? GenerationError)?.localizedDescription ?? "The generation operation could not complete."
+        message = (error as? GopassCredential.Failure)?.localizedDescription ??
+            (error as? GenerationError)?.localizedDescription ?? "The generation operation could not complete."
     }
 }

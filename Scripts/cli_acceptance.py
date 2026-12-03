@@ -936,9 +936,18 @@ def ui_edit_gestures(cli, root):
 
     warm = ("click-style", {"style": "warm", "clicks": 1})
     cool = ("click-style", {"style": "cool", "clicks": 2})
+    dramatic = ("click-style", {"style": "dramatic", "clicks": 1})
     stack = sequence(warm, cool, ("hover-look", "ethereal"))
     assert stack["previewLook"] == "ethereal" and not stack["lookCommitted"]
     assert [layer["styleKey"] for layer in stack["styleLayers"] if layer["enabled"]] == ["warm", "cool"]
+    only = sequence(warm, cool, dramatic)
+    assert [(layer["styleKey"], layer["enabled"]) for layer in only["styleLayers"]] == [("dramatic", True)]
+    repeated = sequence(warm, dramatic, warm)
+    assert [(layer["styleKey"], layer["enabled"]) for layer in repeated["styleLayers"]] == [("warm", True)]
+    replaced = sequence(warm, cool, dramatic, ("history", {"direction": "undo", "scope": "styles"}))
+    assert [(layer["styleKey"], layer["enabled"]) for layer in replaced["styleLayers"]] == [("warm", True), ("cool", True)]
+    original = sequence(warm, cool, ("click-style", {"style": "original", "clicks": 1}))
+    assert original["styleLayers"] == []
     undone = sequence(warm, cool, ("delete-overlay", 0), ("history", {"direction": "undo", "scope": "styles"}))
     assert undone["overlayCount"] == 0
     assert [layer["styleKey"] for layer in undone["styleLayers"] if layer["enabled"]] == ["warm"]

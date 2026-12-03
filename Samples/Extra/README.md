@@ -7,6 +7,7 @@ Open this folder in Lutty to test real motion and a camera RAW still.
 | `Lavender-Rec709.mp4` | Display (`display`) | H.264, 8-bit 4:2:0, limited-range Rec.709 | 5,226,248 |
 | `Lavender-SLog3-Cine-Derived.mp4` | S-Log3 / S-Gamut3.Cine (`slog3-cine`) | HEVC Main 10 (`hvc1`), 10-bit 4:2:0, full range | 3,360,638 |
 | `Lavender-Stereo-Demo.mp4` | Display (`display`) | H.264 with a synthetic stereo AAC soundtrack | 1,384,546 |
+| `Pacific-Arena-Cove-Stereo.mp4` | Display (`display`) | Rec.709 H.264 with the original stereo surf recording encoded as AAC | 5,341,598 |
 | `Sony-RX100V-Flower.ARW` | Display (`display`) | Sony DSC-RX100M5 camera RAW, 12-bit compressed, 5472 × 3648 developed | 20,655,616 |
 
 Set the log clip's profile explicitly. In a CLI workspace use `grade input slog3-cine` after selecting the clip, or pass `--slog3` to a direct `frame` or `export` command.
@@ -29,6 +30,8 @@ The log clip supports normalization, LUT, playback and export tests on real moti
 
 `Lavender-Stereo-Demo.mp4` uses the CC0 Rec.709 Lavender clip and a synthetic stereo soundtrack dedicated to the public domain under CC0. Each channel has a different pulsing tone and both share a quiet center tone. Use it to check waveform alignment, channel mutes, EQ and audio export. The synthetic tones contain no speech.
 
+**Pacific Ocean at Arena Cove** by Sarah Stierch was filmed in April 2023. `Pacific-Arena-Cove-Stereo.mp4` retains the original surf recording in stereo. The video was downscaled to 960 × 540, tone mapped from HLG to SDR Rec.709, and re-encoded with H.264 and stereo AAC for native playback. The recording has distinct left and right channels. [Original recording and attribution](https://commons.wikimedia.org/wiki/File:Pacific_Ocean_at_Arena_Cove_-_April_2023_-_Sarah_Stierch.webm) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
 ## Integrity and reproduction
 
 `Scripts/fetch-extra-samples.sh` restores the original RAW, SDR and log fixtures and verifies upstream bytes before use. Rebuilding those videos requires Python 3 and FFmpeg with libx264 and libx265. These hashes identify the supplied files. Local rebuilds may differ across encoder versions or architectures.
@@ -37,7 +40,22 @@ The log clip supports normalization, LUT, playback and export tests on real moti
 24c4a5feff414e7477774eda11c395a701d26d50779c28b099ef99a3baefdcfc  Lavender-Rec709.mp4
 4e18ea9d3e624ae3f700071cb5968568534e67ceda1b47179148ff2034b4833f  Lavender-SLog3-Cine-Derived.mp4
 ff19bb29253447f22071ab5ba87754c02d406dd272fd9f2fefd1dff95b73758b  Lavender-Stereo-Demo.mp4
+d9d43cb6c628fe3c5611192fd3f9a7213d9976626776d2fc258a2f5e1a00f1e7  Pacific-Arena-Cove-Stereo.mp4
 82a4c49ca797eb67732021be9fb2ed19b4dc1f6d90286167b1fc80f688f21bce  Sony-RX100V-Flower.ARW
 ```
 
 Upstream WebM SHA-256 is `bdce24cd02fae1782b75a83cd7240ca08abffe723607828f95ef37f3df01f7bc`. The upstream ARW has the same SHA-256 as the supplied file.
+
+To reproduce the Arena Cove derivative with FFmpeg 9.0.2, save the original WebM as `ocean.webm` and verify its SHA-256 is `453cc2d44379bf3bd4d1a5408b4e625f12ac0e3dd39bad47fc2f3f529efec4a3`. [Original WebM](https://upload.wikimedia.org/wikipedia/commons/c/c6/Pacific_Ocean_at_Arena_Cove_-_April_2023_-_Sarah_Stierch.webm)
+
+```sh
+ffmpeg -i ocean.webm -map 0:v:0 -map 0:a:0 -map_metadata -1 \
+  -vf 'scale=960:540:flags=lanczos:out_color_matrix=bt709:out_primaries=bt709:out_transfer=bt709:out_range=tv:intent=perceptual,format=yuv420p' \
+  -c:v libx264 -preset fast -crf 20 -threads:v 1 \
+  -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
+  -c:a aac -b:a 160k -movflags +faststart \
+  -metadata title='Pacific Ocean at Arena Cove' -metadata artist='Sarah Stierch' \
+  -metadata copyright='CC BY 4.0 https://creativecommons.org/licenses/by/4.0/' \
+  -metadata comment='Downscaled, converted to SDR Rec.709 and re-encoded for Lutty. Original: https://commons.wikimedia.org/wiki/File:Pacific_Ocean_at_Arena_Cove_-_April_2023_-_Sarah_Stierch.webm' \
+  Pacific-Arena-Cove-Stereo.mp4
+```

@@ -22,8 +22,20 @@ enum GenerationCommands {
         do {
             let directory = environment["LUTTY_GENERATION_DIR"].flatMap { $0.isEmpty ? nil : $0 }
                 .map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
-            let key = environment["OPENROUTER_API_KEY"].flatMap { $0.isEmpty ? nil : $0 }
-            let service = try GenerationService(apiKey: key, directory: directory)
+            let key: String?
+            let loadAPIKey: (@Sendable () async throws -> String)?
+            switch environment["LUTTY_OPENROUTER_KEY_SOURCE"] ?? "environment" {
+            case "environment":
+                key = environment["OPENROUTER_API_KEY"].flatMap { $0.isEmpty ? nil : $0 }
+                loadAPIKey = nil
+            case "gopass":
+                key = nil
+                loadAPIKey = { try await GopassCredential.read() }
+            default:
+                throw CLIError.usage("Use environment or gopass for LUTTY_OPENROUTER_KEY_SOURCE.")
+            }
+            let hasKeySource = key != nil || loadAPIKey != nil
+            let service = try GenerationService(apiKey: key, directory: directory, loadAPIKey: loadAPIKey)
             switch id {
             case "generate models":
                 let value = command["kind"] ?? "image"
@@ -42,7 +54,7 @@ enum GenerationCommands {
                 return try publicQuote(quote)
             case "generate cleanup":
                 let request = try cleanupRequest(command, workspace: workspace, defaultDirectory: service.defaultOutputDirectory)
-                if ceiling != nil, key == nil { throw GenerationError.missingCredential }
+                if ceiling != nil, !hasKeySource { throw GenerationError.missingCredential }
                 let quote = try await service.plan(request)
                 if let ceiling {
                     let job = try await service.submit(quote, maxCostUSD: ceiling)
@@ -60,7 +72,7 @@ enum GenerationCommands {
                 return ["jobs": try json(await service.jobs())]
             case "generate status":
                 let jobID = try jobID(command.arguments[0])
-                if key == nil {
+                if !hasKeySource {
                     return try json(await service.job(jobID))
                 }
                 return try json(await service.status(jobID))
@@ -80,6 +92,8 @@ enum GenerationCommands {
             default:
                 throw CLIError.usage("Unknown generation command.")
             }
+        } catch let error as GopassCredential.Failure {
+            throw CLIError.failed("E_GENERATION_KEY", error.localizedDescription)
         } catch let error as GenerationError {
             let code = switch error {
             case .missingCredential: "E_GENERATION_KEY"

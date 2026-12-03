@@ -2,6 +2,7 @@ import SwiftUI
 
 extension View {
     func sliderReset<Value: Equatable>(_ title: String, value: Binding<Value>, to defaultValue: Value,
+                                        isAtDefault: Bool? = nil,
                                         onReset: (() -> Void)? = nil) -> some View {
         HStack(spacing: 4) {
             self
@@ -18,7 +19,7 @@ extension View {
             .buttonStyle(.plain)
             .accessibilityLabel("Reset " + title)
             .help("Reset " + title)
-            .disabled(value.wrappedValue == defaultValue)
+            .disabled(isAtDefault ?? (value.wrappedValue == defaultValue))
         }
     }
 }

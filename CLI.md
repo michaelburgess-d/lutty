@@ -59,6 +59,8 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 
 `look preview` does not commit an edit. `look compare creative` bypasses the creative slot. `look compare normalized` also bypasses Auto. Look strengths are fractions from 0 to 1. `look apply` and export commands accept `--scope current|selection|filtered`. Applying a look keeps each target's crop. `--include-input` extends the operation to video input profiles. `--dry-run` returns the target paths and the input profiles that would change.
 
+`view layout` reports the lower shelf and gallery positions. Use `view gallery filmstrip|grid` to select a media layout. `ui action preview-single-click` checks pause, and `ui action preview-double-click` checks the Media viewer’s full-screen toggle. Use `view page audio` or `ui screenshot --page audio` to target the Audio workspace.
+
 In `edit recipe` JSON, a style layer's `mask` can be `whole`, `brush`, or `inverseBrush`. Inverse Brush starts with the style across the frame and removes it along each stroke. Set `erases: true` on an inverse stroke to restore the style. Each stroke can include an optional `feather` from 0 to 1. A value of 1 adds a soft edge one brush radius wide, and omitted feather keeps the recorded radius and hardness.
 
 Export presets are `instagram-feed`, `instagram-story` (alias `instagram-reel`), `youtube-1080p`, `youtube-4k`, `whatsapp`, `whatsapp-480p`, `high-def-image`, `high-def-video`, and `custom`, plus `prototype`. Plans accept `--aspect keep|set`, `--location include|omit`, and a JSON object via `--settings`. The full preset contract includes codec, dimensions, frame rate, audio, quality, bitrate, aspect, and metadata behavior described in [DESIGN.md](DESIGN.md). `--settings` is intended for overrides such as `{"codec":"hevc-10bit"}` and custom sizing such as `{"codec":"hevc","longEdge":480}`. Outputs use a preset suffix and receive a numeric suffix if a file already exists.
@@ -114,7 +116,7 @@ The app’s Edit Recipes menu reads and writes the same versioned file. Portable
 
 ### OpenRouter generation
 
-Generation commands use `OPENROUTER_API_KEY` for network requests and share Lutty’s local job history and spending limits. `generate key-status` displays the remote key limit and usage OpenRouter makes available. `generate budget` displays or changes the local per-job cap and rolling budget. Use `LUTTY_GENERATION_DIR` for an isolated ledger in automation.
+Generation commands use `OPENROUTER_API_KEY` by default and share Lutty’s local job history and spending limits. Set `LUTTY_OPENROUTER_KEY_SOURCE=gopass` to read directly from `lutty/openrouter-api-key`, then `openrouter/api-key` if the first entry is missing. This setting gives gopass precedence over the environment key. `generate key-status` displays the remote key limit and usage OpenRouter makes available. `generate budget` displays or changes the local per-job cap and rolling budget. Use `LUTTY_GENERATION_DIR` for an isolated ledger in automation.
 
 ```sh
 "$cli" generate models --kind image
@@ -152,10 +154,13 @@ Use these commands with a workspace that has a video selected.
 ```sh
 "$cli" --workspace "$session" audio show
 "$cli" --workspace "$session" audio set '{"voiceMode":"isolate","normalizeLoudness":true}' --scope current
+"$cli" --workspace "$session" audio set '{"lowMidDB":2,"leftEQ":{"bassDB":4},"rightEQ":{"highMidDB":-3}}'
+"$cli" audio presets
+"$cli" --workspace "$session" audio preset voice --channel both
 "$cli" --workspace "$session" audio waveform --bins 128
 ```
 
-Audio edits also travel with portable recipes through the `audio` group. Audio cleanup runs locally.
+The EQ bands are `bassDB`, `lowMidDB`, `midDB`, `highMidDB`, and `trebleDB`. A top-level band writes to both channels. Nested `leftEQ` and `rightEQ` values override individual channels. Set an override to `null` to inherit the shared gain. Audio edits also travel with portable recipes through the `audio` group. Audio cleanup runs locally.
 
 ### Saved automation workflows
 

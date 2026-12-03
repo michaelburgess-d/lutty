@@ -1,5 +1,12 @@
 # Photos, background jobs, and automation
 
+## Media preview, stereo editing, and credential sources
+
+- Place the video cut and audio lanes immediately under the transport and reserve at least 88 points for the media selector. Give spare height to larger thumbnails. Show a horizontal style carousel under stills in Media, with thumbnails rendered from that photo and the usual hover preview on the full image. Double-click the Media viewer to enter or leave focused preview.
+- Add Audio immediately after Picture. Keep mute and remove controls beside the waveform and use Audio for detailed edits. Provide five EQ bands with Left, Right and Both targets, frequency labels, aligned values and resets. Both sets the selected band on both channels and indicates any mixed value. Keep gain, normalization, denoising and voice modes accessible in the same inspector. Preserve old shared EQ settings and use the same processing in preview and exports.
+- Bundle a short openly licensed video with a real stereo recording. Document its source and verify the channels differ. Retain preview layout and audio edit commands for headless checks.
+- Persist the chosen OpenRouter credential source. Resolve credentials directly through gopass on that path. Test provider selection, rotation and failures with fixture credentials and keep manual Keychain connection separately selectable.
+
 ## Preview, tutorials, audio and AI cleanup
 
 - Keep the editing tabs above the divider. Follow Batch and AI Generation with Jobs, Automation, Workflows, Settings and Help. Preserve the history and reset group below. Use the native full-screen window without the titlebar inset and provide a focused preview mode that hides the inspector, rail and filmstrip until Escape or the exit button.
@@ -34,7 +41,7 @@ In Batch, choose a saved automation as the shared transformation, preview which 
 ## Automation CLI and editor controls
 
 - Give automation scripts a way to discover, inspect, and export the app’s saved workflows. Support explicit input manifests and dry runs for existing media, plus export-only runs through the established Batch queue. Keep previews read-only, validate conflicts before queueing, and report per-file incompatibility in JSON. Exercise the CLI against scratch workflows and real exports.
-- Add **From gopass** to Connect OpenRouter. Explain the lookup order, `lutty/openrouter-api-key` then `openrouter/api-key`. Read only the selected entry’s password through a subprocess pipe, then use the existing Keychain connection flow. Surface lookup, unlock, and connection failures without showing credential contents. Test with fixture credentials and keep live verification read-only.
+- Add **From gopass** to Connect OpenRouter. Explain the lookup order, `lutty/openrouter-api-key` then `openrouter/api-key`. Persist the source selection and read the password through a subprocess pipe for each authenticated request. Surface lookup, unlock, and connection failures without showing credential contents. Test with fixture credentials.
 - Place Undo, Redo, History, Settings, and Reset Edits together at the bottom of the right rail. Keep the undo and redo arrows side by side, their holding gesture and scoped history available, and tooltips opening left. Give every Style Layer row its own delete action. Use the existing reset transaction so the global button is undoable.
 - Expand the text preset shelf for titles, captions, and watermarks. Put common font tiles above the inspector and use icons with accessible names for alignment and position shortcuts. Select and move visible text in the preview, with resize handles on the selected overlay. Resize proportionally by default. Shift changes horizontal and vertical scale independently. Preview and export use the same type layout and normalized coordinates. Test rotated/cropped media, overlapping layers, position and scale round trips, undo, and portable workflows.
 - Give each slider a compact inline reset that restores its own default. Preserve the existing value bindings, gesture completion, ranges, and accessible names. Include Picture, Styles, Text, video transport, Batch, and tooltip and preview timing controls.

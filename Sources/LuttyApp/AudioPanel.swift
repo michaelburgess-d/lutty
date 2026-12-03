@@ -1,0 +1,228 @@
+import LuttyCore
+import SwiftUI
+
+struct AudioPanel: View {
+    @ObservedObject var workspace: Workspace
+    @StateObject private var controls = Controls()
+
+    private final class Controls: ObservableObject {
+        @Published var channel = AudioEdits.EQChannel.both
+    }
+
+    var body: some View {
+        if workspace.audioChannelCount > 0 {
+            trackHeader
+            if workspace.grade.audio.removed {
+                LuttyIconButton(title: "Restore Audio Track", systemImage: "arrow.uturn.backward", showsTitle: true) {
+                    workspace.grade.audio.removed = false
+                }
+            } else {
+                channels
+                Divider()
+                equalizer
+                Divider()
+                levels
+                Divider()
+                cleanup
+                AudioVisualizer(workspace: workspace)
+            }
+        } else {
+            Label(workspace.isVideo ? workspace.audioLaneStatus : "Select a video with audio.", systemImage: "waveform")
+                .foregroundStyle(LuttyTheme.secondary)
+        }
+    }
+
+    private var trackHeader: some View {
+        HStack(spacing: 8) {
+            Text(trackStatus).font(LuttyTheme.sectionFont)
+            Spacer()
+            LuttyIconButton(title: "Reset Audio", systemImage: "arrow.counterclockwise",
+                            detail: "Restore the track and reset its audio adjustments.") {
+                workspace.grade.audio = AudioEdits()
+            }
+            .disabled(workspace.grade.audio.isNeutral)
+        }
+    }
+
+    private var trackStatus: String {
+        if workspace.grade.audio.removed { return "Audio Removed" }
+        switch workspace.audioChannelCount {
+        case 1: return "Mono Track"
+        case 2: return "Stereo Track"
+        default: return "\(workspace.audioChannelCount)-Channel Track"
+        }
+    }
+
+    private var channels: some View {
+        HStack(spacing: 12) {
+            Toggle("Mute Track", isOn: $workspace.grade.audio.muted)
+            if workspace.audioChannelCount > 1 {
+                Toggle("Mute Left", isOn: $workspace.grade.audio.leftMuted)
+                Toggle("Mute Right", isOn: $workspace.grade.audio.rightMuted)
+            }
+        }
+        .font(LuttyTheme.secondaryFont)
+    }
+
+    private var selectedChannel: AudioEdits.EQChannel {
+        workspace.audioChannelCount > 1 ? controls.channel : .left
+    }
+
+    private var equalizer: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Equalizer").font(LuttyTheme.sectionFont)
+            if workspace.audioChannelCount > 1 {
+                HStack(spacing: 4) {
+                    ForEach(AudioEdits.EQChannel.allCases) { channel in
+                        Button {
+                            controls.channel = channel
+                        } label: {
+                            Text(channel.rawValue.capitalized)
+                                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                                .foregroundStyle(channel == selectedChannel ? LuttyTheme.accent : LuttyTheme.primary)
+                                .frame(maxWidth: .infinity, minHeight: 29)
+                                .background { LuttyTheme.optionSurface(selected: channel == selectedChannel) }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(channel == selectedChannel ? .isSelected : [])
+                        .optionTooltip(channel.rawValue.capitalized + " EQ", detail: "Set bands for " + channelDescription(channel) + ".")
+                    }
+                }
+                .accessibilityLabel("Equalizer channels")
+            }
+            eqPresets
+            ForEach(AudioEdits.EQBand.allCases) { band in
+                bandControl(band)
+            }
+        }
+    }
+
+    private var eqPresets: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 47), spacing: 4)], spacing: 4) {
+            ForEach(AudioEQPreset.allCases) { preset in
+                let active = preset.matches(workspace.grade.audio, channel: selectedChannel)
+                Button {
+                    var audio = workspace.grade.audio
+                    preset.apply(to: &audio, channel: selectedChannel)
+                    if audio != workspace.grade.audio { workspace.grade.audio = audio }
+                } label: {
+                    VStack(spacing: 1) {
+                        CurveGlyph(gains: preset.gains)
+                            .stroke(active ? LuttyTheme.accent : LuttyTheme.secondary,
+                                    style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                            .frame(width: 24, height: 13)
+                        Text(preset == .voice ? "Voice" : preset.title)
+                            .font(.system(size: 10, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 33)
+                    .background { LuttyTheme.optionSurface(selected: active) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(preset.title)
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .optionTooltip(preset.title, detail: "Apply this curve to " + channelDescription(selectedChannel) + ".")
+            }
+        }
+        .accessibilityLabel("Equalizer presets")
+    }
+
+    private func channelDescription(_ channel: AudioEdits.EQChannel) -> String {
+        channel == .both ? "both channels together" : "the \(channel.rawValue) channel"
+    }
+
+    private func bandControl(_ band: AudioEdits.EQBand) -> some View {
+        let channel = selectedChannel
+        let left = workspace.grade.audio.eqGain(for: band, channel: .left)
+        let right = workspace.grade.audio.eqGain(for: band, channel: .right)
+        let mixed = channel == .both && left != right
+        let value = Binding<Double> {
+            let audio = workspace.grade.audio
+            if channel == .both {
+                return (audio.eqGain(for: band, channel: .left) + audio.eqGain(for: band, channel: .right)) / 2
+            }
+            return audio.eqGain(for: band, channel: channel)
+        } set: { gain in
+            var audio = workspace.grade.audio
+            audio.setEQGain(gain, for: band, channel: channel)
+            if audio != workspace.grade.audio { workspace.grade.audio = audio }
+        }
+        let hz = band.frequencyHz
+        let frequency = hz < 1_000 ? "\(Int(hz)) Hz" :
+            (hz / 1_000).formatted(.number.precision(.fractionLength(0...2))) + " kHz"
+        return adjustment(band.title, subtitle: frequency, value: value, range: AudioEdits.eqRange, mixed: mixed)
+    }
+
+    private var levels: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Level").font(LuttyTheme.sectionFont)
+            adjustment("Gain", value: $workspace.grade.audio.gainDB, range: AudioEdits.gainRange)
+            Toggle("Normalize Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
+        }
+    }
+
+    private var cleanup: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Cleanup").font(LuttyTheme.sectionFont)
+            adjustment("Denoise", value: $workspace.grade.audio.noiseReduction, range: AudioEdits.noiseRange, percent: true)
+            LuttySegments(title: "Voice", selection: $workspace.grade.audio.voiceMode,
+                          choices: AudioEdits.VoiceMode.allCases.map { LuttyChoice($0, $0 == .off ? "Voice Off" : $0.title) },
+                          symbol: { mode in
+                              switch mode {
+                              case .off: "circle.slash"
+                              case .isolate: "person.wave.2"
+                              case .reduce: "person.fill.xmark"
+                              }
+                          })
+        }
+    }
+
+    private func adjustment(_ title: String, subtitle: String? = nil, value: Binding<Double>,
+                            range: ClosedRange<Double>, percent: Bool = false, mixed: Bool = false) -> some View {
+        let rounded = Binding(get: { value.wrappedValue }, set: { next in
+            let precision = percent ? 100.0 : 2.0
+            let gain = (next * precision).rounded() / precision
+            if mixed || gain != value.wrappedValue { value.wrappedValue = gain }
+        })
+        let reading = if mixed { "Mixed" } else if percent {
+            value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
+        } else { value.wrappedValue.formatted(.number.precision(.fractionLength(1))) + " dB" }
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(LuttyTheme.secondaryFont.weight(.medium))
+                if let subtitle {
+                    Text(subtitle).font(.system(size: 11)).foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+            .frame(width: 65, alignment: .leading)
+            .accessibilityHidden(true)
+            HStack(spacing: 6) {
+                Slider(value: rounded, in: range) { Text(title) }
+                    .labelsHidden()
+                    .accessibilityValue(reading)
+                Text(reading)
+                    .monospacedDigit()
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(mixed ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .frame(width: 60, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
+            .sliderReset(title, value: value, to: 0, isAtDefault: !mixed && value.wrappedValue == 0)
+        }
+    }
+
+    private struct CurveGlyph: Shape {
+        let gains: [Double]
+
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                for (index, gain) in gains.enumerated() {
+                    let x = rect.minX + rect.width * Double(index) / Double(gains.count - 1)
+                    let y = rect.midY - rect.height * gain / 13
+                    let point = CGPoint(x: x, y: y)
+                    if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+            }
+        }
+    }
+}
