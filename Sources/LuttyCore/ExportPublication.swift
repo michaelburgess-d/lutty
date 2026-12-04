@@ -41,6 +41,19 @@ package enum ExportPublication {
 package final class ExportStaging: Sendable {
     private let folder: UnifyPrivateFolder
     private let owned = OSAllocatedUnfairLock(initialState: [String: UnifyFileIdentity]())
+    private struct Readback {
+        var readers = 0
+        var finishRequested = false
+    }
+    private let readback = OSAllocatedUnfairLock(initialState: Readback())
+
+    final class ReadLease: Sendable {
+        private let staging: ExportStaging
+
+        fileprivate init(_ staging: ExportStaging) { self.staging = staging }
+
+        deinit { staging.releaseReadback() }
+    }
     package var url: URL { folder.url }
 
     package init(beside destination: URL, prefix: String = ".lutty-") throws {
@@ -123,7 +136,30 @@ package final class ExportStaging: Sendable {
         owned.withLock { $0[name] = nil }
     }
 
+    /// Keeps the staging files in place if the export returns while a readback is still in AVFoundation.
+    func holdForReadback() -> ReadLease {
+        readback.withLock { $0.readers += 1 }
+        return ReadLease(self)
+    }
+
+    private func releaseReadback() {
+        let clean = readback.withLock { state in
+            state.readers -= 1
+            return state.readers == 0 && state.finishRequested
+        }
+        if clean { removeOwnedFiles() }
+    }
+
     package func finish() {
+        let clean = readback.withLock { state in
+            guard !state.finishRequested else { return false }
+            state.finishRequested = true
+            return state.readers == 0
+        }
+        if clean { removeOwnedFiles() }
+    }
+
+    private func removeOwnedFiles() {
         for (name, identity) in owned.withLock({ $0 }) {
             folder.remove(name, ifIdentity: identity)
         }

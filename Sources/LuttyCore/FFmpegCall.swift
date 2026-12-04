@@ -5,28 +5,51 @@ import Foundation
 final class FFmpegCall: @unchecked Sendable {
     private let process = Process()
     private let lock = NSLock()
-    private var cancelled = false
+    private enum StopReason {
+        case cancelled, timedOut
+
+        var error: Error {
+            switch self {
+            case .cancelled: CancellationError()
+            case .timedOut: LuttyError.message("The FFmpeg tool exceeded its deadline.")
+            }
+        }
+    }
+
+    private var stopReason: StopReason?
     private var started = false
     private var exited = false
 
-    static func run(_ executable: URL, arguments: [String], title: String) async throws -> Data {
+    static func run(_ executable: URL, arguments: [String], title: String,
+                    timeout: Duration? = nil, captureStandardError: Bool = false) async throws -> Data {
         let call = FFmpegCall()
+        let deadline = timeout.map { duration in
+            Task.detached {
+                do {
+                    try await Task.sleep(for: duration)
+                    call.stop(.timedOut)
+                } catch {}
+            }
+        }
+        defer { deadline?.cancel() }
         let output: Data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
                     continuation.resume(with: Result {
-                        try call.perform(executable, arguments: arguments, title: title)
+                        try call.perform(executable, arguments: arguments, title: title,
+                                         captureStandardError: captureStandardError)
                     })
                 }
             }
         } onCancel: {
-            call.cancel()
+            call.stop(.cancelled)
         }
         try Task.checkCancellation()
         return output
     }
 
-    private func perform(_ executable: URL, arguments: [String], title: String) throws -> Data {
+    private func perform(_ executable: URL, arguments: [String], title: String,
+                         captureStandardError: Bool) throws -> Data {
         let standardOutput = Pipe()
         let standardError = Pipe()
         process.executableURL = executable
@@ -36,26 +59,25 @@ final class FFmpegCall: @unchecked Sendable {
         process.standardError = standardError
         do {
             try lock.withLock {
-                guard !cancelled else { throw CancellationError() }
-                try process.run()
-                started = true
+                if stopReason == nil {
+                    try process.run()
+                    started = true
+                }
             }
-        } catch is CancellationError {
-            throw CancellationError()
         } catch {
             throw LuttyError.message("Could not start the configured FFmpeg tool.")
         }
 
-        let output = PipeReader(standardOutput.fileHandleForReading, limit: 2 * 1024 * 1024)
-        let diagnostics = PipeReader(standardError.fileHandleForReading, limit: 16 * 1024)
+        if !started, let reason = lock.withLock({ stopReason }) { throw reason.error }
+        let stopped: @Sendable () -> Bool = { self.lock.withLock { self.stopReason != nil } }
+        let output = PipeReader(standardOutput.fileHandleForReading, limit: 2 * 1024 * 1024, stopped: stopped)
+        let diagnostics = PipeReader(standardError.fileHandleForReading, limit: 16 * 1024,
+                                     retainTail: captureStandardError, stopped: stopped)
         process.waitUntilExit()
-        let cancelled = lock.withLock {
-            exited = true
-            return self.cancelled
-        }
+        lock.withLock { exited = true }
         let (data, truncated) = output.wait()
         let (errorData, _) = diagnostics.wait()
-        if cancelled { throw CancellationError() }
+        if let reason = lock.withLock({ stopReason }) { throw reason.error }
         guard process.terminationStatus == 0 else {
             let message = String(decoding: errorData, as: UTF8.self)
             if message.localizedCaseInsensitiveContains("no space left on device") {
@@ -68,13 +90,15 @@ final class FFmpegCall: @unchecked Sendable {
                 .last.map { ": " + String($0.prefix(240)) } ?? "."
             throw LuttyError.message("FFmpeg could not \(title)\(explanation)")
         }
+        if captureStandardError { return errorData }
         guard !truncated else { throw LuttyError.message("FFmpeg's stream report exceeds the supported size.") }
         return data
     }
 
-    private func cancel() {
+    private func stop(_ reason: StopReason) {
         let child = lock.withLock {
-            cancelled = true
+            guard stopReason == nil else { return pid_t(0) }
+            stopReason = reason
             guard started, !exited, process.isRunning else { return pid_t(0) }
             let child = process.processIdentifier
             _ = kill(child, SIGTERM)
@@ -94,19 +118,37 @@ private final class PipeReader: @unchecked Sendable {
     private let finished = DispatchGroup()
     private var result = (Data(), false)
 
-    init(_ handle: FileHandle, limit: Int) {
+    init(_ handle: FileHandle, limit: Int, retainTail: Bool = false, stopped: @escaping @Sendable () -> Bool) {
         finished.enter()
         DispatchQueue.global(qos: .utility).async { [self] in
             var captured = Data()
             var truncated = false
-            while let data = try? handle.read(upToCount: 8192), !data.isEmpty {
-                let remaining = limit - captured.count
-                if data.count > remaining { truncated = true }
-                captured.append(data.prefix(remaining))
+            defer {
+                lock.withLock { result = (captured, truncated) }
+                try? handle.close()
+                finished.leave()
             }
-            lock.withLock { result = (captured, truncated) }
-            try? handle.close()
-            finished.leave()
+            let descriptor = handle.fileDescriptor
+            let flags = fcntl(descriptor, F_GETFL)
+            guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else { return }
+            var bytes = [UInt8](repeating: 0, count: 8192)
+            var pending = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            while !stopped() {
+                let ready = poll(&pending, 1, 50)
+                if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+                guard ready > 0 else { return }
+                let count = bytes.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+                if count < 0, errno == EINTR || errno == EAGAIN { continue }
+                guard count > 0 else { return }
+                let remaining = limit - captured.count
+                if count > remaining { truncated = true }
+                if retainTail {
+                    captured.append(contentsOf: bytes.prefix(count))
+                    if captured.count > limit { captured.removeFirst(captured.count - limit) }
+                } else {
+                    captured.append(contentsOf: bytes.prefix(min(count, remaining)))
+                }
+            }
         }
     }
 

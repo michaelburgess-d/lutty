@@ -435,6 +435,7 @@ public enum ProductionExport {
             let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
             try Task.checkCancellation()
             var loudness: AudioEditing.LoudnessAnalysis?
+            var audioCalibration = AudioCalibrationCache()
             var planningBytes = configuration.delivery.targetBytes
             for attempt in 0..<3 {
                 let plan = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
@@ -447,16 +448,18 @@ public enum ProductionExport {
                     // lowers the ceiling, which changes the normalisation gain.
                     let deliveries = try await video.audioDeliveries(for: plan, edits: grade.audio)
                     if loudness.map({ !$0.matches(video.asset, edits: grade.audio, deliveries: deliveries) }) ?? true {
-                        loudness = try await AudioEditing.measureLoudness(for: video.asset, edits: grade.audio,
-                                                                          deliveries: deliveries)
+                        for track in video.audio { _ = try await audioCalibration.boundaries(for: track) }
+                        loudness = try await AudioEditing.measureLoudness(
+                            for: video.asset, edits: grade.audio, deliveries: deliveries,
+                            boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio)
                     }
                 }
-                try await video.write(to: encodeDestination, in: folder, configuration: configuration, plan: plan,
-                                      grade: grade, engine: engine, loudness: loudness, includeLocation: includeLocation,
-                                      progress: progress)
+                let audioTracks = try await video.write(
+                    to: encodeDestination, in: folder, configuration: configuration, plan: plan,
+                    grade: grade, engine: engine, loudness: loudness, includeLocation: includeLocation,
+                    audioCalibration: &audioCalibration, progress: progress)
                 if let tools {
                     await progress?(.remuxing)
-                    let audioTracks = plan.audioMode == .none ? 0 : audioTrackCount
                     _ = try folder.verifiedFile(encodeDestination)
                     try folder.requireUnused(staging)
                     try await MatroskaMedia.remux(encodeDestination, to: staging, plan: plan, audioTracks: audioTracks,

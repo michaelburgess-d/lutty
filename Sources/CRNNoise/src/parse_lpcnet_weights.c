@@ -28,6 +28,8 @@
 #include "config.h"
 #endif
 
+#include <limits.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
 #include "nnet.h"
@@ -35,11 +37,11 @@
 #define SPARSE_BLOCK_SIZE 32
 
 static int parse_record(const void **data, int *len, WeightArray *array) {
-  WeightHead *h = (WeightHead *)*data;
-  if (*len < WEIGHT_BLOCK_SIZE) return -1;
+  if (*len < WEIGHT_BLOCK_SIZE || !*data || (uintptr_t)*data % _Alignof(WeightHead) != 0) return -1;
+  const WeightHead *h = *data;
   if (h->block_size < h->size) return -1;
   if (h->block_size > *len-WEIGHT_BLOCK_SIZE) return -1;
-  if (h->name[sizeof(h->name)-1] != 0) return -1;
+  if (h->name[0] == 0 || h->name[sizeof(h->name)-1] != 0) return -1;
   if (h->size < 0) return -1;
   array->name = h->name;
   array->type = h->type;
@@ -80,7 +82,7 @@ int parse_weights(WeightArray **list, const void *data, int len)
       return -1;
     }
   }
-  (*list)[nb_arrays].name=NULL;
+  (*list)[nb_arrays] = (WeightArray){0};
   return nb_arrays;
 }
 
@@ -104,26 +106,34 @@ static const void *opt_array_check(const WeightArray *arrays, const char *name, 
 
 static const void *find_idx_check(const WeightArray *arrays, const char *name, int nb_in, int nb_out, int *total_blocks) {
   int remain;
+  int groups;
+  int blocks = 0;
   const int *idx;
   const WeightArray *a = find_array_entry(arrays, name);
+  const int max_blocks = INT_MAX / SPARSE_BLOCK_SIZE / sizeof(float);
   *total_blocks = 0;
-  if (a == NULL) return NULL;
+  if (!a->name || a->type != WEIGHT_TYPE_int || !a->data || a->size <= 0 ||
+      a->size % sizeof(int) != 0 || (uintptr_t)a->data % _Alignof(int) != 0 ||
+      nb_in < 4 || nb_in % 4 != 0 || nb_out < 8 || nb_out % 8 != 0) return NULL;
   idx = a->data;
-  remain = a->size/sizeof(int);
-  while (remain > 0) {
+  remain = a->size / sizeof(int);
+  for (groups = nb_out / 8; groups > 0; --groups) {
     int nb_blocks;
     int i;
+    if (remain == 0) return NULL;
     nb_blocks = *idx++;
-    if (remain < nb_blocks+1) return NULL;
+    --remain;
+    if (nb_blocks < 0 || nb_blocks > nb_in / 4 || nb_blocks > remain ||
+        nb_blocks > max_blocks - blocks) return NULL;
     for (i=0;i<nb_blocks;i++) {
       int pos = *idx++;
-      if (pos+3 >= nb_in || (pos&0x3)) return NULL;
+      if (pos < 0 || pos > nb_in - 4 || (pos & 0x3)) return NULL;
     }
-    nb_out -= 8;
-    remain -= nb_blocks+1;
-    *total_blocks += nb_blocks;
+    remain -= nb_blocks;
+    blocks += nb_blocks;
   }
-  if (nb_out != 0) return NULL;
+  if (remain != 0) return NULL;
+  *total_blocks = blocks;
   return a->data;
 }
 
@@ -162,6 +172,7 @@ int linear_init(LinearLayer *layer, const WeightArray *arrays,
       layer->float_weights = opt_array_check(arrays, float_weights, SPARSE_BLOCK_SIZE*total_blocks*sizeof(layer->float_weights[0]), &err);
       if (err) return 1;
     }
+    if (!layer->weights && !layer->float_weights) return 1;
   } else {
     if (weights != NULL) {
       if ((layer->weights = find_array_check(arrays, weights, nb_inputs*nb_outputs*sizeof(layer->weights[0]))) == NULL) return 1;

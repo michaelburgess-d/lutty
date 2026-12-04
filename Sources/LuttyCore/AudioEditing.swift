@@ -294,10 +294,12 @@ public enum AudioEditing {
     static func measureLoudness(for asset: AVAsset, edits: AudioEdits,
                                 deliveries: [CMPersistentTrackID: AudioDeliveryFormat]?,
                                 ceilingDB: Double = AudioTruePeak.defaultCeilingDB,
-                                engines: AudioProcessor.Engines = .automatic) async throws -> LoudnessAnalysis? {
+                                engines: AudioProcessor.Engines = .automatic,
+                                boundaryPlans: [CMPersistentTrackID: BoundaryPlan] = [:],
+                                tracks: [AVAssetTrack]? = nil) async throws -> LoudnessAnalysis? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
-        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let tracks = if let tracks { tracks } else { try await asset.loadTracks(withMediaType: .audio) }
         let primary = try await primaryTrack(in: asset)
         var gains: [CMPersistentTrackID: Double] = [:]
         var lufs: [CMPersistentTrackID: Double] = [:]
@@ -305,7 +307,8 @@ public enum AudioEditing {
         var primaryCeiling = ceilingDB
         for track in tracks {
             guard let delivery = try await delivery(for: track, in: deliveries, ceilingDB: ceilingDB) else { continue }
-            let plan = try await boundaryPlan(for: track)
+            let plan = if let cached = boundaryPlans[track.trackID] { cached }
+                else { try await boundaryPlan(for: track) }
             let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
             let duration = try await asset.load(.duration)
             let measured = try await measureTrack(track, asset: asset, edits: edits, delivery: delivery,
@@ -548,7 +551,7 @@ public enum AudioEditing {
         return result.sorted { $0.join < $1.join }
     }
 
-    private static func time(ofFrame frame: Int64, rate: Double) -> CMTime {
+    static func time(ofFrame frame: Int64, rate: Double) -> CMTime {
         let scale = CMTimeScale(rate.rounded())
         return Double(scale) == rate ? CMTime(value: frame, timescale: scale)
             : CMTime(seconds: Double(frame) / rate, preferredTimescale: 1_000_000_000)
@@ -765,14 +768,14 @@ public enum AudioEditing {
     /// otherwise measured now. Without a delivery the track's preview format is used.
     static func gain(for track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis?,
                      delivery: AudioDeliveryFormat? = nil,
-                     engines: AudioProcessor.Engines = .automatic) async throws -> Double {
+                     engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan? = nil) async throws -> Double {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return 1 }
         let resolved: AudioDeliveryFormat? = if let delivery { delivery } else {
             try await self.delivery(for: track, in: nil, ceilingDB: AudioTruePeak.defaultCeilingDB)
         }
         guard let resolved else { return 1 }
         if let measured = analysis?.gain(for: track.trackID, edits: edits, delivery: resolved) { return measured }
-        let plan = try await boundaryPlan(for: track)
+        let plan = if let boundaries { boundaries } else { try await boundaryPlan(for: track) }
         let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
         let duration = try await asset.load(.duration)
         return try await measureTrack(track, asset: asset, edits: edits, delivery: resolved, channelLabels: labels,
@@ -784,23 +787,25 @@ public enum AudioEditing {
     /// ceiling. Nil when the programme reads below the absolute gate.
     static func deliveredLoudnessLUFS(of track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, gain: Double,
                                       delivery: AudioDeliveryFormat,
-                                      engines: AudioProcessor.Engines = .automatic) async throws -> Double? {
-        let plan = try await boundaryPlan(for: track)
+                                      engines: AudioProcessor.Engines = .automatic, boundaries: BoundaryPlan? = nil,
+                                      recordProgress: @escaping @Sendable () -> Void = {}) async throws -> Double? {
+        let plan = if let boundaries { boundaries } else { try await boundaryPlan(for: track) }
         let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
         let duration = try await asset.load(.duration)
         return try await meterDelivered(track, asset: asset, edits: edits, gain: gain, delivery: delivery,
-                                        channelLabels: labels, duration: duration, boundaries: plan, engines: engines)
+                                        channelLabels: labels, duration: duration, boundaries: plan, engines: engines,
+                                        recordProgress: recordProgress)
     }
 
     private static func meterDelivered(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, gain: Double,
                                        delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
                                        duration: CMTime, boundaries: BoundaryPlan, engines: AudioProcessor.Engines,
-                                       on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.loudness.delivered"))
+                                       recordProgress: @Sendable () -> Void, on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.loudness.delivered"))
         throws -> Double? {
         try measurePass(track, asset: asset, edits: edits, normalizedGain: gain, delivery: delivery,
                         channelLabels: channelLabels,
                         endFrame: AudioExportRenderer.frameIndex(of: duration, rate: delivery.sampleRate),
-                        boundaries: boundaries, engines: engines)?.integratedLUFS
+                        boundaries: boundaries, engines: engines, recordProgress: recordProgress)?.integratedLUFS
     }
 
     private static func measureTrack(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
@@ -856,7 +861,8 @@ public enum AudioEditing {
     private static func measurePass(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
                                     normalizedGain: Double?, delivery: AudioDeliveryFormat,
                                     channelLabels: [AudioChannelLabel]?, endFrame: Int64?, boundaries: BoundaryPlan,
-                                    engines: AudioProcessor.Engines) throws -> AudioLoudnessMeter? {
+                                    engines: AudioProcessor.Engines,
+                                    recordProgress: @Sendable () -> Void = {}) throws -> AudioLoudnessMeter? {
         let renderer = try AudioExportRenderer(edits: edits, gain: normalizedGain ?? 1, delivery: delivery,
                                                channelLabels: channelLabels, limits: normalizedGain != nil,
                                                engines: engines)
@@ -870,7 +876,7 @@ public enum AudioEditing {
             if let endFrame { frames = max(0, min(frames, Int(endFrame - start))) }
             guard frames > 0 else { return }
             // A run that starts later than the previous one ended leaves silence in the delivered timeline.
-            if let next, start > next { meter.append(nil, frames: Int(start - next), channels: channels) }
+            if let next, start > next { try meter.appendSilence(frames: Int(start - next)) }
             meter.append(samples.baseAddress, frames: frames, channels: channels)
             next = start + Int64(frames)
             received = true
@@ -888,6 +894,7 @@ public enum AudioEditing {
             try Task.checkCancellation()
             guard let sample = output.copyNextSampleBuffer() else { return false }
             try renderer.render(sample, into: sink)
+            recordProgress()
             return true
         }) {}
         if let error = reader.error { throw error }

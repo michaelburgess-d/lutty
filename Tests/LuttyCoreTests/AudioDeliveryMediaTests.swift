@@ -311,19 +311,14 @@ private func export(_ source: URL, grade: Grade, to destination: URL, preset: St
 // MARK: - Release evidence: decoded AAC deliveries metered by FFmpeg
 
 /// Integrated loudness and true peak of the first audio stream from FFmpeg's EBU R 128 filter.
-private func ffmpegLoudness(of file: URL, tools: FFmpegTools) throws -> (lufs: Double, truePeak: Double) {
-    let process = Process()
-    process.executableURL = tools.ffmpeg
-    process.arguments = ["-hide_banner", "-nostdin", "-nostats", "-i", file.path, "-map", "0:a:0",
-                         "-af", "ebur128=peak=true", "-f", "null", "-"]
-    let pipe = Pipe()
-    process.standardError = pipe
-    process.standardOutput = FileHandle.nullDevice
-    try process.run()
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
+private func ffmpegLoudness(of file: URL, tools: FFmpegTools) async throws -> (lufs: Double, truePeak: Double) {
+    let data = try await FFmpegCall.run(tools.ffmpeg, arguments: [
+        "-hide_banner", "-nostdin", "-nostats", "-i", file.path, "-map", "0:a:0",
+        "-af", "ebur128=peak=true", "-f", "null", "-",
+    ], title: "measure decoded audio", timeout: .seconds(15), captureStandardError: true)
     let log = String(decoding: data, as: UTF8.self)
-    let summary = try #require(log.components(separatedBy: "Summary:").last)
+    let marker = try #require(log.range(of: "Summary:", options: .backwards))
+    let summary = String(log[marker.upperBound...])
     func value(_ pattern: String) throws -> Double {
         let regex = try NSRegularExpression(pattern: pattern)
         let match = try #require(regex.firstMatch(in: summary, range: NSRange(summary.startIndex..., in: summary)))
@@ -364,7 +359,7 @@ func releaseEvidenceDeliveriesMeetTargetAndDecodedCeiling() async throws {
         let ceiling = AudioTruePeak.ceilingDB(aacBitrate: item.kbps * 1_000, channels: channels)
         let decoded = try await decodeAudio(output)
         #expect(decoded.storedChannels == channels, "\(item) delivered \(decoded.storedChannels) channels")
-        let measured = try ffmpegLoudness(of: output, tools: tools)
+        let measured = try await ffmpegLoudness(of: output, tools: tools)
         print("Release audio \(item.mode)-\(item.target.rawValue)-\(item.kbps): \(measured.lufs) LUFS, \(measured.truePeak) dBTP, ceiling \(ceiling)")
         #expect(abs(measured.lufs - item.target.lufs) <= 0.3, "\(item) read \(measured.lufs) LUFS")
         // FFmpeg prints one decimal; −1.0 meets a −1 dBTP ceiling.

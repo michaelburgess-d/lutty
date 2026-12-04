@@ -117,6 +117,36 @@ struct AudioLoudnessMeter {
         }
     }
 
+    /// Advances a sparse gap on the same 100 ms grid as explicit PCM. One second of silence
+    /// lets the fixed K-weighting filters decay before dropping numerically negligible state.
+    /// Whole zero-energy blocks never pass either loudness gate and need no stored entry.
+    mutating func appendSilence(frames: Int, checkCancellation: () throws -> Void = { try Task.checkCancellation() }) throws {
+        let tailFrames = min(frames, 10 * windowFrames)
+        for offset in stride(from: 0, to: tailFrames, by: 2048) {
+            try checkCancellation()
+            append(nil, frames: min(2048, tailFrames - offset), channels: channels.count)
+        }
+        var remaining = frames - tailFrames
+        guard remaining > 0 else { return }
+        try checkCancellation()
+        for index in channels.indices {
+            channels[index].shelf.reset()
+            channels[index].highPass.reset()
+        }
+
+        // Finish the partial window and rotate away any old energies that still span the gap.
+        for _ in 0...windows.count where remaining > 0 {
+            let count = min(remaining, windowFrames - accumulatedFrames)
+            accumulatedFrames += count
+            remaining -= count
+            if accumulatedFrames == windowFrames { finishWindow() }
+        }
+        if remaining > 0 {
+            windowCount += remaining / windowFrames
+            accumulatedFrames = remaining % windowFrames
+        }
+    }
+
     mutating func append(_ data: UnsafePointer<Float>?, frames: Int, channels: Int) {
         guard channels == self.channels.count else { return }
         for frame in 0..<frames {
@@ -127,17 +157,20 @@ struct AudioLoudnessMeter {
                 accumulatedEnergy += self.channels[channel].energy(sample)
             }
             accumulatedFrames += 1
-            if accumulatedFrames == windowFrames {
-                let slot = windowCount % windows.count
-                windows[slot] = accumulatedEnergy
-                windowCount += 1
-                if windowCount >= windows.count {
-                    blocks.append(windows.reduce(0, +) / Double(windowFrames * windows.count))
-                }
-                accumulatedEnergy = 0
-                accumulatedFrames = 0
-            }
+            if accumulatedFrames == windowFrames { finishWindow() }
         }
+    }
+
+    private mutating func finishWindow() {
+        let slot = windowCount % windows.count
+        windows[slot] = accumulatedEnergy
+        windowCount += 1
+        if windowCount >= windows.count {
+            let energy = windows.reduce(0, +)
+            if energy > 0 { blocks.append(energy / Double(windowFrames * windows.count)) }
+        }
+        accumulatedEnergy = 0
+        accumulatedFrames = 0
     }
 
     /// Gated integrated loudness in LUFS per ITU-R BS.1770-4, or `nil` for silence below the −70 LUFS gate.
@@ -166,9 +199,11 @@ struct AudioLoudnessMeter {
 
     private var blockEnergies: [Double] {
         // Use the shorter available window for clips under 400 ms.
-        let frames = windowCount * windowFrames + accumulatedFrames
-        if blocks.isEmpty, frames > 0 {
-            return [(windows.reduce(0, +) + accumulatedEnergy) / Double(frames)]
+        if windowCount < windows.count {
+            let frames = windowCount * windowFrames + accumulatedFrames
+            if frames > 0 {
+                return [(windows.reduce(0, +) + accumulatedEnergy) / Double(frames)]
+            }
         }
         return blocks
     }

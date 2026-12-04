@@ -115,7 +115,6 @@ final class AudioExportRenderer {
     private var processor: AudioProcessor
     private let matrix: [Float]?
     private let formatDescription: CMAudioFormatDescription
-    private let timeScale: CMTimeScale
     private let maximumSilenceFill: Int
     /// Output frames still owed to the chain's latency in the current run.
     private var framesToDrop: Int
@@ -146,7 +145,6 @@ final class AudioExportRenderer {
         latencyFrames = chain.latencyFrames
         framesToDrop = chain.latencyFrames
         matrix = delivery.channelMatrix
-        timeScale = CMTimeScale(sampleRate.rounded())
         maximumSilenceFill = max(chain.latencyFrames, Int(sampleRate * Self.maximumSilenceSeconds))
 
         let output = delivery.outputChannels
@@ -384,7 +382,7 @@ final class AudioExportRenderer {
         var sample: CMSampleBuffer?
         guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: formatDescription,
-            sampleCount: count, presentationTimeStamp: CMTime(value: CMTimeValue(start), timescale: timeScale),
+            sampleCount: count, presentationTimeStamp: AudioEditing.time(ofFrame: start, rate: sampleRate),
             packetDescriptions: nil, sampleBufferOut: &sample
         ) == noErr, let sample else {
             throw LuttyError.message("Could not package processed audio.")

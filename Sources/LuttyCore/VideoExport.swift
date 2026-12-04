@@ -61,7 +61,11 @@ struct ExportVideoSource {
               bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else {
             throw LuttyError.message("Video dimensions or duration are unavailable.")
         }
-        let audio = try await asset.loadTracks(withMediaType: .audio)
+        let audioRange = CMTimeRange(start: .zero, end: duration)
+        var audio: [AVAssetTrack] = []
+        for audioTrack in try await asset.loadTracks(withMediaType: .audio) {
+            if try await Self.hasAudioMedia(in: audioRange, track: audioTrack) { audio.append(audioTrack) }
+        }
         let gaps = timeline.gapRanges(sourceDuration: originalDuration)
         self.prepared = prepared
         self.asset = asset
@@ -133,8 +137,8 @@ struct ExportVideoSource {
 
     func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
-               stallTimeout: Duration = .seconds(45),
-               progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws {
+               audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
+               progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws -> Int {
         let isProRes = plan.codec.hasPrefix("prores")
         let decodeSettings = try await GradeEngine.videoPixelSettings(for: track, pixelFormat422: isProRes)
         let quickTime = destination.pathExtension == "mov"
@@ -184,20 +188,34 @@ struct ExportVideoSource {
             let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
             for audioTrack in audio {
                 guard var trackPlan = plans[audioTrack.trackID] else { continue }
-                var gain: Double = if let delivery = trackPlan.processedDelivery {
-                    try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
-                                                analysis: loudness, delivery: delivery)
-                } else { 1 }
+                if truncated, !(try await Self.hasAudioMedia(in: outputRange, track: audioTrack)) { continue }
+                let boundaries = if trackPlan.processedDelivery != nil {
+                    try await audioCalibration.boundaries(for: audioTrack)
+                } else { AudioEditing.BoundaryPlan.empty }
+                // Validate the effective route on the actual reader and writer before calibration.
+                // Each audio track has its own reader across composition edit boundaries.
                 let range = truncated ? CMTimeRange(start: .zero, end: end) : nil
-                // Lower the limiter's ceiling by any overshoot the AAC encoder adds to this audio.
-                (trackPlan, gain) = try await AudioCodecCeiling.calibrate(trackPlan, track: audioTrack, asset: asset,
-                                                                          edits: grade.audio, gain: gain, timeRange: range)
-                // Give each audio track its own AVAssetReader so video and audio never contend
-                // on shared internal reader buffers across composition edit boundaries.
                 let audioReader = try AVAssetReader(asset: asset)
                 if let range { audioReader.timeRange = range }
-                sound.append(try await AudioPipe(track: audioTrack, plan: trackPlan, edits: grade.audio, gain: gain,
-                                                 reader: audioReader, writer: writer))
+                let route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
+                                                reader: audioReader, writer: writer)
+                var gain: Double = if let delivery = route.plan.processedDelivery {
+                    try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
+                                                analysis: loudness, delivery: delivery, boundaries: boundaries)
+                } else { 1 }
+                if route.plan.verifiesAAC {
+                    let key = AudioCalibrationCache.Key(delivery: trackPlan.delivery, edits: grade.audio,
+                                                        gain: gain, range: range)
+                    let calibrated = try await audioCalibration.resolve(trackID: audioTrack.trackID, key: key) {
+                        let result = try await AudioCodecCeiling.calibrate(
+                            trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
+                            timeRange: range, boundaries: boundaries, stallTimeout: stallTimeout)
+                        return AudioCalibrationCache.Result(plan: result.plan, gain: result.gain)
+                    }
+                    (trackPlan, gain) = (calibrated.plan, calibrated.gain)
+                }
+                sound.append(try AudioPipe(route, edits: grade.audio, gain: gain,
+                                           limiterCeilingDB: trackPlan.delivery.limiterCeilingDB))
             }
         }
 
@@ -246,7 +264,7 @@ struct ExportVideoSource {
             ExportTrackPump(
                 label: "audio.\(index)", writerQueue: audioWriterQueues[index],
                 buffer: audioBuffers[index], input: pipe.input,
-                state: pumpState, read: pipe.readNextSample
+                state: pumpState, read: { try pipe.readNextSample() }, onReaderExit: pipe.stopReading
             ) { [weak writer] sample, _ in
                 guard let writer else { throw CancellationError() }
                 guard pipe.input.append(sample) else {
@@ -299,21 +317,35 @@ struct ExportVideoSource {
             }
         }
         try await finalizing.wait(timeout: stallTimeout, phase: "finalizing")
-        try await verifyAudioCeilings(of: destination, pipes: sound)
+        if sound.contains(where: { $0.plan.verifiesAAC }) {
+            _ = try staging.verifiedFile(destination)
+            // The picture is input/track 1. Audio inputs are added directly after it.
+            let expected = sound.enumerated().map { index, pipe in
+                AudioWrittenTrack(id: CMPersistentTrackID(index + 2), format: pipe.plan.writtenFormat,
+                                  ceilingDB: pipe.plan.verifiesAAC ? pipe.plan.delivery.ceilingDB : nil)
+            }
+            try await AudioCodecCeiling.verify(of: destination, expected: expected, timeout: stallTimeout,
+                                               keeping: staging.holdForReadback())
+        }
+        return sound.count
     }
 
-    /// Decodes each written AAC track that ran the audio chain and checks its delivered true-peak ceiling.
-    private func verifyAudioCeilings(of destination: URL, pipes: [AudioPipe]) async throws {
-        guard pipes.contains(where: { $0.plan.delivery.aac != nil && $0.plan.processedDelivery != nil }) else { return }
-        let written = AVURLAsset(url: destination)
-        let tracks = try await written.loadTracks(withMediaType: .audio)
-        for (pipe, track) in zip(pipes, tracks) where pipe.plan.delivery.aac != nil && pipe.plan.processedDelivery != nil {
-            let peak = try await AudioCodecCeiling.decodedTruePeakDB(of: written, track: track)
-            let ceiling = pipe.plan.delivery.ceilingDB
-            guard peak <= ceiling + AudioCodecCeiling.margin else {
-                throw LuttyError.message("Encoded audio peaks at \(peak.formatted(.number.precision(.fractionLength(2)))) dBTP, above its \(ceiling.formatted()) dBTP ceiling.")
+    /// Omit an interval with no source media before adding writer inputs. A track expected to contain
+    /// media must still decode real frames, even if every sample in that interval is zero.
+    private static func hasAudioMedia(in range: CMTimeRange, track: AVAssetTrack) async throws -> Bool {
+        if let compositionTrack = track as? AVCompositionTrack {
+            let segments = try await compositionTrack.load(.segments)
+            return segments.contains { segment in
+                let overlap = segment.timeMapping.target.intersection(range)
+                return !segment.isEmpty && overlap.isValid && overlap.duration > .zero
             }
         }
+        let trackRange = try await track.load(.timeRange)
+        guard trackRange.start.isNumeric, trackRange.duration.isNumeric else {
+            throw LuttyError.message("Audio track time range is unavailable.")
+        }
+        let overlap = trackRange.intersection(range)
+        return overlap.isValid && overlap.duration > .zero
     }
 
     private func append(_ pixels: CVPixelBuffer?, at time: CMTime, frameIndex: Int, isEightBit: Bool,
@@ -887,7 +919,7 @@ enum AudioDownmixer {
     }
 }
 
-private final class UncheckedBox<Value>: @unchecked Sendable {
+final class UncheckedBox<Value>: @unchecked Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
 }
@@ -902,6 +934,7 @@ private final class ExportTrackPump<Sample>: @unchecked Sendable {
     private let state: ExportPumpState
     private let requiresSamples: Bool
     private let read: () throws -> Sample?
+    private let onReaderExit: () -> Void
     private let write: (Sample, Int) throws -> Double?
     // Accessed only on writerQueue.
     private var written = 0
@@ -909,7 +942,8 @@ private final class ExportTrackPump<Sample>: @unchecked Sendable {
 
     init(label: String, writerQueue: DispatchQueue, buffer: BoundedSampleQueue<Sample>, input: AVAssetWriterInput,
          state: ExportPumpState, requiresSamples: Bool = false,
-         read: @escaping () throws -> Sample?, write: @escaping (Sample, Int) throws -> Double?) {
+         read: @escaping () throws -> Sample?, onReaderExit: @escaping () -> Void = {},
+         write: @escaping (Sample, Int) throws -> Double?) {
         readerQueue = DispatchQueue(label: "lutty.export.\(label).reader", qos: .userInitiated)
         self.writerQueue = writerQueue
         self.buffer = buffer
@@ -917,6 +951,7 @@ private final class ExportTrackPump<Sample>: @unchecked Sendable {
         self.state = state
         self.requiresSamples = requiresSamples
         self.read = read
+        self.onReaderExit = onReaderExit
         self.write = write
     }
 
@@ -930,6 +965,7 @@ private final class ExportTrackPump<Sample>: @unchecked Sendable {
     }
 
     private func decode() {
+        defer { onReaderExit() }
         guard !state.isAborted else { return }
         do {
             while !state.isAborted {
