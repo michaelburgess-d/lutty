@@ -351,6 +351,8 @@ These items require implementation, native evidence and independent UX review be
 
 **Native capture recheck.** The independent UX reviewer confirmed five fixes on the signed December 4 editor package: the scroller clears filmstrip labels, all eight crop handles are clear of preview buttons, duplicate style names show their origin, Generation has one connection action, and the disconnected mode rows explain how to load models. The common tray aligns on the ten captured clip pages. Filmstrip filenames truncate more often in the narrower tiles, and Review Cost requires scrolling when a clip is selected. Text selection chrome, Batch video, style thumbnail readiness and connected Generation remain native acceptance checks. The review and crops are in `fable-ux-recheck/REVIEW.md`.
 
+The native stack and relaunch scenarios passed 27 and seven checks at the December 4 checkpoint. Posted pointer events selected styles, opened three context menus and painted a third layer over two existing looks. Pixel checks preserved the base stack outside the stroke. Undo and redo restored the stroke, and relaunch preserved layer identity, strength, order and masks. Pointer hover retained the stack, avoided doubling and restored the committed grade on exit. The additional hover-during-paint case invoked the hover handler directly. Other scenarios exposed locator failures in populated tab switching, empty-state drops, layer menus, sliders and Generation. See `native-driver-v2/runs/debug-20261204-044709/SUMMARY.md`.
+
 ## 9. Final whole-codebase quality sweeps
 
 Run these sweeps on the integrated release candidate after the preceding implementation work and before merging, pushing and publishing v0.3.0.
