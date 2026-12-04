@@ -1,0 +1,322 @@
+import AppKit
+import AVFoundation
+import Combine
+import Darwin
+import ImageIO
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Export: the preview plan, the export queue, scheduling and job progress.
+@MainActor
+extension Workspace {
+    func refreshExportPreview() async {
+        let key = exportPreviewKey
+        exportPreviewPlan = nil
+        guard !key.isEmpty, let selection else { return }
+        let settings = exportSettings(for: selection)
+        let profile = exportTarget
+        do {
+            let options = try ProductionExport.outputExtensions(source: selection, preset: profile.rawValue, settings: settings)
+            guard let ext = options.first else { return }
+            let plan = try await ProductionExport.plan(source: selection, grade: grade,
+                destination: URL(fileURLWithPath: "/preview").appendingPathExtension(ext),
+                preset: profile.rawValue, aspect: exportAspect.rawValue, settings: settings)
+            if !Task.isCancelled, exportPreviewKey == key { exportPreviewPlan = plan }
+        } catch where !Task.isCancelled {
+            status = error.localizedDescription
+        } catch {}
+    }
+
+    var mainExportDestination: URL? {
+        exportDirectory ?? selection.map { defaultExportDirectory(for: $0, batch: false) }
+    }
+
+    func chooseExportFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Use Folder"
+        panel.directoryURL = exportDirectory ?? currentFolder ?? selection?.deletingLastPathComponent()
+        if panel.runModal() == .OK { exportDirectory = panel.url }
+    }
+
+    private func defaultExportDirectory(for source: URL, batch: Bool) -> URL {
+        let parent = source.deletingLastPathComponent()
+        if source.path.hasPrefix((Bundle.main.resourceURL?.path ?? "\u{0}") + "/") {
+            return URL.documentsDirectory.appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
+        }
+        return parent.appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
+    }
+
+    func export() {
+        guard let selection else { return }
+        let sources: [URL]
+        switch exportScope {
+        case .current: sources = [selection]
+        case .selected: sources = media.filter { mediaSelection.contains($0) }
+        case .filtered: sources = visibleMedia
+        }
+        enqueueExports(sources, preset: exportTarget, aspect: exportAspect, location: exportLocation, batch: false)
+    }
+
+    func enqueueQuickExport(source: URL, configuration: QuickExportConfiguration) -> Bool {
+        guard let preset = ExportTarget(rawValue: configuration.preset),
+              let aspect = ExportAspect(rawValue: configuration.aspect) else { return false }
+        let outputFolder = configuration.destination ?? defaultExportDirectory(for: source, batch: false)
+        if let destination = configuration.destination,
+           !FileManager.default.isWritableFile(atPath: destination.path) { return false }
+        let queued = enqueueExports([source], preset: preset, aspect: aspect, location: configuration.location,
+                                    batch: false, quick: configuration)
+        if queued { status = "Queued \(preset.title) · \(outputFolder.lastPathComponent)" }
+        return queued
+    }
+
+    func exportBatch() {
+        let sources = media.filter { batchSelection.contains($0) }
+        if let automationWorkflow = automation.batchWorkflow {
+            runAutomation(automationWorkflow, on: sources, purpose: .export)
+            return
+        }
+        enqueueExports(sources, preset: batchTarget, aspect: .keep,
+                       location: [.highDefImage, .highDefVideo].contains(batchTarget), batch: true)
+    }
+
+    private var reservedExportDestinations: [URL] {
+        exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.destination)
+    }
+
+    @discardableResult
+    func enqueueExports(_ sources: [URL], preset: ExportTarget, aspect: ExportAspect,
+                                location: Bool, batch: Bool, quick: QuickExportConfiguration? = nil,
+                                workflowGrades: [URL: Grade]? = nil, workflowExportSettings: CustomExportSettings? = nil) -> Bool {
+        let batchRecipe: PortableEditRecipe.Prepared?
+        do {
+            batchRecipe = batch && workflowGrades == nil ? try workflow.batchRecipe?.prepared(groups: workflow.batchRecipeGroups,
+                                                                      availableStyles: importedLayerStyles) : nil
+        } catch {
+            status = error.localizedDescription
+            return false
+        }
+        if let batchRecipe, batchRecipe.runsAutoFrame {
+            let inputs = sources.map { ($0, batchRecipe.applying(to: resolvedGrade(for: $0))) }
+            Task {
+                do {
+                    var framed = [URL: Grade]()
+                    for (url, input) in inputs {
+                        framed[url] = try await GradeEngine().autoFramed(input, source: url)
+                    }
+                    enqueueExports(sources, preset: preset, aspect: aspect, location: location,
+                                   batch: true, workflowGrades: framed, workflowExportSettings: workflowExportSettings)
+                } catch { status = error.localizedDescription }
+            }
+            return true
+        }
+        let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
+        var pending: [AppExportJob] = []
+        var skipped: [String] = []
+        var names = ExportNames(reserving: reservedExportDestinations)
+        var preparedFolders: Set<URL> = []
+        for source in sources {
+            do {
+                let directory = overrideDirectory ?? defaultExportDirectory(for: source, batch: batch)
+                let settings = batch
+                    ? (preset == .custom ? (workflowExportSettings ?? batchCustomExport).settings(video: GradeEngine.isVideo(source)) : [:])
+                    : (quick?.settings(for: source) ?? exportSettings(for: source))
+                let formats = try ProductionExport.outputExtensions(source: source, preset: preset.rawValue, settings: settings)
+                guard !formats.isEmpty else {
+                    skipped.append("\(source.lastPathComponent) is incompatible with this preset.")
+                    continue
+                }
+                if !preparedFolders.contains(directory) {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    preparedFolders.insert(directory)
+                }
+                var decision = workflowGrades?[source] ?? resolvedGrade(for: source)
+                if source != selection || loadedAutoKey != autoKey { decision.autoAdjustment = nil }
+                if let batchRecipe {
+                    decision = batchRecipe.applying(to: decision)
+                } else if batch, workflowGrades == nil {
+                    if batchStyle == "current" {
+                        decision.look = grade.look
+                        decision.strength = grade.strength
+                        decision.styleLayers = grade.styleLayers
+                    } else if batchStyle != "" {
+                        decision.look = StockLook(rawValue: batchStyle).map(Cube.init(stock:)) ?? importedLayerStyles[batchStyle]
+                        decision.strength = batchStyleStrength
+                        decision.styleLayers = []
+                    }
+                    if batchApplyPicture { decision.picture = batchPicture }
+                }
+                for ext in formats {
+                    let stem = source.deletingPathExtension().lastPathComponent + "__" + preset.rawValue
+                    let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
+                    pending.append(AppExportJob(source: source, destination: destination, grade: decision, preset: preset,
+                                                aspect: aspect, location: location, settings: settings))
+                }
+            } catch {
+                skipped.append("\(source.lastPathComponent) · \(error.localizedDescription)")
+            }
+        }
+        guard let firstJob = pending.first else {
+            status = skipped.first ?? "Select media to export."
+            return false
+        }
+        if !batch && quick == nil {
+            workflow.lastExport = QuickExportConfiguration(preset: preset.rawValue, aspect: aspect.rawValue,
+                location: location, settings: firstJob.settings, destination: overrideDirectory,
+                stillSettings: exportSettings(video: false), videoSettings: exportSettings(video: true))
+        }
+        exportJobs += pending
+        trackQueuedExports(pending)
+        scheduleExports()
+        if let first = skipped.first {
+            status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
+        }
+        return true
+    }
+
+    func exportSettings(for source: URL) -> [String: String] {
+        exportSettings(video: GradeEngine.isVideo(source))
+    }
+
+    private func exportSettings(video: Bool) -> [String: String] {
+        var settings = deliveryBudget.settings(forVideo: video)
+        if exportAspect == .keep && exportFill != .color {
+            settings["fill"] = exportFill.rawValue
+            if exportFill == .matte {
+                settings["matteWidth"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), exportMatteWidth)
+                settings["matteColor"] = exportMatteColor
+            }
+        }
+        if exportTarget == .highDefVideo && highDefCodec != "prores" { settings["codec"] = highDefCodec }
+        guard exportTarget == .custom else { return settings }
+        settings.merge(customExport.settings(video: video, targetSize: deliveryBudget.enabled)) { _, custom in custom }
+        return settings
+    }
+
+    private func scheduleExports() {
+        let active = exportJobs.filter { exportTasks[$0.id] != nil }
+        var stills = active.filter { !GradeEngine.isVideo($0.source) }.count
+        var video = active.contains { GradeEngine.isVideo($0.source) }
+        for index in exportJobs.indices where exportJobs[index].status == .waiting {
+            if video && stills >= 2 { break }
+            let job = exportJobs[index]
+            if pausedExportVolumes.contains(ExportFailure.volume(for: job.destination)) {
+                jobs.update(job.id, detail: "Waiting for storage space")
+                continue
+            }
+            if GradeEngine.isVideo(job.source) {
+                if video { continue }
+                video = true
+            } else {
+                if stills >= 2 { continue }
+                stills += 1
+            }
+            exportJobs[index].status = .rendering
+            jobs.run(job.id, detail: "Preparing export")
+            let profile = LuttyProfiler.active
+            let trace = profile?.begin("export.start", page: page.automationName, outcome: job.preset.rawValue)
+            exportTasks[job.id] = Task.detached(priority: .userInitiated) { [weak self] in
+                var outcome = "cancelled"
+                defer { profile?.record("export.end", trace: trace, since: trace, outcome: outcome) }
+                do {
+                    try await ProductionExport.run(source: job.source, grade: job.grade, destination: job.destination,
+                        preset: job.preset.rawValue, aspect: job.aspect.rawValue, includeLocation: job.location,
+                        settings: job.settings) { [weak self] progress in
+                            await self?.reportExportProgress(progress, id: job.id)
+                        }
+                    await self?.finishExport(job.id, status: .done, error: nil)
+                    outcome = "done"
+                } catch is CancellationError {
+                    await self?.finishExport(job.id, status: .cancelled, error: nil)
+                } catch {
+                    if Task.isCancelled {
+                        await self?.finishExport(job.id, status: .cancelled, error: nil)
+                    } else {
+                        outcome = "failed"
+                        await self?.finishExport(job.id, status: .failed, error: error.localizedDescription,
+                                                 diskFull: ExportFailure.isDiskFull(error))
+                    }
+                }
+            }
+        }
+        exporting = !exportTasks.isEmpty
+    }
+
+    private func trackQueuedExports(_ exports: [AppExportJob]) {
+        jobs.queue(exports.map {
+            BackgroundJob(id: $0.id, title: $0.destination.lastPathComponent,
+                          kind: .export, state: .queued, detail: $0.preset.title)
+        }) { [weak self] id in
+            self?.cancelExport(id)
+        }
+    }
+
+    private func reportExportProgress(_ progress: ProductionExport.Progress, id: UUID) {
+        switch progress {
+        case let .encoding(fraction): jobs.updateFraction(id, fraction: fraction, detail: "Encoding video")
+        case .finalizing: jobs.run(id, detail: "Finishing video")
+        case .remuxing: jobs.run(id, detail: "Packaging MKV")
+        case .retrying: jobs.run(id, detail: "Adjusting export to fit target size")
+        }
+    }
+
+    func cancelExport(_ id: UUID) {
+        guard let index = exportJobs.firstIndex(where: { $0.id == id }) else { return }
+        if exportJobs[index].status == .waiting {
+            exportJobs[index].status = .cancelled
+            jobs.finish(id, state: .cancelled)
+        } else if let task = exportTasks[id] {
+            jobs.markCancelRequested(id)
+            task.cancel()
+        }
+    }
+
+    func retryExport(_ id: UUID) {
+        guard let index = exportJobs.firstIndex(where: { $0.id == id }),
+              [.failed, .cancelled].contains(exportJobs[index].status) else { return }
+        var names = ExportNames(reserving: reservedExportDestinations)
+        let path = names.allocate(exportJobs[index].destination)
+        exportJobs[index].destination = path
+        pausedExportVolumes.remove(ExportFailure.volume(for: path))
+        exportJobs[index].status = .waiting
+        exportJobs[index].error = nil
+        trackQueuedExports([exportJobs[index]])
+        scheduleExports()
+    }
+
+    var hasPendingExports: Bool {
+        !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting } || (unifyLoaded && unify.hasActiveWork)
+    }
+
+    func cancelAllExports() async {
+        let active = Array(exportTasks.values)
+        let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
+        for id in pending { cancelExport(id) }
+        if unifyLoaded { await unify.cancelAllWork() }
+        for task in active { await task.value }
+    }
+
+    private func finishExport(_ id: UUID, status result: AppExportJob.Status, error: String?, diskFull: Bool = false) {
+        exportTasks[id] = nil
+        switch result {
+        case .done: jobs.finish(id)
+        case .failed: jobs.finish(id, state: .failed, detail: error)
+        case .cancelled: jobs.finish(id, state: .cancelled)
+        case .waiting, .rendering: break
+        }
+        if let index = exportJobs.firstIndex(where: { $0.id == id }) {
+            exportJobs[index].status = result
+            exportJobs[index].error = error
+            if result == .done,
+               let bytes = try? exportJobs[index].destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                exportJobs[index].actualBytes = Int64(bytes)
+            }
+            if diskFull { pausedExportVolumes.insert(ExportFailure.volume(for: exportJobs[index].destination)) }
+            status = error ?? "\(result.rawValue.capitalized) · \(exportJobs[index].destination.lastPathComponent)"
+        }
+        scheduleExports()
+    }
+}

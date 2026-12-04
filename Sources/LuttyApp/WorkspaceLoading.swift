@@ -1,0 +1,581 @@
+import AppKit
+import AVFoundation
+import Combine
+import Darwin
+import ImageIO
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Opening media: restoring the library and examples, folders, drops, imports,
+/// selection and decoding stills and video for the viewer.
+@MainActor
+extension Workspace {
+    func loadExamples() async {
+        guard !loadedExamples else { return }
+        if let loadExamplesTask {
+            await loadExamplesTask.value
+            return
+        }
+        let task = Task {
+            await restoreLibraryAndExamples()
+            installKeyboardControls()
+            loadedExamples = true
+        }
+        loadExamplesTask = task
+        await task.value
+        loadExamplesTask = nil
+    }
+
+    private func restoreLibraryAndExamples() async {
+        let arguments = CommandLine.arguments
+        func value(_ name: String) -> String? {
+            guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
+            return arguments[index + 1]
+        }
+        captureReceipt = value("--capture-receipt").map { URL(fileURLWithPath: $0) }
+        captureContent = value("--capture-content").map { URL(fileURLWithPath: $0) }
+        captureTargetTime = value("--capture-time").flatMap(Double.init)
+        if captureReceipt == nil {
+            await loadLibrary()
+            saveEnabled = true
+        }
+        if let pageName = value("--capture-page"),
+           let requestedPage = Page.allCases.first(where: { $0.automationName == pageName || $0.rawValue.lowercased() == pageName }) {
+            page = requestedPage
+        }
+        let samples = if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
+            URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+        } else {
+            Bundle.main.resourceURL?.appending(path: "Samples")
+        }
+        if let samples, FileManager.default.fileExists(atPath: samples.path) {
+            let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
+            examples = exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+            await addAndWait([samples.appending(path: "Looks")] + examples)
+        }
+        if let filePath = value("--capture-file") {
+            let file = URL(fileURLWithPath: filePath).standardizedFileURL
+            if !media.contains(file) { await addAndWait([file]) }
+            if media.contains(file) { select(file) }
+        }
+        if let lookPath = value("--capture-look") {
+            let file = URL(fileURLWithPath: lookPath).standardizedFileURL
+            if let look = try? await Cube.load(file: file) {
+                if !importedLooks.contains(file) {
+                    looks.append(look)
+                    importedLooks.insert(file)
+                }
+                grade.look = looks.first { $0.title == look.title } ?? look
+            }
+        }
+        if isCaptureSession && selection != nil {
+            if arguments.contains("--capture-preview-fullscreen") { previewMode = .fullscreen }
+            if arguments.contains("--capture-cleanup") { openCleanup(at: captureTargetTime ?? 0) }
+        }
+        if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
+            page = .help
+            tutorials.begin(guide)
+        }
+    }
+
+    func openExample(_ url: URL) {
+        if !media.contains(url) { add([url]) }
+        select(url)
+    }
+
+    func openFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        if panel.runModal() == .OK, let url = panel.url { openFolder(url) }
+    }
+
+    func openFolder(_ url: URL) {
+        do {
+            let files = try MediaFiles.scan(url, recursive: includeSubfolders)
+            let styles = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil,
+                                                                     options: .skipsHiddenFiles)
+                .filter { Cube.supportedExtensions.subtracting(["png"]).contains($0.pathExtension.lowercased()) }
+            add(files + styles, replaceMedia: true, prepareMedia: { [self] in
+                currentFolder = url
+                recentFolders.removeAll { $0 == url }
+                recentFolders.insert(url, at: 0)
+                recentFolders = Array(recentFolders.prefix(10))
+                snapshot.recentFolders = recentFolders.map(\.path)
+                scheduleLibraryWrite()
+                mediaSelection = []
+                mediaDates = [:]
+                posterCache.clearEntries()
+                posters.reset()
+            }, completion: { [self] in
+                if let selection { mediaSelection = [selection] }
+            })
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    func rescanFolder() {
+        if let currentFolder { openFolder(currentFolder) }
+    }
+
+    func dropFiles(_ urls: [URL]) -> Bool {
+        guard !urls.isEmpty else { return false }
+        let dropSelection = selection
+        let folder = urls.first { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        if let folder { openFolder(folder) }
+        add(urls.filter { $0 != folder }, completion: { [self] in
+            let canonical = urls.map(\.standardizedFileURL)
+            let file = canonical.first { media.contains($0) }
+            if let file { select(file) }
+            if let style = canonical.last(where: {
+                Cube.supportedExtensions.subtracting(["png"]).contains($0.pathExtension.lowercased())
+            }), let imported = looks.last(where: { styleFiles[$0.id] == style }) {
+                let target = file ?? (folder == nil ? dropSelection : selection)
+                if target == selection {
+                    grade.look = imported
+                } else if let target {
+                    let original = resolvedGrade(for: target)
+                    var updated = original
+                    updated.look = imported
+                    applyGradeChanges([EditHistoryChange(media: target, before: original, after: updated)],
+                                      grades: [target: updated], label: "Edit Style Layers", scope: .styles)
+                }
+            }
+        })
+        return true
+    }
+
+    func chooseMedia(_ url: URL, modifiers: NSEvent.ModifierFlags) {
+        let visible = visibleMedia
+        if modifiers.contains(.shift), let anchor = selectionAnchor,
+           let start = visible.firstIndex(of: anchor), let end = visible.firstIndex(of: url) {
+            mediaSelection.formUnion(visible[min(start, end)...max(start, end)])
+            select(url, keepSelection: true)
+        } else if modifiers.contains(.command) {
+            if mediaSelection.contains(url) {
+                mediaSelection.remove(url)
+                if selection == url { select(visible.first(where: { mediaSelection.contains($0) }), keepSelection: true) }
+            } else {
+                mediaSelection.insert(url)
+                selectionAnchor = url
+                select(url, keepSelection: true)
+            }
+        } else {
+            select(url)
+        }
+    }
+
+    func isEdited(_ url: URL) -> Bool {
+        guard let settings = url == selection ? grade : decisions[url] else { return false }
+        return settings.look != nil || settings.styleLayers.contains(where: { $0.enabled && $0.styleKey != nil }) ||
+            settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
+            !settings.cropVariants.isEmpty || !settings.geometry.isIdentity ||
+            settings.picture != PictureAdjustments() ||
+            !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
+    }
+
+    // Each tile runs this in a SwiftUI task, which cancels when the tile disappears.
+    func loadMediaThumbnail(_ url: URL, allowsUnregistered: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        posterCache.pin(url)
+        defer {
+            for evicted in posterCache.unpin(url) {
+                posters.images[evicted] = nil
+            }
+        }
+        await fetchMediaThumbnail(url, allowsUnregistered: allowsUnregistered)
+        let (lifetime, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        var iterator = lifetime.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    private func fetchMediaThumbnail(_ url: URL, allowsUnregistered: Bool) async {
+        let revision = posters.revision
+        if posters.images[url] != nil { return }
+        while pendingPosters.count >= 3 || pendingPosters.contains(url) {
+            if posters.images[url] != nil { return }
+            guard !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        guard !Task.isCancelled, posters.images[url] == nil, pendingPosters.insert(url).inserted else { return }
+        defer { pendingPosters.remove(url) }
+        let engine = previewEngine
+        let request = Task.detached(priority: .utility) { () -> CGImage? in
+            let cache = PreviewCache()
+            let key = try? PreviewCache.Key(source: url, variant: "media-poster-v2", longEdge: 160)
+            if let key, let data = try? cache.get(key),
+               let source = CGImageSourceCreateWithData(data as CFData, nil),
+               let picture = CGImageSourceCreateImageAtIndex(source, 0, nil) { return picture }
+            guard let poster = try? await PreviewMedia.poster(from: url, longEdge: 160) else { return nil }
+            guard !Task.isCancelled else { return nil }
+            let thumbnail = engine.context.createCGImage(poster.image, from: poster.image.extent.integral,
+                                                         format: .RGBA8, colorSpace: GradeEngine.sRGB)
+            if let key, let thumbnail {
+                let bytes = NSMutableData()
+                if let encoder = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil) {
+                    CGImageDestinationAddImage(encoder, thumbnail, nil)
+                    if CGImageDestinationFinalize(encoder) { _ = try? cache.put(bytes as Data, for: key) }
+                }
+            }
+            return thumbnail
+        }
+        let thumbnail = await withTaskCancellationHandler(operation: { await request.value }, onCancel: { request.cancel() })
+        if let thumbnail, !Task.isCancelled, revision == posters.revision,
+           allowsUnregistered || media.contains(url) || examples.contains(url) {
+            for evicted in posterCache.insert(url) {
+                posters.images[evicted] = nil
+            }
+            posters.images[url] = thumbnail
+        }
+    }
+
+    func importLooks() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = Cube.supportedExtensions.map { UTType(filenameExtension: $0) ?? .data }
+        if panel.runModal() == .OK { add(panel.urls, styleOnly: true) }
+    }
+
+    func importMedia() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = MediaFormats.stillExtensions.union(MediaFormats.videoExtensions)
+            .compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK else { return }
+        let files = panel.urls.filter(MediaFiles.isMedia)
+        guard !files.isEmpty else { return }
+        page = .media
+        add(files)
+        select(files[0].standardizedFileURL)
+    }
+
+    func addAndWait(_ urls: [URL], styleOnly: Bool = false) async {
+        await withCheckedContinuation { continuation in
+            add(urls, styleOnly: styleOnly, completion: { continuation.resume() })
+        }
+    }
+
+    func add(_ urls: [URL], replaceMedia: Bool = false, styleOnly: Bool = false, preservingOrder: Bool = false,
+             prepareMedia: (() -> Void)? = nil, completion: (() -> Void)? = nil) {
+        var additions: [URL] = []
+        var messages: [String] = []
+        for url in urls {
+            do {
+                if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                    additions += try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil,
+                                                                             options: .skipsHiddenFiles)
+                } else {
+                    additions.append(url)
+                }
+            } catch { messages.append(error.localizedDescription) }
+        }
+        let canonical = additions.map(\.standardizedFileURL)
+        let ordered = preservingOrder ? canonical : canonical.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+        func finish(_ parsed: [(URL, Result<Cube, any Error>)]) {
+            prepareMedia?()
+            finishAdd(ordered, parsed: parsed, messages: messages, replaceMedia: replaceMedia, styleOnly: styleOnly)
+            completion?()
+        }
+
+        let styles = ordered.filter {
+            Cube.supportedExtensions.contains($0.pathExtension.lowercased()) &&
+                ($0.pathExtension.lowercased() != "png" || styleOnly)
+        }
+        let previousImport = styleImportTask
+        let followsStyleImport = previousImport != nil && (!styles.isEmpty || completion != nil)
+        guard followsStyleImport || styles.contains(where: { !importedLooks.contains($0) }) else {
+            finish([])
+            return
+        }
+        // Preserve request order while the file parsing runs away from the main actor.
+        pendingStyleImports += 1
+        styleImportTask = Task {
+            await previousImport?.value
+            var knownStyles = importedLooks
+            let library = Array(knownStyles) + ordered
+            var parsed: [(URL, Result<Cube, any Error>)] = []
+            for url in styles where !knownStyles.contains(url) {
+                do {
+                    let cube = try await Cube.load(file: url, library: library)
+                    knownStyles.insert(url)
+                    parsed.append((url, .success(cube)))
+                } catch {
+                    parsed.append((url, .failure(error)))
+                }
+            }
+            pendingStyleImports -= 1
+            if pendingStyleImports == 0 { styleImportTask = nil }
+            finish(parsed)
+        }
+    }
+    private func finishAdd(_ ordered: [URL], parsed: [(URL, Result<Cube, any Error>)], messages: [String],
+                           replaceMedia: Bool, styleOnly: Bool) {
+        var messages = messages
+        for (url, result) in parsed {
+            switch result {
+            case .success(let cube):
+                unsupportedStyles.removeValue(forKey: url)
+                looks.append(cube)
+                styleFiles[cube.id] = url
+                let name = url.lastPathComponent.lowercased()
+                if name.contains("s-log3") && name.contains("709") {
+                    styleNotice = "This style may normalize S-Log3. To use it as an input transform, choose it under Input Style."
+                }
+                importedLooks.insert(url)
+            case .failure(let error):
+                unsupportedStyles[url] = error.localizedDescription
+                messages.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        grade.layerStyles = importedLayerStyles
+        var known = Set(replaceMedia ? [] : media)
+        let imported = ordered.filter {
+            !styleOnly && (GradeEngine.isStill($0) || GradeEngine.isVideo($0)) && known.insert($0).inserted
+        }
+        for file in imported {
+            mediaDates[file] = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if saveEnabled {
+                if snapshot.inheritedDefaults == nil { snapshot.inheritedDefaults = [:] }
+                if snapshot.inheritedDefaults?[file.path] == nil {
+                    snapshot.inheritedDefaults?[file.path] = currentFolder.flatMap { snapshot.defaults[$0.path] }
+                        ?? LibrarySnapshot.FolderSettings()
+                }
+            }
+        }
+        media = (replaceMedia ? [] : media) + imported
+        batchSelection.formIntersection(media)
+        if replaceMedia || selection == nil {
+            select(media.first)
+        }
+        if styleOnly || !importedLooks.isEmpty {
+            snapshot.styles = importedLooks.filter { !$0.path.contains("/Contents/Resources/Samples/") }.map(\.path).sorted()
+            scheduleLibraryWrite()
+        }
+        if let message = messages.first {
+            status = message
+        } else {
+            status = "\(media.count) media files · \(looks.count) styles"
+        }
+    }
+
+    func select(_ url: URL?, keepSelection: Bool = false) {
+        if !keepSelection {
+            mediaSelection = url.map { [$0] } ?? []
+            selectionAnchor = url
+        }
+        guard selection != url else { return }
+        if let profile = LuttyProfiler.active {
+            let kind = url.map { GradeEngine.isVideo($0) ? "video" : "still" } ?? "none"
+            profilePreviewRequest = profile.begin("media.select", page: page.automationName, outcome: kind)
+            profileSeekWaitingForFrame = nil
+            profileScrub = nil
+        }
+        updateSavedDecision()
+        switchingMedia = true
+        defer { switchingMedia = false }
+        cancelCrop()
+        cancelStylePreview()
+        selectedStyleLayer = nil
+        selectedTextOverlay = nil
+        selectedTimelineSegment = nil
+        styleBrush.enabled = false
+        frameRevision += 1
+        loadedAutoKey = nil
+        if let selection { decisions[selection] = grade }
+        loadTask?.cancel()
+        resetAudioPreview()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        queuedSeek = nil
+        invalidateNavigation()
+        timelineTask?.cancel()
+        timelineTask = nil
+        steppedPlayback?.cancel()
+        steppedPlayback = nil
+        activeSeek = nil
+        scrubbing = false
+        sourceSize = .zero
+        if let endObservation {
+            NotificationCenter.default.removeObserver(endObservation)
+            self.endObservation = nil
+        }
+        itemStatusObservation = nil
+        videoOutput = nil
+        lastPixels = nil
+        lastFrameTime = nil
+        stillImage = nil
+        detectedFocalLength35 = nil
+        orientation = .identity
+        playing = false
+        duration = 0
+        sourceDuration = 0
+        gapFrame = false
+        playhead = 0
+        fit()
+        selection = url
+        grade = Grade()
+        matroskaOpenFailed = false
+        previewLoadFailed = false
+        guard let url else { leavePreviewFullscreen(); return }
+        grade = resolvedGrade(for: url, includingSelection: false)
+        status = url.lastPathComponent
+        if isVideo { loadVideo(url) } else { loadStill(url) }
+    }
+
+    func loadStill(_ url: URL) {
+        let profile = LuttyProfiler.active
+        let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "still")
+        let lensCorrection = grade.geometry.rawLensCorrection
+        loadTask = Task {
+            var outcome = "cancelled"
+            defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
+            do {
+                let engine = previewEngine
+                let cache = rawPreviewCache
+                let request = Task.detached {
+                    let opened = try cache.openStill(url, using: engine, lensCorrection: lensCorrection)
+                    return (opened, PictureMetadata.focalLength35(for: url))
+                }
+                let (image, focal) = try await withTaskCancellationHandler(
+                    operation: { try await request.value }, onCancel: { request.cancel() }
+                )
+                try Task.checkCancellation()
+                detectedFocalLength35 = focal
+                stillImage = image
+                frameRevision += 1
+                sourceSize = image.extent.size
+                requestViewerRedraw()
+                outcome = "ready"
+            } catch where !Task.isCancelled {
+                previewLoadFailed = true
+                status = error.localizedDescription
+                outcome = "failed"
+            } catch {}
+        }
+    }
+
+    func loadVideo(_ url: URL, startingAt: CMTime? = nil) {
+        resetAudioPreview()
+        previewLoadFailed = false
+        let profile = LuttyProfiler.active
+        let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "video")
+        let preparingMatroska = MediaFormats.isMatroska(url)
+        matroskaOpenFailed = false
+        if preparingMatroska { status = "Preparing \(url.lastPathComponent)…" }
+        let background = preparingMatroska ? jobs.start(url.lastPathComponent, kind: .media, detail: "Preparing MKV") : nil
+        let task = Task { [self] in
+            var outcome = "cancelled"
+            defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
+            do {
+                let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
+                try Task.checkCancellation()
+                let playable = prepared.url
+                let asset = AVURLAsset(url: playable)
+                guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                    throw LuttyError.message("This file has no video track.")
+                }
+                let transform = try await track.load(.preferredTransform)
+                let size = try await track.load(.naturalSize)
+                let sourceLength = try await asset.load(.duration)
+                let length = sourceLength.seconds
+                let rate = Double(try await track.load(.nominalFrameRate))
+                let timeline = grade.timeline
+                let editedAsset = try await timeline.asset(from: playable)
+                let playbackEnd = if startingAt != nil, timeline.changesPlayback {
+                    try await editedAsset.load(.duration)
+                } else {
+                    sourceLength
+                }
+                let descriptions = try await track.load(.formatDescriptions)
+                let pixelSettings = GradeEngine.videoPixelSettings(for: descriptions)
+                try Task.checkCancellation()
+                orientation = transform
+                videoFrameRate = rate.isFinite && rate > 0 ? rate : 30
+                sourceSize = CGRect(origin: .zero, size: size).applying(transform).size
+                sourceDuration = length.isFinite ? max(0, length) : 0
+                duration = grade.timeline.duration(sourceDuration: sourceDuration)
+                let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelSettings)
+                let item = AVPlayerItem(asset: editedAsset)
+                item.audioTimePitchAlgorithm = .spectral
+                item.add(output)
+                let pullDelegate = VideoOutputPullDelegate { [weak self] in
+                    Task { @MainActor in self?.requestViewerRedraw() }
+                }
+                videoOutputDelegate = pullDelegate
+                output.setDelegate(pullDelegate, queue: .main)
+                output.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+                videoOutput = output
+                itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+                    guard observed.status == .readyToPlay else { return }
+                    Task { @MainActor in
+                        guard let self, self.player.currentItem === observed else { return }
+                        self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+                        self.requestViewerRedraw()
+                    }
+                }
+                player.replaceCurrentItem(with: item)
+                requestViewerRedraw()
+                outcome = "ready"
+                if preparingMatroska {
+                    status = prepared.warnings.isEmpty ? url.lastPathComponent : prepared.warnings.joined(separator: " ")
+                }
+                if let background { jobs.finish(background, detail: prepared.warnings.first) }
+                refreshAudioMix()
+                loadAudioWaveform(for: item)
+                if queuedSeek != nil {
+                    processSeek()
+                } else if let startingAt, startingAt.isNumeric {
+                    let time = playbackEnd.isNumeric && startingAt >= playbackEnd
+                        ? playbackEnd - CMTime(value: 1, timescale: 200) : startingAt
+                    queueSeek(to: max(.zero, time), precise: true)
+                } else if let captureTargetTime {
+                    seek(to: captureTargetTime)
+                }
+                endObservation = NotificationCenter.default.addObserver(
+                    forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, self.player.currentItem === item else { return }
+                        self.playing = false
+                        self.playhead = self.duration
+                        self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+                        self.requestViewerRedraw()
+                    }
+                }
+            } catch {
+                let cancelled = Task.isCancelled || error is CancellationError
+                if let background {
+                    jobs.finish(background, state: cancelled ? .cancelled : .failed,
+                                detail: cancelled ? nil : error.localizedDescription)
+                }
+                if !cancelled {
+                    outcome = "failed"
+                    matroskaOpenFailed = preparingMatroska
+                    previewLoadFailed = true
+                    status = error.localizedDescription
+                }
+            }
+        }
+        loadTask = task
+        if let background {
+            jobs.setCancellation(background) { [weak self] in
+                task.cancel()
+                if self?.selection == url {
+                    self?.matroskaOpenFailed = true
+                    self?.previewLoadFailed = true
+                    self?.status = "MKV preparation cancelled."
+                }
+            }
+        }
+    }
+
+    func retryMatroska() {
+        guard let selection, matroskaOpenFailed, MediaFormats.isMatroska(selection) else { return }
+        loadVideo(selection, startingAt: TimelineEdits.roundedTime(playhead))
+    }
+}

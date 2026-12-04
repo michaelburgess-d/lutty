@@ -1,0 +1,885 @@
+import AppKit
+import AVFoundation
+import Combine
+import Darwin
+import ImageIO
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+@Observable @MainActor
+private final class PlaybackPosition {
+    var seconds = 0.0
+}
+
+@MainActor
+final class Workspace: ObservableObject {
+    let jobs = BackgroundJobs()
+    lazy var generation = GenerationWorkspace(jobMonitor: jobs)
+    let automation = AutomationWorkspace()
+    let photos = PhotosWorkspace()
+    private(set) lazy var unify: UnifyWorkspace = {
+        unifyLoaded = true
+        let model = UnifyWorkspace(jobs: jobs)
+        model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
+        return model
+    }()
+    /// Set once `unify` exists, so quitting can ask about its work without creating it.
+    var unifyLoaded = false
+    let tutorials = GuidedTutorials()
+    @Published private(set) var nativeFullscreen = false
+    @Published var previewMode = PreviewMode.editor
+    @Published var previewGallery = UserDefaults.standard.string(forKey: "LuttyPreviewGallery")
+        .flatMap(PreviewGallery.init(rawValue:)) ?? .filmstrip {
+        didSet { UserDefaults.standard.set(previewGallery.rawValue, forKey: "LuttyPreviewGallery") }
+    }
+    var previewFullscreen: Bool { !previewMode.showsEditorChrome }
+    private weak var previewWindow: NSWindow?
+    private var requestedNativeFullscreen = false
+    private var previewTransition: PreviewTransition?
+    private var previewTransitionTimeout: Task<Void, Never>?
+
+    private enum PreviewTransition { case entering, leaving }
+
+    func connectPreviewWindow(_ window: NSWindow) {
+        previewWindow = window
+        let active = window.styleMask.contains(.fullScreen)
+        if nativeFullscreen != active { updateNativeFullscreen(active, window: window) }
+    }
+
+    func updateNativeFullscreen(_ active: Bool, window: NSWindow) {
+        guard previewWindow === window else { return }
+        if nativeFullscreen != active { nativeFullscreen = active }
+        if active, previewTransition == .entering {
+            previewTransitionTimeout?.cancel()
+            previewTransition = nil
+            if requestedNativeFullscreen { previewMode = .fullscreen }
+        } else if !active {
+            previewTransitionTimeout?.cancel()
+            previewTransition = nil
+            requestedNativeFullscreen = false
+            if previewFullscreen { previewMode = .editor }
+        }
+    }
+
+    func togglePreviewFullscreen() {
+        guard previewTransition == nil else { return }
+        if previewFullscreen {
+            leavePreviewFullscreen()
+        } else if selection != nil {
+            cancelStylePreview()
+            if let window = previewWindow, window.isVisible, !nativeFullscreen {
+                requestedNativeFullscreen = true
+                transitionNativePreview(.entering, in: window)
+            } else {
+                previewMode = .fullscreen
+            }
+        }
+    }
+
+    func leavePreviewFullscreen() {
+        if previewTransition == .entering { requestedNativeFullscreen = false }
+        guard previewFullscreen else { return }
+        if requestedNativeFullscreen, let window = previewWindow, window.isVisible {
+            requestedNativeFullscreen = false
+            transitionNativePreview(.leaving, in: window)
+        } else {
+            previewMode = .editor
+        }
+    }
+
+    private func transitionNativePreview(_ direction: PreviewTransition, in window: NSWindow) {
+        previewTransition = direction
+        window.toggleFullScreen(nil)
+        // AppKit can reject a transition. Restore a usable layout if no completion arrives.
+        previewTransitionTimeout?.cancel()
+        previewTransitionTimeout = Task { [weak self, weak window] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, let window, window === previewWindow,
+                  previewTransition == direction else { return }
+            nativeFullscreen = window.styleMask.contains(.fullScreen)
+            previewTransition = nil
+            if direction == .entering, requestedNativeFullscreen, selection != nil {
+                requestedNativeFullscreen = nativeFullscreen
+                previewMode = .fullscreen
+            } else {
+                requestedNativeFullscreen = false
+                previewMode = .editor
+            }
+        }
+    }
+
+    var hasPhotoStyles: Bool { page == .media && selection != nil && !isVideo && !previewFullscreen }
+
+    func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
+        let displaySize: CGSize
+        if page == .export, let plan = exportPreviewPlan {
+            displaySize = CGSize(width: plan.width, height: plan.height)
+        } else if cropEditing {
+            displaySize = activeFraming.canvas.size
+        } else if brushEditing {
+            displaySize = currentFraming.canvas.size
+        } else {
+            displaySize = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
+        }
+        return LuttyCore.PreviewLayout(in: size, video: isVideo, displaySize: displaySize, mode: previewMode,
+                                       hasFilmstrip: !visibleMedia.isEmpty, hasPhotoStyles: hasPhotoStyles,
+                                       mediaGallery: page == .media ? previewGallery : nil)
+    }
+
+    func doubleClickPreview() {
+        guard page == .media, selection != nil else { return }
+        togglePreviewFullscreen()
+    }
+
+    func openCleanup() { openCleanup(at: playhead) }
+
+    func openCleanup(at editedTime: Double) {
+        guard let selection else { return }
+        let sourceTime = if isVideo && isCaptureSession && sourceDuration == 0 {
+            editedTime
+        } else if isVideo {
+            grade.timeline.sourceTime(at: editedTime, sourceDuration: sourceDuration)
+        } else {
+            nil as Double?
+        }
+        generation.openCleanup(source: selection, playhead: sourceTime, input: grade.input, rendering: grade.rendering,
+                               technicalLUT: grade.input.isLog ? grade.technicalLook.flatMap { styleFiles[$0.id] } : nil,
+                               exposure: grade.picture.exposure, warmth: grade.picture.warmth)
+        page = .generation
+    }
+    @Published var selection: URL?
+    @Published var media: [URL] = [] { didSet { invalidateMediaLists() } }
+    @Published var examples: [URL] = [] { didSet { cachedExamples = nil } }
+    @Published var showExamples = true
+    @Published var mediaSelection: Set<URL> = []
+    @Published var mediaSearch = "" { didSet { invalidateMediaLists() } }
+    @Published var mediaKind = MediaKind.all { didSet { invalidateMediaLists() } }
+    @Published var mediaSort = MediaSort.name { didSet { invalidateMediaLists() } }
+    @Published var includeSubfolders = false
+    @Published var styleSearch = ""
+    @Published var searchFocusRequest = 0
+    @Published var styleCollection: StyleCollection?
+    let workflow = WorkflowStore()
+    @Published var editHistory = EditHistory()
+    @Published var showEditHistory = false
+    var applyingEditHistory = false
+    var editIntent: (label: String, scope: EditScope, resetCuts: Bool)?
+    let posters = MediaPosters()
+    var posterCache = PinnedLRUCache<URL>()
+    let rawPreviewCache = PreviewMedia.RawPreviewCache()
+    var currentFolder: URL?
+    var mediaDates: [URL: Date] = [:]
+    var pendingPosters: Set<URL> = []
+    var selectionAnchor: URL?
+    private var cachedMedia: [URL]?
+    private var cachedMarkedMedia: (revision: Int, urls: [URL])?
+    private var cachedExamples: [URL]?
+
+    private func invalidateMediaLists() {
+        cachedMedia = nil
+        cachedMarkedMedia = nil
+        cachedExamples = nil
+    }
+
+    var visibleMedia: [URL] {
+        let sorted: [URL]
+        if let cachedMedia {
+            sorted = cachedMedia
+        } else {
+            sorted = filteredMedia(media)
+            cachedMedia = sorted
+        }
+        guard workflow.mediaMarkFilter != nil else { return sorted }
+        let revision = workflow.markRevision
+        if let cachedMarkedMedia, cachedMarkedMedia.revision == revision { return cachedMarkedMedia.urls }
+        let marked = workflow.visibleMarkedMedia(sorted)
+        cachedMarkedMedia = (revision, marked)
+        return marked
+    }
+
+    private func filteredMedia(_ urls: [URL]) -> [URL] {
+        let filtered = urls.filter { url in
+            let kind = GradeEngine.isVideo(url) ? MediaKind.video : .still
+            return (mediaKind == .all || mediaKind == kind) &&
+                (mediaSearch.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(mediaSearch))
+        }
+        return filtered.sorted { left, right in
+            if mediaSort == .modified {
+                let a = mediaDates[left] ?? .distantPast
+                let b = mediaDates[right] ?? .distantPast
+                if a != b { return a > b }
+            }
+            return left.lastPathComponent.localizedStandardCompare(right.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    var visibleExamples: [URL] {
+        if let cachedExamples { return cachedExamples }
+        let result = filteredMedia(examples)
+        cachedExamples = result
+        return result
+    }
+
+    func mediaTitle(_ url: URL) -> String {
+        let name = url.deletingPathExtension().lastPathComponent
+        guard examples.contains(url) else { return name }
+        return switch name {
+        case "Lavender-Rec709": "Lavender · Rec.709"
+        case "Lavender-Stereo-Demo": "Lavender · Stereo"
+        case "Pacific-Arena-Cove-Stereo": "Pacific Ocean · Stereo"
+        case "Lavender-SLog3-Cine-Derived": "Lavender · S-Log3"
+        case "SLog3-Cine-MovingChart": "Moving color chart"
+        case "Sony-a7IV": "Sony a7 IV · RAW"
+        case "Sony-RX100V-Flower": "Sony RX100 V · RAW"
+        default: url.deletingPathExtension().lastPathComponent
+        }
+    }
+
+    @Published var looks: [Cube] = []
+    @Published var unsupportedStyles: [URL: String] = [:]
+    let stockStyles = StockLook.allCases.filter { $0 != .natural }.map { Cube(stock: $0) }
+    let originalStyleID = UUID()
+    private struct StyleHoverPreview {
+        let id: UUID
+        let look: Cube?
+    }
+
+    @Published private var styleHoverPreview: StyleHoverPreview?
+    private var pendingStylePreviewID: UUID?
+    private var styleHoverTask: Task<Void, Never>?
+    @Published var selectedStyleLayer: UUID?
+    @Published var selectedTextOverlay: UUID?
+    @Published var styleBrush = StyleBrushSettings()
+
+    var activeBrushMask: StyleMaskMode? {
+        guard page == .looks, styleBrush.enabled, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+        return grade.styleLayers.first {
+            $0.id == selectedStyleLayer && $0.mask.usesBrush && $0.enabled && $0.styleKey != nil
+        }?.mask
+    }
+
+    var brushEditing: Bool { activeBrushMask != nil }
+
+    var styleLayerChoices: [StyleLayerChoice] {
+        (stockStyles + looks).compactMap { cube in
+            styleToken(cube).map { StyleLayerChoice(id: $0, title: cube.title) }
+        }
+    }
+
+    var importedLayerStyles: [String: Cube] {
+        Dictionary(uniqueKeysWithValues: looks.compactMap { cube in
+            styleFiles[cube.id].map { ($0.path, cube) }
+        })
+    }
+
+    var currentFraming: PictureFraming {
+        PictureFraming(source: CGRect(origin: .zero, size: sourceSize), geometry: grade.geometry)
+    }
+
+    var activeFraming: PictureFraming {
+        PictureFraming(source: CGRect(origin: .zero, size: sourceSize), geometry: activeGeometry)
+    }
+
+    func fittedSourceFrame(in size: CGSize) -> CGRect {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return .zero }
+        let scale = min(size.width / sourceSize.width, size.height / sourceSize.height)
+        let fitted = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+        return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2,
+                      width: fitted.width, height: fitted.height)
+    }
+
+    func fittedCanvasFrame(in size: CGSize) -> CGRect {
+        let canvas = (cropEditing ? activeFraming : currentFraming).canvas.size
+        guard canvas.width > 0, canvas.height > 0 else { return .zero }
+        let scale = min(size.width / canvas.width, size.height / canvas.height)
+        let fitted = CGSize(width: canvas.width * scale, height: canvas.height * scale)
+        return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2,
+                      width: fitted.width, height: fitted.height)
+    }
+
+    func addStroke(_ stroke: StyleBrushStroke) {
+        guard brushEditing, let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }) else { return }
+        grade.styleLayers[index].strokes.append(stroke)
+    }
+    @Published var copyStyleInput = false
+    @Published var styleNotice: String?
+    let styleThumbnails = StyleThumbnailRenderer()
+    @Published private(set) var styleThumbnailGeneration = 0
+    @Published var exportPreviewPlan: ProductionExport.Plan?
+    let previewEngine = GradeEngine()
+    var frameRevision = 0
+    struct AutoAnalysisKey: Hashable {
+        let source: URL?
+        let modified: Date?
+        let input: InputProfile
+        let mode: AutoMode
+        let technical: UUID?
+    }
+    struct AutoTaskKey: Equatable {
+        let analysis: AutoAnalysisKey
+        let needsAdjustment: Bool
+    }
+    private var autoResults: [AutoAnalysisKey: AutoAdjustment] = [:]
+    var loadedAutoKey: AutoAnalysisKey?
+    @Published var compareMode: String?
+    var applyingCreativeStyles: Bool {
+        grade.look != nil || grade.styleLayers.contains { $0.enabled && $0.styleKey != nil }
+    }
+
+    func tileStyle(_ look: Cube) -> StyleLayerDecision? {
+        guard let key = styleToken(look) else { return nil }
+        if let layer = grade.styleLayers.first(where: { $0.styleKey == key && $0.mask == .whole }) { return layer }
+        guard styleToken(grade.look) == key else { return nil }
+        return StyleLayerDecision(id: originalStyleID, name: look.title, styleKey: key, strength: grade.strength)
+    }
+
+    private func promoteLegacyStyle(in settings: inout Grade) {
+        guard let old = settings.look, let key = styleToken(old) else { return }
+        settings.styleLayers.insert(.init(name: old.title, styleKey: key, strength: settings.strength), at: 0)
+        settings.look = nil
+    }
+
+    func activateStyleTile(_ look: Cube?, mode: StyleTileSelection = .only) {
+        cancelStylePreview()
+        if styleBrush.enabled { styleBrush.enabled = false }
+        var settings = grade
+        if let look {
+            guard let key = styleToken(look) else { return }
+            promoteLegacyStyle(in: &settings)
+            settings.look = nil
+            selectedStyleLayer = mode.apply(key: key, name: look.title, to: &settings.styleLayers)
+            if settings.styleLayers != grade.styleLayers || grade.look != nil {
+                let enabled = settings.styleLayers.first { $0.id == selectedStyleLayer }?.enabled ?? false
+                let label = mode == .only ? "Choose " : (enabled ? "Enable " : "Disable ")
+                edit(label + look.title, scope: .styles, grade: settings)
+            }
+        } else if mode == .only, settings.look != nil || !settings.styleLayers.isEmpty {
+            settings.look = nil
+            mode.apply(key: nil, name: "", to: &settings.styleLayers)
+            selectedStyleLayer = nil
+            edit("Clear Style Layers", scope: .styles, grade: settings)
+        }
+    }
+
+    func scheduleStylePreview(_ look: Cube?) {
+        guard page == .looks || hasPhotoStyles, let source = selection else { return }
+        cancelStylePreview()
+        let id = look?.id ?? originalStyleID
+        pendingStylePreviewID = id
+        let delay = LuttySettings.shared.stylePreviewDelay
+        styleHoverTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) }
+            catch { return }
+            guard let self, self.page == .looks || self.hasPhotoStyles, self.selection == source,
+                  self.pendingStylePreviewID == id, !Task.isCancelled else { return }
+            self.styleHoverPreview = StyleHoverPreview(id: id, look: look)
+            self.styleHoverTask = nil
+        }
+    }
+
+    func endStylePreview(_ look: Cube?) {
+        let id = look?.id ?? originalStyleID
+        if pendingStylePreviewID == id || styleHoverPreview?.id == id { cancelStylePreview() }
+    }
+
+    func cancelStylePreview() {
+        styleHoverTask?.cancel()
+        styleHoverTask = nil
+        pendingStylePreviewID = nil
+        if styleHoverPreview != nil { styleHoverPreview = nil }
+    }
+
+    func scrollStyleStrength(_ look: Cube, by amount: Double) {
+        guard let key = styleToken(look) else { return }
+        var settings = grade
+        promoteLegacyStyle(in: &settings)
+        guard let index = settings.styleLayers.firstIndex(where: { $0.styleKey == key && $0.mask == .whole }) else { return }
+        let current = settings.styleLayers[index].strength
+        let strength = min(1, max(0, current + amount))
+        if strength != current || grade.look != nil {
+            settings.styleLayers[index].strength = strength
+            grade = settings
+        }
+        let id = settings.styleLayers[index].id
+        if selectedStyleLayer != id { selectedStyleLayer = id }
+    }
+
+    func applyHoverStyle(to settings: inout Grade) {
+        guard let preview = styleHoverPreview else { return }
+        settings.look = nil
+        settings.styleLayers = []
+        guard let look = preview.look, let key = styleToken(look) else { return }
+        var layer = tileStyle(look) ?? StyleLayerDecision(id: preview.id, name: look.title, styleKey: key)
+        layer.enabled = true
+        settings.styleLayers = [layer]
+    }
+
+    var visibleStyles: [Cube] {
+        let available = styleCollection.map { collection in
+            stockStyles.filter { $0.stockLook?.collection == collection }
+        } ?? (stockStyles + looks)
+        return available.filter { styleSearch.isEmpty || $0.title.localizedCaseInsensitiveContains(styleSearch) }
+    }
+    var autoKey: AutoAnalysisKey {
+        AutoAnalysisKey(source: selection, modified: selection.flatMap { mediaDates[$0] },
+                        input: isVideo ? grade.input : .display, mode: grade.autoMode,
+                        technical: isVideo ? grade.technicalLook?.id : nil)
+    }
+    private var hasCurrentAuto: Bool { loadedAutoKey == autoKey }
+    var currentAutoAdjustment: AutoAdjustment? {
+        if hasCurrentAuto, let adjustment = grade.autoAdjustment { return adjustment }
+        return autoResults[autoKey]
+    }
+    private var needsAutoAnalysis: Bool {
+        guard let selection else { return false }
+        return grade.autoMode.resolved(for: selection, input: autoKey.input) != .off
+    }
+    var autoTaskKey: AutoTaskKey {
+        AutoTaskKey(analysis: autoKey,
+                    needsAdjustment: needsAutoAnalysis && (!hasCurrentAuto || grade.autoAdjustment == nil))
+    }
+    var exportPreviewKey: String {
+        guard page == .export, let selection else { return "" }
+        return [selection.path, exportTarget.rawValue, exportAspect.rawValue, exportFill.rawValue,
+                String(exportMatteWidth), exportMatteColor, grade.crop.rawValue,
+                String(describing: grade.cropRectangle), String(describing: grade.customCropRatio),
+                String(describing: grade.cropVariants), String(describing: grade.geometry),
+                String(duration), String(describing: grade.timeline),
+                exportSettings(for: selection).sorted { $0.key < $1.key }.description]
+            .joined(separator: "|")
+    }
+
+    @Published var status = "Open a folder or drop files to start."
+    @Published var previewLoadFailed = false
+    @Published var matroskaOpenFailed = false
+    @Published var exporting = false
+    @Published var exportTarget = ExportTarget.instagramFeed {
+        didSet { exportLocation = [.highDefImage, .highDefVideo].contains(exportTarget) }
+    }
+    @Published var exportAspect = ExportAspect.keep
+    @Published var exportFill = ProductionExport.FillMode.color
+    @Published var exportMatteWidth = 0.04
+    @Published var exportMatteColor = "ffffff"
+    @Published var exportDirectory: URL?
+    @Published var deliveryBudget = DeliveryBudget()
+    @Published var batchSelection: Set<URL> = []
+    @Published var batchTarget = ExportTarget.custom
+    @Published var batchCustomExport = CustomExportSettings()
+    @Published var batchStyle = ""
+    @Published var batchStyleStrength = 1.0
+    @Published var batchApplyPicture = false
+    @Published var batchPicture = PictureAdjustments()
+    @Published var exportScope = AppExportScope.current
+    @Published var exportLocation = false
+    @Published var highDefCodec = "prores"
+    @Published var customExport = CustomExportSettings(longEdge: "1920")
+    @Published var exportJobs: [AppExportJob] = []
+    var exportTasks: [UUID: Task<Void, Never>] = [:]
+    var pausedExportVolumes: Set<String> = []
+    @Published var duration = 0.0
+    @Published var sourceDuration = 0.0 {
+        didSet { refreshTimelineSegments() }
+    }
+    @Published var audioWaveform: StereoWaveform?
+    @Published var audioChannelCount = 0
+    @Published var audioLaneStatus = "Reading audio…"
+    var waveformTask: Task<Void, Never>?
+    var audioMixTask: Task<Void, Never>?
+    var loudnessAnalysis: AudioEditing.LoudnessAnalysis?
+    @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
+    weak var audioPlaybackItem: AVPlayerItem?
+
+    @Published var selectedTimelineSegment: UUID?
+    var gapFrame = false
+    var showingTimelineGap: Bool { gapFrame }
+
+    private(set) var timelineSegments: [TimelineSegment] = []
+
+    private func refreshTimelineSegments() {
+        timelineSegments = grade.timeline.segments(sourceDuration: sourceDuration)
+    }
+
+    @Published var playing = false
+
+    private(set) var profileTabRequest: UInt64?
+    var profilePreviewRequest: UInt64?
+    var profileSeekWaitingForFrame: UInt64?
+    var profileLastSeek: UInt64 = 0
+    var profileScrub: UInt64?
+
+    @Published var page = Page.media {
+        didSet {
+            guard oldValue != page else { return }
+            leavePreviewFullscreen()
+            let profile = LuttyProfiler.active
+            let pageName = page.automationName
+            let trace = profile?.begin("tab.request", page: pageName, outcome: oldValue.automationName)
+            profileTabRequest = trace
+            profilePreviewRequest = trace
+            defer {
+                if let trace {
+                    profile?.record("tab.state", trace: trace, since: trace, page: pageName)
+                }
+            }
+            shortcuts.cancelHeld()
+            OptionTooltips.dismissAll()
+            compareMode = nil
+            if oldValue == .picture, cropEditing { finishCrop() }
+            if oldValue == .looks || oldValue == .media { cancelStylePreview() }
+            if page == .picture { beginCrop() }
+            if [.unify, .batch, .generation, .automation, .workflows, .settings, .help].contains(page), playing {
+                stopTransport()
+                invalidateNavigation()
+            }
+            if oldValue == .unify { unify.pausePlayback() }
+            if page == .unify { unify.refresh() }
+        }
+    }
+    @Published var grade = Grade() {
+        didSet {
+            if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
+            if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
+            if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
+               !switchingMedia, !isVideo, let selection, selection.pathExtension.lowercased() == "arw" {
+                loadStill(selection)
+            }
+            if oldValue.input != grade.input || oldValue.rendering != grade.rendering ||
+                oldValue.look?.id != grade.look?.id ||
+                oldValue.technicalLook?.id != grade.technicalLook?.id || oldValue.strength != grade.strength ||
+                oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
+                oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
+                oldValue.geometry != grade.geometry ||
+                oldValue.autoMode != grade.autoMode || oldValue.picture != grade.picture ||
+                oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
+                oldValue.timeline != grade.timeline || oldValue.audio != grade.audio {
+                if !switchingMedia, !applyingEditHistory, let selection {
+                    let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
+                    let merge = editIntent == nil ? continuousEditKey(from: oldValue) : nil
+                    if editHistory.record([EditHistoryChange(media: selection, before: oldValue, after: grade)],
+                                          label: intent.label, scope: intent.scope, coalescingKey: merge) {
+                        automation.capture(asset: selection, before: oldValue, after: grade,
+                                           title: intent.label, mergeKey: merge,
+                                           resetCuts: editIntent?.resetCuts ?? false)
+                    }
+                }
+                updateSavedDecision()
+            }
+        }
+    }
+    @Published var zoom = 1.0
+    private let playbackPosition = PlaybackPosition()
+    var playhead: Double {
+        get { playbackPosition.seconds }
+        set { playbackPosition.seconds = newValue }
+    }
+    @Published var sourceSize = CGSize.zero {
+        didSet {
+            if page == .picture && oldValue == .zero { beginCrop() }
+        }
+    }
+    @Published var cropEditing = false
+    @Published var cropPreset = FrameCrop.original
+    @Published var cropGuide = CropGuideOverlay(rawValue: UserDefaults.standard.string(forKey: "LuttyCropGuide") ?? "") ?? .thirds {
+        didSet { UserDefaults.standard.set(cropGuide.rawValue, forKey: "LuttyCropGuide") }
+    }
+    @Published var geometryDragging = false
+    let cropRegion = CropDraft()
+    var activeCropPreset: FrameCrop { cropEditing ? cropPreset : grade.crop }
+    var activeGeometry: PictureGeometry { cropEditing ? cropRegion.geometry : grade.geometry }
+    var activeCustomCropRatio: Double? { cropEditing ? cropRegion.customRatio : grade.customCropRatio }
+    var cropDragStart: CGRect?
+    var detectedFocalLength35: Double?
+    @Published var speed = 1.0 {
+        didSet {
+            updatePlayerMute()
+            if playing {
+                invalidateNavigation()
+                startTransport()
+            }
+        }
+    }
+    var steppedPlayback: Task<Void, Never>?
+    var keyMonitor: Any?
+    let shortcuts = ShortcutRouter()
+    var shortcutFocusObserver: NSObjectProtocol?
+    var viewportSize = CGSize.zero
+    @Published var scrubbing = false
+    var queuedSeek: (time: CMTime, precise: Bool)?
+    var timelineTask: Task<VideoFrameTimeline, Error>?
+    var stepTask: Task<Void, Never>?
+    var stepPosition: CMTime?
+    var accumulatedSteps = 0
+    var navigationRevision = 0
+    var activeSeek: CMTime?
+    var seeking: Bool { activeSeek != nil }
+    var pan = CGSize.zero
+
+    let player = AVPlayer()
+    let viewerRedraw = PassthroughSubject<Void, Never>()
+    var videoOutput: AVPlayerItemVideoOutput?
+    var videoOutputDelegate: VideoOutputPullDelegate?
+    var itemStatusObservation: NSKeyValueObservation?
+    var lastPixels: CVPixelBuffer? {
+        didSet { decodedFrame = nil }
+    }
+    var decodedFrame: (input: InputProfile, image: CIImage)?
+    var stillImage: CIImage?
+    var orientation = CGAffineTransform.identity
+    var videoFrameRate = 30.0
+    @Published var loadedExamples = false
+    var loadExamplesTask: Task<Void, Never>?
+    var captureReceipt: URL?
+    var captureContent: URL?
+    var needsContentSnapshot: Bool { captureContent != nil }
+    var captureTargetTime: Double?
+    var lastFrameTime: Double?
+    var overlayTime: Double? { isVideo ? (playing ? lastFrameTime ?? playhead : playhead) : nil }
+    var captureComplete = false
+    @Published var captureImage: NSImage?
+    var decisions: [URL: Grade] = [:]
+    var importedLooks: Set<URL> = []
+    var styleImportTask: Task<Void, Never>?
+    var pendingStyleImports = 0
+    var styleFiles: [UUID: URL] = [:]
+    @Published var recentFolders: [URL] = []
+    @Published var missingFiles: [URL] = []
+    var snapshot = LibrarySnapshot()
+    var writeLibraryTask: Task<Void, Never>?
+    var saveEnabled = false
+    var switchingMedia = false
+    var loadTask: Task<Void, Never>?
+    private var playerObservation: Any?
+    private var playerRateObservation: NSKeyValueObservation?
+    var endObservation: NSObjectProtocol?
+    var isVideo: Bool { selection.map(GradeEngine.isVideo) ?? false }
+    var viewerPlaysContinuously: Bool { isVideo && (player.rate != 0 || seeking) }
+
+    func requestViewerRedraw() {
+        viewerRedraw.send()
+    }
+
+    final class VideoOutputPullDelegate: NSObject, AVPlayerItemOutputPullDelegate, Sendable {
+        let onMediaDataWillChange: @Sendable () -> Void
+
+        nonisolated init(_ onMediaDataWillChange: @escaping @Sendable () -> Void) {
+            self.onMediaDataWillChange = onMediaDataWillChange
+        }
+
+        nonisolated func outputMediaDataWillChange(_ sender: AVPlayerItemOutput) {
+            onMediaDataWillChange()
+        }
+    }
+
+    init() {
+        profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
+        profilePreviewRequest = profileTabRequest
+        playerRateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.requestViewerRedraw() }
+        }
+        playerObservation = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15),
+                                                           queue: .main) { [weak self] time in
+            Task { @MainActor in
+                guard let self, self.isVideo, !self.scrubbing, !self.seeking, time.seconds.isFinite else { return }
+                let position = min(self.duration, max(0, time.seconds))
+                if self.playhead != position { self.playhead = position }
+            }
+        }
+    }
+
+    var autoFrameTask: Task<Void, Never>?
+    var autoFrameRequest = 0
+    /// The draft from before the last applied suggestion, so Undo can step back without discarding the whole crop.
+    var autoFrameUndo: Grade?
+    @Published var autoFraming = false
+
+    private func labelEdit(from original: Grade) -> (label: String, scope: EditScope) {
+        if original.timeline != grade.timeline { return ("Edit Timeline", .timeline) }
+        if original.audio != grade.audio { return ("Adjust Audio", .audio) }
+        if original.textOverlays != grade.textOverlays { return ("Edit Text Overlays", .text) }
+        if original.geometry.normalized != grade.geometry.normalized {
+            if original.geometry.straighten != grade.geometry.straighten { return ("Straighten", .picture) }
+            if original.geometry.vertical != grade.geometry.vertical || original.geometry.horizontal != grade.geometry.horizontal {
+                return ("Adjust Perspective", .picture)
+            }
+            if original.geometry.distortion != grade.geometry.distortion { return ("Adjust Lens Distortion", .picture) }
+            if original.geometry.stretch != grade.geometry.stretch { return ("Adjust Stretch", .picture) }
+            return ("Change Geometry", .picture)
+        }
+        if original.crop != grade.crop || original.cropRectangle != grade.cropRectangle ||
+            original.customCropRatio != grade.customCropRatio || original.cropVariants != grade.cropVariants {
+            return ("Change Crop", .picture)
+        }
+        if original.picture != grade.picture { return ("Adjust Picture", .picture) }
+        if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id {
+            return ("Change Input Style", .styles)
+        }
+        if original.rendering != grade.rendering {
+            return ("Change Log Rendering", .styles)
+        }
+        if original.autoMode != grade.autoMode { return ("Change Auto", .styles) }
+        return ("Edit Style Layers", .styles)
+    }
+
+    private func continuousEditKey(from original: Grade) -> String? {
+        if original.geometry.normalized != grade.geometry.normalized {
+            let before = original.geometry.normalized
+            let after = grade.geometry.normalized
+            let controls: [(String, KeyPath<PictureGeometry, Double>)] = [
+                ("straighten", \.straighten), ("vertical", \.vertical),
+                ("horizontal", \.horizontal), ("stretch", \.stretch), ("distortion", \.distortion),
+            ]
+            let changed = controls.filter { before[keyPath: $0.1] != after[keyPath: $0.1] }
+            if changed.count == 1, before.quarterTurns == after.quarterTurns,
+               before.flipHorizontal == after.flipHorizontal, before.flipVertical == after.flipVertical {
+                return "geometry." + changed[0].0
+            }
+        }
+        if original.audio != grade.audio {
+            let before = original.audio
+            let after = grade.audio
+            if before.gainDB != after.gainDB, before.noiseReduction == after.noiseReduction { return "audio.gain" }
+            if before.noiseReduction != after.noiseReduction, before.gainDB == after.gainDB { return "audio.noise" }
+            let changed = AudioEdits.EQBand.allCases.filter { band in
+                AudioEdits.EQChannel.allCases.contains { channel in
+                    before.eqGain(for: band, channel: channel) != after.eqGain(for: band, channel: channel)
+                }
+            }
+            if changed.count == 1, let band = changed.first { return "audio.eq.\(band.rawValue)" }
+        }
+        if original.picture != grade.picture {
+            let controls: [(String, KeyPath<PictureAdjustments, Double>)] = [
+                ("exposure", \.exposure), ("contrast", \.contrast), ("brilliance", \.brilliance),
+                ("blackPoint", \.blackPoint), ("saturation", \.saturation), ("vibrance", \.vibrance),
+                ("highlights", \.highlights), ("shadows", \.shadows), ("warmth", \.warmth),
+                ("tint", \.tint), ("definition", \.definition), ("noise", \.noiseReduction),
+                ("sharpness", \.sharpness), ("vignette", \.vignette),
+            ]
+            let changed = controls.filter { original.picture[keyPath: $0.1] != grade.picture[keyPath: $0.1] }
+            return changed.count == 1 ? "picture." + changed[0].0 : nil
+        }
+        if original.styleLayers != grade.styleLayers,
+           original.styleLayers.map(\.id) == grade.styleLayers.map(\.id) {
+            let changes = zip(original.styleLayers, grade.styleLayers).filter(!=)
+            guard changes.count == 1, let (old, next) = changes.first else { return nil }
+            var comparable = old
+            comparable.strength = next.strength
+            if comparable == next { return "strength." + next.id.uuidString }
+            comparable = old
+            comparable.texture = next.texture
+            if comparable == next {
+                let oldTexture = old.texture ?? StyleTexture()
+                let texture = next.texture ?? StyleTexture()
+                if oldTexture.glow != texture.glow, oldTexture.grain == texture.grain {
+                    return "glow." + next.id.uuidString
+                }
+                if oldTexture.grain != texture.grain, oldTexture.glow == texture.glow {
+                    return "grain." + next.id.uuidString
+                }
+            }
+        }
+        if original.textOverlays != grade.textOverlays,
+           original.textOverlays.map(\.id) == grade.textOverlays.map(\.id) {
+            let changes = zip(original.textOverlays, grade.textOverlays).filter(!=)
+            guard changes.count == 1, let (old, next) = changes.first else { return nil }
+            var comparable = old
+            comparable.content = next.content
+            if comparable == next { return "text." + next.id.uuidString }
+            comparable = old
+            comparable.position = next.position
+            if comparable == next { return "text-position." + next.id.uuidString }
+            comparable = old
+            comparable.fontScale = next.fontScale
+            if comparable == next { return "text-size." + next.id.uuidString }
+            comparable = old
+            comparable.opacity = next.opacity
+            if comparable == next { return "text-opacity." + next.id.uuidString }
+            comparable = old
+            comparable.start = next.start
+            if comparable == next { return "text-start." + next.id.uuidString }
+            comparable = old
+            comparable.end = next.end
+            if comparable == next { return "text-end." + next.id.uuidString }
+        }
+        return nil
+    }
+
+    func clearPreviewCache() {
+        posterCache.clearEntries()
+        rawPreviewCache.clear()
+        posters.reset()
+        styleThumbnailGeneration += 1
+        let generation = styleThumbnailGeneration
+        Task { [styleThumbnails] in await styleThumbnails.reset(to: generation) }
+        do { _ = try PreviewCache().clear(); status = "Preview cache cleared." }
+        catch { status = error.localizedDescription }
+    }
+
+    func copyDebugInfo() {
+        let os = ProcessInfo.processInfo.operatingSystemVersionString
+        let info = "Lutty · \(os)\nMedia: \(media.count)\nStyles: \(looks.count)\nExport jobs: \(exportJobs.count)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(info, forType: .string)
+        status = "Copied debug info."
+    }
+
+    func styleTooltip(_ title: String, look: Cube?) -> String {
+        guard let look else { return "Show the image with its input and Auto adjustments, without a creative style." }
+        if let stock = look.stockLook {
+            if let detail = stock.detail { return detail }
+            switch stock {
+            case .warm: return "Built-in style. Warms the overall color balance."
+            case .cool: return "Built-in style. Cools the overall color balance."
+            case .mono: return "Built-in style. Renders the image in black and white."
+            case .richContrast: return "Built-in style. Deepens shadows and strengthens contrast."
+            case .vibrant: return "Built-in style. Boosts color intensity."
+            default: return "Built-in creative style."
+            }
+        }
+        let source = styleFiles[look.id]?.lastPathComponent ?? title
+        if look.partial {
+            return [source, "Applied " + look.applied.joined(separator: ", "),
+                    look.skipped.isEmpty ? "" : "Skipped " + look.skipped.joined(separator: ", ")]
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        return "Imported style · " + source
+    }
+
+    func refreshAuto() async {
+        guard let selection else { return }
+        let key = autoKey
+        if !needsAutoAnalysis {
+            loadedAutoKey = key
+            if grade.autoAdjustment != nil { grade.autoAdjustment = nil }
+            return
+        }
+        if hasCurrentAuto, grade.autoAdjustment != nil { return }
+        if let cached = autoResults[key] {
+            loadedAutoKey = key
+            grade.autoAdjustment = cached
+            return
+        }
+        let profile = LuttyProfiler.active
+        let trace = profile?.begin("auto.start", page: page.automationName)
+        defer { profile?.record("auto.end", trace: trace, since: trace, outcome: Task.isCancelled ? "cancelled" : nil) }
+        var settings = grade
+        settings.autoAdjustment = nil
+        if grade.autoAdjustment != nil { grade.autoAdjustment = nil }
+        let engine = previewEngine
+        let task = Task.detached(priority: .utility) {
+            try await engine.preparedGrade(for: selection, with: settings).autoAdjustment
+        }
+        do {
+            let adjustment = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+            guard !Task.isCancelled, key == autoKey else { return }
+            if let adjustment {
+                if autoResults.count >= 64, let first = autoResults.keys.first { autoResults[first] = nil }
+                autoResults[key] = adjustment
+            }
+            loadedAutoKey = key
+            grade.autoAdjustment = adjustment
+        } catch where !Task.isCancelled {
+            status = error.localizedDescription
+        } catch {}
+    }
+}

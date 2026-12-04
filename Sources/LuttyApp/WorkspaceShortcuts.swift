@@ -1,0 +1,255 @@
+import AppKit
+import AVFoundation
+import Combine
+import Darwin
+import ImageIO
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Keyboard shortcuts, media navigation, shuttle, crop nudges and viewer zoom.
+@MainActor
+extension Workspace {
+    func installKeyboardControls() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            self?.handleKey(event) == true ? nil : event
+        }
+        shortcutFocusObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.shortcuts.cancelHeld()
+                self?.compareMode = nil
+                self?.cancelStylePreview()
+            }
+        }
+    }
+
+    private var shortcutScopes: Set<ShortcutScope> {
+        var scopes: Set<ShortcutScope> = [.global]
+        switch page {
+        case .media: scopes.insert(.media)
+        case .looks: scopes.insert(.styles)
+        case .picture: scopes.insert(.picture)
+        case .audio: scopes.insert(.audio)
+        case .text: scopes.insert(.text)
+        case .export: scopes.insert(.export)
+        case .batch: scopes.insert(.batch)
+        case .unify: scopes.insert(.browser); return scopes
+        case .generation: scopes.insert(.generation); return scopes
+        case .automation, .workflows, .settings, .help: return scopes
+        }
+        if page == .media || page == .batch { scopes.insert(.browser) }
+        if selection != nil { scopes.insert(.asset) }
+        if cropEditing { scopes.insert(.crop) }
+        if isVideo && page != .batch {
+            scopes.insert(.video)
+            if selectedTimelineSegment != nil && page != .text { scopes.insert(.timelineSelection) }
+        }
+        if page == .text && selectedTextOverlay != nil { scopes.insert(.overlaySelection) }
+        return scopes
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        if event.type == .keyDown, event.keyCode == 53 {
+            if previewFullscreen { leavePreviewFullscreen(); return true }
+            if tutorials.expected != nil, NSApp.modalWindow == nil {
+                cancelCrop()
+                tutorials.cancel()
+                page = .help
+                return true
+            }
+        }
+        guard let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) else { return false }
+        if match.phase == .suppressedRepeat { return true }
+        if match.phase == .released {
+            compareMode = nil
+            return true
+        }
+        performShortcut(match.action)
+        return true
+    }
+
+    private func canPerformShortcut(_ action: ShortcutAction) -> Bool {
+        switch action {
+        case .focusSearch: [.media, .looks, .batch].contains(page)
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
+            page == .media && selection != nil
+        case .deleteSection: canDeleteTimelineSegment
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
+            grade.styleLayers.contains { $0.id == selectedStyleLayer }
+        case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
+             .resetGeometry, .autoFrame, .resetPicture, .resetEdits:
+            selection != nil
+        case .undo: editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
+        case .redo: editHistory.availability(.redo).canApply
+        case .revealOutput: exportJobs.contains { $0.status == .done }
+        case .addGenerationReference: selection.map(GradeEngine.isStill) == true
+        case .reviewGeneration: generation.canReview
+        default: true
+        }
+    }
+
+    private func performShortcut(_ action: ShortcutAction) {
+        switch action {
+        case .openFolder: openFolder()
+        case .importMedia: importMedia()
+        case .importStyles: importLooks()
+        case .mediaTab: page = .media
+        case .stylesTab: page = .looks
+        case .pictureTab, .openInPicture: page = .picture
+        case .audioTab: page = .audio
+        case .textTab: page = .text
+        case .exportTab: page = .export
+        case .unifyTab: page = .unify
+        case .batchTab: page = .batch
+        case .generationTab: page = .generation
+        case .automationTab: page = .automation
+        case .workflowsTab: page = .workflows
+        case .settingsTab: page = .settings
+        case .focusGenerationPrompt: generation.focusPrompt()
+        case .addGenerationReference:
+            if let selection { generation.addReferences([selection]) }
+        case .reviewGeneration:
+            generation.review(folder: currentFolder)
+        case .previousMedia: navigateMedia(by: -1, extending: false)
+        case .nextMedia: navigateMedia(by: 1, extending: false)
+        case .extendPreviousMedia: navigateMedia(by: -1, extending: true)
+        case .extendNextMedia: navigateMedia(by: 1, extending: true)
+        case .focusSearch: searchFocusRequest += 1
+        case .selectVisible:
+            if page == .batch { batchSelection.formUnion(workflow.visibleBatchMedia(media)) }
+            else if page == .unify { unify.add(unifyVisibleMedia) }
+            else { mediaSelection = Set(visibleMedia) }
+        case .clearSelection:
+            if page == .batch { batchSelection = [] }
+            else if page == .unify { unify.clear() }
+            else { mediaSelection = [] }
+        case .markPick: markCurrent(.pick)
+        case .markReject: markCurrent(.reject)
+        case .clearMark: markCurrent(.unmarked)
+        case .playPause: togglePlayback()
+        case .stop: stopTransport(); invalidateNavigation()
+        case .previousFrame: step(-1)
+        case .nextFrame: step(1)
+        case .slower: changePreviewSpeed(by: -1)
+        case .faster: changePreviewSpeed(by: 1)
+        case .shuttleReverse: shuttle(direction: -1, fast: false)
+        case .shuttleForward: shuttle(direction: 1, fast: false)
+        case .fastReverse: shuttle(direction: -1, fast: true)
+        case .fastForward: shuttle(direction: 1, fast: true)
+        case .zoomFit: fit()
+        case .zoomActual: zoomToActual()
+        case .toggleZoom: if zoom == 1 { zoomToActual() } else { fit() }
+        case .compareCreative: compareMode = "creative"
+        case .compareNormalized: compareMode = "normalized"
+        case .split: splitTimeline()
+        case .deleteSection: deleteTimelineSegment()
+        case .rippleDelete: rippleDelete.toggle()
+        case .resetCuts: resetTimeline()
+        case .crop: if cropEditing { finishCrop() } else { beginCrop() }
+        case .commitCrop: finishCrop()
+        case .cancelCrop: cancelCrop()
+        case .cropLeft: nudgeCrop(x: -1, y: 0)
+        case .cropRight: nudgeCrop(x: 1, y: 0)
+        case .cropUp: nudgeCrop(x: 0, y: 1)
+        case .cropDown: nudgeCrop(x: 0, y: -1)
+        case .nudgeLeft: nudgeCrop(x: -10, y: 0)
+        case .nudgeRight: nudgeCrop(x: 10, y: 0)
+        case .nudgeUp: nudgeCrop(x: 0, y: 10)
+        case .nudgeDown: nudgeCrop(x: 0, y: -10)
+        case .rotateLeft: turnPicture(clockwise: false)
+        case .rotateRight: turnPicture(clockwise: true)
+        case .flipHorizontal: flipPicture(horizontal: true)
+        case .flipVertical: flipPicture(horizontal: false)
+        case .resetGeometry: resetGeometry()
+        case .autoFrame: runAutoFrame()
+        case .resetPicture: grade.picture = PictureAdjustments()
+        case .disableStyle: changeSelectedLayer { $0.enabled = false }; styleBrush.enabled = false
+        case .toggleBrush:
+            if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }),
+               layer.enabled && layer.styleKey != nil {
+                if !layer.mask.usesBrush {
+                    changeSelectedLayer { $0.mask = .brush }
+                    styleBrush.erases = false
+                }
+                styleBrush.enabled.toggle()
+            }
+        case .undoStroke: changeSelectedLayer { _ = $0.strokes.popLast() }
+        case .moveStyleUp: moveSelectedLayer(by: 1)
+        case .moveStyleDown: moveSelectedLayer(by: -1)
+        case .addTitle: addTextOverlay(.openingTitle)
+        case .addText: addTextOverlay(.centeredCaption)
+        case .addWatermark: addTextOverlay(.signature)
+        case .deleteOverlay: if let selectedTextOverlay { deleteTextOverlay(selectedTextOverlay) }
+        case .quickExport: quickExport()
+        case .exportBatch: exportBatch()
+        case .grabFrame: saveCurrentFrame()
+        case .copyFrame: copyCurrentFrame()
+        case .revealOutput:
+            if let url = exportJobs.last(where: { $0.status == .done })?.destination {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        case .undo: applyHistory(.undo)
+        case .redo: applyHistory(.redo)
+        case .showHistory: openHistory()
+        case .resetEdits: resetCurrentEdits()
+        }
+    }
+
+    private func navigateMedia(by direction: Int, extending: Bool) {
+        let items = visibleMedia
+        guard let selection, let index = items.firstIndex(of: selection) else { return }
+        let next = items[min(items.count - 1, max(0, index + direction))]
+        chooseMedia(next, modifiers: extending ? .shift : [])
+    }
+
+    private func shuttle(direction: Double, fast: Bool) {
+        let rates = fast ? [4.0, 8] : [1.0, 1.5, 2, 3]
+        let current = speed * direction
+        speed = direction * (rates.first { $0 > current } ?? rates[0])
+        if !playing { togglePlayback() }
+    }
+
+    private func nudgeCrop(x: Double, y: Double) {
+        // A held drag or pinch keeps its own starting rectangle and would snap a nudge straight back.
+        guard cropEditing, cropDragStart == nil, cropRegion.pinchStart == nil else { return }
+        let framing = activeFraming
+        let canvas = framing.canvas.size
+        guard canvas.width > 0, canvas.height > 0 else { return }
+        let start = cropRegion.rect
+        let proposed = CropGeometry.adjust(start, edges: [],
+            delta: CGSize(width: x / canvas.width, height: y / canvas.height),
+            minimum: CGSize(width: 1 / canvas.width, height: 1 / canvas.height))
+        let moved = framing.constrain(from: start, to: proposed)
+        if moved != start { cropRegion.rect = moved }
+        cropRegion.noteEdit(blocked: moved == start, holding: false)
+    }
+
+    private func changeSelectedLayer(_ modify: (inout StyleLayerDecision) -> Void) {
+        guard let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }) else { return }
+        modify(&grade.styleLayers[index])
+    }
+
+    private func moveSelectedLayer(by offset: Int) {
+        guard let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }),
+              grade.styleLayers.indices.contains(index + offset) else { return }
+        grade.styleLayers.swapAt(index, index + offset)
+    }
+
+    private func zoomToActual() {
+        guard !cropEditing, viewportSize.width > 0, viewportSize.height > 0, sourceSize.width > 0 else { return }
+        let crop = grade.normalizedCrop(for: sourceSize)
+        zoom = min(8, max(0.15, max(crop.width * sourceSize.width / viewportSize.width,
+                                     crop.height * sourceSize.height / viewportSize.height)))
+        pan = .zero
+        requestViewerRedraw()
+    }
+
+    func fit() {
+        pan = .zero
+        zoom = 1
+        requestViewerRedraw()
+    }
+}

@@ -1,0 +1,86 @@
+import AppKit
+import AVFoundation
+import Combine
+import Darwin
+import ImageIO
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum Page: String, CaseIterable {
+    case media = "Media"
+    case looks = "Styles"
+    case picture = "Picture"
+    case audio = "Audio"
+    case text = "Text"
+    case export = "Export"
+    case unify = "Unify"
+    case batch = "Batch"
+    case generation = "AI Generation"
+    case automation = "Automation"
+    case workflows = "Workflows"
+    case settings = "Settings"
+    case help = "Help"
+
+    var icon: String {
+        switch self {
+        case .media: "photo.on.rectangle.angled"
+        case .looks: "camera.filters"
+        case .picture: "crop"
+        case .audio: "waveform"
+        case .text: "textformat"
+        case .export: "square.and.arrow.up"
+        case .unify: "film.stack"
+        case .batch: "square.stack"
+        case .generation: "sparkles.rectangle.stack"
+        case .automation: "flowchart"
+        case .workflows: "folder"
+        case .settings: "gearshape"
+        case .help: "questionmark.circle"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .media: "Open folders and browse photos, videos, and examples."
+        case .looks: "Import, browse, and apply styles and color transforms."
+        case .picture: "Crop the selected picture or clip and adjust the viewer zoom."
+        case .audio: "Adjust stereo EQ, levels, loudness and voice cleanup."
+        case .text: "Add titles, text overlays, and watermarks."
+        case .export: "Choose an output preset, framing, and destination."
+        case .unify: "Turn many photos and videos into one finished video with a chosen style."
+        case .batch: "Apply shared picture settings and export multiple files."
+        case .generation: "Generate images, videos, and vector artwork with OpenRouter."
+        case .automation: "Record edits and build a workflow."
+        case .workflows: "Browse saved workflows and send them to Batch."
+        case .settings: "Configure keyboard shortcuts, tooltips and appearance."
+        case .help: "Learn Lutty with step-by-step tutorials."
+        }
+    }
+
+    var automationName: String {
+        switch self {
+        case .looks: "looks"
+        case .generation: "generation"
+        default: rawValue.lowercased()
+        }
+    }
+
+    var shortcut: ShortcutAction? {
+        switch self {
+        case .media: .mediaTab
+        case .looks: .stylesTab
+        case .picture: .pictureTab
+        case .audio: .audioTab
+        case .text: .textTab
+        case .export: .exportTab
+        case .unify: .unifyTab
+        case .batch: .batchTab
+        case .generation: .generationTab
+        case .automation: .automationTab
+        case .workflows: .workflowsTab
+        case .settings: .settingsTab
+        case .help: nil
+        }
+    }
+}
