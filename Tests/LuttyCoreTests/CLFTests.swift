@@ -810,7 +810,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
         let span = table.high - table.low
         #expect((0..<3).allSatisfy { span[$0].isFinite && span[$0] > 0 })
     }
-    let window = try Cube(file: file, cache: nil)
+    let cube = try Cube(file: file, cache: nil)
     let patches: [SIMD3<Float>] = [SIMD3(0.1, 0.25, 0.75), SIMD3(0.8, 0.5, 0.25)]
     let rendered = renderPatches(patches, with: cube)
     for (patch, pixel) in zip(patches, rendered) {
