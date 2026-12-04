@@ -16,7 +16,8 @@ public struct UnifyResult: Sendable {
 }
 
 public extension Unify {
-    /// Render a plan to a new `.mp4`. The destination must not exist; nothing else is left on disk.
+    /// Render a plan to a new `.mp4`. The destination must not exist. A failed copy may report
+    /// `UnifyPartialPublication` with the path to check.
     /// Progress is a 0...1 fraction reported at most about four times a second.
     static func render(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
                        progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyResult {
@@ -27,9 +28,10 @@ public extension Unify {
 
 extension Unify {
     /// `render`, also returning the identity of the published movie, checked immediately after it was
-    /// moved to `destination`. Progress reaches 1 only after that check.
-    static func renderVerified(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
-                               progress: (@Sendable (Double) async -> Void)?) async throws
+    /// published at `destination`. Progress reaches 1 only after that check.
+    public static func renderVerified(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions,
+                                      to destination: URL,
+                                      progress: (@Sendable (Double) async -> Void)? = nil) async throws
         -> (result: UnifyResult, identity: UnifyFileIdentity) {
         try await render(sources: sources, plan: plan, options: options, to: destination, progress: progress,
                          on: MediaReaderQueue("unify.render"))

@@ -161,6 +161,17 @@ public struct UnifyUnconfirmedPublication: LocalizedError, Sendable {
     }
 }
 
+/// A copy created a destination, but failed before publication was verified and may have left a file.
+public struct UnifyPartialPublication: LocalizedError, Equatable, Sendable {
+    public let url: URL
+    fileprivate let reason: String
+
+    public var errorDescription: String? {
+        "Saving “\(url.lastPathComponent)” did not finish (\(reason)). "
+            + "A file from this attempt may remain. Check \(url.path)."
+    }
+}
+
 /// The renames, copies and destination checks a publication performs, replaceable in tests to inject races
 /// and faults deterministically.
 struct UnifyFileSystem: Sendable {
@@ -169,7 +180,7 @@ struct UnifyFileSystem: Sendable {
     /// What is at the destination before each publication attempt.
     var lookup: @Sendable (_ url: URL) -> UnifyPathState
     /// Copy the file `from`, which must be `expected`, into a new file created exclusively at `to`. Returns
-    /// the new file's identity, or the `errno` (EEXIST when the name is taken).
+    /// the new file's identity, or a failure with its errno and any possible partial output.
     var copy: @Sendable (_ from: URL, _ expected: UnifyFileIdentity, _ to: URL) -> Result<UnifyFileIdentity, UnifyErrno>
 
     init(rename: @escaping @Sendable (URL, URL, UInt32) -> Int32,
@@ -190,44 +201,106 @@ struct UnifyFileSystem: Sendable {
         }
     })
 
-    /// Exclusive creation with `O_EXCL` never replaces an existing item, so this is safe on volumes such as
-    /// ExFAT that support neither exclusive rename nor hard links. A partial copy is removed only while its
-    /// name still holds the file created here.
+    /// The operations that tests can interrupt or make fail deterministically.
+    struct CopyIO {
+        var write: (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }
+        var sync: (Int32) -> Int32 = { fsync($0) }
+        var close: (Int32) -> Int32 = { Darwin.close($0) }
+    }
+
+    /// Exclusive creation lets volumes without exclusive rename or hard links publish a copy. Once
+    /// opened, the file may be visible even if the transfer fails. Never unlink that public pathname:
+    /// Darwin's pathname unlink could remove a replacement made after an identity check.
     static func copyExclusively(_ source: URL, expected: UnifyFileIdentity,
-                                to destination: URL) -> Result<UnifyFileIdentity, UnifyErrno> {
+                                to destination: URL, io: CopyIO = CopyIO()) -> Result<UnifyFileIdentity, UnifyErrno> {
+        guard !Task.isCancelled else { return .failure(.cancelled) }
         let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard input >= 0 else { return .failure(UnifyErrno(errno)) }
         defer { close(input) }
         var info = stat()
-        guard fstat(input, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              UnifyFileIdentity(info) == expected else { return .failure(UnifyErrno(ESTALE)) }
+        guard fstat(input, &info) == 0 else { return .failure(UnifyErrno(errno)) }
+        guard info.st_mode & S_IFMT == S_IFREG, UnifyFileIdentity(info) == expected else {
+            return .failure(UnifyErrno(ESTALE))
+        }
+
+        guard !Task.isCancelled else { return .failure(.cancelled) }
         let output = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard output >= 0 else { return .failure(UnifyErrno(errno)) }
 
-        var code: Int32 = 0
-        if fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) != 0 || fsync(output) != 0 { code = errno }
-        // On ExFAT an empty file can share a sentinel inode with other files. The first data allocation
-        // assigns the inode seen at publication. Read it from our descriptor while it is still open.
+        let transferFailure = transfer(input, to: output, io: io)
+        // ExFAT may change the inode on first allocation. Measure the descriptor after transfer and
+        // before closing it. On failure, a known zero link count proves that this file has been removed.
         let measured = fstat(output, &info) == 0
-        if !measured, code == 0 { code = errno }
-        let created = UnifyFileIdentity(info)
-        if code != 0 {
-            // An empty file may still have an ambiguous identity. Leave it for inspection on failure.
-            if measured, info.st_size > 0, UnifyFileIdentity.regularFile(at: destination) == created {
-                unlink(destination.path)
-            }
-            close(output)
-            return .failure(UnifyErrno(code))
+        let measureFailure = measured ? nil : UnifyErrno(errno)
+        let closeFailure = io.close(output) == 0 ? nil : UnifyErrno(errno)
+        if let error = transferFailure ?? measureFailure ?? closeFailure ?? (Task.isCancelled ? .cancelled : nil) {
+            return .failure(measured && info.st_nlink == 0 ? error : error.retaining(at: destination))
         }
-        guard close(output) == 0 else { return .failure(UnifyErrno(errno)) }
-        return .success(created)
+        return .success(UnifyFileIdentity(info))
+    }
+
+    private static func transfer(_ input: Int32, to output: Int32, io: CopyIO) -> UnifyErrno? {
+        var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        return buffer.withUnsafeMutableBytes { bytes in
+            let base = bytes.baseAddress!
+            while !Task.isCancelled {
+                let count = read(input, base, bytes.count)
+                if count == 0 { break }
+                if count < 0 {
+                    let code = errno
+                    if code == EINTR { continue }
+                    return UnifyErrno(code)
+                }
+                var offset = 0
+                while offset < count {
+                    guard !Task.isCancelled else { return .cancelled }
+                    let written = io.write(output, base + offset, count - offset)
+                    if written <= 0 {
+                        let code = written == 0 ? EIO : errno
+                        if code == EINTR { continue }
+                        return UnifyErrno(code)
+                    }
+                    offset += written
+                }
+            }
+
+            // A single device call may still block. Check again before each flush attempt and check
+            // after close before returning success.
+            while !Task.isCancelled {
+                if io.sync(output) == 0 { return nil }
+                let code = errno
+                if code != EINTR { return UnifyErrno(code) }
+            }
+            return .cancelled
+        }
     }
 }
 
-/// An `errno` value carried in a `Result`.
+/// An errno, plus the distinction between a clean task cancellation and a possibly retained copy.
 struct UnifyErrno: Error, Equatable, Sendable {
     let code: Int32
+    private var isCancellation = false
+    private var partial: UnifyPartialPublication?
+
     init(_ code: Int32) { self.code = code }
+
+    fileprivate static var cancelled: Self {
+        var error = Self(ECANCELED)
+        error.isCancellation = true
+        return error
+    }
+
+    fileprivate func retaining(at url: URL) -> Self {
+        var error = self
+        let reason = isCancellation ? "export cancelled" : String(cString: strerror(code))
+        error.partial = UnifyPartialPublication(url: url, reason: reason)
+        return error
+    }
+
+    fileprivate func checkPublication() throws {
+        if let partial { throw partial }
+        if isCancellation { throw CancellationError() }
+    }
 }
 
 /// How an exclusive publication ended. `copied` means the movie was copied because the volume cannot
@@ -477,7 +550,7 @@ extension Unify {
                                               progress: capped)
         try staging.adoptMovie(staged.identity)
         try Task.checkCancellation()
-        // No cancellation point from here until the publication is verified or a recovery is reported.
+        // Copy fallback can still be cancelled. Once a rename succeeds, settle it before returning.
         let publication = try publish(staging, replacing: destination, authorized: authorized, using: fileSystem)
         var result = staged.result
         result.url = publication.url
@@ -604,6 +677,7 @@ extension Unify {
             try confirmPublished(copy, at: url)
             return .published(copy, copied: true)
         case let .failure(error):
+            try error.checkPublication()
             return .failed(error.code)
         }
     }

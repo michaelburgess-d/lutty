@@ -40,6 +40,8 @@ final class UnifyWorkspace: ObservableObject {
         /// Where the finished movie was saved when that differs from `destination`, and why.
         var savedTo: URL?
         var notice: String?
+        /// For a failed export: an item that may remain on disk and needs the user's attention.
+        var remaining: URL?
 
         /// The file the finished movie is in.
         var output: URL { savedTo ?? destination }
@@ -169,7 +171,8 @@ final class UnifyWorkspace: ObservableObject {
     private var stillTask: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
     private var draftJob: UUID?
-    private var draftURL: URL?
+    /// The draft on screen, confirmed by identity; only that exact file is ever deleted.
+    private var currentDraft: UnifyDraftStore.Draft?
     private var draftSignature: Signature?
     private var exportTasks: [UUID: Task<Void, Never>] = [:]
     /// Draft renders by job until they finish, including discarded ones still removing their files.
@@ -181,17 +184,16 @@ final class UnifyWorkspace: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
 
-    private static let draftRoot = FileManager.default.temporaryDirectory
-        .appending(path: "Lutty Unify Drafts", directoryHint: .isDirectory)
-    /// This app instance's drafts. Other running instances keep their own folders.
-    private let draftFolder: URL
+    /// This app instance's private draft folder, created with the first draft. Other running instances keep
+    /// their own folders, locked for as long as they run.
+    private var draftStore: UnifyDraftStore?
     /// The Unify tab's model once it has been created, so quitting can describe its work without creating it.
     private(set) static weak var loaded: UnifyWorkspace?
 
     init(jobs: BackgroundJobs) {
         self.jobs = jobs
-        draftFolder = Self.draftRoot.appending(path: "\(getpid())-\(UUID().uuidString)", directoryHint: .isDirectory)
-        Self.removeAbandonedDrafts()
+        // Drafts recorded by instances that have exited, never those of a running instance.
+        Task.detached(priority: .utility) { UnifyDraftStore.removeAbandoned() }
         Self.loaded = self
         // The player reports time jumps and every start and stop through this observer as well as playback progress.
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) {
@@ -206,24 +208,6 @@ final class UnifyWorkspace: ObservableObject {
                 guard let self, let sender, let item = self.player.currentItem, ObjectIdentifier(item) == sender else { return }
                 self.draftDidPlayToEnd()
             }
-        }
-    }
-
-    /// Remove draft folders left by instances that are no longer running, and loose drafts from earlier versions
-    /// that have not been touched for an hour. Folders of running instances are left alone.
-    private static func removeAbandonedDrafts() {
-        let manager = FileManager.default
-        let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey]
-        guard let entries = try? manager.contentsOfDirectory(at: draftRoot, includingPropertiesForKeys: keys) else { return }
-        for entry in entries {
-            let values = try? entry.resourceValues(forKeys: Set(keys))
-            if values?.isDirectory == true,
-               let owner = entry.lastPathComponent.split(separator: "-").first.flatMap({ pid_t($0) }), owner > 0 {
-                if kill(owner, 0) == 0 || errno == EPERM { continue }
-            } else if (values?.contentModificationDate ?? .distantPast) > Date().addingTimeInterval(-3600) {
-                continue
-            }
-            try? manager.removeItem(at: entry)
         }
     }
 
@@ -874,42 +858,76 @@ final class UnifyWorkspace: ObservableObject {
         draft = .rendering(0)
         draftTask = Task { [weak self] in
             guard let self else { return }
-            let folder = self.draftFolder
-            let output = folder.appending(path: UUID().uuidString + ".mp4")
             defer {
                 if self.draftJob == job { self.draftJob = nil }
                 self.draftTasks[job] = nil
             }
+            var store: UnifyDraftStore?
+            var produced: UnifyDraftStore.Draft?
             do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let drafts = try self.openDraftStore()
+                store = drafts
+                let output = drafts.newDraftURL()
                 let prepared = try await self.prepare(snapshot, reporting: false)
                 self.jobs.run(job, detail: "Rendering draft")
-                _ = try await Unify.render(sources: prepared.sources, plan: prepared.plan, options: prepared.options,
-                                           to: output) { [weak self] fraction in
+                let rendered = try await Unify.renderVerified(sources: prepared.sources, plan: prepared.plan,
+                                                              options: prepared.options, to: output) { [weak self] fraction in
                     await self?.reportDraft(fraction, job: job)
                 }
+                guard let draft = drafts.adopt(output, identity: rendered.identity) else {
+                    throw LuttyError.message("The draft changed before it could be played. Render it again.")
+                }
+                produced = draft
                 try Task.checkCancellation()
                 guard self.draftJob == job else { throw CancellationError() }
-                self.draftURL = output
+                self.currentDraft = draft
                 self.draft = .ready
                 self.jobs.finish(job, detail: "Ready to play")
-                self.player.replaceCurrentItem(with: AVPlayerItem(url: output))
+                self.player.replaceCurrentItem(with: AVPlayerItem(url: draft.url))
                 self.showsDraft = true
                 self.seekDraft(to: start)
                 self.player.play()
                 self.playing = true
             } catch {
-                try? FileManager.default.removeItem(at: output)
-                let cancelled = error is CancellationError || Task.isCancelled
-                self.jobs.finish(job, state: cancelled ? .cancelled : .failed,
-                                 detail: cancelled ? nil : error.localizedDescription)
+                // Delete only a draft this job confirmed. Core removed its own files on failure, never touched an
+                // occupied name, and reports anything it kept; those stay untouched.
+                if let produced { store?.discard(produced) }
+                let message: String?
+                switch UnifyInterruption.classify(error, cancelRequested: Task.isCancelled || self.draftJob != job) {
+                case .cancelled:
+                    message = nil
+                case let .failed(reason):
+                    message = UnifyDraftStore.userMessage(for: LuttyError.message(reason))
+                case .needsAttention:
+                    message = "The draft could not be saved completely. Render it again."
+                }
+                self.jobs.finish(job, state: message == nil ? .cancelled : .failed, detail: message)
                 if self.draftJob == job {
                     self.draftSignature = nil
-                    self.draft = cancelled ? .none : .failed(error.localizedDescription)
+                    if let message { self.draft = .failed(message) } else { self.draft = .none }
                 }
             }
         }
         draftTasks[job] = draftTask
+    }
+
+    /// This instance's draft folder, created and locked on first use.
+    private func openDraftStore() throws -> UnifyDraftStore {
+        if let draftStore { return draftStore }
+        let store = try UnifyDraftStore()
+        draftStore = store
+        return store
+    }
+
+    /// Delete the confirmed draft and release this instance's draft folder, as the app quits.
+    /// Anything Lutty could not confirm stays where it is.
+    func releaseDrafts() {
+        player.replaceCurrentItem(with: nil)
+        playing = false
+        if let currentDraft { draftStore?.discard(currentDraft) }
+        currentDraft = nil
+        draftStore?.close()
+        draftStore = nil
     }
 
     func cancelDraft() {
@@ -933,8 +951,8 @@ final class UnifyWorkspace: ObservableObject {
         draftTask = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
-        if let draftURL { try? FileManager.default.removeItem(at: draftURL) }
-        draftURL = nil
+        if let currentDraft { draftStore?.discard(currentDraft) }
+        currentDraft = nil
         draftSignature = nil
         showsDraft = false
         playing = false
@@ -1103,20 +1121,25 @@ final class UnifyWorkspace: ObservableObject {
                                                  to: target, authorized: authorized) { [weak self] fraction in
                     await self?.reportExport(id, job: job, fraction: fraction)
                 }
-            } catch let error where error is UnifyPublicationRecovery || error is UnifyUnconfirmedPublication {
-                // A rename happened and its result could not be verified; anything moved is kept for the user.
-                // Report where, even when the export was cancelled meanwhile: "Cancelled. Nothing was written."
-                // would hide it.
-                let message = error.localizedDescription
-                self.updateExport(id) { $0.state = .failed(message) }
-                self.jobs.finish(job, state: .failed, detail: message)
-                return
             } catch {
-                // Nothing was published: the core removed only its own staged files and never moved the destination.
-                let cancelled = error is CancellationError || Task.isCancelled
-                self.updateExport(id) { $0.state = cancelled ? .cancelled : .failed(error.localizedDescription) }
-                self.jobs.finish(job, state: cancelled ? .cancelled : .failed,
-                                 detail: cancelled ? nil : error.localizedDescription)
+                // Anything that may remain on disk is reported with its location and reason, ahead of a
+                // cancellation, so "Cancelled" never hides it. A file-system failure keeps its reason even when a
+                // cancellation was pending. Otherwise core removed only its own staged files and never moved the
+                // destination.
+                switch UnifyInterruption.classify(error, cancelRequested: Task.isCancelled, destination: target) {
+                case .cancelled:
+                    self.updateExport(id) { $0.state = .cancelled }
+                    self.jobs.finish(job, state: .cancelled)
+                case let .failed(message):
+                    self.updateExport(id) { $0.state = .failed(message) }
+                    self.jobs.finish(job, state: .failed, detail: message)
+                case let .needsAttention(message, url):
+                    self.updateExport(id) {
+                        $0.state = .failed(message)
+                        $0.remaining = url.standardizedFileURL
+                    }
+                    self.jobs.finish(job, state: .failed, detail: message)
+                }
                 return
             }
             // Published. A cancellation arriving after this point is too late to undo, so report success.
@@ -1145,17 +1168,28 @@ final class UnifyWorkspace: ObservableObject {
     var hasActiveExportWork: Bool { !exportTasks.isEmpty }
     var hasActiveDraftWork: Bool { !draftTasks.isEmpty }
 
-    /// Cancel every export and draft render and wait until each has removed its partial files.
-    func cancelAllWork() async {
+    /// Something an interrupted export may have left on disk, for the quit prompt.
+    struct Remaining {
+        let message: String
+        let url: URL
+    }
+
+    /// Cancel every export and draft render and wait until each has finished cleaning up its own files.
+    /// Returns what the exports interrupted here may have left for the user to check.
+    @discardableResult
+    func cancelAllWork() async -> [Remaining] {
+        let interrupted = Set(exports.filter(\.state.isActive).map(\.id))
         for export in exports where export.state.isActive { cancelExport(export.id) }
         if let draftJob { jobs.cancel(draftJob) }
         let running = Array(exportTasks.values) + Array(draftTasks.values)
         for task in running { task.cancel() }
         for task in running { await task.value }
-        player.replaceCurrentItem(with: nil)
-        playing = false
-        if let draftURL { try? FileManager.default.removeItem(at: draftURL) }
-        try? FileManager.default.removeItem(at: draftFolder)
+        releaseDrafts()
+        return exports.compactMap { export in
+            guard interrupted.contains(export.id), let url = export.remaining,
+                  case let .failed(message) = export.state else { return nil }
+            return Remaining(message: message, url: url)
+        }
     }
 
     func cancelExport(_ id: UUID) {

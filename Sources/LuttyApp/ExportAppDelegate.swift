@@ -13,6 +13,8 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // Delete the confirmed Unify draft and release this instance's draft folder.
+        UnifyWorkspace.loaded?.releaseDrafts()
         LuttyProfiler.active?.finish()
     }
 
@@ -29,19 +31,20 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             if draft && !exporting {
                 alert.messageText = "Stop the Unify draft and quit?"
-                alert.informativeText = "A draft preview is still rendering. Lutty will stop it and remove its temporary file."
+                alert.informativeText = "A draft preview is still rendering. Lutty will stop it before quitting."
                 alert.addButton(withTitle: "Keep Rendering")
                 alert.addButton(withTitle: "Stop Draft and Quit")
             } else {
                 alert.messageText = "Cancel exports and quit?"
-                alert.informativeText = draft
-                    ? "Lutty will also stop the Unify draft, and clean up any partial files before quitting."
-                    : "Lutty will clean up any partial files before quitting."
+                alert.informativeText = (draft ? "Lutty will also stop the Unify draft. " : "")
+                    + "Lutty removes its own temporary files. A video already being copied may finish first. "
+                    + "If anything is left at a destination, Lutty shows where before quitting."
                 alert.addButton(withTitle: "Keep Exporting")
                 alert.addButton(withTitle: "Cancel Exports and Quit")
             }
             if alert.runModal() == .alertSecondButtonReturn {
-                await workspace.cancelAllExports()
+                let remaining = await workspace.cancelAllExports()
+                if !remaining.isEmpty { Self.showRemaining(remaining) }
                 sender.reply(toApplicationShouldTerminate: true)
             } else {
                 sender.reply(toApplicationShouldTerminate: false)
@@ -49,5 +52,18 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
             deciding = false
         }
         return .terminateLater
+    }
+
+    /// Before quitting, say where interrupted Unify exports left something, so the location is not lost.
+    private static func showRemaining(_ remaining: [UnifyWorkspace.Remaining]) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = remaining.count == 1 ? "Check this file before using it" : "Check these files before using them"
+        alert.informativeText = remaining.map(\.message).joined(separator: "\n\n")
+        alert.addButton(withTitle: "Show in Finder and Quit")
+        alert.addButton(withTitle: "Quit")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting(remaining.map(\.url))
+        }
     }
 }

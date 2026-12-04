@@ -96,6 +96,11 @@ struct UnifyPanel: View {
                                         detail: export.output.lastPathComponent) {
                             NSWorkspace.shared.activateFileViewerSelecting([export.output])
                         }
+                    } else if let remaining = export.remaining {
+                        LuttyIconButton(title: "Show in Finder", systemImage: "magnifyingglass",
+                                        detail: "Show what was left at \(remaining.lastPathComponent).") {
+                            NSWorkspace.shared.activateFileViewerSelecting([remaining])
+                        }
                     }
                     LuttyIconButton(title: "Dismiss", systemImage: "minus.circle",
                                     detail: "Remove this row. The file is not deleted.") { unify.dismissExport(export.id) }
@@ -111,7 +116,7 @@ struct UnifyPanel: View {
                         .textSelection(.enabled)
                 }
                 Text(export.summary ?? "Finished").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            case .cancelled: Text("Cancelled. Nothing was written.").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+            case .cancelled: Text("Cancelled before the video was saved.").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             case let .failed(message):
                 Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(.yellow).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

@@ -299,12 +299,16 @@ extension Workspace {
         !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting } || (unifyLoaded && unify.hasActiveWork)
     }
 
-    func cancelAllExports() async {
+    /// Cancel every export and wait for each to stop. Returns what interrupted Unify exports may have left
+    /// on disk for the user to check.
+    @discardableResult
+    func cancelAllExports() async -> [UnifyWorkspace.Remaining] {
         let active = Array(exportTasks.values)
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
-        if unifyLoaded { await unify.cancelAllWork() }
+        let remaining = unifyLoaded ? await unify.cancelAllWork() : []
         for task in active { await task.value }
+        return remaining
     }
 
     private func finishExport(_ id: UUID, status result: AppExportJob.Status, error: String?, diskFull: Bool = false) {

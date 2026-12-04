@@ -525,14 +525,14 @@ private struct Stage: @unchecked Sendable {
     let movie: UnifyFileIdentity
     let authorized: UnifyFileIdentity
 
-    init() throws {
+    init(bytes: Data = movieBytes) throws {
         directory = try folder()
         target = directory.appending(path: "Reel.mp4")
         sentinel = directory.appending(path: "Reel-1.mp4")
         try Data("someone else's file".utf8).write(to: sentinel)
         authorized = try plant("old movie", at: target)
         staging = try UnifyStaging(beside: target)
-        try movieBytes.write(to: staging.movie)
+        try bytes.write(to: staging.movie)
         movie = try #require(UnifyFileIdentity.regularFile(at: staging.movie))
         try staging.adoptMovie(movie)
     }
@@ -853,6 +853,167 @@ func unifyPublicationCopiesExclusivelyWhereExclusiveRenameIsUnsupported(code: In
     #expect(UnifyFileIdentity.regularFile(at: fresh) == copy && copy != movie)
     #expect((try? Data(contentsOf: fresh)) == Data("rendered movie".utf8))
     #expect(UnifyFileIdentity.regularFile(at: source) == movie)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyExclusiveCopyRetriesInterruptedAndShortWrites() throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    var writes = 0
+    var flushes = 0
+    let io = UnifyFileSystem.CopyIO(write: { fd, bytes, count in
+        writes += 1
+        if writes == 1 {
+            errno = EINTR
+            return -1
+        }
+        return Darwin.write(fd, bytes, min(3, count))
+    }, sync: { fd in
+        flushes += 1
+        if flushes == 1 {
+            errno = EINTR
+            return -1
+        }
+        return fsync(fd)
+    })
+    let identity = try UnifyFileSystem.copyExclusively(stage.staging.movie, expected: stage.movie, to: stage.sibling,
+                                                       io: io).get()
+    #expect(writes > 2 && flushes == 2)
+    #expect(stage.holds(stage.sibling, movieBytes, identity))
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyExclusiveCopyCancellationBeforeCreationLeavesNothing() async throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let task = Task.detached {
+        cancelCurrentTask()
+        return UnifyFileSystem.copyExclusively(stage.staging.movie, expected: stage.movie, to: stage.sibling)
+    }
+    let result = await task.value
+    guard case let .failure(error) = result else {
+        Issue.record("A cancelled copy unexpectedly succeeded.")
+        return
+    }
+    #expect(error.code == ECANCELED && !stage.exists(stage.sibling))
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1)), arguments: [false, true])
+func unifyExclusiveCopyReportsTheAttemptedSiblingAfterMidCopyCancellation(movePartial: Bool) async throws {
+    let chunkSize = 1024 * 1024
+    let bytes = Data(repeating: 0x4C, count: chunkSize + 16)
+    let stage = try Stage(bytes: bytes)
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let moved = stage.named("moved-partial.mp4")
+    let task = Task.detached {
+        let script = RenameScript(copy: { source, movie, url in
+            var io = UnifyFileSystem.CopyIO()
+            io.write = { fd, buffer, count in
+                #expect(count == chunkSize)
+                let written = Darwin.write(fd, buffer, count)
+                #expect(written == count)
+                if movePartial {
+                    do {
+                        try FileManager.default.moveItem(at: url, to: moved)
+                        try plant("distinct late occupant", at: url)
+                    } catch {
+                        Issue.record(error)
+                    }
+                }
+                cancelCurrentTask()
+                return written
+            }
+            return UnifyFileSystem.copyExclusively(source, expected: movie, to: url, io: io)
+        }) { _, _, _ in ENOTSUP }
+        return try stage.publish(script)
+    }
+    let error = try await #require(throws: UnifyPartialPublication.self) { try await task.value }
+    #expect(error.url == stage.sibling && error.localizedDescription.contains(stage.sibling.path))
+    #expect(error.localizedDescription.contains("cancelled"))
+    #expect(try Data(contentsOf: movePartial ? moved : stage.sibling) == bytes.prefix(chunkSize))
+    if movePartial {
+        #expect(try Data(contentsOf: stage.sibling) == Data("distinct late occupant".utf8))
+    }
+    stage.staging.finish()
+    #expect(stage.hidden.isEmpty && stage.sentinelIntact())
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized))
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyExclusiveCopyCanReportCleanCancellationAfterUnlink() async throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let task = Task.detached {
+        let script = RenameScript(copy: { source, movie, url in
+            let io = UnifyFileSystem.CopyIO(write: { fd, bytes, count in
+                let written = Darwin.write(fd, bytes, min(4, count))
+                #expect(unlink(url.path) == 0)
+                do { try plant("distinct late occupant", at: url) }
+                catch { Issue.record(error) }
+                cancelCurrentTask()
+                return written
+            })
+            return UnifyFileSystem.copyExclusively(source, expected: movie, to: url, io: io)
+        }) { _, _, _ in ENOTSUP }
+        return try stage.publish(script)
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(try Data(contentsOf: stage.sibling) == Data("distinct late occupant".utf8))
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1)), arguments: [false, true])
+func unifyExclusiveCopyReportsFlushOrCloseFailureEvenWhenCancelled(failClose: Bool) async throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let task = Task.detached {
+        let script = RenameScript(copy: { source, movie, url in
+            let io = UnifyFileSystem.CopyIO(sync: { fd in
+                if failClose { return fsync(fd) }
+                cancelCurrentTask()
+                errno = EIO
+                return -1
+            }, close: { fd in
+                let result = Darwin.close(fd)
+                guard failClose else { return result }
+                cancelCurrentTask()
+                errno = EIO
+                return -1
+            })
+            return UnifyFileSystem.copyExclusively(source, expected: movie, to: url, io: io)
+        }) { _, _, _ in ENOTSUP }
+        return try stage.publish(script)
+    }
+    let error = try await #require(throws: UnifyPartialPublication.self) { try await task.value }
+    #expect(error.url == stage.sibling && error.localizedDescription.contains(String(cString: strerror(EIO))))
+    #expect(try Data(contentsOf: stage.sibling) == movieBytes)
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyExclusiveCopyReportsAnEmptyDestinationAfterWriteFailure() throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let script = RenameScript(copy: { source, movie, url in
+        let io = UnifyFileSystem.CopyIO(write: { _, _, _ in 0 })
+        return UnifyFileSystem.copyExclusively(source, expected: movie, to: url, io: io)
+    }) { _, _, _ in ENOTSUP }
+    let error = try #require(throws: UnifyPartialPublication.self) { try stage.publish(script) }
+    #expect(error.url == stage.sibling && error.localizedDescription.contains(String(cString: strerror(EIO))))
+    #expect(try Data(contentsOf: stage.sibling).isEmpty)
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyExclusiveCopyCancellationAfterVerificationKeepsSuccess() async throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let task = Task.detached {
+        let outcome = try stage.publish(RenameScript { _, _, _ in ENOTSUP })
+        cancelCurrentTask()
+        return outcome
+    }
+    let outcome = try await task.value
+    #expect(outcome.url == stage.sibling && !outcome.replaced)
+    #expect(try Data(contentsOf: stage.sibling) == movieBytes)
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && stage.sentinelIntact())
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyPublicationHandlesAnAuthorizedFileThatVanishes() throws {
