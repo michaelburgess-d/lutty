@@ -79,6 +79,9 @@ struct LuttyPaneMasthead: View {
             sectionTitle(sections, fit: fits[2])
             sectionTitle(sections, fit: fits[3])
         }
+        // A section without its own rail icon, such as Workflows, is a tutorial step's target: the title that holds
+        // it is highlighted. Marking the fitted title, not a word, keeps the variants ViewThatFits measures out of it.
+        .tutorialTarget(sections.first { $0.railPage != $0 }.map(TutorialTarget.tab))
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(page.railPage.rawValue + " sections")

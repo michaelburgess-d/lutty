@@ -11,10 +11,37 @@ public enum TutorialExampleKind: String, Sendable {
 }
 
 public struct TutorialAction: Hashable, Sendable {
-    public enum Kind: String, Sendable {
+    /// What the user did. The raw value is the action's CLI id; `value` qualifies it, such as `tab:media`.
+    public enum Kind: String, CaseIterable, Sendable {
         case tab, example, play, scrub, split, style, crop, preset, export
         case applyCrop = "apply-crop"
         case exportScope = "export-scope"
+        /// The shared selection holds at least `value` of the step's samples. The value is the required count.
+        case select
+        /// Batch's Apply picker is set to the `BatchApplyKind` raw value in `value`.
+        case applyKind = "apply-kind"
+        /// A Batch Apply on the tutorial's samples has committed.
+        case apply
+        /// Batch's Export preset is set to the `ExportTarget` raw value in `value`.
+        case batchPreset = "batch-preset"
+        /// Batch's Export N queued jobs. The tutorial completes when all of them finish.
+        case batchExport = "batch-export"
+        /// The Unify reel holds at least `value` of the step's samples. The value is the required count.
+        case reelAdd = "reel-add"
+        /// The Unify style is set to the `UnifyStyle` raw value in `value`.
+        case reelStyle = "reel-style"
+        /// Play Draft or Render and Play Draft started.
+        case reelDraft = "reel-draft"
+        /// Export Video… started a reel export. The tutorial completes when it finishes.
+        case reelExport = "reel-export"
+        /// Workflow recording started on the tutorial's source.
+        case record
+        /// Workflow recording paused, from the Workflows page, the badge or Lutty Tools.
+        case pause
+        /// The workflow draft was saved.
+        case saveWorkflow = "save-workflow"
+        /// Apply on the Selection committed. The tutorial completes with no output file.
+        case runWorkflow = "run-workflow"
     }
 
     public let kind: Kind
@@ -30,36 +57,80 @@ public struct TutorialAction: Hashable, Sendable {
 public struct TutorialStep: Sendable {
     public let action: TutorialAction
     public let requiredPage: String?
+    /// Base names of the bundled examples this step highlights and counts, such as `Lavender-Rec709`. Empty when the
+    /// step names none; later steps then act on the samples of the most recent step that did.
+    public let samples: [String]
     public let title: String
     public let detail: String
 
-    init(_ action: TutorialAction, on page: String? = nil, _ title: String, _ detail: String) {
+    init(_ action: TutorialAction, on page: String? = nil, samples: [String] = [], _ title: String, _ detail: String) {
         self.action = action
         requiredPage = page
+        self.samples = samples
         self.title = title
         self.detail = detail
     }
 }
 
 public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
-    case video, photo
+    case video, photo, batch, workflows, unify
 
     public var id: Self { self }
-    public var title: String { self == .video ? "Edit a Video" : "Style a Photo" }
-    public var symbol: String { self == .video ? "film.stack" : "photo.on.rectangle.angled" }
-    public var subtitle: String { self == .video ? "Cut, color, crop, and export" : "Work from a camera RAW" }
+
+    public var title: String {
+        switch self {
+        case .video: "Edit a Video"
+        case .photo: "Style a Photo"
+        case .batch: "Edit Many at Once"
+        case .workflows: "Record a Workflow"
+        case .unify: "Make a Reel"
+        }
+    }
+
+    /// The SF Symbol for the guide's tile in Help. Batch, Workflows and Unify use their rail icons.
+    public var symbol: String {
+        switch self {
+        case .video: "film.stack"
+        case .photo: "photo.on.rectangle.angled"
+        case .batch: "square.stack"
+        case .workflows: "flowchart"
+        case .unify: "film.stack"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .video: "Cut, color, crop, and export"
+        case .photo: "Work from a camera RAW"
+        case .batch: "Select, apply and export together"
+        case .workflows: "Record once, apply to many"
+        case .unify: "Turn several files into one video"
+        }
+    }
+
     public var recap: String {
         switch self {
         case .video: "You opened a sample clip, found a frame with the playhead, split the timeline, added a creative style, applied a square crop, and exported a compact copy."
         case .photo: "You opened a Sony RAW, applied a creative style and a square crop, and exported a copy using the photo preset."
+        case .batch: "You selected two samples, enhanced both with one Apply, and exported them together with a compact preset. Next, choose Copied Edits or Recipe under Apply to spread one file’s edits across a whole shoot."
+        case .workflows: "You recorded the Warm style as a step on one clip, saved the workflow, and applied it to two more clips at once. Next, click Use in Batch to run it from Batch’s Apply, or add steps with Record After Step."
+        case .unify: "You added a photo and two clips to a reel, gave it the Memories style, played a draft, and exported one MP4. Next, try another style, reorder the storyboard, or add a soundtrack."
         }
     }
 
-    public var steps: [TutorialStep] { self == .video ? Self.videoSteps : Self.photoSteps }
+    public var steps: [TutorialStep] {
+        switch self {
+        case .video: Self.videoSteps
+        case .photo: Self.photoSteps
+        case .batch: Self.batchSteps
+        case .workflows: Self.workflowSteps
+        case .unify: Self.unifySteps
+        }
+    }
 
     private static let videoSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
-        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
         .init(.init(.play), on: "media", "Play the clip", "Press Play to see the source in motion."),
         .init(.init(.scrub), on: "media", "Find a cut point", "Click inside the playback line or drag the playhead to a point between the beginning and end."),
         .init(.init(.split), on: "media", "Split the clip", "Click the scissors to divide the timeline at the current frame. If there’s already a cut here, choose another point."),
@@ -76,7 +147,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     private static let photoSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a camera RAW sample."),
-        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
+        .init(.init(.example, TutorialExampleKind.photo.rawValue), on: "media", samples: ["Sony-RX100V-Flower"], "Load the RAW sample", "Click the highlighted photo to open it in the viewer."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to browse the creative looks."),
         .init(.init(.style, StockLook.richContrast.rawValue), on: "looks", "Apply Rich Contrast", "Click Rich Contrast once. The preview updates as the style is applied."),
         .init(.init(.tab, "picture"), "Open Picture", "Click Picture to see the crop handles and aspect presets."),
@@ -88,7 +159,39 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
     ]
 
-    /// Counts a matching event once and leaves unrelated events untouched.
+    private static let batchSteps: [TutorialStep] = [
+        .init(.init(.tab, "batch"), "Open Batch", "Click the Batch icon to work on several files at once."),
+        .init(.init(.select, "2"), on: "batch", samples: ["Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Select two samples", "Command-click the highlighted Lavender · Rec.709 and Pacific Ocean · Stereo, in the grid or the tray, or click their check badges. A plain click only shows a file in the preview."),
+        .init(.init(.applyKind, "Enhance"), on: "batch", "Choose Enhance", "Under Apply, click the wand to choose Enhance. It analyses and corrects each selected file on its own."),
+        .init(.init(.apply), on: "batch", "Apply to the selection", "Click Apply to 2 and wait while each sample is analysed. Both are enhanced, and one Undo restores them."),
+        .init(.init(.batchPreset, "whatsapp-480p"), on: "batch", "Choose a compact preset", "Under Export, choose WhatsApp 480p from the Preset menu."),
+        .init(.init(.batchExport), on: "batch", "Export the selection", "Click Export 2. Each sample renders with its new edits to an export-batch folder. This writes separate files.")
+    ]
+
+    private static let workflowSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.tab, "automation"), "Open Workflows", "Click Workflows in the Batch | Workflows title. If the title isn’t shown, click the Batch icon first."),
+        .init(.init(.record), on: "automation", "Start recording", "Under Record, click Record. Each edit you make to the sample becomes a step, on any tab."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles. Recording continues while you change tabs."),
+        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once. The style is recorded as a step."),
+        .init(.init(.pause), "Pause recording", "Click the highlighted pause button at the bottom right of the window. It shows on every tab while recording."),
+        .init(.init(.tab, "automation"), "Open Workflows", "Click Workflows in the Batch | Workflows title to see the recorded step. If the title isn’t shown, click the Batch icon first."),
+        .init(.init(.saveWorkflow), on: "automation", "Save the workflow", "Under Save, click Save to keep the workflow in your library."),
+        .init(.init(.select, "2"), on: "automation", samples: ["Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select two more clips", "In the tray, command-click the highlighted Lavender · Stereo and Pacific Ocean · Stereo, or click their check badges."),
+        .init(.init(.runWorkflow), on: "automation", "Apply to the selection", "Under Run, open Apply and choose Selection. Both clips get the Warm style, and one Undo restores them.")
+    ]
+
+    private static let unifySteps: [TutorialStep] = [
+        .init(.init(.tab, "unify"), "Open Unify", "Click the Unify icon to build one video from several files."),
+        .init(.init(.reelAdd, "3"), on: "unify", samples: ["Sony-RX100V-Flower", "Lavender-Rec709", "Pacific-Arena-Cove-Stereo"], "Add three samples", "In the tray, click the highlighted Sony RX100 V · RAW, Lavender · Rec.709 and Pacific Ocean · Stereo. Each click adds the file to the end of the video; clicking it again removes it."),
+        .init(.init(.reelStyle, UnifyStyle.memories.rawValue), on: "unify", "Choose Memories", "Under Style, click Memories for warm tones, soft vignettes and slow dissolves."),
+        .init(.init(.reelDraft), on: "unify", "Play the draft", "When the storyboard is ready, click Render and Play Draft, or Play Draft if one is ready. Lutty renders a half-size preview and plays it."),
+        .init(.init(.reelExport), on: "unify", "Export the reel", "Watch the draft, then click Export Video… and choose where to save. The tutorial finishes when the MP4 is ready.")
+    ]
+
+    /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)
+    /// match by plain equality: the app emits the step's own count once that many samples are in place.
     public func index(after current: Int, event: TutorialAction) -> Int {
         let sequence = steps
         guard sequence.indices.contains(current), sequence[current].action == event else { return current }

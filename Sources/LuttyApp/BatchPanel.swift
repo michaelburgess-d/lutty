@@ -20,10 +20,12 @@ struct BatchPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var automation: AutomationWorkspace
     @ObservedObject private var clipboard = EditClipboard.shared
+    @ObservedObject private var tutorials: GuidedTutorials
 
     init(workspace: Workspace) {
         self.workspace = workspace
         self.automation = workspace.automation
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
     var body: some View {
@@ -124,9 +126,14 @@ struct BatchPanel: View {
 
     @ViewBuilder private var applySection: some View {
         header("Apply")
-        LuttySegments(title: "What", selection: $workspace.batchApplyKind,
+        // Every click reports its kind to the tutorial, so choosing the kind already shown still counts.
+        LuttySegments(title: "What", selection: Binding(get: { workspace.batchApplyKind }, set: { kind in
+                          workspace.batchApplyKind = kind
+                          tutorials.perform(.applyKind(kind))
+                      }),
                       choices: BatchApplyKind.allCases.map { .init($0, $0.rawValue) }, symbol: symbol)
             .disabled(workspace.batchEnhance.running || automation.running)
+            .tutorialTarget(expectedTarget { if case .applyKind = $0 { true } else { false } })
         // The segments are icons, so the choice is named below them. VoiceOver reads it from the selected segment.
         Text(workspace.batchApplyKind.rawValue)
             .font(LuttyTheme.bodyFont.weight(.medium))
@@ -143,9 +150,16 @@ struct BatchPanel: View {
                             detail: reason ?? applyDetail, prominent: true, showsTitle: true, action: apply)
                 .disabled(reason != nil)
                 .accessibilityIdentifier("lutty.batch.apply")
+                .tutorialTarget(.apply)
             if let reason { note(reason) }
         }
         if workspace.batchApplyKind == .workflow { AutomationRunReport(automation: automation) }
+    }
+
+    /// The step the tutorial expects when `matches` accepts it, so a control whose step carries a value (a kind or
+    /// a preset) is marked with that exact step.
+    private func expectedTarget(_ matches: (TutorialTarget) -> Bool) -> TutorialTarget? {
+        tutorials.expected.flatMap { matches($0) ? $0 : nil }
     }
 
     private func symbol(_ kind: BatchApplyKind) -> String {
@@ -210,6 +224,7 @@ struct BatchPanel: View {
         let state = workspace.batchEnhance
         note("Runs the steps ticked in the Enhance menu on each selected file. Each file is analysed itself.")
         if state.running {
+            // Apply to N is hidden while Enhance runs, so its tutorial step highlights the progress instead.
             HStack(spacing: 8) {
                 if state.showsProgress {
                     ProgressView(value: Double(state.done), total: Double(max(state.total, 1)))
@@ -225,6 +240,7 @@ struct BatchPanel: View {
                                 showsTitle: true, action: workspace.cancelBatchEnhance)
                 Spacer(minLength: 0)
             }
+            .tutorialTarget(.apply)
         }
         if let summary = state.summary, !state.running {
             note(summary).accessibilityIdentifier("lutty.batch.enhanceSummary")
@@ -279,7 +295,13 @@ struct BatchPanel: View {
 
     @ViewBuilder private var exportSection: some View {
         header("Export")
-        LuttyPicker("Preset", selection: $workspace.batchTarget, choices: ExportTarget.allCases.map { .init($0, $0.title) })
+        // Every choice reports its preset to the tutorial, so choosing the preset already shown still counts.
+        LuttyPicker("Preset", selection: Binding(get: { workspace.batchTarget }, set: { target in
+                        workspace.batchTarget = target
+                        tutorials.perform(.batchPreset(target))
+                    }),
+                    choices: ExportTarget.allCases.map { .init($0, $0.title) })
+            .tutorialTarget(expectedTarget { if case .batchPreset = $0 { true } else { false } })
         if workspace.batchTarget == .custom {
             let selected = workspace.batchSelection
             CustomExportControls(settings: $workspace.batchCustomExport,
@@ -295,6 +317,7 @@ struct BatchPanel: View {
                             shortcut: .exportBatch, prominent: true, showsTitle: true, action: workspace.exportBatch)
                 .disabled(count == 0)
                 .accessibilityIdentifier("lutty.batch.export")
+                .tutorialTarget(.batchExport)
             if !workspace.exportJobs.isEmpty {
                 // Not Paste Special's clipboard list, which sits just above in Copied Edits.
                 LuttyIconButton(title: "Export Queue", systemImage: "tray.full",

@@ -185,10 +185,9 @@ struct MediaPanel: View {
         }
     }
 
+    /// The example an `example` step highlights: the step's named sample, else the kind's preferred example.
     private var tutorialExample: (url: URL, kind: TutorialExample)? {
-        guard case .example(let kind) = tutorials.expected,
-              let url = kind.preferred(in: workspace.examples) else { return nil }
-        return (url, kind)
+        tutorials.example(in: workspace.examples)
     }
 }
 

@@ -9,11 +9,18 @@ import SwiftUI
 /// or removes a reel source. While the library filter hides files, a "Filtered · Clear" chip says so.
 struct Filmstrip: View {
     @ObservedObject var workspace: Workspace
+    /// Highlights the tutorial's samples while a `select` or `reelAdd` step waits for them.
+    @ObservedObject private var tutorials: GuidedTutorials
     /// Redraws the Unify badges. It tracks Unify only while that tab is open, because `Workspace.unify` loads
     /// Unify on first use.
     @StateObject private var unifyChanges = UnifyChanges()
     /// Overlay scrollers draw over the content and legacy ones take their own band; both need the same height.
     @StateObject private var scroller = ScrollerStyle()
+
+    init(workspace: Workspace) {
+        _workspace = ObservedObject(wrappedValue: workspace)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
 
     /// The Unify workspace while the selector edits its sources; nil on every other tab.
     private var unify: UnifyWorkspace? {
@@ -54,7 +61,30 @@ struct Filmstrip: View {
         .overlay(alignment: .top) {
             Rectangle().fill(LuttyTheme.divider).frame(height: 1).allowsHitTesting(false)
         }
+        // The whole tray is the `select` or `reelAdd` step's target. A background marker keeps the tray's identity,
+        // and its scroll position, when the step starts and ends.
+        .background { Color.clear.tutorialTarget(tutorialTarget(role)) }
         .onChange(of: role, initial: true) { unifyChanges.track(unify) }
+    }
+
+    /// The tutorial step this tray completes on the current tab: choosing files selects them; on Unify, adds them.
+    private func tutorialTarget(_ role: TraySelectorRole) -> TutorialTarget? {
+        switch (tutorials.expected, role) {
+        case (.select(let count)?, .choose): .select(count)
+        case (.reelAdd(let count)?, .storyboardMembership): .reelAdd(count)
+        default: nil
+        }
+    }
+
+    /// Whether a tile is one of the samples the current step asks the user to click.
+    private func isGuided(_ url: URL, role: TraySelectorRole) -> Bool {
+        tutorialTarget(role) != nil && tutorials.isTutorialSample(url)
+    }
+
+    /// Scrolls the first sample the step asks for into view, when the step starts or the tray changes role.
+    private func revealTutorialSample(in media: [URL], role: TraySelectorRole, proxy: ScrollViewProxy) {
+        guard tutorialTarget(role) != nil, let first = media.first(where: { tutorials.isTutorialSample($0) }) else { return }
+        proxy.scrollTo(first, anchor: .center)
     }
 
     /// Space above the tiles, below the tray's divider.
@@ -107,6 +137,10 @@ struct Filmstrip: View {
                 .onChange(of: workspace.selection, initial: true) { _, selection in
                     if let selection { proxy.scrollTo(selection, anchor: .center) }
                 }
+                .onChange(of: tutorials.expected, initial: true) { _, _ in
+                    revealTutorialSample(in: media, role: role, proxy: proxy)
+                }
+                .onChange(of: role) { _, role in revealTutorialSample(in: media, role: role, proxy: proxy) }
             }
             .frame(height: height + clearance)
             if media.count > 1 && role != .storyboardMembership {
@@ -201,6 +235,8 @@ struct Filmstrip: View {
         let video = GradeEngine.isVideo(url)
         // The highlight shows the selection, or Unify membership; an outline marks the file in the preview.
         let current = workspace.selection == url
+        // A tutorial sample the current step asks for carries an accent ring, as Media's guided example does.
+        let guided = isGuided(url, role: role)
         return Button { activate(url, role: role) } label: {
             VStack(alignment: .leading, spacing: compact ? 3 : 2) {
                 ZStack {
@@ -256,6 +292,12 @@ struct Filmstrip: View {
                     RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.7), lineWidth: 1)
                 }
             }
+            .overlay {
+                if guided {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -273,7 +315,8 @@ struct Filmstrip: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, url: url, title: title,
                                     detail: tooltip(url, origin: origin, role: role, selected: selected),
-                                    value: [accessibilityValue(url, role: role), origin].filter { !$0.isEmpty }
+                                    value: [accessibilityValue(url, role: role), origin,
+                                            guided ? "Tutorial sample" : ""].filter { !$0.isEmpty }
                                         .joined(separator: ", ")))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
     }

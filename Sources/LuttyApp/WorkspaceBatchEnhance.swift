@@ -283,6 +283,9 @@ extension Workspace {
         if outsideFolder > 0 { parts.append("\(outsideFolder) not in the open folder.") }
         if !unavailable.isEmpty { parts.append("Unavailable: \(Self.listing(unavailable)).") }
         finishBatchEnhance(parts.joined(separator: " "))
+        // The Batch tutorial's Apply step. A run that finds the samples already enhanced still counts, so a
+        // repeated tutorial is never stuck.
+        if tutorials.includesTutorialSamples(members) { tutorials.perform(.apply) }
     }
 
     private static func listing(_ names: [String]) -> String {

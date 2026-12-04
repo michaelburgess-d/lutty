@@ -85,8 +85,42 @@ extension Workspace {
         }
         if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
             page = .help
-            tutorials.begin(guide)
+            beginTutorial(guide)
         }
+    }
+
+    /// Starts a guided tutorial. Batch, Workflows and Unify work on several samples, which have to be in the library
+    /// for the tray, Batch's grid and the selection to reach them. The samples their selection steps name are added
+    /// first, and a library filter that would hide one is cleared. Single-file steps still open their example from
+    /// Media, so a sample named only by an `example` step is not added.
+    func beginTutorial(_ guide: TutorialGuide) {
+        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
+        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
+        let kinds = Set(guide.steps.map(\.action.kind))
+        // The steps say "Apply to 2" and "Export 2": an earlier selection must not be edited or exported with the
+        // samples.
+        if kinds.contains(.select) { clearSelection() }
+        if kinds.contains(.record) {
+            // The Record step needs the Record button, and its steps must not join a saved workflow left open.
+            pauseWorkflowRecording()
+            if automation.canEdit, !automation.unsaved, automation.draft.stepCount > 0 { automation.select(nil) }
+        }
+        tutorials.begin(guide)
+        guard !samples.isEmpty else { return }
+        let missing = samples.filter { !media.contains($0) }
+        if !missing.isEmpty { add(missing, preservingOrder: true) }
+        if libraryFiltersActive { clearLibraryFilters() }
+    }
+
+    /// Cancels the running tutorial and returns to Help. A recording the tutorial started on its sample is paused,
+    /// so later edits are not recorded unnoticed.
+    func cancelTutorial() {
+        let source = tutorials.run?.source
+        let records = tutorials.run?.guide.steps.contains { $0.action.kind == .record } == true
+        tutorials.cancel()
+        cancelCrop()
+        if records, let source, automation.recordingAsset == source { pauseWorkflowRecording() }
+        page = .help
     }
 
     func openExample(_ url: URL) {

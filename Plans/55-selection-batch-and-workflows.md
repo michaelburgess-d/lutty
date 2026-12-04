@@ -81,3 +81,112 @@ The Batch stage keeps its toolbar: filters, the summary, Clear Filters, Select S
 - **Recipes and workflows.** These are two kinds of saved edit, a snapshot versus recorded steps. This plan shows them side by side in one Apply picker. Merging them into one library is a later decision, which plans 91 and 92 should weigh.
 - **Unify browser filters.** These are owned by the Unify thread. It is proposed that its browser use the shared library filter and the shared selection's check badges.
 - **Graded tiles.** Batch tiles show ungraded posters. Showing each file's committed look would make the grid a true before/after view. This needs a bounded thumbnail renderer and a cache.
+
+## Help tutorials
+
+Three guided tutorials join **Edit a Video** and **Style a Photo** in Help. The Help list order is video, photo, batch, workflows, unify. Each uses the bundled examples:
+
+| Name | Kind |
+|---|---|
+| Lavender-Rec709 | video |
+| Lavender-SLog3-Cine-Derived | video |
+| Lavender-Stereo-Demo | video |
+| Pacific-Arena-Cove-Stereo | video |
+| Sony-RX100V-Flower | RAW still |
+
+Each tutorial highlights the control for each step, as the existing tutorials do.
+
+### Contract (exact names)
+
+**Core `TutorialGuide` cases**, with their `rawValue` used as the CLI id:
+- `batch` = "batch", title "Edit Many at Once", subtitle "Select, apply and export together";
+- `workflows` = "workflows", title "Record a Workflow", subtitle "Record once, apply to many";
+- `unify` = "unify", title "Make a Reel", subtitle "Turn several files into one video".
+
+**New `TutorialAction.Kind` cases**, raw values in quotes:
+
+| Kind | Raw value | Value | Emitted when |
+|---|---|---|---|
+| `select` | "select" | the required count, e.g. "2" | the selection holds at least that many of the step's samples |
+| `applyKind` | "apply-kind" | a `BatchApplyKind` raw value, e.g. "Enhance" | Batch's Apply picker is set to it |
+| `apply` | "apply" | — | a Batch Apply on the tutorial's samples has committed |
+| `batchPreset` | "batch-preset" | an `ExportTarget` raw value | Batch's Export preset is set to it |
+| `batchExport` | "batch-export" | — | Export N is clicked and jobs are queued; the tutorial completes when all of them finish |
+| `reelAdd` | "reel-add" | the required count, e.g. "3" | the Unify reel holds at least that many of the samples |
+| `reelStyle` | "reel-style" | a `UnifyStyle` raw value | the Unify style is set to it |
+| `reelDraft` | "reel-draft" | — | Play Draft or Render and Play Draft starts |
+| `reelExport` | "reel-export" | — | Export Video… starts a reel export; the tutorial completes when it finishes |
+| `record` | "record" | — | recording starts on the tutorial's source |
+| `pause` | "pause" | — | recording pauses, from the Workflows page, the badge or Lutty Tools |
+| `saveWorkflow` | "save-workflow" | — | the draft is saved |
+| `runWorkflow` | "run-workflow" | — | Apply on the Selection commits; the tutorial completes with no output file |
+
+**App `TutorialTarget` cases**, one per kind:
+- `.select(Int)`
+- `.applyKind(BatchApplyKind)`
+- `.apply`
+- `.batchPreset(ExportTarget)`
+- `.batchExport`
+- `.reelAdd(Int)`
+- `.reelStyle(UnifyStyle)`
+- `.reelDraft`
+- `.reelExport`
+- `.record`
+- `.pause`
+- `.saveWorkflow`
+- `.runWorkflow`
+
+`.select` and `.reelAdd` are in the `.preview` area. The rest are in `.inspector`.
+
+**Samples.**
+- `TutorialStep` gains an optional `samples: [String]`, the example base names the step highlights and counts.
+- `GuidedTutorials.Run` keeps every sample URL the tutorial has used.
+- `GuidedTutorials` exposes `func samples(for step: TutorialStep, in examples: [URL]) -> [URL]` and `func isTutorialSample(_ url: URL) -> Bool`, so tiles can highlight them.
+
+**Completion.**
+- `Completion.output` becomes `URL?`.
+- `GuidedTutorials` gains:
+  - `func exportsQueued(_ jobs: [AppExportJob])` for Batch, which completes when every job is done and reveals the first job's folder;
+  - `func reelExportStarted(destination: URL)` and `func reelExportFinished(success: Bool, message: String?)` for Unify;
+  - `func finish()` for completion with no output, used by Workflows.
+
+### Steps
+
+**Batch**
+1. Open Batch.
+2. Select Lavender-Rec709 and Pacific-Arena-Cove-Stereo: `select` "2".
+3. Choose Enhance: `applyKind` "Enhance".
+4. Apply: `apply`.
+5. Choose WhatsApp 480p: `batchPreset` "whatsapp-480p".
+6. Export: `batchExport`.
+
+**Workflows**
+1. Open Media.
+2. Load the video sample: `example` video, Lavender-Rec709.
+3. Open Workflows: `tab` "automation".
+4. Record: `record`.
+5. Open Styles.
+6. Apply Warm: `style` warm.
+7. Pause: `pause`.
+8. Open Workflows.
+9. Save: `saveWorkflow`.
+10. Select Lavender-Stereo-Demo and Pacific-Arena-Cove-Stereo: `select` "2".
+11. Run ▸ Apply ▸ Selection: `runWorkflow`.
+
+**Unify**
+1. Open Unify.
+2. Add Sony-RX100V-Flower, Lavender-Rec709 and Pacific-Arena-Cove-Stereo: `reelAdd` "3".
+3. Choose Memories: `reelStyle` "memories".
+4. Play the draft: `reelDraft`.
+5. Export: `reelExport`.
+
+Each guide's recap describes what the user did and what to try next.
+
+### Implementation notes
+
+- **Window-level highlights.** The recording badge and the **Batch | Workflows** title sit outside any scrolling pane, so `TutorialTarget` has a `.window` area for `.pause` and the Workflows tab step. Away from Batch, the Batch rail icon stands in for the title.
+- **Count events.** The coach sends the `select` and `reelAdd` count events itself. It watches the selection, and the reel during the Unify tutorial, so panels need no hook.
+- **Repeated choices advance.** Picker steps (`applyKind`, `batchPreset`, `reelStyle`) advance on any click, including the value already chosen. This matters for the defaults and on a re-run.
+- **Starting a tutorial** (`Workspace.beginTutorial`) adds the samples its selection steps name to the library and clears a filter that would hide them. Batch and Workflows also clear the selection. Workflows pauses any recording and opens a fresh draft if a saved one is open. Its Record step clears the sample's style first, as one undoable edit, so the Warm step always records.
+- **Cancelling** (`Workspace.cancelTutorial`, the callout's X or Esc) pauses a recording the tutorial started.
+- **Display names in step text.** Step text uses the tiles' display names, such as "Lavender · Rec.709"; `samples` keeps the base names.

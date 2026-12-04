@@ -5,9 +5,23 @@ import SwiftUI
 typealias TutorialExample = TutorialExampleKind
 
 enum TutorialArea: Hashable {
-    case rail, inspector, preview
+    /// The navigation rail's scroll view.
+    case rail
+    /// The inspector pane's scroll view.
+    case inspector
+    /// The stage and the tray: the viewer, transport, timeline, Batch's grid and the media tray.
+    case preview
+    /// A control outside every scrolling pane, such as a grouped page's section title or the recording badge.
+    /// It is never clipped to a viewport or scrolled to.
+    case window
 }
 
+/// One control a tutorial step highlights and waits for. Each case maps one to one onto a `TutorialAction`.
+///
+/// To wire a step, mark its control with `.tutorialTarget(...)` and call `GuidedTutorials.perform(_:source:)` with the
+/// same target when the user uses it. Only the step the tutorial expects advances, so a call at any other time is a
+/// no-op. Count-valued targets (`select`, `reelAdd`) and the export completions have their own calls; see
+/// `GuidedTutorials`.
 enum TutorialTarget: Hashable {
     case tab(Page)
     case example(TutorialExample)
@@ -17,12 +31,70 @@ enum TutorialTarget: Hashable {
     case applyCrop
     case preset(ExportTarget)
     case exportScope, export
+    /// The shared selection holds at least this many of the step's samples. Mark the tray; the coach emits it.
+    case select(Int)
+    /// Batch's Apply picker (`Workspace.batchApplyKind`) is set to this kind.
+    case applyKind(BatchApplyKind)
+    /// A Batch Apply on the tutorial's samples has committed. Mark Apply to N.
+    case apply
+    /// Batch's Export preset (`Workspace.batchTarget`) is set to this preset.
+    case batchPreset(ExportTarget)
+    /// Batch's Export N. `Workspace.exportBatch()` reports the queued jobs with `exportsQueued(_:)`.
+    case batchExport
+    /// The Unify reel holds at least this many of the step's samples. Mark the tray; the coach emits it.
+    case reelAdd(Int)
+    /// The Unify style is set to this style.
+    case reelStyle(UnifyStyle)
+    /// Play Draft or Render and Play Draft started.
+    case reelDraft
+    /// Export Video… on Unify. Report the export with `reelExportStarted(destination:)` and
+    /// `reelExportFinished(success:message:)`.
+    case reelExport
+    /// Workflow recording started on the tutorial's source.
+    case record
+    /// Workflow recording paused. Mark the recording badge (`AutomationRecordingBadge`), which shows on every tab.
+    case pause
+    /// The workflow draft was saved.
+    case saveWorkflow
+    /// Apply ▸ Selection committed on the tutorial's samples. As the last step, it finishes the tutorial.
+    case runWorkflow
 
     var area: TutorialArea {
         switch self {
-        case .tab: .rail
-        case .play, .scrub, .split: .preview
+        // A section reached from a grouped title, such as Workflows under Batch, has no rail icon of its own.
+        case .tab(let page): page.railPage == page ? .rail : .window
+        case .play, .scrub, .split, .select, .reelAdd: .preview
+        case .pause: .window
         default: .inspector
+        }
+    }
+
+    /// Whether the step acts on the tutorial's source file (set by its `example` step). Its control is highlighted
+    /// only while that file is current, and Find Control reopens it.
+    var followsSource: Bool {
+        switch self {
+        case .select, .applyKind, .apply, .batchPreset, .batchExport, .reelAdd, .reelStyle, .reelDraft, .reelExport,
+             .pause, .saveWorkflow, .runWorkflow:
+            false
+        default:
+            true
+        }
+    }
+
+    /// Whether the spotlight blocks clicks outside the highlighted control. Steps that need several clicks across
+    /// the tray, or that start background work, leave the rest of the window usable.
+    var blocksOtherControls: Bool {
+        switch self {
+        case .split, .export, .select, .reelAdd, .batchExport, .reelExport: false
+        default: true
+        }
+    }
+
+    /// Steps that finish the tutorial only when their render is done, rather than when they are performed.
+    var completesWithRender: Bool {
+        switch self {
+        case .export, .batchExport, .reelExport: true
+        default: false
         }
     }
 }
@@ -41,6 +113,19 @@ extension TutorialTarget {
         case .preset(let preset): .init(.preset, preset.rawValue)
         case .exportScope: .init(.exportScope)
         case .export: .init(.export)
+        case .select(let count): .init(.select, String(count))
+        case .applyKind(let kind): .init(.applyKind, kind.rawValue)
+        case .apply: .init(.apply)
+        case .batchPreset(let preset): .init(.batchPreset, preset.rawValue)
+        case .batchExport: .init(.batchExport)
+        case .reelAdd(let count): .init(.reelAdd, String(count))
+        case .reelStyle(let style): .init(.reelStyle, style.rawValue)
+        case .reelDraft: .init(.reelDraft)
+        case .reelExport: .init(.reelExport)
+        case .record: .init(.record)
+        case .pause: .init(.pause)
+        case .saveWorkflow: .init(.saveWorkflow)
+        case .runWorkflow: .init(.runWorkflow)
         }
     }
 
@@ -68,6 +153,29 @@ extension TutorialTarget {
             self = .preset(preset)
         case .exportScope: self = .exportScope
         case .export: self = .export
+        case .select:
+            guard let count = Int(value), count > 0 else { return nil }
+            self = .select(count)
+        case .applyKind:
+            guard let kind = BatchApplyKind(rawValue: value) else { return nil }
+            self = .applyKind(kind)
+        case .apply: self = .apply
+        case .batchPreset:
+            guard let preset = ExportTarget(rawValue: value) else { return nil }
+            self = .batchPreset(preset)
+        case .batchExport: self = .batchExport
+        case .reelAdd:
+            guard let count = Int(value), count > 0 else { return nil }
+            self = .reelAdd(count)
+        case .reelStyle:
+            guard let style = UnifyStyle(rawValue: value) else { return nil }
+            self = .reelStyle(style)
+        case .reelDraft: self = .reelDraft
+        case .reelExport: self = .reelExport
+        case .record: self = .record
+        case .pause: self = .pause
+        case .saveWorkflow: self = .saveWorkflow
+        case .runWorkflow: self = .runWorkflow
         }
     }
 }
@@ -77,28 +185,55 @@ extension TutorialStep {
     var page: Page? { Page.allCases.first { $0.automationName == requiredPage } }
 }
 
+/// The running guided tutorial: which step it expects, the samples it uses, and how it completes.
+///
+/// Wiring summary for panels:
+/// - Mark each step's control with `.tutorialTarget(target)` and call `perform(target)` when it is used.
+/// - Highlight sample tiles with `isTutorialSample(_:)`. The coach (`TutorialCoach`) emits `select` and `reelAdd`
+///   itself by watching `Workspace.batchSelection` and the Unify reel, so the tray only needs the target marker.
+/// - Batch's export reports through `exportsQueued(_:)` (called by `Workspace.exportBatch()`); Unify's export
+///   through `reelExportStarted(destination:)` and `reelExportFinished(success:message:)`.
 @MainActor
 final class GuidedTutorials: ObservableObject {
     struct Run {
         let guide: TutorialGuide
         let steps: [TutorialStep]
         var index = 0
+        /// The file the `example` step opened. Steps whose target `followsSource` act on it.
         var source: URL?
-        var pendingExport: UUID?
+        /// Every sample URL the tutorial has used so far, in first-use order.
+        var samples: [URL] = []
+        /// The samples of the most recent completed step that named any. Steps that name none act on these.
+        var recentSamples: [URL] = []
+        /// Export jobs the final step waits for. The tutorial completes when every one is done.
+        var pendingExports: [UUID] = []
+        /// A Batch export reveals this folder on completion instead of the first file.
+        var exportFolder: URL?
+        /// The Unify export the final step waits for.
+        var pendingReel: URL?
         var exportError: String?
 
         var step: TutorialStep { steps[index] }
+        /// The first export job the tutorial waits for. Non-nil while a single or Batch export renders.
+        var pendingExport: UUID? { pendingExports.first }
+        /// True while the final step's render (a single export, a Batch export or a reel) is running.
+        var isWaiting: Bool { !pendingExports.isEmpty || pendingReel != nil }
     }
 
     struct Completion: Identifiable {
         let id = UUID()
         let guide: TutorialGuide
-        let output: URL
+        /// The exported file, the folder of a Batch export, or nil when the tutorial writes nothing.
+        let output: URL?
+
+        var outputIsFolder: Bool { output?.hasDirectoryPath ?? false }
     }
 
     @Published private(set) var run: Run?
     @Published private(set) var completion: Completion?
     @Published private(set) var scrollRequest = 0
+    /// The bundled examples that step samples resolve against. `Workspace.examples` keeps it current.
+    var examples: [URL] = []
 
     var expected: TutorialTarget? { run?.step.target }
 
@@ -107,44 +242,172 @@ final class GuidedTutorials: ObservableObject {
         run = Run(guide: guide, steps: guide.steps)
     }
 
+    /// Advances when `target` is the step the tutorial expects. Pass `source` for an `example` step: the file opened.
+    /// On the last step, a target that does not wait for a render (such as `runWorkflow`) finishes the tutorial.
     func perform(_ target: TutorialTarget, source: URL? = nil) {
         guard var current = run else { return }
         let next = current.guide.index(after: current.index, event: target.action)
-        guard next > current.index, next < current.steps.count else { return }
+        guard next > current.index else { return }
+        guard next < current.steps.count else {
+            if !target.completesWithRender { finish() }
+            return
+        }
+        var used = Self.resolve(current.step, in: examples)
         if case .example = target {
             guard let source else { return }
             current.source = source
+            used = [source]
+        }
+        if !used.isEmpty {
+            current.recentSamples = used
+            current.samples += used.filter { !current.samples.contains($0) }
         }
         current.index = next
         run = current
     }
 
+    // MARK: Samples
+
+    /// The bundled examples a step names, in the step's order. Names match a file's base name.
+    func samples(for step: TutorialStep, in examples: [URL]) -> [URL] {
+        Self.resolve(step, in: examples)
+    }
+
+    private static func resolve(_ step: TutorialStep, in examples: [URL]) -> [URL] {
+        step.samples.compactMap { name in examples.first { $0.deletingPathExtension().lastPathComponent == name } }
+    }
+
+    /// The samples the current step works on: its own, or else those of the most recent step that named any.
+    var currentSamples: [URL] {
+        guard let run else { return [] }
+        let own = Self.resolve(run.step, in: examples)
+        return own.isEmpty ? run.recentSamples : own
+    }
+
+    /// Whether a tile should be highlighted as one of the samples the current step works on. Cheap enough to call
+    /// from a tile's body; it changes whenever the run does.
+    func isTutorialSample(_ url: URL) -> Bool {
+        run != nil && currentSamples.contains(url)
+    }
+
+    /// Whether `urls` include every sample the current step works on. Use it before emitting `apply` and
+    /// `runWorkflow`, so only an Apply that reaches the tutorial's samples counts.
+    func includesTutorialSamples(_ urls: some Sequence<URL>) -> Bool {
+        let wanted = currentSamples
+        guard !wanted.isEmpty else { return true }
+        let given = Set(urls)
+        return wanted.allSatisfy(given.contains)
+    }
+
+    /// Emits `select(n)` once the selection holds n of the step's samples. `TutorialCoach` calls it whenever the
+    /// selection or the step changes.
+    func selectionChanged(_ selection: Set<URL>) {
+        guard case .select(let required) = expected, count(in: selection) >= required else { return }
+        perform(.select(required))
+    }
+
+    /// Emits `reelAdd(n)` once the Unify reel holds n of the step's samples. `TutorialCoach` calls it whenever the
+    /// reel or the step changes.
+    func reelChanged(_ sources: [URL]) {
+        guard case .reelAdd(let required) = expected, count(in: Set(sources)) >= required else { return }
+        perform(.reelAdd(required))
+    }
+
+    private func count(in urls: Set<URL>) -> Int {
+        guard let run else { return 0 }
+        // Without the examples list, fall back to base names so the step can still be completed.
+        let wanted = Self.resolve(run.step, in: examples.isEmpty ? Array(urls) : examples)
+        return Set(wanted).intersection(urls).count
+    }
+
+    // MARK: Completion
+
     func exportQueued(_ job: AppExportJob) {
         guard run?.step.target == .export, run?.source == job.source else { return }
-        run?.pendingExport = job.id
+        run?.pendingExports = [job.id]
+        run?.exportFolder = nil
         run?.exportError = nil
     }
 
+    /// Batch's Export N queued these jobs. The tutorial completes when every one is done, and reveals the first
+    /// job's folder. `Workspace.exportBatch()` calls it.
+    func exportsQueued(_ jobs: [AppExportJob]) {
+        guard run?.step.target == .batchExport, run?.isWaiting == false, let first = jobs.first else { return }
+        run?.pendingExports = jobs.map(\.id)
+        run?.exportFolder = first.destination.deletingLastPathComponent()
+        run?.exportError = nil
+    }
+
+    /// The final step's render could not start or failed. The step stays current so the user can try again.
     func exportFailed(_ message: String) {
-        guard run?.step.target == .export else { return }
-        run?.pendingExport = nil
+        guard run?.step.target?.completesWithRender == true else { return }
+        run?.pendingExports = []
+        run?.exportFolder = nil
+        run?.pendingReel = nil
         run?.exportError = message
     }
 
+    /// Checks one export job the tutorial waits for. `TutorialCoach` calls it whenever a pending job's status changes.
     func checkExport(_ job: AppExportJob) {
-        guard let current = run, current.pendingExport == job.id else { return }
+        guard let current = run, current.pendingExports.contains(job.id) else { return }
         switch job.status {
         case .done:
-            completion = Completion(guide: current.guide, output: job.destination)
-            run = nil
+            let remaining = current.pendingExports.filter { $0 != job.id }
+            if remaining.isEmpty {
+                complete(output: current.exportFolder ?? job.destination)
+            } else {
+                run?.pendingExports = remaining
+            }
         case .failed, .cancelled:
-            exportFailed(job.error ?? (job.status == .cancelled ? "The export was cancelled. Click Export to try again." : "The export failed. Check the destination and try again."))
+            let action = current.step.target == .batchExport ? "Click Export again" : "Click Export to try again"
+            exportFailed(job.error ?? (job.status == .cancelled ? "The export was cancelled. \(action)."
+                : "The export failed. Check the destination and try again."))
         case .waiting, .rendering:
             break
         }
     }
 
+    /// Export Video… started a reel export to `destination`. Call it when the Unify export is queued.
+    func reelExportStarted(destination: URL) {
+        guard run?.step.target == .reelExport, run?.isWaiting == false else { return }
+        run?.pendingReel = destination
+        run?.exportError = nil
+    }
+
+    /// The reel export finished. On success the tutorial completes and reveals the movie; pass `savedTo` when the
+    /// movie was saved under another name. On failure or cancellation the step stays current with `message`.
+    func reelExportFinished(success: Bool, message: String?, savedTo: URL? = nil) {
+        guard let destination = run?.pendingReel else { return }
+        if success {
+            complete(output: savedTo ?? destination)
+        } else {
+            exportFailed(message ?? "The reel export did not finish. Click Export Video… to try again.")
+        }
+    }
+
+    /// Completes a tutorial that writes no file, such as Workflows. It acts only on the last step.
+    func finish() {
+        guard let run, run.index == run.steps.count - 1 else { return }
+        complete(output: nil)
+    }
+
+    private func complete(output: URL?) {
+        guard let run else { return }
+        completion = Completion(guide: run.guide, output: output)
+        self.run = nil
+    }
+
     func focusTarget() { scrollRequest += 1 }
 
     func cancel() { run = nil }
+
+    // MARK: Examples
+
+    /// The example the current `example` step loads: its first sample, else the kind's preferred example.
+    func example(in examples: [URL]) -> (url: URL, kind: TutorialExample)? {
+        guard case .example(let kind) = expected, let run else { return nil }
+        let named = Self.resolve(run.step, in: examples).first
+        guard let url = named ?? kind.preferred(in: examples) else { return nil }
+        return (url, kind)
+    }
 }

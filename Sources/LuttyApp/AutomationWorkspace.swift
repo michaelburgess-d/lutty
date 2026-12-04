@@ -348,7 +348,8 @@ final class AutomationWorkspace: ObservableObject {
         message = nil
     }
 
-    func save() {
+    /// Saves the draft to the library. `onSaved` runs once the library is written.
+    func save(onSaved: (() -> Void)? = nil) {
         guard canEdit else { return }
         var entry = draft
         entry.name = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -359,6 +360,7 @@ final class AutomationWorkspace: ObservableObject {
             draft = entry
             unsaved = false
             message = "Saved “\(entry.name)”."
+            onSaved?()
         }
     }
 
@@ -507,9 +509,35 @@ extension Workspace {
     func performWorkflowRecordingCommand() {
         guard workflowRecordingUnavailableReason == nil else { return }
         switch workflowRecordingCommand {
-        case .pause: automation.pause()
+        case .pause: pauseWorkflowRecording()
         case .recordUnify: automation.beginUnify()
-        case .recordCurrentFile: if let selection { automation.begin(on: selection) }
+        case .recordCurrentFile: if let selection { beginWorkflowRecording(on: selection) }
         }
+    }
+
+    /// Starts recording edits to `asset`, inserting new steps at `index` (at the end by default). The Workflows page
+    /// and the Lutty Tools command both start here, so recording on the tutorial's sample is its Record step.
+    func beginWorkflowRecording(on asset: URL, at index: Int? = nil) {
+        // The tutorial's next edit is a style click, which changes nothing, and so records no step, when the sample
+        // already has that style alone (after Edit a Video, or an earlier run). Clear the style before recording.
+        if tutorials.expected == .record, asset == tutorials.run?.source, asset == selection, automation.canEdit,
+           !automation.running, grade.look != nil || !grade.styleLayers.isEmpty {
+            activateStyleTile(nil)
+        }
+        automation.begin(on: asset, at: index)
+        if automation.recordingAsset == asset, asset == tutorials.run?.source { tutorials.perform(.record) }
+    }
+
+    /// Pauses the recording in progress. The Workflows page and the Lutty Tools command pause here; the recording
+    /// badge, which has only the automation workspace, reports its pause to the tutorial itself.
+    func pauseWorkflowRecording() {
+        let recording = automation.recordingAsset != nil || automation.recordingUnify
+        automation.pause()
+        if recording { tutorials.perform(.pause) }
+    }
+
+    /// Saves the open workflow. The tutorial's Save step advances once the library is written.
+    func saveWorkflow() {
+        automation.save(onSaved: { [weak self] in self?.tutorials.perform(.saveWorkflow) })
     }
 }

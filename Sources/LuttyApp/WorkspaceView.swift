@@ -230,7 +230,7 @@ struct WorkspaceView: View {
         .optionTooltip(page.rawValue, detail: page.railDetail, placement: .left, action: page.shortcut)
         .accessibilityLabel(page.rawValue)
         .accessibilityAddTraits(active ? .isSelected : [])
-        .tutorialTarget(.tab(page))
+        .tutorialRailTarget(page, current: workspace.page, tutorials: workspace.tutorials)
     }
 
     @ViewBuilder private var editorControls: some View {

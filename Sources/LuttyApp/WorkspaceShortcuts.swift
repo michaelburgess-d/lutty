@@ -78,9 +78,7 @@ extension Workspace {
            event.window?.isSheet != true, event.window?.attachedSheet == nil {
             if previewFullscreen { leavePreviewFullscreen(); return true }
             if tutorials.expected != nil, NSApp.modalWindow == nil {
-                cancelCrop()
-                tutorials.cancel()
-                page = .help
+                cancelTutorial()
                 return true
             }
         }

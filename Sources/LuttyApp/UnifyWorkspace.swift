@@ -181,6 +181,8 @@ final class UnifyWorkspace: ObservableObject {
     private var currentDraft: UnifyDraftStore.Draft?
     private var draftSignature: Signature?
     private var exportTasks: [UUID: Task<Void, Never>] = [:]
+    /// Observers passed to `chooseExportDestination`, by export id, until the export ends.
+    private var exportObservers: [UUID: ExportObserver] = [:]
     /// Draft renders by job until they finish, including discarded ones still removing their files.
     private var draftTasks: [UUID: Task<Void, Never>] = [:]
     /// A still render is under way, so the frame on screen may be for an earlier time or storyboard.
@@ -1021,7 +1023,13 @@ final class UnifyWorkspace: ObservableObject {
 
     var hasActiveExport: Bool { exports.contains { $0.state.isActive } }
 
-    func chooseExportDestination(defaultFolder: URL?) {
+    /// Told about one export: once when it is queued (`preparing`) or refused (`failed`), and once when it ends
+    /// (`completed`, `cancelled` or `failed`). The guided tutorial uses it to wait for the reel.
+    typealias ExportObserver = @MainActor (Export) -> Void
+
+    /// Ask where to save the video, then queue the export. `observer` hears about the export this call starts,
+    /// or about its refusal; nothing is reported when the save panel or the replace prompt is cancelled.
+    func chooseExportDestination(defaultFolder: URL?, observer: ExportObserver? = nil) {
         let panel = NSSavePanel()
         panel.title = "Export Unify Video"
         panel.prompt = "Export"
@@ -1038,11 +1046,12 @@ final class UnifyWorkspace: ObservableObject {
         // file that appears later is never replaced; a path that cannot be checked is not treated as empty.
         switch UnifyDestination.check(destination) {
         case .missing:
-            export(to: destination, authorizing: .newFile)
+            export(to: destination, authorizing: .newFile, observer: observer)
         case let .unreadable(reason):
-            refuseExport(destination, reason)
+            refuseExport(destination, reason, observer: observer)
         case .otherItem:
-            refuseExport(destination, "\(destination.lastPathComponent) is not a regular file and cannot be replaced.")
+            refuseExport(destination, "\(destination.lastPathComponent) is not a regular file and cannot be replaced.",
+                         observer: observer)
         case let .regularFile(observed):
             let prompt = observed.replacementPrompt(for: destination)
             let alert = NSAlert()
@@ -1053,7 +1062,7 @@ final class UnifyWorkspace: ObservableObject {
             let replace = alert.addButton(withTitle: "Replace")
             replace.hasDestructiveAction = true
             guard alert.runModal() == .alertSecondButtonReturn else { return }
-            export(to: destination, authorizing: .replacing(observed.identity))
+            export(to: destination, authorizing: .replacing(observed.identity), observer: observer)
         }
     }
 
@@ -1080,10 +1089,11 @@ final class UnifyWorkspace: ObservableObject {
         }
     }
 
-    private func refuseExport(_ destination: URL, _ message: String) {
-        exports.insert(Export(id: UUID(), job: UUID(), destination: destination.standardizedFileURL,
-                              state: .failed(message)), at: 0)
+    private func refuseExport(_ destination: URL, _ message: String, observer: ExportObserver? = nil) {
+        let refused = Export(id: UUID(), job: UUID(), destination: destination.standardizedFileURL, state: .failed(message))
+        exports.insert(refused, at: 0)
         trimExportHistory()
+        observer?(refused)
     }
 
     /// Keep at most 12 rows by dropping the oldest finished ones; running exports are never dropped.
@@ -1091,9 +1101,9 @@ final class UnifyWorkspace: ObservableObject {
         exports = UnifyExportHistory.trimmed(exports, limit: 12) { $0.state.isActive }
     }
 
-    private func export(to destination: URL, authorizing authorization: Authorization) {
+    private func export(to destination: URL, authorizing authorization: Authorization, observer: ExportObserver? = nil) {
         let target = destination.standardizedFileURL
-        func refuse(_ message: String) { refuseExport(target, message) }
+        func refuse(_ message: String) { refuseExport(target, message, observer: observer) }
         let authorized: UnifyFileIdentity?
         switch authorization {
         case .newFile: authorized = nil
@@ -1117,8 +1127,13 @@ final class UnifyWorkspace: ObservableObject {
         let job = jobs.start("Unify · \(target.lastPathComponent)", kind: .unify, detail: "Preparing") { [weak self] in
             self?.exportTasks[id]?.cancel()
         }
-        exports.insert(Export(id: id, job: job, destination: target), at: 0)
+        let queued = Export(id: id, job: job, destination: target)
+        exports.insert(queued, at: 0)
         trimExportHistory()
+        if let observer {
+            exportObservers[id] = observer
+            observer(queued)
+        }
         exportTasks[id] = Task { [weak self] in
             guard let self else { return }
             defer { self.exportTasks[id] = nil }
@@ -1211,6 +1226,8 @@ final class UnifyWorkspace: ObservableObject {
     private func updateExport(_ id: UUID, _ change: (inout Export) -> Void) {
         guard let index = exports.firstIndex(where: { $0.id == id }) else { return }
         change(&exports[index])
+        let export = exports[index]
+        if !export.state.isActive, let observer = exportObservers.removeValue(forKey: id) { observer(export) }
     }
 
     private static func summary(_ result: UnifyResult) -> String {

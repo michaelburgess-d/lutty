@@ -327,6 +327,8 @@ extension Workspace {
                 return
             }
             applyGradeChanges(changes, grades: grades, label: label, scope: .batch)
+            // Batch's Apply with Copied Edits is the Batch tutorial's Apply step when it reaches the samples.
+            if tutorials.includesTutorialSamples(requestedTargets) { tutorials.perform(.apply) }
             let count = changes.count
             var message = if let previous {
                 "Applied \(EditClipboard.names(applied)) from \(previous) to \(count) item\(count == 1 ? "" : "s")."
