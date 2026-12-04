@@ -14,8 +14,8 @@ struct AudioLoudnessMeter {
         }
     }
 
-    static let defaultTargetLUFS = -16.0
-    static let limiterCeilingLinear = pow(10.0, -1.0 / 20.0)
+    static let defaultTargetLUFS = AudioEdits.LoudnessTarget.podcast.lufs
+    static let limiterCeilingLinear = pow(10.0, AudioTruePeak.defaultCeilingDB / 20.0)
 
     private var channels: [Channel]
     private let windowFrames: Int
@@ -163,12 +163,14 @@ struct AudioLoudnessMeter {
         Self.gatedLoudness(blockEnergies)
     }
 
-    /// Initial linear correction. Recompute both gates at the corrected level because a
+    /// Initial linear correction to the default −16 LUFS target.
+    var gain: Double { normalizationGain(targetLUFS: Self.defaultTargetLUFS) }
+
+    /// Initial linear correction to `targetLUFS`. Recompute both gates at the corrected level because a
     /// change in level can move blocks across the absolute gate.
-    var gain: Double {
+    func normalizationGain(targetLUFS target: Double) -> Double {
         let energies = blockEnergies
         guard let level = Self.gatedLoudness(energies) else { return 1 }
-        let target = Self.defaultTargetLUFS
         var adjustment = target - level
         for _ in 0..<4 {
             let scale = pow(10.0, adjustment / 10.0)

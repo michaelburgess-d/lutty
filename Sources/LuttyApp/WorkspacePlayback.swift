@@ -65,9 +65,11 @@ extension Workspace {
             ? loudnessAnalysis.flatMap { $0.matches(asset, edits: edits) ? $0 : nil }
             : nil
 
-        let existingSession = audioPlaybackItem === item ? audioPlaybackSession : nil
+        // RNNoise and Apple Sound Isolation set the chain's latency, so turning one on for the
+        // first time builds a new session instead of updating this one in place.
+        let currentSession = audioPlaybackItem === item ? audioPlaybackSession : nil
+        let existingSession = currentSession?.update(edits: edits, analysis: cachedAnalysis) == true ? currentSession : nil
         let needsAnalysis = edits.normalizeLoudness && !edits.silencesTrack && cachedAnalysis == nil
-        existingSession?.update(edits: edits, analysis: cachedAnalysis)
         guard existingSession == nil || needsAnalysis else { return }
 
         audioMixTask = Task { [weak self, weak item] in

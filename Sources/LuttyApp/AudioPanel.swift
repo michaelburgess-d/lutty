@@ -158,7 +158,31 @@ struct AudioPanel: View {
             Text("Level").font(LuttyTheme.sectionFont)
             adjustment("Gain", value: $workspace.grade.audio.gainDB, range: AudioEdits.gainRange)
             Toggle("Normalize Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
+            if workspace.grade.audio.normalizeLoudness {
+                LuttyPicker("Target", selection: loudnessTarget,
+                            choices: AudioEdits.LoudnessTarget.allCases.map {
+                                LuttyChoice($0, "\($0.title) · \($0.lufs.formatted(.number.precision(.fractionLength(0)))) LUFS")
+                            })
+                Text(workspace.grade.audio.resolvedLoudnessTarget.detail + " Peaks stay below −1 dBTP, or −2 dBTP for low-rate AAC.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    private var loudnessTarget: Binding<AudioEdits.LoudnessTarget> {
+        Binding {
+            workspace.grade.audio.resolvedLoudnessTarget
+        } set: { target in
+            var audio = workspace.grade.audio
+            audio.resolvedLoudnessTarget = target
+            if audio != workspace.grade.audio { workspace.grade.audio = audio }
+        }
+    }
+
+    private var engines: AudioCleanupEngines {
+        AudioCleanupEngines.available(channels: workspace.audioChannelCount)
     }
 
     private var cleanup: some View {
@@ -174,6 +198,10 @@ struct AudioPanel: View {
                               case .reduce: "person.fill.xmark"
                               }
                           })
+            Text("Denoise: \(engines.denoiseTitle) · Voice: \(engines.voiceTitle)")
+                .font(.system(size: 11))
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityLabel("Denoise uses \(engines.denoiseTitle). Voice uses \(engines.voiceTitle).")
         }
     }
 

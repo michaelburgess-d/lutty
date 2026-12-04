@@ -14,6 +14,37 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         }
     }
 
+    /// Integrated loudness targets for Normalize Loudness (ITU-R BS.1770-4 / EBU R 128 gating).
+    /// Every target limits to −1 dBTP; export lowers the ceiling to −2 dBTP for low-rate AAC.
+    public enum LoudnessTarget: String, CaseIterable, Identifiable, Codable, Sendable {
+        case social, podcast, broadcast
+
+        public var id: Self { self }
+        public var lufs: Double {
+            switch self {
+            case .social: -14
+            case .podcast: -16
+            case .broadcast: -23
+            }
+        }
+
+        public var title: String {
+            switch self {
+            case .social: "Social"
+            case .podcast: "Podcast"
+            case .broadcast: "Broadcast"
+            }
+        }
+
+        public var detail: String {
+            switch self {
+            case .social: "−14 LUFS for YouTube, Instagram and TikTok."
+            case .podcast: "−16 LUFS for podcasts and spoken word."
+            case .broadcast: "−23 LUFS for EBU R 128 broadcast delivery."
+            }
+        }
+    }
+
     public static let gainRange = -24.0...12.0
     public static let eqRange = -12.0...12.0
     public static let noiseRange = 0.0...1.0
@@ -33,10 +64,26 @@ public struct AudioEdits: Codable, Equatable, Sendable {
     public var highMidDB: Double?
     public var leftEQ: ChannelEQ?
     public var rightEQ: ChannelEQ?
+    /// nil keeps the original −16 LUFS (Podcast) target, so settings saved before targets existed decode unchanged.
+    public var loudnessTarget: LoudnessTarget?
 
     public init() {}
 
-    public var isNeutral: Bool { self == Self() }
+    /// The target Normalize Loudness aims for. Setting Podcast stores nil.
+    public var resolvedLoudnessTarget: LoudnessTarget {
+        get { loudnessTarget ?? .podcast }
+        set { loudnessTarget = newValue == .podcast ? nil : newValue }
+    }
+
+    public var isNeutral: Bool { canonical == Self() }
+
+    /// Equivalent settings compare equal here: the default target is stored as nil, and a
+    /// target has no effect while Normalize Loudness is off.
+    var canonical: Self {
+        var copy = self
+        if copy.loudnessTarget == .podcast || !copy.normalizeLoudness { copy.loudnessTarget = nil }
+        return copy
+    }
 
     public var isValid: Bool {
         Self.gainRange.contains(gainDB) && Self.noiseRange.contains(noiseReduction) &&
@@ -60,6 +107,8 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         source.rightEQ = rightEQ
         source.noiseReduction = noiseReduction
         source.voiceMode = voiceMode
+        // The analysis gain depends on the target, so a target change needs a new analysis.
+        source.loudnessTarget = loudnessTarget == .podcast ? nil : loudnessTarget
         return source
     }
 
@@ -80,11 +129,12 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         var rightEQ: ChannelEQChange?
         var noiseReduction: Double?
         var voiceMode: VoiceMode?
+        var loudnessTarget: LoudnessTarget?
 
         var isEmpty: Bool {
             muted == nil && removed == nil && leftMuted == nil && rightMuted == nil && normalizeLoudness == nil &&
                 gainDB == nil && bassDB == nil && midDB == nil && trebleDB == nil && lowMidDB == nil && highMidDB == nil &&
-                leftEQ == nil && rightEQ == nil && noiseReduction == nil && voiceMode == nil
+                leftEQ == nil && rightEQ == nil && noiseReduction == nil && voiceMode == nil && loudnessTarget == nil
         }
 
         init?(before: AudioEdits, after: AudioEdits) {
@@ -107,6 +157,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             rightEQ = ChannelEQChange(before: before.rightEQ, after: after.rightEQ)
             noiseReduction = changed(\.noiseReduction)
             voiceMode = changed(\.voiceMode)
+            loudnessTarget = changed(\.resolvedLoudnessTarget)
         }
 
         func apply(to audio: inout AudioEdits) {
@@ -125,6 +176,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             rightEQ?.apply(to: &audio.rightEQ)
             if let noiseReduction { audio.noiseReduction = noiseReduction }
             if let voiceMode { audio.voiceMode = voiceMode }
+            if let loudnessTarget { audio.resolvedLoudnessTarget = loudnessTarget }
         }
     }
 }

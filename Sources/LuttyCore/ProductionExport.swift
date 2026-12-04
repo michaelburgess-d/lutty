@@ -322,8 +322,13 @@ public enum ProductionExport {
                                                      duration: video.duration.seconds, fps: video.fps,
                                                      audioTrackCount: audioTrackCount, planningBytes: planningBytes,
                                                      sourceWarnings: video.warnings, frameDuration: video.frameDuration)
-                if plan.audioMode != .none, loudness == nil {
-                    loudness = try await AudioEditing.measureLoudness(for: video.asset, edits: grade.audio)
+                if plan.audioMode != .none {
+                    // Low-rate AAC lowers the true-peak ceiling, which changes the normalisation gain.
+                    let ceiling = try await video.audioCeilingDB(for: plan)
+                    if loudness.map({ !$0.matches(video.asset, edits: grade.audio, ceilingDB: ceiling) }) ?? true {
+                        loudness = try await AudioEditing.measureLoudness(for: video.asset, edits: grade.audio,
+                                                                          ceilingDB: ceiling)
+                    }
                 }
                 try await video.write(to: encodeDestination, configuration: configuration, plan: plan, grade: grade,
                                       engine: engine, loudness: loudness, includeLocation: includeLocation, progress: progress)

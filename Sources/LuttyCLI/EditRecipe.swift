@@ -182,7 +182,13 @@ struct EditRecipe {
                 equalized.setEQGain(gain, for: band, channel: channel)
             }
         }
-        let edits = try updating(equalized, with: updates)
+        if let target = updates["loudnessTarget"], !(target is NSNull),
+           (target as? String).flatMap(AudioEdits.LoudnessTarget.init(rawValue:)) == nil {
+            throw CLIError.usage("Loudness target must be social, podcast or broadcast.")
+        }
+        var edits = try updating(equalized, with: updates, optional: ["loudnessTarget"])
+        // Store the default Podcast target as nil, as the app does.
+        edits.resolvedLoudnessTarget = edits.resolvedLoudnessTarget
         guard edits.isValid else {
             throw CLIError.usage("Audio gain must be between -24 and 12 dB, EQ between -12 and 12 dB, and noise reduction between 0 and 1.")
         }

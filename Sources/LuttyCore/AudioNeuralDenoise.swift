@@ -41,6 +41,14 @@ public final class AudioNeuralDenoiser {
         }
     }
 
+    /// Whether the packaged RNNoise model loads and validates. Without it every instance passes
+    /// the input through, delayed by `latencyFrames`, and callers should use another denoiser.
+    public static let isModelAvailable: Bool = {
+        guard let state = rnnoise_create(nil) else { return false }
+        rnnoise_destroy(state)
+        return true
+    }()
+
     public static let rnnoiseSampleRate: Double = 48_000
     public static let rnnoiseFrameSize: Int = Int(rnnoise_get_frame_size())
     /// RNNoise internal delay (1 frame lookahead `delayed_X` + 1 frame overlap-add)
@@ -70,6 +78,9 @@ public final class AudioNeuralDenoiser {
 
     /// Most recent per-channel RNNoise VAD probability (`0...1`).
     public private(set) var lastVADProbabilities: [Float]
+
+    /// Whether this instance runs the model. False when the model failed to load.
+    public var usesModel: Bool { hasModel }
 
     /// Maximum of `lastVADProbabilities` across all channels.
     public var lastVADProbability: Float { lastVADProbabilities.max() ?? 0 }

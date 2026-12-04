@@ -120,7 +120,9 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     let processor = AudioProcessor(edits: transparentEdits, rate: rate, channels: 1)
     let gain = pow(10.0, transparentEdits.gainDB / 20.0)
     let latency = processor.latencyFrames
-    #expect(abs(Double(latency) / rate - 0.0015) < 0.0001)
+    // 1.5 ms of smoothing plus the true-peak interpolator's detection delay.
+    #expect(latency == LookAheadLimiter(rate: rate, channels: 1).delayLength)
+    #expect(abs(Double(latency) / rate - 0.0015) < 0.0003)
     let difference = zip(quietOut.dropFirst(latency), quietSine).map { abs($0 - Float(Double($1) * gain)) }
     #expect((difference.max() ?? 1) < 0.000001)
 
@@ -173,8 +175,8 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     let transientOut = runProcessor(transient, channels: 1, rate: rate, edits: gain6)
     let maxTransient = transientOut.map(abs).max() ?? 0
     #expect(maxTransient <= ceiling + 0.000001, "Transient overshot the ceiling: \(maxTransient)")
-    // Intersample detection can reduce the sample peak a little further at the sharp edge.
-    #expect(maxTransient > ceiling * 0.9)
+    // True-peak detection sees the overshoot of the square edge and lowers its sample peak further.
+    #expect(maxTransient > ceiling * 0.85)
 
     // A pulse engages the reduction before it arrives. A constant bed makes the attack and
     // release envelope directly observable without a tone's sample-to-sample variation.
@@ -216,14 +218,19 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
     var normalize = AudioEdits()
     normalize.normalizeLoudness = true
-    let baseline = try #require(try await AudioEditing.measureLoudness(for: asset, edits: normalize))
+    // The expander's behaviour is pinned here; RNNoise has its own tests.
+    func measure(_ edits: AudioEdits) async throws -> AudioEditing.LoudnessAnalysis? {
+        try await AudioEditing.measureLoudness(for: asset, edits: edits, ceilingDB: AudioTruePeak.defaultCeilingDB,
+                                               engines: .basic)
+    }
+    let baseline = try #require(try await measure(normalize))
     let baseLUFS = try #require(baseline.integratedLUFS)
     #expect(baseLUFS < -28)
 
     var bass = normalize
     bass.bassDB = 10
     bass.lowMidDB = 8
-    let bassAnalysis = try #require(try await AudioEditing.measureLoudness(for: asset, edits: bass))
+    let bassAnalysis = try #require(try await measure(bass))
     #expect(!baseline.matches(asset, edits: bass))
     #expect(abs((bassAnalysis.integratedLUFS ?? baseLUFS) - baseLUFS) > 1)
 
@@ -232,7 +239,8 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     #expect(!baseline.matches(asset, edits: denoise))
 
     for edits in [normalize, bass, denoise] {
-        let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: edits))
+        let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: edits, analysis: nil,
+                                                                 engines: .basic))
         let output = try await decodeMonoSamples(from: asset, mix: mix)
         let loudness = try #require(measureLUFS(output, channels: 1))
         #expect(abs(loudness + 16.0) < 0.12, "Normalized bed with clap landed at \(loudness) LUFS")
@@ -242,6 +250,20 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
         #expect(peak > 0.8, "The processed clap should still stand out from the bed")
         try #require(output.count >= 193_000)
         #expect((output[192_000..<193_000].map(abs).max() ?? 0) == peak)
+    }
+
+    // Each target lands within tolerance.
+    for target in AudioEdits.LoudnessTarget.allCases {
+        var edits = normalize
+        edits.resolvedLoudnessTarget = target
+        let analysis = try #require(try await measure(edits))
+        #expect(analysis.target == target)
+        let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: edits, analysis: analysis,
+                                                                 engines: .basic))
+        let output = try await decodeMonoSamples(from: asset, mix: mix)
+        let loudness = try #require(measureLUFS(output, channels: 1))
+        #expect(abs(loudness - target.lufs) < 0.15, "\(target) landed at \(loudness) LUFS")
+        #expect(AudioTruePeak.measureDBTP(interleaved: output, channels: 1) <= AudioTruePeak.defaultCeilingDB + 0.01)
     }
 }
 
@@ -299,7 +321,21 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
                                    aspect: "keep", includeLocation: false, settings: [:])
     let rippleSamples = try await decodeMonoSamples(from: rippleOut)
     let join = try #require(AudioEditing.boundaryFades(for: rippleTrack).first?.timeRange.end)
-    try expectFade(at: join, in: rippleSamples, normalStep: normalStep)
+    // The source has audio on both sides of the cut, so the join overlaps instead of dipping.
+    let plan = try await AudioEditing.boundaryPlan(for: rippleTrack)
+    let crossfade = try #require(plan.crossfades.first)
+    #expect(plan.crossfades.count == 1 && crossfade.join == join)
+    #expect(!plan.fades.contains { $0.timeRange.end == join || $0.timeRange.start == join })
+    #expect(plan.fallbackFades.contains { $0.timeRange.end == join })
+    try expectCrossfade(at: join, in: rippleSamples, normalStep: normalStep)
+    // The incoming handle is the source audio just before the kept section.
+    let segments = try #require(rippleTrack as? AVCompositionTrack).segments.filter { !$0.isEmpty }
+    let incomingStart = try #require(segments.dropFirst().first).timeMapping.source.start.seconds
+    for index in [0, crossfade.halfFrames / 2, crossfade.halfFrames - 1] {
+        let time = incomingStart - Double(crossfade.halfFrames - index) / 48_000
+        // The cut can fall between samples, so allow half a sample of the tone's slope.
+        #expect(abs(crossfade.incoming[index] - Float(0.125 * sin(2 * .pi * 440 * time))) < 0.005)
+    }
 
     // 2. Keep-gap: gap 0.60 s .. 1.073 s.
     let gapped = try cut(rippleDelete: false)
@@ -521,6 +557,29 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     #expect(playback.session.pollMeter() == nil)
 }
 
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func exportCompensatesChainLatencyAndKeepsDuration() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyLatency-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let video = directory.appending(path: "picture.mp4")
+    try await writeTestVideo(to: video, frameCount: 60) { _ in (128, 128, 128) }
+    let source = try await toneFixture(video: video, in: directory, frequency: 0, amplitude: 0, durationSeconds: 2.0,
+                                       click: 48_000)
+
+    // RNNoise (when packaged) and the limiter delay the chain; export must remove that delay.
+    var grade = Grade()
+    grade.audio.gainDB = -3
+    grade.audio.noiseReduction = 0.01
+    let output = directory.appending(path: "latency.mov")
+    try await ProductionExport.run(source: source, grade: grade, destination: output, preset: "high-def-video",
+                                   aspect: "keep", includeLocation: false, settings: [:])
+    let samples = try await decodeMonoSamples(from: output)
+    let loudest = try #require(samples.indices.max { abs(samples[$0]) < abs(samples[$1]) })
+    #expect(abs(loudest - 48_000) <= 1, "click exported at frame \(loudest)")
+    #expect(abs(samples[loudest] - 0.5 * Float(pow(10, -3.0 / 20))) < 0.02)
+    #expect(abs(samples.count - 96_000) <= 2, "exported \(samples.count) frames")
+}
+
 // MARK: - #12 Mono & Surround channel edge cases
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func monoHonoursMuteRightAndSurroundWeightsMatchBS1770() {
@@ -592,11 +651,12 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 // MARK: - Helpers
 
 private func toneFixture(video: URL, in directory: URL, frequency: Double, amplitude: Double,
-                         durationSeconds: Double) async throws -> URL {
+                         durationSeconds: Double, click: Int? = nil) async throws -> URL {
     let audio = directory.appending(path: "tone.wav")
-    let samples = (0..<Int(48_000 * durationSeconds)).map { frame in
+    var samples = (0..<Int(48_000 * durationSeconds)).map { frame in
         Float(amplitude * sin(2.0 * .pi * frequency * Double(frame) / 48_000.0))
     }
+    if let click, samples.indices.contains(click) { samples[click] = 0.5 }
     try writeMono(samples, to: audio)
     let composition = AVMutableComposition()
     let timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: durationSeconds, preferredTimescale: 48_000))
@@ -638,6 +698,17 @@ private func expectFade(at time: CMTime, in samples: [Float], normalStep: Float)
     let peakAtEdge = samples[(edge - 12)...(edge + 12)].map(abs).max() ?? 1
     #expect(peakAtEdge < 0.007, "Expected the fade to reach silence at \(time.seconds) s, peak \(peakAtEdge)")
     #expect((samples[nearby].map(abs).max() ?? 0) > 0.10)
+}
+
+private func expectCrossfade(at time: CMTime, in samples: [Float], normalStep: Float) throws {
+    let edge = Int((time.seconds * 48_000).rounded())
+    try #require(edge >= 961 && edge + 960 < samples.count)
+    let nearby = (edge - 960)..<(edge + 960)
+    let maxStep = nearby.map { abs(samples[$0] - samples[$0 - 1]) }.max() ?? 1
+    // Two overlapping equal-power legs of the same tone add up to at most √2 of its slope.
+    #expect(maxStep < normalStep * 1.5, "Crossfade discontinuity at \(time.seconds) s: \(maxStep)")
+    let peakAtEdge = samples[(edge - 12)...(edge + 12)].map(abs).max() ?? 0
+    #expect(peakAtEdge > 0.03, "Expected overlapping sound at \(time.seconds) s, peak \(peakAtEdge)")
 }
 
 private func decodeMonoSamples(from url: URL) async throws -> [Float] {

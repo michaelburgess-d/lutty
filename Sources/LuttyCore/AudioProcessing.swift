@@ -284,9 +284,11 @@ private struct NoiseExpander {
     }
 }
 
-/// Stereo/multi-channel linked look-ahead peak limiter with 4× cubic true-peak detection,
-/// zero-overshoot sliding-window attack, 10 ms hold, 80 ms smooth release, and −1.0 dBFS ceiling.
-/// Transparent (exact 1.0 gain) whenever signal remains below ceiling.
+/// Stereo/multi-channel linked look-ahead true-peak limiter. Peaks are estimated with the
+/// ITU-R BS.1770-4 Annex 2 4× interpolator, attack is instantaneous over a sliding window,
+/// followed by a 10 ms hold, an 80 ms release and a moving-average smoother. The audio is
+/// delayed by `delayLength` frames so the gain reaches its value before the peak arrives.
+/// Transparent (exact 1.0 gain) whenever the signal stays below the ceiling.
 struct LookAheadLimiter {
     let ceiling: Double
     let delayLength: Int
@@ -300,10 +302,7 @@ struct LookAheadLimiter {
     private var delayBuffer: [Double]
     private var delayIndex = 0
 
-    // 3-sample history per channel for 4× Catmull-Rom true-peak estimation
-    private var h0: [Double]
-    private var h1: [Double]
-    private var h2: [Double]
+    private var detector: TruePeakDetector
 
     // Fixed-capacity monotonic deque for O(1) sliding window maximum (zero heap allocations)
     private let dequeCapacity: Int
@@ -322,20 +321,20 @@ struct LookAheadLimiter {
 
     private(set) var limitingInBlock = false
 
-    init(rate: Double, channels: Int, ceilingDB: Double = -1.0, lookAheadSeconds: Double = 0.0015,
-         releaseSeconds: Double = 0.080, holdSeconds: Double = 0.010) {
+    init(rate: Double, channels: Int, ceilingDB: Double = AudioTruePeak.defaultCeilingDB,
+         lookAheadSeconds: Double = 0.0015, releaseSeconds: Double = 0.080, holdSeconds: Double = 0.010) {
         self.channels = max(1, channels)
         ceiling = pow(10.0, ceilingDB / 20.0)
         smoothLength = max(1, Int((lookAheadSeconds * rate).rounded()))
-        delayLength = smoothLength + 1
-        maxWindow = smoothLength + 2
+        // A peak at output frame m is detected between input frames m and m + detectionDelay.
+        // Every window that feeds the smoother for frame m must contain all of those detections.
+        delayLength = smoothLength + TruePeakDetector.detectionDelay + 2
+        maxWindow = delayLength + 1
         holdSamples = max(1, Int((holdSeconds * rate).rounded()))
         releaseCoeff = exp(-1.0 / (releaseSeconds * rate))
 
         delayBuffer = [Double](repeating: 0, count: delayLength * self.channels)
-        h0 = [Double](repeating: 0, count: self.channels)
-        h1 = [Double](repeating: 0, count: self.channels)
-        h2 = [Double](repeating: 0, count: self.channels)
+        detector = TruePeakDetector(channels: self.channels)
 
         dequeCapacity = maxWindow + 2
         dequeIndices = [Int](repeating: 0, count: dequeCapacity)
@@ -348,7 +347,7 @@ struct LookAheadLimiter {
     mutating func reset() {
         for i in delayBuffer.indices { delayBuffer[i] = 0 }
         delayIndex = 0
-        for i in h0.indices { h0[i] = 0; h1[i] = 0; h2[i] = 0 }
+        detector.reset()
         dequeHead = 0
         dequeTail = 0
         sampleCounter = 0
@@ -366,31 +365,13 @@ struct LookAheadLimiter {
 
     mutating func processFrame(_ samples: inout [Double], channelCount: Int, engaged: Bool) {
         let count = min(channelCount, channels)
-        var linkedPeak = 0.0
 
-        // 1. Detect linked true peak (4× Catmull-Rom interpolation) and push into delay line.
+        // 1. Detect the linked true peak and push the frame through the delay line.
+        let linkedPeak = detector.push(samples, count: count, measure: engaged)
         let base = delayIndex * channels
         for ch in 0..<count {
-            let x = samples[ch]
-            if engaged {
-                let y0 = h0[ch]
-                let y1 = h1[ch]
-                let y2 = h2[ch]
-                var p = max(abs(x), abs(y2))
-                let p50 = abs((-y0 + 9.0 * y1 + 9.0 * y2 - x) * (1.0 / 16.0))
-                if p50 > p { p = p50 }
-                let p25 = abs((-9.0 * y0 + 111.0 * y1 + 29.0 * y2 - 3.0 * x) * (1.0 / 128.0))
-                if p25 > p { p = p25 }
-                let p75 = abs((-3.0 * y0 + 29.0 * y1 + 111.0 * y2 - 9.0 * x) * (1.0 / 128.0))
-                if p75 > p { p = p75 }
-                if p > linkedPeak { linkedPeak = p }
-            }
-            h0[ch] = h1[ch]
-            h1[ch] = h2[ch]
-            h2[ch] = x
-
             let delayed = delayBuffer[base + ch]
-            delayBuffer[base + ch] = x
+            delayBuffer[base + ch] = samples[ch]
             samples[ch] = delayed
         }
         delayIndex += 1
@@ -431,7 +412,7 @@ struct LookAheadLimiter {
             if envGain > 0.9999999, windowGain == 1.0 { envGain = 1.0 }
         }
 
-        // 4. Moving-average smoothing over `smoothLength` samples (guarantees smooth ramp + zero overshoot).
+        // 4. Moving-average smoothing over `smoothLength` samples (smooth ramp, no overshoot).
         gainSum += envGain - gainRing[gainIndex]
         gainRing[gainIndex] = envGain
         gainIndex += 1
@@ -478,9 +459,188 @@ public struct AudioMeterReading: Equatable, Sendable {
     }
 }
 
+/// The engines behind Denoise and Voice on this Mac, for display.
+public struct AudioCleanupEngines: Equatable, Sendable {
+    /// RNNoise when its packaged model loads, otherwise the adaptive expander.
+    public let neuralDenoise: Bool
+    /// Apple Sound Isolation for mono and stereo tracks, otherwise the crossover filter.
+    public let voiceIsolation: Bool
+
+    public static func available(channels: Int) -> Self {
+        Self(neuralDenoise: AudioNeuralDenoiser.isModelAvailable,
+             voiceIsolation: VoiceIsolationUnit.isAvailable(channels: channels))
+    }
+
+    public var denoiseTitle: String { neuralDenoise ? "RNNoise" : "Expander" }
+    public var voiceTitle: String { voiceIsolation ? "Apple Sound Isolation" : "Voice filter" }
+}
+
+/// Latency-bearing stages and the block scratch memory of one processor. The stage set is fixed
+/// when it is built, so the processor's latency never changes while it runs.
+final class AudioProcessorStages {
+    static let blockFrames = 512
+
+    let topology: AudioProcessor.Topology
+    let channels: Int
+    let sampleRate: Double
+    let denoiser: AudioNeuralDenoiser?
+    let voice: VoiceIsolationUnit?
+    /// Frames added by the denoiser and voice unit, excluding the limiter.
+    let latencyFrames: Int
+
+    /// Planar block scratch, `channels × blockFrames`.
+    let block: UnsafeMutablePointer<Float>
+    private let isolated: UnsafeMutablePointer<Float>
+    private let blockList: UnsafeMutableAudioBufferListPointer
+    /// Dry path aligned with the voice unit, `channels × voiceDelayLength`.
+    private let voiceDelay: UnsafeMutablePointer<Float>?
+    private let voiceDelayLength: Int
+    private var voiceDelayIndex = 0
+    private var dryWeight: Float
+    private var isolatedWeight: Float
+
+    init(topology: AudioProcessor.Topology, sampleRate: Double, channels: Int, voiceMode: AudioEdits.VoiceMode = .off) {
+        self.topology = topology
+        let count = max(1, channels)
+        self.channels = count
+        self.sampleRate = sampleRate
+        denoiser = topology.neuralDenoise && AudioNeuralDenoiser.isModelAvailable
+            ? AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: count, amount: 0) : nil
+        voice = topology.voiceIsolation ? VoiceIsolationUnit(sampleRate: sampleRate, channels: count) : nil
+        let voiceLatency = voice?.latencyFrames ?? 0
+        latencyFrames = (denoiser?.latencyFrames ?? 0) + voiceLatency
+
+        let size = count * Self.blockFrames
+        block = .allocate(capacity: size)
+        block.initialize(repeating: 0, count: size)
+        isolated = .allocate(capacity: size)
+        isolated.initialize(repeating: 0, count: size)
+        blockList = AudioBufferList.allocate(maximumBuffers: count)
+        for channel in 0..<count {
+            blockList[channel] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(Self.blockFrames * 4),
+                                             mData: UnsafeMutableRawPointer(block + channel * Self.blockFrames))
+        }
+        voiceDelayLength = max(1, voiceLatency)
+        if voice != nil {
+            let delay = UnsafeMutablePointer<Float>.allocate(capacity: count * voiceDelayLength)
+            delay.initialize(repeating: 0, count: count * voiceDelayLength)
+            voiceDelay = delay
+        } else {
+            voiceDelay = nil
+        }
+        let weights = Self.voiceWeights(voiceMode)
+        dryWeight = weights.dry
+        isolatedWeight = weights.isolated
+    }
+
+    deinit {
+        let size = channels * Self.blockFrames
+        block.deinitialize(count: size)
+        block.deallocate()
+        isolated.deinitialize(count: size)
+        isolated.deallocate()
+        free(blockList.unsafeMutablePointer)
+        if let voiceDelay {
+            voiceDelay.deinitialize(count: channels * voiceDelayLength)
+            voiceDelay.deallocate()
+        }
+    }
+
+    var hasNeuralDenoise: Bool { denoiser != nil }
+    var hasVoiceIsolation: Bool { voice != nil }
+
+    func reset(voiceMode: AudioEdits.VoiceMode) {
+        denoiser?.reset()
+        voice?.reset()
+        if let voiceDelay { voiceDelay.update(repeating: 0, count: channels * voiceDelayLength) }
+        voiceDelayIndex = 0
+        let weights = Self.voiceWeights(voiceMode)
+        dryWeight = weights.dry
+        isolatedWeight = weights.isolated
+    }
+
+    /// Off passes the aligned dry signal, Isolate the unit's voice, Reduce the dry signal minus that voice.
+    static func voiceWeights(_ mode: AudioEdits.VoiceMode) -> (dry: Float, isolated: Float) {
+        switch mode {
+        case .off: (1, 0)
+        case .isolate: (0, 1)
+        case .reduce: (1, -1)
+        }
+    }
+
+    /// Runs the denoiser and voice unit over the first `frames` of `block`, in place.
+    func process(frames: Int, denoise: Double, voiceMode: AudioEdits.VoiceMode, smoothing: Float) {
+        guard frames > 0 else { return }
+        if let denoiser {
+            denoiser.amount = Float(denoise)
+            for channel in 0..<channels {
+                blockList[channel].mDataByteSize = UInt32(frames * MemoryLayout<Float>.size)
+            }
+            denoiser.process(blockList, frames: frames)
+        }
+        guard let voice, let voiceDelay else { return }
+        if !voice.render(block, into: isolated, stride: Self.blockFrames, frames: frames) {
+            // A failed render leaves silence in `isolated`; keep the aligned dry path audible.
+            isolated.update(repeating: 0, count: channels * Self.blockFrames)
+        }
+        let (dryTarget, isolatedTarget) = Self.voiceWeights(voiceMode)
+        var dry = dryWeight
+        var wet = isolatedWeight
+        var index = voiceDelayIndex
+        for frame in 0..<frames {
+            dry += (dryTarget - dry) * smoothing
+            wet += (isolatedTarget - wet) * smoothing
+            for channel in 0..<channels {
+                let slot = channel * voiceDelayLength + index
+                let delayed = voiceDelay[slot]
+                let offset = channel * Self.blockFrames + frame
+                voiceDelay[slot] = block[offset]
+                block[offset] = dry * delayed + wet * isolated[offset]
+            }
+            index += 1
+            if index == voiceDelayLength { index = 0 }
+        }
+        voiceDelayIndex = index
+        dryWeight = abs(dry - dryTarget) < 1e-6 ? dryTarget : dry
+        isolatedWeight = abs(wet - isolatedTarget) < 1e-6 ? isolatedTarget : wet
+    }
+}
+
 /// A streaming processor shared by the player tap, loudness analysis and export.
-/// Signal chain: Mid/Side Voice Mode, 5-band EQ, channel mutes, gain, denoise, look-ahead limiter.
+/// Signal chain: neural Denoise (RNNoise), Voice Isolate/Reduce (Apple Sound Isolation) or the
+/// mid/side voice filter, 5-band EQ, channel mutes, gain, the expander when RNNoise is unavailable,
+/// and the look-ahead true-peak limiter. All channels share one latency, reported by `latencyFrames`.
 struct AudioProcessor {
+    /// Which latency-bearing stages a processor has. A playback session rebuilds when an edit
+    /// needs a stage its processor lacks.
+    struct Topology: Equatable, Sendable {
+        var neuralDenoise = false
+        var voiceIsolation = false
+
+        /// Expander Denoise and filter Voice, with only the limiter's latency.
+        static let basic = Topology()
+
+        /// The stages `edits` use on this Mac for a track with `channels`.
+        static func preferred(for edits: AudioEdits, channels: Int) -> Topology {
+            Topology(neuralDenoise: edits.noiseReduction > 0 && AudioNeuralDenoiser.isModelAvailable,
+                     voiceIsolation: edits.voiceMode != .off && VoiceIsolationUnit.isAvailable(channels: channels))
+        }
+
+        func accommodates(_ edits: AudioEdits, channels: Int) -> Bool {
+            let needed = Self.preferred(for: edits, channels: channels)
+            return (neuralDenoise || !needed.neuralDenoise) && (voiceIsolation || !needed.voiceIsolation)
+        }
+    }
+
+    /// Whether callers may use the neural stages. Tests that pin a fallback's behaviour use `.basic`.
+    enum Engines: Sendable {
+        case automatic, basic
+
+        func topology(for edits: AudioEdits, channels: Int) -> Topology {
+            self == .automatic ? .preferred(for: edits, channels: channels) : .basic
+        }
+    }
+
     private struct ChannelEQState {
         var bands: [AudioBiquad]
 
@@ -549,6 +709,7 @@ struct AudioProcessor {
     private let paramSmoothCoeff: Double
     private let muteSmoothCoeff: Double
     private let eqRampFrames: Int
+    private let stages: AudioProcessorStages
 
     private var edits: AudioEdits
     private var normalizedGain: Double
@@ -574,10 +735,18 @@ struct AudioProcessor {
     private var work: [Double]
 
     var isLimiting: Bool { limiter?.limitingInBlock ?? false }
-    var latencyFrames: Int { limiter?.delayLength ?? 0 }
+    /// Total delay of the chain: denoiser, voice unit and limiter look-ahead.
+    var latencyFrames: Int { stages.latencyFrames + (limiter?.delayLength ?? 0) }
+    var topology: Topology { stages.topology }
+    var outputChannelCount: Int { channelCount }
+    var usesNeuralDenoise: Bool { stages.hasNeuralDenoise }
+    var usesVoiceIsolation: Bool { stages.hasVoiceIsolation }
 
+    /// `stages` defaults to the basic chain. Pass stages built for the same rate and channel count
+    /// to use RNNoise and Apple Sound Isolation.
     init(edits: AudioEdits, rate: Double, channels: Int, normalizedGain: Double = 1,
-         applyLimiter: Bool = true, channelLabels: [AudioChannelLabel]? = nil) {
+         applyLimiter: Bool = true, channelLabels: [AudioChannelLabel]? = nil,
+         ceilingDB: Double = AudioTruePeak.defaultCeilingDB, stages: AudioProcessorStages? = nil) {
         self.rate = rate
         let count = max(1, channels)
         self.channelCount = count
@@ -594,6 +763,8 @@ struct AudioProcessor {
         centerIndex = center
         self.edits = edits
         self.normalizedGain = normalizedGain
+        let matching = stages.flatMap { $0.channels == count && $0.sampleRate == rate ? $0 : nil }
+        self.stages = matching ?? AudioProcessorStages(topology: .basic, sampleRate: rate, channels: count)
 
         paramSmoothCoeff = exp(-1.0 / (0.025 * rate))
         muteSmoothCoeff = exp(-1.0 / (0.015 * rate))
@@ -604,7 +775,8 @@ struct AudioProcessor {
         targetGain = initialGain
         currentNoise = edits.noiseReduction
         targetNoise = edits.noiseReduction
-        let initialVoice = VoiceGains.forMode(edits.voiceMode)
+        // With the voice unit, the filter path stays neutral.
+        let initialVoice = VoiceGains.forMode(self.stages.hasVoiceIsolation ? .off : edits.voiceMode)
         currentVoice = initialVoice
         targetVoice = initialVoice
 
@@ -621,8 +793,20 @@ struct AudioProcessor {
         midVoice = VoiceBandSplitter(rate: rate)
         centerVoice = count > 1 && center != nil ? VoiceBandSplitter(rate: rate) : nil
         denoiser = NoiseExpander(rate: rate, channels: count)
-        limiter = applyLimiter ? LookAheadLimiter(rate: rate, channels: count) : nil
+        limiter = applyLimiter ? LookAheadLimiter(rate: rate, channels: count, ceilingDB: ceilingDB) : nil
         work = [Double](repeating: 0, count: count)
+        self.stages.reset(voiceMode: edits.voiceMode)
+    }
+
+    /// Builds the stages `engines` allow for `edits`.
+    init(edits: AudioEdits, rate: Double, channels: Int, normalizedGain: Double = 1,
+         applyLimiter: Bool = true, channelLabels: [AudioChannelLabel]? = nil,
+         ceilingDB: Double = AudioTruePeak.defaultCeilingDB, engines: Engines) {
+        let count = max(1, channels)
+        let stages = AudioProcessorStages(topology: engines.topology(for: edits, channels: count),
+                                          sampleRate: rate, channels: count, voiceMode: edits.voiceMode)
+        self.init(edits: edits, rate: rate, channels: count, normalizedGain: normalizedGain,
+                  applyLimiter: applyLimiter, channelLabels: channelLabels, ceilingDB: ceilingDB, stages: stages)
     }
 
     /// Smoothly updates parameters on the existing processor without resetting filter or envelope state.
@@ -635,7 +819,7 @@ struct AudioProcessor {
         normalizedGain = newNormalizedGain
         targetGain = pow(10.0, newEdits.gainDB / 20.0) * newNormalizedGain
         targetNoise = newEdits.noiseReduction
-        targetVoice = VoiceGains.forMode(newEdits.voiceMode)
+        targetVoice = VoiceGains.forMode(stages.hasVoiceIsolation ? .off : newEdits.voiceMode)
         for index in 0..<channelCount {
             let channel = Self.eqChannel(for: index, left: leftIndex, right: rightIndex)
             targetMutes[index] = Self.muteTarget(edits: newEdits, channel: channel, mono: channelCount == 1)
@@ -651,6 +835,7 @@ struct AudioProcessor {
         centerVoice?.reset()
         denoiser.reset()
         limiter?.reset()
+        stages.reset(voiceMode: edits.voiceMode)
         limiterTransitionFrames = 0
         currentGain = targetGain
         currentNoise = targetNoise
@@ -690,24 +875,56 @@ struct AudioProcessor {
         var rightSumSq = 0.0
         var clipped = false
 
-        if stride == 1, buffers.count >= 2 {
-            // Non-interleaved (planar) layout: one Float buffer per channel.
-            let activeChannels = min(channelCount, buffers.count)
-            for frame in 0..<frames {
+        // Non-interleaved (planar) layout uses one Float buffer per channel; otherwise buffers[0] is interleaved.
+        let planar = stride == 1 && buffers.count >= 2
+        let activeChannels = min(channelCount, planar ? buffers.count : stride)
+        let blockFrames = AudioProcessorStages.blockFrames
+        let block = stages.block
+        let runsStages = stages.hasNeuralDenoise || stages.hasVoiceIsolation
+        let stageSmoothing = Float(1 - paramSmoothCoeff)
+
+        var offset = 0
+        while offset < frames {
+            let count = min(blockFrames, frames - offset)
+            // 1. Gather the block into planar scratch; missing or non-finite samples become silence.
+            for ch in 0..<channelCount {
+                let destination = block + ch * blockFrames
+                for i in 0..<count {
+                    let frame = offset + i
+                    var value: Float = 0
+                    if ch < activeChannels {
+                        if planar {
+                            if let pointer = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
+                               frame < Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size {
+                                value = pointer[frame]
+                            }
+                        } else {
+                            value = firstData[frame * stride + ch]
+                        }
+                    }
+                    destination[i] = value.isFinite ? value : 0
+                }
+            }
+
+            // 2. Block stages: RNNoise, then Apple Sound Isolation. Both keep a fixed latency.
+            if runsStages {
+                stages.process(frames: count, denoise: currentNoise, voiceMode: edits.voiceMode,
+                               smoothing: stageSmoothing)
+            }
+
+            // 3. Per-frame chain and output.
+            for i in 0..<count {
+                for ch in 0..<channelCount { work[ch] = Double(block[ch * blockFrames + i]) }
+                processFrame(activeChannels: activeChannels, limiterEngaged: limiterEngaged)
+                let frame = offset + i
                 for ch in 0..<activeChannels {
-                    if let ptr = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
-                       frame < Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size {
-                        let s = Double(ptr[frame])
-                        work[ch] = s.isFinite ? s : 0
+                    if planar {
+                        if let pointer = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
+                           frame < Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size {
+                            pointer[frame] = Float(work[ch])
+                        }
                     } else {
-                        work[ch] = 0
-                    }
-                }
-                processFrame(activeChannels: activeChannels, limiterEngaged: limiterEngaged)
-                for ch in 0..<activeChannels {
-                    if let ptr = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
-                       frame < Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size {
-                        ptr[frame] = Float(work[ch])
+                        firstData[frame * stride + ch] = Float(work[ch])
                     }
                 }
                 if measure {
@@ -715,24 +932,7 @@ struct AudioProcessor {
                                     leftSumSq: &leftSumSq, rightSumSq: &rightSumSq, clipped: &clipped)
                 }
             }
-        } else {
-            // Mono or interleaved layout in buffers[0].
-            let activeChannels = min(channelCount, stride)
-            for frame in 0..<frames {
-                let base = frame * stride
-                for ch in 0..<activeChannels {
-                    let s = Double(firstData[base + ch])
-                    work[ch] = s.isFinite ? s : 0
-                }
-                processFrame(activeChannels: activeChannels, limiterEngaged: limiterEngaged)
-                for ch in 0..<activeChannels {
-                    firstData[base + ch] = Float(work[ch])
-                }
-                if measure {
-                    accumulateMeter(activeChannels: activeChannels, leftPeak: &leftPeak, rightPeak: &rightPeak,
-                                    leftSumSq: &leftSumSq, rightSumSq: &rightSumSq, clipped: &clipped)
-                }
-            }
+            offset += count
         }
 
         let invFrames = 1.0 / Double(frames)
@@ -760,7 +960,7 @@ struct AudioProcessor {
             currentMutes[ch] = smooth(currentMutes[ch], toward: targetMutes[ch], coeff: muteSmoothCoeff)
         }
 
-        // 2. Mid/Side phase-coherent voice processing.
+        // 2. Mid/Side phase-coherent voice filter, used when Apple Sound Isolation is not in the chain.
         if let leftIndex, let rightIndex, leftIndex < activeChannels, rightIndex < activeChannels {
             let l = work[leftIndex]
             let r = work[rightIndex]
@@ -792,12 +992,12 @@ struct AudioProcessor {
             work[ch] = channels[ch].next(work[ch]) * currentMutes[ch] * currentGain
         }
 
-        // 4. Post-gain linked adaptive-floor downward expander (Denoise).
-        if currentNoise > 1e-6 {
+        // 4. Post-gain linked adaptive-floor downward expander, the Denoise fallback without RNNoise.
+        if !stages.hasNeuralDenoise, currentNoise > 1e-6 {
             denoiser.processFrame(&work, channelCount: activeChannels, amount: currentNoise)
         }
 
-        // 5. Look-ahead peak limiter (−1 dBFS ceiling with an intersample estimate).
+        // 5. Look-ahead true-peak limiter.
         limiter?.processFrame(&work, channelCount: activeChannels, engaged: limiterEngaged)
     }
 
