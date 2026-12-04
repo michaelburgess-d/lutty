@@ -81,18 +81,17 @@ public struct UnifyObservedFile: Sendable {
     }
 
     /// The confirmation shown before replacing this file. It describes what `Unify.export` does with the
-    /// identity it authorizes: the same file is replaced even if edited in place meanwhile; another file
-    /// under the name, or a volume without atomic swap, sends the movie to a new name; a deleted file is
-    /// simply recreated with the movie.
+    /// identity it authorizes, when the movie goes to a new name, and when recovery is needed.
     public func replacementPrompt(for destination: URL) -> (title: String, detail: String) {
         let name = destination.lastPathComponent
         let size = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
         let date = modified.formatted(date: .abbreviated, time: .shortened)
         return ("Replace “\(name)”?",
                 "The file there now (\(size), modified \(date)) stays in place until the new video is finished, "
-                    + "and then that same file is replaced, even if it was edited meanwhile. If a different file "
-                    + "takes its name first, or this disk cannot swap files safely, nothing is replaced and the "
-                    + "video is saved under a new name. If the file is deleted, the video is saved as “\(name)”.")
+                    + "and then that same file is replaced, even if it was edited meanwhile. If Lutty finds a different "
+                    + "file before the swap, or this disk cannot swap files safely, the video is saved under a new name. "
+                    + "If the file is deleted, the video is saved as “\(name)”. If Lutty cannot verify the swap, "
+                    + "it reports a recovery location to inspect.")
     }
 }
 
@@ -140,11 +139,10 @@ public struct UnifyExportOutcome: Sendable {
 /// and nothing unverified was presented as the movie. Always reported, even when the export was cancelled,
 /// because the user must find it.
 ///
-/// With `displaced`, a replacement moved an item away from the destination and could not prove the
-/// destination holds the finished movie with only the authorized file displaced, or put the item back;
-/// whatever was moved away went to `folder` as `movie.mp4`. Without it, the staged movie changed before
-/// anything was moved, and the destination was not changed. `kept` says whether that item (or the folder)
-/// was still there when this was reported; otherwise `folder` is only its last known location.
+/// With `displaced`, a swap succeeded but its result could not be verified. `kept` then confirms that the
+/// authorized file was found at `folder/movie.mp4` when reported. Otherwise inspect both locations.
+/// Without `displaced`, the staged movie changed before anything was moved, and `kept` says whether the
+/// original staging folder was still at `folder` when reported.
 public struct UnifyPublicationRecovery: LocalizedError, Sendable {
     public let destination: URL
     public let folder: URL
@@ -592,12 +590,13 @@ public enum UnifyExportHistory {
 
 public extension Unify {
     /// Render to `destination`. With `authorized` nil the destination must be new and is published exclusively.
-    /// With an identity, the movie is rendered in a private staging folder and then atomically swapped with
-    /// only that exact file. If another item has the name, the name cannot be
-    /// checked, the volume cannot swap atomically, or a swap took anything else, the movie is published
-    /// exclusively under a new sibling name and the other item is put back and verified, or kept in a
-    /// recovery folder. Inputs and the soundtrack are never replaced. Cancellation is honored until the
-    /// movie is published; after that the export has succeeded and is reported as such.
+    /// With an identity, the movie is rendered in a private staging folder. Replacement is attempted only
+    /// after observing that exact file and succeeds only when both sides of the swap verify. If another item
+    /// is found before swapping, the name cannot be checked, or the volume cannot swap atomically, the movie
+    /// is published exclusively under a new sibling name. An unverifiable swap throws
+    /// `UnifyPublicationRecovery` with a location to inspect. Inputs and the soundtrack are protected.
+    /// Cancellation is honored before publication. After a successful rename its result is verified and
+    /// reported, even if cancellation is pending.
     static func export(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
                        authorized: UnifyFileIdentity?,
                        progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyExportOutcome {
@@ -645,10 +644,10 @@ extension Unify {
     }
 
     /// Publish the adopted movie in `staging` in place of `destination`, but only while `destination` is
-    /// the authorized file. A missing destination is published exclusively. Every other case publishes the
-    /// verified movie exclusively under a sibling name. Each rename is verified immediately. Throws
-    /// `UnifyPublicationRecovery`, preserving the staging folder, when a swap displaced something and the
-    /// result could not be verified.
+    /// the authorized file. A missing destination is published exclusively. If the swap cannot be
+    /// attempted or fails, the verified movie can be published exclusively under a sibling name. Each
+    /// rename is verified immediately. An unverifiable swap preserves staging and throws
+    /// `UnifyPublicationRecovery`.
     static func publish(_ staging: UnifyStaging, replacing destination: URL, authorized: UnifyFileIdentity,
                         using fileSystem: UnifyFileSystem) throws -> UnifyPublication {
         guard let movie = staging.movieIdentity else {
@@ -682,8 +681,7 @@ extension Unify {
                 }
                 let code = fileSystem.rename(staged, destination, UInt32(RENAME_SWAP))
                 if code == 0 {
-                    return try settleSwap(staging, movie: movie, destination: destination, authorized: authorized,
-                                          using: fileSystem)
+                    return try settleSwap(staging, movie: movie, destination: destination, authorized: authorized)
                 }
                 // A failed swap moves nothing; retry only when the authorized file is now simply gone.
                 if UnifyPathState.at(destination) == .missing, UnifyFileIdentity.item(at: staged) == movie { continue }
@@ -696,36 +694,27 @@ extension Unify {
         return try sibling(staging, destination, because: changedReason(destination), using: fileSystem)
     }
 
-    /// Verify a swap immediately: the destination must hold this movie and the staging path the authorized
-    /// file. If the authorized file was displaced but the destination no longer holds the movie, the
-    /// original is kept for recovery. If anything else was displaced, it is swapped back only while the
-    /// destination still holds this movie, and both sides are verified before the movie goes anywhere else.
+    /// Verify both sides of the swap before allowing cleanup to remove the authorized file.
     private static func settleSwap(_ staging: UnifyStaging, movie: UnifyFileIdentity, destination: URL,
-                                   authorized: UnifyFileIdentity, using fileSystem: UnifyFileSystem) throws -> UnifyPublication {
-        let staged = staging.movie
-        let displaced = UnifyFileIdentity.item(at: staged)
-        let published = UnifyFileIdentity.item(at: destination)
-        if displaced == authorized {
-            guard published == movie else {
-                throw recovery(staging, destination, displaced: true, expected: authorized)
-            }
-            staging.moviePublished()
-            staging.own(authorized)
-            return UnifyPublication(url: destination, replaced: true)
-        }
-        guard let displaced, published == movie,
-              fileSystem.rename(staged, destination, UInt32(RENAME_SWAP)) == 0,
-              UnifyFileIdentity.item(at: staged) == movie, UnifyFileIdentity.item(at: destination) == displaced else {
+                                   authorized: UnifyFileIdentity) throws -> UnifyPublication {
+        // A different staging occupant could have come from the swap or arrived afterwards. Its identity
+        // cannot tell us which happened, so leave both names alone and report recovery.
+        guard UnifyFileIdentity.item(at: staging.movie) == authorized else {
             throw recovery(staging, destination, displaced: true)
         }
-        return try sibling(staging, destination, because: changedReason(destination), using: fileSystem)
+        guard UnifyFileIdentity.item(at: destination) == movie else {
+            throw recovery(staging, destination, displaced: true, expected: authorized)
+        }
+        staging.moviePublished()
+        staging.own(authorized)
+        return UnifyPublication(url: destination, replaced: true)
     }
 
     /// Publish the verified movie exclusively under the next free sibling name, and verify it there.
     /// Never publishes anything whose identity is not the rendered movie.
     private static func sibling(_ staging: UnifyStaging, _ destination: URL, because reason: String,
                                 using fileSystem: UnifyFileSystem) throws -> UnifyPublication {
-        // Reached before any swap, or after a swap-back verified the destination, so nothing is displaced.
+        // No swap succeeded, so nothing was displaced.
         guard let movie = staging.movieIdentity, UnifyFileIdentity.item(at: staging.movie) == movie else {
             throw recovery(staging, destination, displaced: false)
         }

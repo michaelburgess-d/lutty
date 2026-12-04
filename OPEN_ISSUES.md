@@ -25,7 +25,7 @@ Independent review closed soundtrack loop drift after decoding all 20 clicks. A 
 
 At `f650cb6` Lutty collects recovery locations throughout the quit confirmation and checks the identity of a displaced file before reporting its location. All 37 focused cases passed. A separate timing test retained failures from before and after confirmation through history trimming. See `quit-recovery-final-tests.log` and `quit-timing-coverage/result.txt`.
 
-A fresh independent review closed the quit-confirmation timing, displaced-file reporting and late-name collision findings at `f650cb6`. It identified a remaining case in which a staging entry changes before a successful rollback. Its preservation outcome requires a focused fix and test. See `final-quit-recovery-recheck.md`.
+A fresh independent review closed the quit-confirmation timing, displaced-file reporting and late-name collision findings at `f650cb6`. The follow-up patch removes the second swap if staging contains an unverified item. It preserves that item, the published movie and any occupied sibling, and reports recovery. The integrated package built and 55 selected tests passed in 1.400 s. The new regression reproduced a false success on the baseline. See `final-quit-recovery-recheck.md`, `unify-ambiguous-swap-recovery/` and `ambiguous-swap-final-tests.log`.
 
 The packaged CLI exercised Balanced, Subtle and Levels on neutral, underexposed, warm and backlit scenes. On the dark fixture they selected +1.85, +0.95 and +2.00 EV respectively. Applying a single automatic control preserved the other stored settings. See `packaged-style-auto-x1nbcs2l/summary.json`.
 
