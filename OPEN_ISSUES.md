@@ -11,9 +11,13 @@ The release worktree starts at fetched `origin/main` revision `2f27d598`. Use th
 | Build and packaging | Stable debug no-ops measured under 1.25 s. The universal installer rehearsal passed on Apple silicon. Both binary slices and the packaged RNNoise resource passed inspection. | Final signed package and published download. This host cannot execute the Intel slice. |
 | Geometry and colour | The 81-case level sweep completed. Decoded crop, brush and text registration passed. Original Sony RAWs, the photographed ColorChecker and limited-range Sony video passed preview/export comparisons. | Native display and optical checks, including the extreme near-blue ramp. |
 | Audio | The decoded AAC baseline reproduces a three-LU shortfall on mono delivery. Two audio cases failed in the 515-test Swift run. | Verify corrected timing, loudness and true peaks on decoded exports, then rerun both test tiers. |
-| Export and Unify | APFS and ExFAT file-preservation checks passed, including an actual disk-full queue interruption. Repeated CLI runs reproduced plans and decoded frames for three styles. | Packaged SMB and cancellation rechecks, soundtrack loop timing and native interactions. |
+| Export and Unify | APFS and ExFAT file-preservation checks passed, including an actual disk-full queue interruption. Repeated CLI runs reproduced plans and decoded frames for three styles. | Independent review of the verified SMB and cancellation repairs, soundtrack loop timing and native interactions. |
 | Editor | Signed content captures cover every tab. Native events exercised stacking, brushing, hover and undo. Exported pixels passed the mask check. | Actual viewer pixels, same-window state, contextual menus and Generation cost review. |
 | Release | The full CLI checkpoint passed 113 scenarios. | Final whole-codebase reviews, repairs, integrated suites and GitHub release. |
+
+The package built from the code at `8588b15` passed strict signing. Thirteen end-to-end CLI checks confirmed Apple Log first use, an explicit Display override, folder defaults and same-path replacement. On a mounted loopback SMB2 share, Unify exported its movie and the second attempt preserved it. The ordinary queue rendered two decodable movies under distinct names and preserved the first checksum. The 66-test camera, interruption, publication and editor selection passed in 1.665 s. See `camera-first-use.log`, `packaged-smb-wusrgzdw/result.json` and `camera-smb-final-tests.log`.
+
+All 15 signed-package content captures succeeded, covering all 13 tabs, two Generation modes and a still. Inspection shows a decoded Batch frame, visible text selection handles, loaded style thumbnails and the Generation action row above the tray. Each capture used a separate window. See `rendered-editor-captures-5nyp3qvh/`.
 
 <details>
 <summary>Earlier checkpoints and measurements, in execution order</summary>
