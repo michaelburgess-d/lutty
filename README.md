@@ -34,7 +34,7 @@ Open **AI Generation** with ⌘7. Enter your prompt at the top, then select a mo
 
 For connections made before Lutty recorded the credential source, select **From gopass** again or select **Use Saved Keychain Key** for a manually saved key.
 
-Click or drag the compact playhead to scrub. The speed slider snaps to 0.1×, 0.33×, 1×, 1.5×, 2×, and 3×. Use J/K/L for reverse, pause, and forward playback, Shift-J/L for faster stepped playback, and comma or period to step a frame.
+The transport, timeline and media selector share one tray across all 13 tabs. In Batch, click a tile to preview it, use its check badge to toggle membership, or Shift-click for a range. In Unify, click tiles to add or remove storyboard sources. Clip playback continues between the other tabs. Click or drag the compact playhead to scrub. The speed slider snaps to 0.1×, 0.33×, 1×, 1.5×, 2×, and 3×. Use J/K/L for reverse, pause, and forward playback, Shift-J/L for faster stepped playback, and comma or period to step a frame.
 
 Opening **Picture** enters crop editing. Choose an aspect tile, then drag a corner, an edge, or the crop itself. Press Return to apply or Escape to discard. Use 1 to fit, 2 for actual size, and 0 to toggle.
 

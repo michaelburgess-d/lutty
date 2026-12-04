@@ -63,7 +63,7 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 
 `look preview` does not commit an edit. `look compare creative` bypasses the creative slot. `look compare normalized` also bypasses Auto. Look strengths are fractions from 0 to 1. `look apply` and export commands accept `--scope current|selection|filtered`. Applying a look keeps each target's crop. `--include-input` extends the operation to video input profiles. `--dry-run` returns the target paths and the input profiles that would change.
 
-`view layout` reports the lower shelf and gallery positions. Use `view gallery filmstrip|grid` to select a media layout. `ui action preview-single-click` checks pause, and `ui action preview-double-click` checks the Media viewer’s full-screen toggle. Use `view page audio` or `ui screenshot --page audio` to target the Audio workspace.
+`view layout` reports the page surface, tray top and height, transport role, selector role and media selector position. It accepts window dimensions in points. Unify routes transport to the storyboard. Batch uses the media selector for batch membership. Use `view gallery filmstrip|grid` to select a media layout. `ui action preview-single-click` checks pause, and `ui action preview-double-click` checks the Media viewer’s full-screen toggle. Use `view page audio` or `ui screenshot --page audio` to target the Audio workspace.
 
 Picture recipes accept `blackPoint`, `vibrance`, `tint` and `definition` under `picture`. For example, `{"picture":{"blackPoint":0.1,"vibrance":0.2}}` changes those two controls.
 
