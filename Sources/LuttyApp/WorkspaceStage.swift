@@ -37,11 +37,9 @@ struct WorkspaceStage: View {
     private var previewCanvas: some View {
         ZStack {
             Color.black
-            if let snapshot = workspace.captureImage {
-                Image(nsImage: snapshot)
-                    .resizable()
-                    .accessibilityHidden(true)
-            } else if workspace.selection != nil {
+            if workspace.selection != nil {
+                // A content capture keeps the live Viewer: it paints the rendered frame inside the canvas, under
+                // the AppKit text selection, so the capture shows the same outline and handles as the window.
                 Viewer(workspace: workspace)
             } else {
                 GeometryReader { geometry in

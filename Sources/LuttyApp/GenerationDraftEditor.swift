@@ -256,6 +256,8 @@ extension GenerationPromptField {
     }
 }
 
+/// The current mode's reference files as one compact strip: a header with the count and add actions, then a
+/// row of file chips with their role and remove buttons. It lives in `GenerationActionBar`, so it stays short.
 struct GenerationReferences: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
@@ -277,6 +279,13 @@ struct GenerationReferences: View {
                 HStack(spacing: 8) {
                     // Each mode keeps its own references; the title says which mode these belong to.
                     Text(draft.cleanup ? "References" : "\(draft.kind.title) References").font(LuttyTheme.sectionFont)
+                        .accessibilityAddTraits(.isHeader)
+                    if details.maximumReferences > 0 {
+                        Text("\(draft.references.count) of \(details.maximumReferences)")
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .foregroundStyle(draft.references.count > details.maximumReferences ? .orange : LuttyTheme.secondary)
+                            .accessibilityLabel("\(draft.references.count) of \(details.maximumReferences) references")
+                    }
                     if details.maximumReferences > 0 {
                         LuttyIconButton(title: "Choose Reference Files", systemImage: "paperclip") {
                             model.activate(draft)
@@ -290,31 +299,60 @@ struct GenerationReferences: View {
                         .disabled(workspace.selection.map(GradeEngine.isStill) != true ||
                                   draft.references.count >= details.maximumReferences)
                     }
+                    Spacer(minLength: 0)
+                    if !draft.references.isEmpty, details.maximumReferences > 0 {
+                        Toggle("Strip Metadata", isOn: $draft.stripMetadata)
+                            .font(LuttyTheme.secondaryFont)
+                            .fixedSize()
+                            .accessibilityLabel("Strip reference metadata before upload")
+                            .optionTooltip("Strip Metadata", detail: "Remove location, camera and other metadata from reference files before upload.")
+                    }
                 }
                 if draft.references.count > details.maximumReferences {
                     Text("Remove references to meet this model’s limit of \(details.maximumReferences).")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                ForEach(draft.references, id: \.file) { reference in
-                    let file = reference.file
-                    HStack {
-                        Label(file.lastPathComponent, systemImage: "doc").lineLimit(1)
-                        Spacer()
-                        if details.referenceRoles.count > 1 {
-                            LuttyPicker("Reference role", selection: role(for: file),
-                                        choices: details.referenceRoles.map { .init($0, $0.title) }, showsTitle: false)
+                if !draft.references.isEmpty {
+                    // One row however many files there are; it scrolls sideways and keyboard focus scrolls with it.
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            ForEach(draft.references, id: \.file) { reference in
+                                chip(reference.file, details: details)
+                            }
                         }
-                        LuttyIconButton(title: "Remove \(file.lastPathComponent)", systemImage: "xmark.circle") {
-                            draft.references.removeAll { $0.file == file }
-                        }
+                        .padding(.bottom, 2)
                     }
-                    .font(LuttyTheme.bodyFont)
-                }
-                if !draft.references.isEmpty, details.maximumReferences > 0 {
-                    Toggle("Strip reference metadata before upload", isOn: $draft.stripMetadata)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .scrollIndicators(.never)
+                    .accessibilityLabel("Reference files")
                 }
             }
         }
+    }
+
+    private func chip(_ file: URL, details: GenerationModel) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "photo").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
+            Text(file.lastPathComponent)
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: 160, alignment: .leading)
+            if details.referenceRoles.count > 1 {
+                LuttyPicker("Reference role", selection: role(for: file),
+                            choices: details.referenceRoles.map { .init($0, $0.title) }, showsTitle: false)
+                    .fixedSize()
+            }
+            LuttyIconButton(title: "Remove \(file.lastPathComponent)", systemImage: "xmark.circle") {
+                draft.references.removeAll { $0.file == file }
+            }
+        }
+        .font(LuttyTheme.secondaryFont)
+        .padding(.leading, 7)
+        .padding(.vertical, 2)
+        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+        .optionTooltip(file.lastPathComponent, detail: file.deletingLastPathComponent().path)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(file.lastPathComponent)
     }
 
     private func role(for file: URL) -> Binding<GenerationReferenceRole?> {
@@ -339,6 +377,7 @@ struct GenerationReviewButton: View {
                 Text(reason)
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .multilineTextAlignment(.trailing)
+                    .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityHidden(true)
             }

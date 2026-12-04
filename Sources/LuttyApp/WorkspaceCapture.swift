@@ -14,6 +14,8 @@ extension Workspace {
 
     var awaitingCapture: Bool {
         guard captureReceipt != nil, !captureComplete else { return false }
+        // Visible style tiles show their previews in the capture, or the capture fails (`styleTileRendered`).
+        if StyleThumbnailReadiness.shared.isRendering { return false }
         if page == .export && exportPreviewPlan == nil { return false }
         if page == .settings || page == .generation { return true }
         if page == .unify {
@@ -23,7 +25,9 @@ extension Workspace {
             return postersReady && (UnifyWorkspace.loaded?.isSettledForCapture ?? true)
         }
         if page == .batch {
-            return media.isEmpty || posters.images.count >= min(3, media.count)
+            guard media.isEmpty || posters.images.count >= min(3, media.count) else { return false }
+            // With media selected, Batch previews it on the shared canvas, so it waits for that frame too.
+            if selection == nil { return true }
         }
         if let target = captureTargetTime {
             return lastFrameTime.map { abs($0 - target) < 0.12 } ?? false
@@ -35,7 +39,14 @@ extension Workspace {
         guard let captureReceipt, awaitingCapture, let window, window.windowNumber > 0 else { return }
         if page == .audio, isVideo, audioChannelCount == 0, audioLaneStatus == "Reading audio…" { return }
         if let captureContent {
-            guard image != nil || [.unify, .batch, .settings, .generation, .automation, .workflows, .help].contains(page) else { return }
+            // A canvas showing media needs its rendered frame: AppKit's view capture reads the Metal layer as black.
+            let needsFrame = page == .batch ? selection != nil
+                : ![.unify, .settings, .generation, .automation, .workflows, .help].contains(page)
+            guard image != nil || !needsFrame else {
+                // A probe noticed the window is ready; render again so the Viewer delivers the frame.
+                if page == .batch { requestViewerRedraw() }
+                return
+            }
             captureComplete = true
             if let image {
                 // Replace the Metal surface before AppKit captures the hosting view.
@@ -65,6 +76,58 @@ extension Workspace {
         }
     }
 
+    /// Ends a capture session that cannot produce a faithful picture. The receipt carries the reason instead of a
+    /// window number, and the app quits, so `lutty screenshot` stops early instead of saving a misleading PNG.
+    func failCapture(_ reason: String) {
+        guard let captureReceipt, !captureComplete else { return }
+        captureComplete = true
+        status = reason
+        do {
+            try Self.writeCaptureOutput(Data("error: \(reason)".utf8), to: captureReceipt)
+        } catch {
+            status = error.localizedDescription
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// A style tile in view started rendering its preview. Capture waits until every one has finished.
+    func styleTileRendering(_ tile: UUID) {
+        guard isCaptureSession, !captureComplete else { return }
+        let readiness = StyleThumbnailReadiness.shared
+        readiness.rendering.insert(tile)
+        guard readiness.deadline == nil else { return }
+        readiness.deadline = Task { [weak self] in
+            try? await Task.sleep(for: StyleThumbnailReadiness.limit)
+            guard !Task.isCancelled, let self, !self.captureComplete else { return }
+            let late = StyleThumbnailReadiness.shared.rendering.count
+            if late > 0 {
+                self.failCapture("\(late) style preview\(late == 1 ? "" : "s") did not render within "
+                                 + "\(StyleThumbnailReadiness.limit.components.seconds) seconds.")
+            }
+        }
+    }
+
+    /// A style tile finished rendering. A tile without a preview fails the capture rather than showing a blank card.
+    func styleTileRendered(_ tile: UUID, title: String, succeeded: Bool) {
+        guard isCaptureSession, !captureComplete else { return }
+        let readiness = StyleThumbnailReadiness.shared
+        readiness.rendering.remove(tile)
+        guard succeeded else {
+            failCapture("The \(title) style preview could not be rendered.")
+            return
+        }
+        // The Viewer's capture skipped frames while previews were missing; draw once more to deliver one.
+        if !readiness.isRendering { requestViewerRedraw() }
+    }
+
+    /// A style tile left the screen; it no longer holds up the capture.
+    func styleTileDisappeared(_ tile: UUID) {
+        guard isCaptureSession else { return }
+        let readiness = StyleThumbnailReadiness.shared
+        guard readiness.rendering.remove(tile) != nil, !readiness.isRendering, !captureComplete else { return }
+        requestViewerRedraw()
+    }
+
     private static func writeCaptureOutput(_ data: Data, to destination: URL) throws {
         let staging = destination.deletingLastPathComponent()
             .appending(path: ".lutty-capture-\(UUID().uuidString)")
@@ -82,4 +145,17 @@ extension Workspace {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: destination.path])
         }
     }
+}
+
+/// Style tiles on screen whose preview is still rendering during a content capture. Only capture sessions, which
+/// have one workspace, record anything here.
+@MainActor
+final class StyleThumbnailReadiness {
+    static let shared = StyleThumbnailReadiness()
+    /// How long capture waits for style previews after the first tile starts rendering.
+    static let limit: Duration = .seconds(8)
+
+    var rendering: Set<UUID> = []
+    var deadline: Task<Void, Never>?
+    var isRendering: Bool { !rendering.isEmpty }
 }

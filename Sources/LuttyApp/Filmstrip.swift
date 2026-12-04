@@ -11,6 +11,8 @@ struct Filmstrip: View {
     /// Redraws the Unify badges. It tracks Unify only while that tab is open, because `Workspace.unify` loads
     /// Unify on first use.
     @StateObject private var unifyChanges = UnifyChanges()
+    /// Overlay scrollers draw over the content and legacy ones take their own band; both need the same height.
+    @StateObject private var scroller = ScrollerStyle()
 
     /// The Unify workspace while the selector edits its sources; nil on every other tab.
     private var unify: UnifyWorkspace? {
@@ -28,18 +30,25 @@ struct Filmstrip: View {
             let rowCount = mode?.rowCount ?? (geometry.size.height >= 220 && media.count >= 4 ? 2 : 1)
             let rowSpacing: CGFloat = compact ? 4 : 7
             let gaps = CGFloat(rowCount - 1) * rowSpacing
-            // Room under the tiles for the overlay scroller, so it never covers the file names.
-            let innerHeight = max(1, geometry.size.height - 14 - Self.scrollerAllowance)
+            // The scroller gets its own band under the tiles, as tall as an expanded overlay scroller, so it never
+            // covers the file names. The band replaces the bottom padding.
+            let clearance = scrollerClearance
+            let innerHeight = max(1, geometry.size.height - Self.topPadding - clearance)
             let rowHeight = max(1, min(164, (innerHeight - gaps) / CGFloat(rowCount)))
             let baselineHeight = compact ? min(164, innerHeight) : rowHeight
-            let thumbnailHeight = max(1, baselineHeight - 26)
+            let thumbnailHeight = max(1, baselineHeight - Self.labelBand)
             let scale = mode?.thumbnailScale ?? 1
-            let thumbnail = CGSize(width: min(208, max(101, 1.65 * thumbnailHeight)) * scale,
-                                   height: thumbnailHeight * scale)
+            let pictureWidth = 1.65 * thumbnailHeight
+            // One row of tiles is as wide as a typical file name rather than the picture's aspect, so names such as
+            // "Pacific Ocean · Stereo" read in full. The picture fills the wider tile. The grid keeps its names
+            // over the picture and its denser tiles.
+            let thumbnail = compact
+                ? CGSize(width: min(208, max(101, pictureWidth)) * scale, height: thumbnailHeight * scale)
+                : CGSize(width: min(208, max(Self.labelWidth, pictureWidth)), height: thumbnailHeight)
             let rows = Array(repeating: GridItem(.fixed(rowHeight), spacing: rowSpacing), count: rowCount)
             gallery(media, role: role, index: index, rows: rows, height: rowHeight * CGFloat(rowCount) + gaps,
-                    thumbnail: thumbnail, compact: compact)
-                .frame(maxHeight: .infinity)
+                    clearance: clearance, thumbnail: thumbnail, compact: compact)
+                .frame(maxHeight: .infinity, alignment: .top)
         }
         .overlay(alignment: .top) {
             Rectangle().fill(LuttyTheme.divider).frame(height: 1).allowsHitTesting(false)
@@ -47,13 +56,24 @@ struct Filmstrip: View {
         .onChange(of: role, initial: true) { unifyChanges.track(unify) }
     }
 
-    /// Height kept clear below the tiles for the horizontal scroller.
-    static let scrollerAllowance: CGFloat = 10
+    /// Space above the tiles, below the tray's divider.
+    static let topPadding: CGFloat = 6
+    /// Tile padding, the gap and one line of 13 pt label below a single-row thumbnail.
+    static let labelBand: CGFloat = 24
+    /// Narrowest single-row tile: fits about 20 characters of 13 pt label, such as "Lavender-Stereo-Demo".
+    static let labelWidth: CGFloat = 144
+
+    /// Height of the band under the tiles that the horizontal scroller uses. An overlay scroller widens on hover
+    /// to the same size a legacy scroller always takes.
+    private var scrollerClearance: CGFloat {
+        NSScroller.scrollerWidth(for: .regular, scrollerStyle: scroller.style)
+    }
 
     private func gallery(_ media: [URL], role: TraySelectorRole, index: Int?, rows: [GridItem], height: CGFloat,
-                         thumbnail: CGSize, compact: Bool) -> some View {
+                         clearance: CGFloat, thumbnail: CGSize, compact: Bool) -> some View {
         HStack(spacing: 5) {
-            galleryToggle
+            // The toggle and arrows centre on the tiles, not on the tiles plus the scroller band.
+            galleryToggle.padding(.bottom, clearance)
             if media.isEmpty {
                 // The library has media but this tab's filters match none. The strip keeps its place.
                 Text("No matching media")
@@ -64,6 +84,7 @@ struct Filmstrip: View {
                 arrow("Previous media", icon: "chevron.left", enabled: (index ?? 0) > 0) {
                     if let index, index > 0 { workspace.chooseMedia(media[index - 1], modifiers: []) }
                 }
+                .padding(.bottom, clearance)
             }
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
@@ -72,23 +93,26 @@ struct Filmstrip: View {
                             tile(url, role: role, visible: media, size: thumbnail, compact: compact).id(url)
                         }
                     }
-                    .padding(.bottom, Self.scrollerAllowance)
+                    // An overlay scroller draws over the content, so the content reserves its band. A legacy
+                    // scroller lays itself out below the content instead.
+                    .padding(.bottom, scroller.style == .overlay ? clearance : 0)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .onChange(of: workspace.selection, initial: true) { _, selection in
                     if let selection { proxy.scrollTo(selection, anchor: .center) }
                 }
             }
-            .frame(height: height + Self.scrollerAllowance)
+            .frame(height: height + clearance)
             if media.count > 1 && role != .storyboardMembership {
                 arrow("Next media", icon: "chevron.right", enabled: (index ?? -1) + 1 < media.count) {
                     let next = (index ?? -1) + 1
                     if media.indices.contains(next) { workspace.chooseMedia(media[next], modifiers: []) }
                 }
+                .padding(.bottom, clearance)
             }
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.top, Self.topPadding)
         .accessibilityLabel(accessibilityLabel(role, compact: compact))
     }
 
@@ -166,7 +190,7 @@ struct Filmstrip: View {
         // On Batch and Unify the highlight shows membership; an outline marks the file in the preview.
         let current = role != .choose && workspace.selection == url
         return Button { activate(url, role: role, visible: visible) } label: {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: compact ? 3 : 2) {
                 ZStack {
                     Color.black
                     if let thumbnail = workspace.posters.images[url] {
@@ -201,7 +225,8 @@ struct Filmstrip: View {
                         .frame(width: size.width, alignment: .leading)
                 }
             }
-            .padding(compact ? 2 : 4)
+            .padding(compact ? EdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
+                     : EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
             .background { LuttyTheme.optionSurface(selected: selected) }
             .overlay {
                 if current {
@@ -292,6 +317,21 @@ struct Filmstrip: View {
                 ?? "Click to add it to the end of the video."
             return [origin, action, unify?.issues[url]].compactMap { $0 }.joined(separator: "\n")
         }
+    }
+}
+
+/// The system scroller style, which follows the pointing device and the Show Scroll Bars setting.
+@MainActor
+private final class ScrollerStyle: ObservableObject {
+    @Published private(set) var style = NSScroller.preferredScrollerStyle
+    private var observer: AnyCancellable?
+
+    init() {
+        observer = NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.style = NSScroller.preferredScrollerStyle }
+            }
     }
 }
 

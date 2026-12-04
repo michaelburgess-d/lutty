@@ -21,6 +21,8 @@ struct StyleTile: View {
     private final class TileState: ObservableObject {
         @Published var pointerInside = false
         @Published var preview: CGImage?
+        /// Identifies this tile while a content capture waits for its preview.
+        let id = UUID()
     }
 
     private struct ThumbnailKey: Equatable {
@@ -65,11 +67,18 @@ struct StyleTile: View {
             if inside { workspace.scheduleStylePreview(look) }
             else { workspace.endStylePreview(look) }
         }
-        .onDisappear { workspace.endStylePreview(look) }
+        .onDisappear {
+            workspace.endStylePreview(look)
+            workspace.styleTileDisappeared(state.id)
+        }
         .task(id: ThumbnailKey(generation: workspace.styleThumbnailGeneration, revision: photo?.revision), priority: .utility) {
             let generation = workspace.styleThumbnailGeneration
+            workspace.styleTileRendering(state.id)
             let image = await workspace.styleThumbnails.image(for: look, generation: generation, photo: photo)
-            if !Task.isCancelled, generation == workspace.styleThumbnailGeneration { state.preview = image }
+            // A cancelled or superseded render is followed by a new task for the same tile, which reports instead.
+            guard !Task.isCancelled, generation == workspace.styleThumbnailGeneration else { return }
+            state.preview = image
+            workspace.styleTileRendered(state.id, title: fullTitle, succeeded: image != nil)
         }
         .focusable(workspace.selection != nil)
         .onKeyPress(keys: [.return, .space]) { event in

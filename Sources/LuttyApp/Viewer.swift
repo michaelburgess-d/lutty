@@ -41,6 +41,7 @@ struct Viewer: NSViewRepresentable {
     func updateNSView(_ view: CanvasView, context: Context) {
         _ = workspace.activeGeometry // Observe draft-only geometry while the canvas is open.
         _ = workspace.cropRegion.rect // Text is laid out in the draft crop while the whole canvas is shown.
+        view.showCaptureSnapshot(workspace.captureImage)
         context.coordinator.updateDrawing(in: view)
     }
 
@@ -59,6 +60,26 @@ final class CanvasView: MTKView {
     private var pendingPreviewClick: Task<Void, Never>?
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// Content capture only: the rendered frame, drawn below the text selection. AppKit's view capture cannot read
+    /// the Metal layer, so this stands in for it while every other subview stays live.
+    private var captureSnapshot: CaptureSnapshotView?
+
+    func showCaptureSnapshot(_ image: NSImage?) {
+        guard let image = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            captureSnapshot?.removeFromSuperview()
+            captureSnapshot = nil
+            return
+        }
+        let snapshot = captureSnapshot ?? CaptureSnapshotView(frame: bounds)
+        snapshot.frame = bounds
+        snapshot.autoresizingMask = [.width, .height]
+        snapshot.image = image
+        if snapshot.superview == nil {
+            addSubview(snapshot, positioned: .below, relativeTo: textInteraction.decoration)
+        }
+        captureSnapshot = snapshot
+    }
 
     override func mouseDown(with event: NSEvent) {
         if let workspace = renderer?.workspace, workspace.page == .media {
@@ -263,6 +284,20 @@ final class CanvasView: MTKView {
         workspace.pan.width += event.deltaX * scale
         workspace.pan.height -= event.deltaY * scale
         needsDisplay = true
+    }
+}
+
+/// The rendered frame for a content capture. It fills the canvas, as the Metal drawable does, and ignores the
+/// pointer so it never changes what the canvas does.
+private final class CaptureSnapshotView: NSView {
+    var image: CGImage? { didSet { needsDisplay = true } }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image, let context = NSGraphicsContext.current?.cgContext else { return }
+        context.interpolationQuality = .high
+        context.draw(image, in: bounds)
     }
 }
 

@@ -89,13 +89,20 @@ enum Screenshot {
 
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         var window: UInt32?
+        // The app writes a window number, or "error: <reason>" when it cannot capture faithfully and quits.
+        func readReceipt() throws -> UInt32? {
+            guard let text = try? String(contentsOf: receipt, encoding: .utf8) else { return nil }
+            if text.hasPrefix("error: ") { throw CLIError.failed("E_SCREENSHOT", String(text.dropFirst(7))) }
+            return UInt32(text).flatMap { $0 > 0 ? $0 : nil }
+        }
         while application.isRunning && ContinuousClock.now < deadline {
-            if let text = try? String(contentsOf: receipt, encoding: .utf8), let id = UInt32(text), id > 0 {
+            if let id = try readReceipt() {
                 window = id
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         }
+        if window == nil { window = try readReceipt() }
         guard let window else {
             throw CLIError.failed("E_SCREENSHOT", "The app did not report a rendered window. Check the input and GUI session.")
         }

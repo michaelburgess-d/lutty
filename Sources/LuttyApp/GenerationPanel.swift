@@ -24,16 +24,21 @@ struct GenerationPanel: View {
 
     var body: some View {
         LuttyWorkspaceSplit(width: paneWidth, page: .generation, inspectorTitle: "Account and Jobs") {
-            LuttyWorkspacePage(title: "AI Generation", scrollTarget: Self.cleanupSection,
-                               scrollRevision: presentation.revealCleanup) {
-                if let message = model.message { notice(message) }
-                if !model.hasCredential { connectBanner }
-                GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode))
-                Divider()
-                InspectorSection(title: "Clean Up", symbol: "wand.and.stars", expanded: $cleanupOpen) {
-                    cleanupControls
+            // The page scrolls; its action bar stays pinned directly above the shared tray, so Review Cost, the
+            // reason it is unavailable and the references stay in view at every window height.
+            VStack(spacing: 0) {
+                LuttyWorkspacePage(title: "AI Generation", scrollTarget: Self.cleanupSection,
+                                   scrollRevision: presentation.revealCleanup) {
+                    if let message = model.message { notice(message) }
+                    if !model.hasCredential { connectBanner }
+                    GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode))
+                    Divider()
+                    InspectorSection(title: "Clean Up", symbol: "wand.and.stars", expanded: $cleanupOpen) {
+                        cleanupControls
+                    }
+                    .id(Self.cleanupSection)
                 }
-                .id(Self.cleanupSection)
+                GenerationActionBar(workspace: workspace, model: model, draft: model.draft(model.mode))
             }
         } inspector: {
             accountControls

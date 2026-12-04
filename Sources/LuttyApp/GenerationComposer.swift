@@ -3,7 +3,8 @@ import SwiftUI
 
 /// AI Generation's main column: one prompt at the top, then one icon row each for Video, Image and SVG models.
 /// Choosing a row or a model in it switches the output mode. The prompt text follows the switch; each mode keeps
-/// its own model, options and references so switching back restores them.
+/// its own model, options and references so switching back restores them. The mode's references and Review Cost
+/// are in `GenerationActionBar`, pinned below the scrolling page.
 struct GenerationComposer: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
@@ -46,10 +47,35 @@ struct GenerationComposer: View {
             }
             GenerationModelOptions(draft: draft)
                 .id(ObjectIdentifier(draft))
+        }
+        .generationDraftTasks(workspace: workspace, model: model, draft: draft)
+    }
+}
+
+/// The bottom of AI Generation's main column, outside its scroll view and directly above the shared tray: the
+/// current mode's references and Review Cost with the reason it is unavailable. It is the only place these
+/// appear for the composer, so a short window never hides them under the tray. Clean Up keeps its own Review
+/// Cost inside its section, because it reviews a different draft.
+struct GenerationActionBar: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var model: GenerationWorkspace
+    @ObservedObject var draft: GenerationDraft
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
             GenerationReferences(workspace: workspace, model: model, draft: draft)
             GenerationReviewButton(workspace: workspace, model: model, draft: draft)
         }
-        .generationDraftTasks(workspace: workspace, model: model, draft: draft)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LuttyTheme.canvas)
+        .overlay(alignment: .top) {
+            Rectangle().fill(LuttyTheme.divider).frame(height: 1).allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(draft.kind.title) references and cost review")
+        .accessibilityIdentifier("lutty.generation.actions")
     }
 }
 
