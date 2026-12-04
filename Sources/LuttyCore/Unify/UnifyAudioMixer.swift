@@ -236,7 +236,6 @@ private final class ClipStream {
     private var cursor: Int
     private let endFrame: Int
     private var finished = false
-    private let fades: [AudioEditing.BoundaryFade]
 
     /// `normalizedGain` applies inside the chain, ahead of denoise and the limiter, as in production export.
     init(clip: UnifyClip, segment: UnifyPlan.Segment, edits: AudioEdits, normalizedGain: Double = 1,
@@ -251,13 +250,13 @@ private final class ClipStream {
         }
         let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
                                 duration: CMTime(seconds: length + 0.05, preferredTimescale: 48_000))
+        // Each track is ramped at its own cuts before the tracks are summed.
         reader = try UnifyPCMStream(asset: clip.asset, tracks: clip.audio, rate: UnifyAudioMixer.rate, channels: 2,
-                                    timeRange: range)
+                                    timeRange: range, fades: clip.audioFades)
         processor = edits.isNeutral && normalizedGain == 1 && !limits ? nil
             : AudioProcessor(edits: edits, rate: UnifyAudioMixer.rate, channels: 2,
                              normalizedGain: normalizedGain, applyLimiter: limits)
         latency = processor?.latencyFrames ?? 0
-        fades = clip.audioFades
         cursor = first
         endFrame = first + count
     }
@@ -284,7 +283,6 @@ private final class ClipStream {
                 pending = chunk.samples
                 pendingOffset = 0
                 pendingFrame = Int((chunk.start * UnifyAudioMixer.rate).rounded())
-                fadeJoins()
             }
             let available = (pending.count - pendingOffset) / 2
             if pendingFrame < cursor {
@@ -316,43 +314,40 @@ private final class ClipStream {
         }
         return output
     }
-
-    /// Ramp the decoded audio at the edited timeline's cuts so joins never click.
-    private func fadeJoins() {
-        guard !fades.isEmpty else { return }
-        let frames = pending.count / 2
-        let start = CMTime(value: CMTimeValue(pendingFrame), timescale: CMTimeScale(UnifyAudioMixer.rate))
-        let fades = fades
-        pending.withUnsafeMutableBytes { data in
-            var buffers = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                mNumberChannels: 2, mDataByteSize: UInt32(data.count), mData: data.baseAddress))
-            withUnsafeMutablePointer(to: &buffers) {
-                AudioEditing.applyBoundaryFades(fades, to: UnsafeMutableAudioBufferListPointer($0), frames: frames,
-                                                start: start, rate: UnifyAudioMixer.rate)
-            }
-        }
-    }
 }
 
-/// The soundtrack decoded to 48 kHz stereo, restarting from the top whenever it ends.
+/// The soundtrack decoded to 48 kHz stereo and repeated on its shared loop period (`UnifySoundtrackLoop`).
+///
+/// Each pass lasts exactly as long as the period the beat grid was planned on, whatever the decoder delivers:
+/// audio that ends early is padded with silence and anything past the period is dropped. Passes start on the
+/// exact multiple of the period, so later loops stay on the planned grid. Every join gets short equal-power
+/// ramps on both sides, including the end of the first pass.
 private final class LoopingStream {
     private let asset: AVAsset
     private let tracks: [AVAssetTrack]
+    private let loop: UnifySoundtrackLoop
     private var reader: UnifyPCMStream
     private var pending: [Float] = []
-    private var offset = 0
-    /// Short equal-power ramps at each loop join so the restart never clicks.
-    private static let seam = 0.01
-    private let length: Double
-    private let range: CMTimeRange
+    private var pendingOffset = 0
+    /// Pass-relative output frame of `pending[pendingOffset]`.
+    private var pendingFrame = 0
+    private var finished = false
     private var pass = 0
-    private var pendingStart = 0.0
+    /// Output frames from the start of the timeline: where this pass began, where the next begins, and produced so far.
+    private var passStart = 0
+    private var passEnd: Int
+    private var produced = 0
+    /// Short equal-power ramps at each loop join so the restart never clicks.
+    static let seamFrames = Int(0.01 * UnifyAudioMixer.rate)
+    private static let outputRate = Int32(UnifyAudioMixer.rate)
 
     init(_ url: URL, isolation: isolated (any Actor)? = #isolation) async throws {
         let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
         let tracks: [AVAssetTrack]
+        let duration: CMTime
         do {
             tracks = try await asset.loadTracks(withMediaType: .audio)
+            duration = try await asset.load(.duration)
         } catch {
             try Task.checkCancellation()
             throw LuttyError.message("Could not read the soundtrack \(url.lastPathComponent).")
@@ -360,49 +355,93 @@ private final class LoopingStream {
         guard !tracks.isEmpty else {
             throw LuttyError.message("The soundtrack \(url.lastPathComponent) has no audio.")
         }
+        let loop: UnifySoundtrackLoop
+        do {
+            loop = try await UnifySoundtrackLoop(tracks: tracks, container: duration)
+        } catch {
+            try Task.checkCancellation()
+            throw LuttyError.message("Could not read the soundtrack \(url.lastPathComponent).")
+        }
+        let passEnd = loop.startFrame(ofPass: 1, rate: Self.outputRate)
+        guard passEnd > 0 else {
+            throw LuttyError.message("The soundtrack \(url.lastPathComponent) is too short to loop.")
+        }
         self.asset = asset
         self.tracks = tracks
-        let duration = try await asset.load(.duration)
-        let knownDuration = duration.isNumeric && duration > .zero
-        length = knownDuration ? duration.seconds : .infinity
-        range = try await UnifyPCMStream.fullRange(tracks: tracks, fallback: knownDuration ? duration : .positiveInfinity)
+        self.loop = loop
+        self.passEnd = passEnd
         reader = try UnifyPCMStream(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2,
-                                    timeRange: range)
+                                    timeRange: loop.range)
     }
 
     func read(_ count: Int) throws -> [Float] {
         var output = [Float](repeating: 0, count: count * 2)
         var filled = 0
-        var restarts = 0
         while filled < count {
-            if offset >= pending.count {
-                if let chunk = try reader.next() {
+            if produced >= passEnd { try restart() }
+            let local = produced - passStart
+            let room = min(count - filled, passEnd - produced)
+            if pendingOffset >= pending.count {
+                if !finished, let chunk = try reader.next() {
                     pending = chunk.samples
-                    pendingStart = chunk.start
-                    offset = 0
+                    pendingOffset = 0
+                    pendingFrame = Int((chunk.start * UnifyAudioMixer.rate).rounded())
                     continue
                 }
-                restarts += 1
-                // A track that yields nothing twice in a row is silent; stop rather than spin.
-                guard restarts <= 2 else { break }
-                reader = try UnifyPCMStream(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2,
-                                            timeRange: range)
-                pass += 1
+                // The decoded audio ended before the period: silence until the next pass.
+                finished = true
+                filled += room
+                produced += room
                 continue
             }
-            restarts = 0
-            let copy = min((pending.count - offset) / 2, count - filled)
-            for frame in 0..<copy {
-                let time = pendingStart + Double(offset / 2 + frame) / UnifyAudioMixer.rate
-                var gain = 1.0
-                if pass > 0, time < Self.seam { gain = sin(.pi / 2 * time / Self.seam) }
-                if length - time < Self.seam { gain = min(gain, sin(.pi / 2 * max(0, length - time) / Self.seam)) }
-                output[(filled + frame) * 2] = pending[offset + frame * 2] * Float(gain)
-                output[(filled + frame) * 2 + 1] = pending[offset + frame * 2 + 1] * Float(gain)
+            let available = (pending.count - pendingOffset) / 2
+            if pendingFrame < local {
+                let skip = min(available, local - pendingFrame)
+                pendingOffset += skip * 2
+                pendingFrame += skip
+                continue
             }
-            offset += copy * 2
+            if pendingFrame > local {
+                let gap = min(room, pendingFrame - local)
+                filled += gap
+                produced += gap
+                continue
+            }
+            let copy = min(available, room)
+            let length = passEnd - passStart
+            for frame in 0..<copy {
+                let gain = Float(Self.seamGain(at: local + frame, of: length, fadesIn: pass > 0))
+                output[(filled + frame) * 2] = pending[pendingOffset + frame * 2] * gain
+                output[(filled + frame) * 2 + 1] = pending[pendingOffset + frame * 2 + 1] * gain
+            }
+            pendingOffset += copy * 2
+            pendingFrame += copy
             filled += copy
+            produced += copy
         }
         return output
+    }
+
+    /// Gain of pass-relative frame `frame` in a pass of `length` frames: up from silence after a join, down to
+    /// silence before the next.
+    static func seamGain(at frame: Int, of length: Int, fadesIn: Bool) -> Double {
+        let seam = Double(seamFrames)
+        var gain = 1.0
+        if fadesIn, frame < seamFrames { gain = sin(.pi / 2 * Double(frame) / seam) }
+        let remaining = length - frame
+        if remaining < seamFrames { gain = min(gain, sin(.pi / 2 * Double(max(0, remaining)) / seam)) }
+        return gain
+    }
+
+    private func restart() throws {
+        pass += 1
+        passStart = passEnd
+        passEnd = max(passStart, loop.startFrame(ofPass: pass + 1, rate: Self.outputRate))
+        reader = try UnifyPCMStream(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2,
+                                    timeRange: loop.range)
+        pending = []
+        pendingOffset = 0
+        pendingFrame = 0
+        finished = false
     }
 }

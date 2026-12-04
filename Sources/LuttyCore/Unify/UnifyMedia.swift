@@ -14,8 +14,8 @@ struct UnifyClip {
     let original: AVURLAsset
     /// Decode in the source's own signal range, as the production exporter does.
     let pixelSettings: [String: NSNumber]
-    /// Sample-accurate fades at the edited timeline's cuts and gaps.
-    let audioFades: [AudioEditing.BoundaryFade]
+    /// Sample-accurate fades at the edited timeline's cuts and gaps, one list per audio track in `audio` order.
+    let audioFades: [[AudioEditing.BoundaryFade]]
 
     init(_ url: URL, timeline: TimelineEdits) async throws {
         let original = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
@@ -36,7 +36,7 @@ struct UnifyClip {
         self.asset = asset
         self.track = track
         audio = try await asset.loadTracks(withMediaType: .audio)
-        audioFades = audio.first.map(AudioEditing.boundaryFades(for:)) ?? []
+        audioFades = audio.map(AudioEditing.boundaryFades(for:))
         self.orientation = orientation
         self.bounds = bounds
         self.duration = duration

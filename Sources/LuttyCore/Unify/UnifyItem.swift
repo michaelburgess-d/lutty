@@ -215,6 +215,8 @@ public struct UnifyItem: Codable, Equatable, Sendable {
 
 /// Beat analysis of a soundtrack, covering one pass through the track.
 public struct UnifySoundtrack: Codable, Equatable, Sendable {
+    /// The loop period in seconds: from zero to the end of the latest audio track, where the mixer restarts the
+    /// soundtrack. It can be shorter than the file's duration when a movie's picture outlasts its sound.
     public var duration: Double
     /// Estimated tempo, or nil when no steady pulse was found.
     public var tempo: Double?

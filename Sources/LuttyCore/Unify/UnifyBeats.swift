@@ -22,18 +22,58 @@ public extension Unify {
         }
         try Task.checkCancellation()
         guard !tracks.isEmpty else { return UnifySoundtrack(duration: duration.seconds) }
-        let audioRange = try await UnifyPCMStream.fullRange(tracks: tracks, fallback: duration)
-        let onset = try await UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks, duration: audioRange.duration,
+        // The returned duration is the loop period the mixer restarts on, not the container's duration: a movie's
+        // picture can outlast its sound, and the beat grid must repeat where the soundtrack actually repeats.
+        let loop = try await UnifySoundtrackLoop(tracks: tracks, container: duration)
+        let length = loop.period.seconds
+        let onset = try await UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks, duration: loop.period,
                                                              on: MediaReaderQueue("unify.beats"))
         guard let (period, beats) = try UnifyBeatTracker.track(onset) else {
-            return UnifySoundtrack(duration: duration.seconds)
+            return UnifySoundtrack(duration: length)
         }
-        var times = beats.map { UnifyBeatTracker.time(ofFrame: $0) }.filter { $0 < duration.seconds }
+        var times = beats.map { UnifyBeatTracker.time(ofFrame: $0) }.filter { $0 < length }
         // Long tracks are analyzed up to a limit; continue the grid at the found tempo.
         let step = period * UnifyBeatTracker.hopSeconds
-        while let last = times.last, last + step < duration.seconds, times.count < 100_000 { times.append(last + step) }
+        while let last = times.last, last + step < length, times.count < 100_000 { times.append(last + step) }
         try Task.checkCancellation()
-        return UnifySoundtrack(duration: duration.seconds, tempo: 60 / step, beats: times)
+        return UnifySoundtrack(duration: length, tempo: 60 / step, beats: times)
+    }
+}
+
+/// The one loop period that soundtrack validation, beat analysis, Beat Sync planning and the mixer share.
+///
+/// It runs from time zero, so a track that starts late keeps its leading silence, to the latest end of any audio
+/// track, as an exact rational time. The container's duration is only a fallback for tracks without timing: a
+/// movie's picture can outlast its sound, and looping at the picture's end would put the planned grid out of step
+/// with the restarted audio. Each pass starts at the exact multiple of the period rounded once to an output frame,
+/// so the loop never drifts against the planner's `beat + pass × period` grid.
+struct UnifySoundtrackLoop {
+    let period: CMTime
+
+    init(tracks: [AVAssetTrack], container: CMTime, isolation: isolated (any Actor)? = #isolation) async throws {
+        let known = container.isNumeric && container > .zero
+        let range = try await UnifyPCMStream.fullRange(tracks: tracks, fallback: known ? container : .positiveInfinity)
+        try self.init(period: range.duration)
+    }
+
+    init(period: CMTime) throws {
+        guard period.isNumeric, period > .zero, period.seconds.isFinite else {
+            throw LuttyError.message("The soundtrack has no usable duration.")
+        }
+        self.period = period
+    }
+
+    /// The span one pass decodes.
+    var range: CMTimeRange { CMTimeRange(start: .zero, duration: period) }
+
+    /// The output frame at which pass `pass` (0-based) starts.
+    func startFrame(ofPass pass: Int, rate: Int32) -> Int {
+        if let multiplier = Int32(exactly: pass) {
+            let exact = CMTimeConvertScale(CMTimeMultiply(period, multiplier: multiplier), timescale: rate,
+                                           method: .roundHalfAwayFromZero)
+            if exact.isNumeric, exact.timescale == rate, let frame = Int(exactly: exact.value) { return frame }
+        }
+        return Int((Double(pass) * period.seconds * Double(rate)).rounded())
     }
 }
 

@@ -57,12 +57,15 @@ private final class UnifyPCMVoice {
     private var outputFrame = 0
     private var pending: CMSampleBuffer?
     private var finished = false
+    /// This track's own ramps at the edited timeline's cuts and gaps, applied before tracks are summed.
+    private let fades: [AudioEditing.BoundaryFade]
 
     init(asset: AVAsset, track: AVAssetTrack, rate: Double, channels: Int,
-         timeRange: CMTimeRange) throws {
+         timeRange: CMTimeRange, fades: [AudioEditing.BoundaryFade]) throws {
         reader = try UnifyNativePCMReader(asset: asset, track: track, timeRange: timeRange)
         self.rate = rate
         self.channels = channels
+        self.fades = fades
     }
 
     func next() throws -> PCMBlock? {
@@ -126,9 +129,30 @@ private final class UnifyPCMVoice {
 
     private func convert(_ samples: [Float]) throws -> PCMBlock? {
         guard let converted = try converter?.convert(samples), !converted.isEmpty else { return nil }
-        let block = PCMBlock(samples: converted, start: outputFrame)
+        let block = faded(PCMBlock(samples: converted, start: outputFrame))
         outputFrame = block.end(channels: channels)
         return block
+    }
+
+    /// Ramp this track at its cuts on the target clock. Each track carries its own edits: a track that starts
+    /// late or ends early has joins its neighbours lack, and a shared ramp would miss them or dip the others.
+    private func faded(_ block: PCMBlock) -> PCMBlock {
+        guard !fades.isEmpty, let scale = CMTimeScale(exactly: rate) else { return block }
+        var samples = block.samples
+        let frames = samples.count / channels
+        let start = CMTime(value: CMTimeValue(block.start), timescale: scale)
+        let fades = fades
+        let channels = channels
+        let rate = rate
+        samples.withUnsafeMutableBytes { data in
+            var buffers = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: UInt32(channels), mDataByteSize: UInt32(data.count), mData: data.baseAddress))
+            withUnsafeMutablePointer(to: &buffers) {
+                AudioEditing.applyBoundaryFades(fades, to: UnsafeMutableAudioBufferListPointer($0), frames: frames,
+                                                start: start, rate: rate)
+            }
+        }
+        return PCMBlock(samples: samples, start: block.start)
     }
 
     private func finishRun() throws -> PCMBlock? {
@@ -142,7 +166,7 @@ private final class UnifyPCMVoice {
         let head = try converter.convert(Array(sourceSamples[sourceOffset...]))
         let tail = try converter.finish()
         let samples = head + tail
-        return samples.isEmpty ? nil : PCMBlock(samples: samples, start: outputFrame)
+        return samples.isEmpty ? nil : faded(PCMBlock(samples: samples, start: outputFrame))
     }
 }
 
@@ -168,14 +192,16 @@ final class UnifyPCMStream {
         return CMTimeRange(start: .zero, duration: end > .zero ? end : fallback)
     }
 
-    init(asset: AVAsset, tracks: [AVAssetTrack], rate: Double, channels: Int, timeRange: CMTimeRange)
-        throws {
+    /// `fades` holds each track's boundary ramps, in track order; leave it empty for none.
+    init(asset: AVAsset, tracks: [AVAssetTrack], rate: Double, channels: Int, timeRange: CMTimeRange,
+         fades: [[AudioEditing.BoundaryFade]] = []) throws {
         self.rate = rate
         self.channels = channels
         endFrame = Int(exactly: (timeRange.end.seconds * rate).rounded())
         cursor = Int(exactly: (timeRange.start.seconds * rate).rounded()) ?? 0
-        voices = try tracks.map {
-            try UnifyPCMVoice(asset: asset, track: $0, rate: rate, channels: channels, timeRange: timeRange)
+        voices = try tracks.indices.map { index in
+            try UnifyPCMVoice(asset: asset, track: tracks[index], rate: rate, channels: channels, timeRange: timeRange,
+                              fades: fades.indices.contains(index) ? fades[index] : [])
         }
         pending = Array(repeating: nil, count: voices.count)
         finished = Array(repeating: false, count: voices.count)

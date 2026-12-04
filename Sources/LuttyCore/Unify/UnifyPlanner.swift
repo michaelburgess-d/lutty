@@ -474,7 +474,8 @@ public extension Unify {
     }
 }
 
-/// Soundtrack beats extended across loops of the track.
+/// Soundtrack beats extended across loops of the track. The period is the soundtrack's shared loop period
+/// (`UnifySoundtrackLoop`), so each repeated beat falls where the mixer's restarted soundtrack plays it.
 struct BeatGrid {
     let beats: [Double]
     let period: Double
