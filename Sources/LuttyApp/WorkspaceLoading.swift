@@ -404,6 +404,9 @@ extension Workspace {
         timelineTask = nil
         steppedPlayback?.cancel()
         steppedPlayback = nil
+        transportWatch?.cancel()
+        transportWatch = nil
+        bufferedPlaybackActive = false
         activeSeek = nil
         scrubbing = false
         sourceSize = .zero
@@ -416,8 +419,15 @@ extension Workspace {
         lastPixels = nil
         lastFrameTime = nil
         stillImage = nil
+        fullResolutionStillTask?.cancel()
+        fullResolutionStillTask = nil
+        fullResolutionStill = nil
         detectedFocalLength35 = nil
         orientation = .identity
+        videoGeometry = nil
+        videoPixelSettings = nil
+        sourceIsHighDynamicRange = false
+        preparedVideo = nil
         playing = false
         duration = 0
         sourceDuration = 0
@@ -503,9 +513,14 @@ extension Workspace {
                 let descriptions = try await track.load(.formatDescriptions)
                 let pixelSettings = GradeEngine.videoPixelSettings(for: descriptions)
                 try Task.checkCancellation()
+                preparedVideo = prepared
                 orientation = transform
+                let geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
+                videoGeometry = geometry
+                videoPixelSettings = pixelSettings
+                sourceIsHighDynamicRange = ViewerSurface.isHighDynamicRange(descriptions)
                 videoFrameRate = rate.isFinite && rate > 0 ? rate : 30
-                sourceSize = CGRect(origin: .zero, size: size).applying(transform).size
+                sourceSize = geometry.bounds.size
                 sourceDuration = length.isFinite ? max(0, length) : 0
                 duration = grade.timeline.duration(sourceDuration: sourceDuration)
                 let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelSettings)
@@ -551,7 +566,10 @@ extension Workspace {
                     Task { @MainActor in
                         guard let self, self.player.currentItem === item else { return }
                         self.playing = false
-                        self.playhead = self.duration
+                        self.transportWatch?.cancel()
+                        self.transportWatch = nil
+                        // Native reverse play ends at the start of the timeline.
+                        self.playhead = self.speed < 0 ? 0 : self.duration
                         self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
                         self.requestViewerRedraw()
                     }

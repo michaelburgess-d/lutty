@@ -212,14 +212,17 @@ extension Workspace {
         loadVideo(url, startingAt: time)
     }
 
-    func frame(using engine: GradeEngine) -> CIImage? {
+    /// `hostTime` is when the frame reaches the display (the display link's target timestamp);
+    /// nil means now, for on-demand redraws.
+    func frame(using engine: GradeEngine, at hostTime: CFTimeInterval? = nil) -> CIImage? {
         guard let videoOutput else { return stillImage }
         let previousRevision = frameRevision
-        let time = videoOutput.itemTime(forHostTime: CACurrentMediaTime())
+        let time = videoOutput.itemTime(forHostTime: hostTime ?? CACurrentMediaTime())
         let itemTime = time.isNumeric ? time : player.currentTime()
         let previousGap = gapFrame
         let playbackTime = itemTime.isNumeric ? itemTime.seconds : playhead
-        let cursor = playing ? playbackTime : playhead
+        // Buffered reverse play moves the playhead itself while the player stays paused.
+        let cursor = playing && !bufferedPlaybackActive ? playbackTime : playhead
         gapFrame = TimelineSegment.containing(cursor, in: timelineSegments)?.isGap == true
         if previousGap != gapFrame {
             lastPixels = nil
@@ -228,7 +231,7 @@ extension Workspace {
         var displayTime = CMTime.invalid
         if gapFrame {
             lastFrameTime = cursor
-        } else if videoOutput.hasNewPixelBuffer(forItemTime: itemTime),
+        } else if !bufferedPlaybackActive, videoOutput.hasNewPixelBuffer(forItemTime: itemTime),
            let pixels = videoOutput.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) {
             lastPixels = pixels
             frameRevision += 1
@@ -245,7 +248,9 @@ extension Workspace {
         if gapFrame {
             image = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: sourceSize))
         } else if let lastPixels {
-            image = engine.videoFrame(lastPixels, orientation: orientation, input: input)
+            // Clean aperture and natural size, placed exactly as export places them.
+            image = videoGeometry.map { $0.present(lastPixels, using: engine, input: input) }
+                ?? engine.videoFrame(lastPixels, orientation: orientation, input: input)
         } else {
             return nil
         }
@@ -286,25 +291,141 @@ extension Workspace {
     }
 
     func stopTransport() {
+        let wasBuffered = bufferedPlaybackActive
         playing = false
         steppedPlayback?.cancel()
         steppedPlayback = nil
+        transportWatch?.cancel()
+        transportWatch = nil
+        bufferedPlaybackActive = false
         player.pause()
+        if wasBuffered { parkPlayerOnShownFrame() }
         videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
         requestViewerRedraw()
     }
 
     func startTransport() {
+        let wasBuffered = bufferedPlaybackActive
         steppedPlayback?.cancel()
         steppedPlayback = nil
-        guard !scrubbing, !seeking, queuedSeek == nil else { return }
-        if speed > 0 && speed <= 3 {
-            player.playImmediately(atRate: Float(speed))
+        transportWatch?.cancel()
+        transportWatch = nil
+        bufferedPlaybackActive = false
+        guard !scrubbing, !seeking, queuedSeek == nil, let item = player.currentItem else { return }
+        let transport = PlaybackTransport.choose(rate: speed, capabilities: PlaybackTransport.Capabilities(item))
+        switch transport {
+        case .native(let rate):
+            if wasBuffered {
+                // Buffered reverse never moved the player. Move it to the frame on screen first;
+                // processSeek restarts the transport when the seek lands.
+                player.pause()
+                parkPlayerOnShownFrame()
+                return
+            }
+            player.playImmediately(atRate: rate)
+            if rate < 0 { watchNativeReverse(item) }
+        case .bufferedReverse(let rate):
+            player.pause()
+            startBufferedReverse(rate: rate, item: item)
+        case .seekLoop(let rate):
+            player.pause()
+            startSeekLoop(rate: rate)
+        }
+    }
+
+    /// Leaves the paused player on the frame buffered reverse play showed last, so stepping and
+    /// forward play continue from the picture the user sees.
+    private func parkPlayerOnShownFrame() {
+        guard player.currentItem != nil else { return }
+        queueSeek(to: TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000), precise: true)
+    }
+
+    /// AVPlayer stops at the start of the item in reverse without the end notification forward play sends.
+    private func watchNativeReverse(_ item: AVPlayerItem) {
+        transportWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled, self.playing, self.player.currentItem === item else { return }
+                guard self.player.rate == 0, !self.seeking, !self.scrubbing else { continue }
+                self.transportWatch = nil
+                self.playing = false
+                self.playhead = max(0, min(self.duration, self.player.currentTime().seconds))
+                self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+                self.requestViewerRedraw()
+                return
+            }
+        }
+    }
+
+    /// Reverse play for items AVPlayer cannot reverse: decode a window at a time backwards and show
+    /// the newest decoded frame at or before the clock's position. The next window decodes while the
+    /// current one plays, and `ReverseFrameBuffer` bounds the memory both use.
+    private func startBufferedReverse(rate: Double, item: AVPlayerItem) {
+        guard let pixelSettings = videoPixelSettings else {
+            startSeekLoop(rate: rate)
             return
         }
-        player.pause()
+        bufferedPlaybackActive = true
+        let asset = item.asset
         let start = playhead
-        let rate = speed
+        let end = TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
+        requestViewerRedraw()
+        steppedPlayback = Task { [weak self] in
+            var pending: Task<ReverseFrameBuffer.Window, Error>?
+            defer { pending?.cancel() }
+            do {
+                let buffer = try await ReverseFrameBuffer(asset: asset, pixelSettings: pixelSettings)
+                pending = Task { try await buffer.window(endingAt: end) }
+                var queue: [ReverseFrameBuffer.Frame] = []
+                var shown: CMTime?
+                let clock = ContinuousClock()
+                let began = clock.now
+                while let self, !Task.isCancelled, self.playing, self.bufferedPlaybackActive,
+                      !self.scrubbing, self.player.currentItem === item {
+                    let elapsed = began.duration(to: clock.now).components
+                    let target = start + rate * (Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1.0e18)
+                    // Decode further back until a frame at or before the target is queued. Each
+                    // window starts the next one at once, so decoding stays a window ahead.
+                    while let request = pending, queue.last.map({ $0.time.seconds > target }) ?? true {
+                        let window = try await request.value
+                        try Task.checkCancellation()
+                        queue.append(contentsOf: window.frames)
+                        pending = window.nextEnd.map { next in Task { try await buffer.window(endingAt: next) } }
+                    }
+                    guard !Task.isCancelled, self.playing, self.bufferedPlaybackActive else { return }
+                    while queue.count > 1, queue[0].time.seconds > target { queue.removeFirst() }
+                    if let frame = queue.first, frame.time != shown {
+                        shown = frame.time
+                        self.lastPixels = frame.pixels
+                        self.lastFrameTime = frame.time.seconds
+                        self.frameRevision += 1
+                    }
+                    if target <= 0 {
+                        self.playhead = 0
+                        self.stopTransport()
+                        return
+                    }
+                    self.playhead = min(self.duration, target)
+                    try await Task.sleep(for: .milliseconds(8))
+                }
+                // Ended on its own (paused elsewhere, scrubbed or replaced item): let the output drive the viewer again.
+                // A cancelled loop was superseded by code that already set the flag.
+                if !Task.isCancelled { self?.bufferedPlaybackActive = false }
+            } catch {
+                guard let self, !Task.isCancelled, !(error is CancellationError),
+                      self.bufferedPlaybackActive, self.player.currentItem === item else { return }
+                // Fall back to timed seeks rather than stopping.
+                self.status = "Reverse play: \(error.localizedDescription)"
+                self.bufferedPlaybackActive = false
+                self.player.pause()
+                self.startSeekLoop(rate: rate)
+            }
+        }
+    }
+
+    /// Timed seeks for fast forward on items that cannot play fast natively.
+    private func startSeekLoop(rate: Double) {
+        let start = playhead
         steppedPlayback = Task { [weak self] in
             let clock = ContinuousClock()
             let began = clock.now
@@ -384,6 +505,9 @@ extension Workspace {
         scrubbing = true
         steppedPlayback?.cancel()
         steppedPlayback = nil
+        transportWatch?.cancel()
+        transportWatch = nil
+        bufferedPlaybackActive = false
         player.pause()
     }
 
@@ -403,6 +527,41 @@ extension Workspace {
         stepTask = nil
         accumulatedSteps = 0
         stepPosition = nil
+    }
+
+    /// True when the selected still's viewer image is a reduced RAW development.
+    func stillPreviewIsReduced(_ image: CIImage) -> Bool {
+        guard let selection, !isVideo else { return false }
+        return PreviewMedia.RawPreviewCache.isReducedPreview(image, for: selection)
+    }
+
+    /// The selected RAW developed at full resolution, or nil while it is still being set up.
+    /// The image is lazy: Core Image develops only the region the viewer draws, and keeps it as a
+    /// cached intermediate so grade changes do not develop it again.
+    func fullResolutionStillImage() -> CIImage? {
+        guard let url = selection, !isVideo, url.pathExtension.lowercased() == "arw" else { return nil }
+        // Match the lens setting the shown preview was developed with, which a Picture draft can override.
+        let lensCorrection = stillLensCorrection ?? grade.geometry.rawLensCorrection
+        if let entry = fullResolutionStill, entry.url == url, entry.lensCorrection == lensCorrection {
+            return entry.image
+        }
+        guard fullResolutionStillTask == nil else { return nil }
+        let engine = previewEngine
+        fullResolutionStillTask = Task { [weak self] in
+            let request = Task.detached(priority: .userInitiated) { () -> CIImage? in
+                try? engine.openStill(url, preview: false, lensCorrection: lensCorrection)
+                    .insertingIntermediate(cache: true)
+            }
+            let image = await withTaskCancellationHandler(operation: { await request.value },
+                                                          onCancel: { request.cancel() })
+            guard let self, !Task.isCancelled else { return }
+            self.fullResolutionStillTask = nil
+            guard let image, self.selection == url,
+                  (self.stillLensCorrection ?? self.grade.geometry.rawLensCorrection) == lensCorrection else { return }
+            self.fullResolutionStill = (url, lensCorrection, image)
+            self.requestViewerRedraw()
+        }
+        return nil
     }
 
     private func videoTimeline() async throws -> VideoFrameTimeline {

@@ -17,9 +17,9 @@ struct Viewer: NSViewRepresentable {
         view.delegate = context.coordinator
         context.coordinator.view = view
         view.framebufferOnly = false
-        view.colorPixelFormat = .bgra8Unorm
-        view.colorspace = GradeEngine.sRGB
-        view.preferredFramesPerSecond = 60
+        // The renderer's display link drives playback; the view itself only draws on demand.
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
         context.coordinator.updateDrawing(in: view)
         let decoration = view.textInteraction.decoration
         decoration.frame = view.bounds
@@ -41,6 +41,7 @@ struct Viewer: NSViewRepresentable {
     static func dismantleNSView(_ view: CanvasView, coordinator: Renderer) {
         view.cancelPreviewClick()
         view.closeTextAdjustments()
+        coordinator.invalidateDisplayLink()
     }
 }
 
@@ -281,17 +282,61 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var retryDraw: Task<Void, Never>?
     private var profileLastTrace: UInt64?
     private var profileLastSample: UInt64 = 0
+    private var displayLink: CADisplayLink?
+    /// The host time the next frame will reach the display, from the display link.
+    private var displayTarget: CFTimeInterval?
+    private var surface = ViewerSurface.legacy
+    private var surfaceConfigured = false
 
     private struct RenderVersion: Equatable, Sendable {
         var source = 0
         var request = 0
     }
 
-    // Metal acquires the drawable during the view's draw callback. The worker owns
-    // encoding and submitting its command buffer after that handoff.
+    // The worker acquires the drawable lazily, when Core Image first needs the texture, so the
+    // main thread never waits on the drawable pool. The worker owns encoding, presenting and
+    // committing the command buffer.
     private struct Submission: @unchecked Sendable {
-        let drawable: CAMetalDrawable
+        let layer: CAMetalLayer
         let commands: MTLCommandBuffer
+        let pixelFormat: MTLPixelFormat
+        let surface: ViewerSurface
+    }
+
+    /// Hands Core Image the next drawable's texture. When no drawable arrives in time, or the
+    /// drawable no longer matches the frame size or format, Core Image renders into a throwaway
+    /// texture and nothing is presented.
+    private final class LazyDrawable: @unchecked Sendable {
+        let layer: CAMetalLayer
+        let size: CGSize
+        let pixelFormat: MTLPixelFormat
+        private(set) var drawable: CAMetalDrawable?
+        private var scratch: MTLTexture?
+
+        init(layer: CAMetalLayer, size: CGSize, pixelFormat: MTLPixelFormat) {
+            self.layer = layer
+            self.size = size
+            self.pixelFormat = pixelFormat
+        }
+
+        func texture() -> MTLTexture {
+            if let drawable { return drawable.texture }
+            if let scratch { return scratch }
+            if let next = layer.nextDrawable(), next.texture.width == Int(size.width),
+               next.texture.height == Int(size.height), next.texture.pixelFormat == pixelFormat {
+                drawable = next
+                return next.texture
+            }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: pixelFormat, width: max(1, Int(size.width)), height: max(1, Int(size.height)),
+                mipmapped: false)
+            descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+            descriptor.storageMode = .private
+            let device = layer.device ?? MTLCreateSystemDefaultDevice()!
+            let texture = device.makeTexture(descriptor: descriptor)!
+            scratch = texture
+            return texture
+        }
     }
 
     private struct RenderKey: Equatable {
@@ -322,6 +367,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
         let overlays: [TextOverlay]
+        let fullResolution: Bool
     }
 
     init(workspace: Workspace) {
@@ -341,12 +387,65 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     fileprivate func updateDrawing(in view: MTKView) {
         controlsChanged = true
-        let onDemand = !workspace.viewerPlaysContinuously
-        if view.isPaused != onDemand {
-            view.enableSetNeedsDisplay = onDemand
-            view.isPaused = onDemand
+        configureSurface(of: view)
+        if !view.isPaused { view.isPaused = true }
+        if !view.enableSetNeedsDisplay { view.enableSetNeedsDisplay = true }
+        // Run the display link only while frames change on their own; idle viewers draw on request.
+        let continuous = workspace.viewerPlaysContinuously
+        let link = displayLink(for: view)
+        if link.isPaused == continuous { link.isPaused = !continuous }
+        if !continuous {
+            displayTarget = nil
+            view.needsDisplay = true
         }
-        if onDemand { view.needsDisplay = true }
+    }
+
+    private var drawsOnDemand: Bool { displayLink?.isPaused != false }
+
+    private func displayLink(for view: MTKView) -> CADisplayLink {
+        if let displayLink { return displayLink }
+        let link = view.displayLink(target: self, selector: #selector(displayLinkFired(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 60, preferred: 60)
+        link.isPaused = true
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        return link
+    }
+
+    @objc private func displayLinkFired(_ link: CADisplayLink) {
+        guard let view, workspace.viewerPlaysContinuously else {
+            link.isPaused = true
+            displayTarget = nil
+            view?.needsDisplay = true
+            return
+        }
+        // Pull the picture for the moment it reaches the screen, not for now, so video does not
+        // trail audio by a refresh.
+        displayTarget = link.targetTimestamp
+        view.draw()
+    }
+
+    /// The display link retains its target, so the viewer breaks the cycle when it goes away.
+    func invalidateDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    /// Chooses the drawable format for this GPU, display and source. See `ViewerSurface`.
+    fileprivate func configureSurface(of view: MTKView) {
+        let screen = view.window?.screen ?? NSScreen.main
+        let chosen = ViewerSurface.choose(
+            gpuSupportsFloatSurface: device.supportsFamily(.mac2),
+            potentialHeadroom: screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1,
+            sourceIsHighDynamicRange: workspace.sourceIsHighDynamicRange,
+            preference: UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey))
+        guard !surfaceConfigured || chosen != surface else { return }
+        surfaceConfigured = true
+        surface = chosen
+        view.colorPixelFormat = chosen.depth.metalPixelFormat
+        view.colorspace = chosen.colorSpace
+        (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = chosen.extendedDynamicRange
+        lastRender = nil
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -358,8 +457,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let profile = LuttyProfiler.active
         let started = profile.map { _ in DispatchTime.now().uptimeNanoseconds }
         let bounds = CGRect(origin: .zero, size: view.drawableSize)
+        let hostTime = displayTarget
+        displayTarget = nil
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let source = workspace.frame(using: engine)
+        var source = workspace.frame(using: engine, at: hostTime)
         let usesLanczos = !workspace.viewerPlaysContinuously
         // Keep the surface's previous frame while the next asset is still decoding.
         guard source != nil || workspace.previewLoadFailed else { return }
@@ -420,6 +521,17 @@ final class Renderer: NSObject, MTKViewDelegate {
             zoom = 1
             pan = .zero
         }
+        // At 100% and above, render the visible region from the full-resolution still rather than
+        // magnifying the reduced RAW preview, so detail and spatial filters match export.
+        var fullResolution = false
+        if exportPlan == nil, !workspace.isVideo, let still = source,
+           workspace.stillPreviewIsReduced(still),
+           ViewerResolution.needsFullResolution(canvas: grade.cropBounds(in: still.extent), previewIsReduced: true,
+                                                viewport: bounds.size, zoom: zoom, pan: pan),
+           let native = workspace.fullResolutionStillImage() {
+            source = native
+            fullResolution = true
+        }
         let exportSize = exportPlan.map { CGSize(width: $0.width, height: $0.height) }
         let overlays = grade.textOverlays.filter { $0.isVisible(at: time) }
         grade.textOverlays = overlays
@@ -449,7 +561,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             exportMatteColor: exportPlan?.matteColor, picture: grade.picture,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
-                            }, overlays: overlays)
+                            }, overlays: overlays, fullResolution: fullResolution)
         lastOverlayTime = time
         lastPan = workspace.pan
         if requestedFrame != key {
@@ -468,7 +580,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 profileLastSample = started
                 sampleTrace = logicalTrace ?? started
             }
-            if view.isPaused, retryDraw == nil {
+            if drawsOnDemand, retryDraw == nil {
                 retryDraw = Task { [weak self, weak view] in
                     try? await Task.sleep(for: .milliseconds(16))
                     guard !Task.isCancelled else { return }
@@ -478,12 +590,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             return
         }
-        guard let drawable = view.currentDrawable, let commands = queue.makeCommandBuffer() else {
+        guard let layer = view.layer as? CAMetalLayer, let commands = queue.makeCommandBuffer() else {
             outcome = "no drawable"
             frameSlots.signal()
             return
         }
-        let submission = Submission(drawable: drawable, commands: commands)
+        let submission = Submission(layer: layer, commands: commands, pixelFormat: view.colorPixelFormat,
+                                    surface: surface)
         let frame = ViewerRenderFrame(source: source,
                                       grade: workspace.showingTimelineGap ? workspace.gapGrade(from: grade) : grade,
                                       time: time, bounds: bounds, zoom: zoom, pan: pan,
@@ -524,7 +637,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 self.lastRender = nil
                 self.controlsChanged = true
                 if trace != nil, self.profileLastTrace == logicalTrace { self.profileLastTrace = nil }
-                if view?.isPaused == true { view?.needsDisplay = true }
+                if self.drawsOnDemand { view?.needsDisplay = true }
             }
         }
         // A preview can rasterize brush masks and compile Core Image kernels on the CPU.
@@ -538,7 +651,6 @@ final class Renderer: NSObject, MTKViewDelegate {
                     return
                 }
                 let commands = submission.commands
-                let drawable = submission.drawable
                 let graphStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
                 if trace != nil { profile?.record("viewer.queue", trace: trace, since: queuedAt, page: page) }
                 let display = frame.image(using: engine)
@@ -552,9 +664,25 @@ final class Renderer: NSObject, MTKViewDelegate {
                     ? engine.context.createCGImage(display, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
                     : nil
                 let encodeStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
-                engine.context.render(display, to: drawable.texture, commandBuffer: commands, bounds: bounds,
-                                      colorSpace: GradeEngine.sRGB)
+                let target = LazyDrawable(layer: submission.layer, size: bounds.size,
+                                          pixelFormat: submission.pixelFormat)
+                let destination = CIRenderDestination(width: Int(bounds.width), height: Int(bounds.height),
+                                                      pixelFormat: submission.pixelFormat, commandBuffer: commands,
+                                                      mtlTextureProvider: { target.texture() })
+                destination.colorSpace = submission.surface.colorSpace
+                destination.isClamped = submission.surface.isClamped
+                destination.isDithered = submission.surface.isDithered
+                let encoded = (try? engine.context.startTask(toRender: display, from: bounds, to: destination,
+                                                              at: .zero)) != nil
                 if trace != nil { profile?.record("viewer.encode", trace: trace, since: encodeStart, page: page) }
+                guard encoded, let drawable = target.drawable else {
+                    if trace != nil {
+                        profile?.record("viewer.discard", trace: trace, since: queuedAt,
+                                        outcome: encoded ? "no drawable" : "encode failed")
+                    }
+                    discard()
+                    return
+                }
                 if renderVersion.withLock({ $0.source == version.source }) {
                     if let trace {
                         drawable.addPresentedHandler { _ in
@@ -584,54 +712,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 }
 
-struct ViewerRenderFrame: Sendable {
-    let source: CIImage?
-    let grade: Grade
-    let time: Double?
-    let bounds: CGRect
-    let zoom: Double
-    let pan: CGSize
-    let usesLanczos: Bool
-    let exportPlan: ProductionExport.Plan?
-
-    var showFullCanvas = false
-
-    func image(using engine: GradeEngine) -> CIImage {
-        guard let source else { return CIImage(color: .black).cropped(to: bounds) }
-        guard let exportPlan else {
-            let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas)
-            guard usesLanczos,
-                  let transform = GradeEngine.viewportTransform(for: graded.extent, in: bounds.size,
-                                                                zoom: zoom, pan: pan),
-                  transform.a < 1 else {
-                return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan)
-            }
-            let scaled = PreviewMedia.downscale(graded, scaleX: transform.a, scaleY: transform.d)
-            let positioned = scaled.transformed(by: CGAffineTransform(translationX: transform.tx, y: transform.ty))
-            return positioned.composited(over: CIImage(color: .black).cropped(to: bounds)).cropped(to: bounds)
+private extension ViewerSurface.Depth {
+    var metalPixelFormat: MTLPixelFormat {
+        switch self {
+        case .float16: .rgba16Float
+        case .tenBit: .bgr10a2Unorm
+        case .eightBit: .bgra8Unorm
         }
-        let ratio = Double(exportPlan.width) / Double(exportPlan.height)
-        let width = min(bounds.width, bounds.height * ratio)
-        let height = width / ratio
-        let frame = CGRect(x: (bounds.width - width) / 2, y: (bounds.height - height) / 2,
-                           width: width, height: height)
-        let workspaceFill = CIImage(color: CIColor(red: 0.11, green: 0.11, blue: 0.12)).cropped(to: bounds)
-        let outline = CIImage(color: CIColor(red: 0.46, green: 0.46, blue: 0.48))
-            .cropped(to: frame.insetBy(dx: -2, dy: -2).intersection(bounds))
-        let preview = ProductionExport.renderPreview(source, plan: exportPlan, grade: grade,
-                                                     engine: engine, time: time, size: frame.size)
-        var backing = outline.composited(over: workspaceFill)
-        if exportPlan.preservesAlpha, let pattern = Self.transparencyPattern {
-            backing = pattern.cropped(to: frame).composited(over: backing)
-        }
-        return preview.transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
-            .composited(over: backing)
-            .cropped(to: bounds)
     }
-
-    private static let transparencyPattern = CIFilter(name: "CICheckerboardGenerator", parameters: [
-        "inputColor0": CIColor(red: 0.19, green: 0.19, blue: 0.20),
-        "inputColor1": CIColor(red: 0.27, green: 0.27, blue: 0.29),
-        "inputWidth": 12
-    ])?.outputImage
 }

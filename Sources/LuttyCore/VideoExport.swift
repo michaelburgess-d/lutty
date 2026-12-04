@@ -21,6 +21,8 @@ struct ExportVideoSource {
     let timelineChangesPlayback: Bool
     let gaps: [CMTimeRange]
     let warnings: [String]
+    /// Holds the prepared MKV remux in use until the export source goes away.
+    private let prepared: MediaFormats.PreparedVideo
 
     init(_ url: URL, timeline: TimelineEdits = TimelineEdits()) async throws {
         let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
@@ -57,6 +59,7 @@ struct ExportVideoSource {
         }
         let audio = try await asset.loadTracks(withMediaType: .audio)
         let gaps = timeline.gapRanges(sourceDuration: originalDuration)
+        self.prepared = prepared
         self.asset = asset
         self.original = original
         self.track = track
@@ -298,18 +301,9 @@ struct ExportVideoSource {
 
         let image: CIImage
         if let pixels {
-            let unrotated = engine.videoFrame(pixels, orientation: .identity, input: grade.input.isLog ? .slog3Cine : .display)
-            let aperture = CVImageBufferGetCleanRect(pixels).intersection(unrotated.extent)
-            let oriented = (aperture.isEmpty ? unrotated : unrotated.cropped(to: aperture)).transformed(by: orientation)
-            let input = oriented.extent
-            if input == bounds {
-                image = oriented
-            } else {
-                let scaleX = bounds.width / input.width
-                let scaleY = bounds.height / input.height
-                image = oriented.transformed(by: CGAffineTransform(a: scaleX, b: 0, c: 0, d: scaleY,
-                    tx: bounds.minX - input.minX * scaleX, ty: bounds.minY - input.minY * scaleY)).cropped(to: bounds)
-            }
+            // The viewer places frames through the same geometry, so both show the clean aperture at natural size.
+            image = VideoFrameGeometry(orientation: orientation, bounds: bounds)
+                .present(pixels, using: engine, input: grade.input.isLog ? .slog3Cine : .display)
         } else {
             image = CIImage(color: .black).cropped(to: bounds)
         }

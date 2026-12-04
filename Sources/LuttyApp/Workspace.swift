@@ -638,7 +638,21 @@ final class Workspace: ObservableObject {
     }
     var decodedFrame: (input: InputProfile, image: CIImage)?
     var stillImage: CIImage?
+    /// The RAW still developed at full resolution, used where the viewer magnifies the reduced preview.
+    var fullResolutionStill: (url: URL, lensCorrection: Bool, image: CIImage)?
+    var fullResolutionStillTask: Task<Void, Never>?
     var orientation = CGAffineTransform.identity
+    /// Clean aperture, orientation and natural size, shared with export.
+    var videoGeometry: VideoFrameGeometry?
+    var videoPixelSettings: [String: NSNumber]?
+    /// HLG or PQ source, which lets the viewer request EDR.
+    var sourceIsHighDynamicRange = false
+    /// Keeps a prepared MKV remux from cache eviction while it is the selected clip.
+    var preparedVideo: MediaFormats.PreparedVideo?
+    /// Reverse play through `ReverseFrameBuffer`, which drives `lastPixels` itself.
+    var bufferedPlaybackActive = false
+    /// Notices when native reverse or fast play stops at the start of the timeline.
+    var transportWatch: Task<Void, Never>?
     var videoFrameRate = 30.0
     @Published var loadedExamples = false
     var loadExamplesTask: Task<Void, Never>?
@@ -666,7 +680,7 @@ final class Workspace: ObservableObject {
     private var playerRateObservation: NSKeyValueObservation?
     var endObservation: NSObjectProtocol?
     var isVideo: Bool { selection.map(GradeEngine.isVideo) ?? false }
-    var viewerPlaysContinuously: Bool { isVideo && (player.rate != 0 || seeking) }
+    var viewerPlaysContinuously: Bool { isVideo && (player.rate != 0 || seeking || bufferedPlaybackActive) }
 
     func requestViewerRedraw() {
         viewerRedraw.send()
@@ -827,6 +841,9 @@ final class Workspace: ObservableObject {
     func clearPreviewCache() {
         posterCache.clearEntries()
         rawPreviewCache.clear()
+        fullResolutionStillTask?.cancel()
+        fullResolutionStillTask = nil
+        fullResolutionStill = nil
         posters.reset()
         styleThumbnailGeneration += 1
         let generation = styleThumbnailGeneration

@@ -198,7 +198,7 @@ enum MatroskaMedia {
             .appending(path: "com.michaelburgess-d.lutty/matroska")
         let diskCache = MatroskaDiskCache(directory: directory)
         return try await cache.value(for: identity, onHit: {
-            diskCache.reuse(key: identity, source: canonical)
+            diskCache.lease(key: identity, source: canonical)
         }) {
             let inspection = try await inspect(canonical, ffprobe: tools.ffprobe)
             guard inspection.canPrepare, let video = inspection.primary else {
@@ -207,8 +207,8 @@ enum MatroskaMedia {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             let output = diskCache.outputURL(for: identity)
-            if diskCache.reuse(key: identity, source: canonical) {
-                return .init(url: output, warnings: inspection.warnings)
+            if let lease = diskCache.lease(key: identity, source: canonical) {
+                return .init(url: output, warnings: inspection.warnings, lease: lease)
             }
             let working = directory.appending(path: UUID().uuidString + ".mov")
             defer { try? FileManager.default.removeItem(at: working) }
@@ -251,8 +251,8 @@ enum MatroskaMedia {
             guard try cacheKey(canonical, tools: tools) == identity else {
                 throw LuttyError.message("The MKV source changed during preparation. Reopen the updated clip.")
             }
-            try diskCache.install(working, key: identity, source: canonical)
-            return .init(url: output, warnings: inspection.warnings)
+            let lease = try diskCache.install(working, key: identity, source: canonical)
+            return .init(url: output, warnings: inspection.warnings, lease: lease)
         }
     }
 
@@ -329,13 +329,21 @@ private actor MatroskaPreparationCache {
         var waiters: [UUID: CheckedContinuation<Prepared, Error>]
     }
 
+    /// Results without their leases, so remembering a result never keeps its file from eviction.
     private var completed: [String: Prepared] = [:]
     private var flights: [String: Flight] = [:]
+    /// The most recently returned entry stays leased in this process, so callers that keep only
+    /// the URL can open it before another entry is prepared. Callers that read for longer hold
+    /// the returned value.
+    private var current: MatroskaCacheLease?
 
-    func value(for key: String, onHit: @Sendable () -> Bool,
+    func value(for key: String, onHit: @Sendable () -> MatroskaCacheLease?,
                prepare: @escaping @Sendable () async throws -> Prepared) async throws -> Prepared {
         try Task.checkCancellation()
-        if let cached = completed[key], onHit() { return cached }
+        if let cached = completed[key], let lease = onHit() {
+            current = lease
+            return Prepared(url: cached.url, warnings: cached.warnings, lease: lease)
+        }
         completed[key] = nil
         let waiter = UUID()
         let result = try await withTaskCancellationHandler {
@@ -376,7 +384,8 @@ private actor MatroskaPreparationCache {
         flights[key] = nil
         if case let .success(value) = result {
             if completed.count >= 128 { completed.removeAll(keepingCapacity: true) }
-            completed[key] = value
+            completed[key] = Prepared(url: value.url, warnings: value.warnings)
+            if let lease = value.lease { current = lease }
         }
         for waiter in flight.waiters.values { waiter.resume(with: result) }
     }
@@ -409,20 +418,30 @@ struct MatroskaDiskCache: Sendable {
     }
 
     func reuse(key: String, source: URL) -> Bool {
-        (try? locked {
-            guard FileManager.default.isReadableFile(atPath: outputURL(for: key).path) else { return false }
-            recordUse(key: key, source: source)
-            return true
-        }) ?? false
+        lease(key: key, source: source) != nil
     }
 
-    func install(_ staging: URL, key: String, source: URL) throws {
+    /// Marks an existing entry in use and returns its lease, or nil when there is no entry.
+    func lease(key: String, source: URL) -> MatroskaCacheLease? {
+        try? locked {
+            let output = outputURL(for: key)
+            guard FileManager.default.isReadableFile(atPath: output.path),
+                  let lease = MatroskaCacheLease(url: output) else { return nil }
+            recordUse(key: key, source: source)
+            return lease
+        }
+    }
+
+    @discardableResult
+    func install(_ staging: URL, key: String, source: URL) throws -> MatroskaCacheLease? {
         try locked {
             let output = outputURL(for: key)
             if !FileManager.default.isReadableFile(atPath: output.path) {
                 try ProductionExport.publish(staging, to: output)
             }
+            let lease = MatroskaCacheLease(url: output)
             recordUse(key: key, source: source)
+            return lease
         }
     }
 
@@ -432,7 +451,7 @@ struct MatroskaDiskCache: Sendable {
         if !FileManager.default.fileExists(atPath: sidecar.path) {
             try? Data(source.path.utf8).write(to: sidecar, options: .atomic)
         }
-        // Keep the file being handed to AVFoundation even if it alone exceeds the budget.
+        // The entry being handed out is in use for this call even before its caller holds the lease.
         try? pruneUnlocked(protecting: key)
     }
 
@@ -459,6 +478,10 @@ struct MatroskaDiskCache: Sendable {
             }
         }
 
+        // Entries in use count toward the budget but are never removed: the entry this call hands
+        // out, and any file another caller or process still holds a lease on. An entry larger than
+        // the whole budget is therefore kept exactly while it is in use, and is the first to go once
+        // it is released. Disk use stays within max(budget, bytes in use).
         let files = FileManager.default
         var remaining: [Entry] = []
         var survivingKeys = Set<String>()
@@ -469,19 +492,20 @@ struct MatroskaDiskCache: Sendable {
             }
             // Older cache files have no source record. Reusing one records its source.
             let sourceExists = sourcePath.map { files.fileExists(atPath: $0) } ?? false
-            if entry.key != protectedKey, !sourceExists,
-               (try? files.removeItem(at: entry.url)) != nil { continue }
+            if entry.key != protectedKey, !sourceExists, removeIfUnused(entry.url) { continue }
             remaining.append(entry)
             survivingKeys.insert(entry.key)
             totalBytes += entry.bytes
         }
 
-        let evictionOrder = remaining.sorted {
+        let evictionOrder = remaining.filter { $0.key != protectedKey }.sorted {
+            let oversized = ($0.bytes > byteLimit, $1.bytes > byteLimit)
+            if oversized.0 != oversized.1 { return oversized.0 }
             if $0.date != $1.date { return $0.date < $1.date }
             return $0.key < $1.key
         }
-        for entry in evictionOrder where totalBytes > byteLimit && entry.key != protectedKey {
-            if (try? files.removeItem(at: entry.url)) != nil {
+        for entry in evictionOrder where totalBytes > byteLimit || entry.bytes > byteLimit {
+            if removeIfUnused(entry.url) {
                 survivingKeys.remove(entry.key)
                 totalBytes -= entry.bytes
             }
@@ -490,6 +514,19 @@ struct MatroskaDiskCache: Sendable {
         for (key, sidecar) in sidecars where !survivingKeys.contains(key) {
             try? files.removeItem(at: sidecar)
         }
+    }
+
+    /// Removes a prepared file unless a lease holds it. The caller holds the directory lock, and
+    /// leases are only taken under that lock, so no lease can start between the check and the unlink.
+    private func removeIfUnused(_ url: URL) -> Bool {
+        let descriptor = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard descriptor >= 0 else { return (try? FileManager.default.removeItem(at: url)) != nil }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return false }
+        return (try? FileManager.default.removeItem(at: url)) != nil
     }
 
     private func isCacheKey(_ stem: String) -> Bool {
@@ -525,4 +562,28 @@ struct MatroskaDiskCache: Sendable {
         }
         return try operation()
     }
+}
+
+/// Marks one prepared MOV in use with a shared `flock`. The pruner skips files it cannot lock
+/// exclusively, in this process or any other, and the lock ends with the descriptor, including
+/// when a process exits, so a crash never pins an entry.
+final class MatroskaCacheLease: @unchecked Sendable {
+    let url: URL
+    private let descriptor: Int32
+
+    init?(url: URL) {
+        let descriptor = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard descriptor >= 0 else { return nil }
+        guard flock(descriptor, LOCK_SH | LOCK_NB) == 0 else {
+            close(descriptor)
+            return nil
+        }
+        self.url = url
+        self.descriptor = descriptor
+    }
+
+    deinit { close(descriptor) }
 }

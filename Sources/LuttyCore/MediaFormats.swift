@@ -113,6 +113,9 @@ public enum MediaFormats {
     public struct PreparedVideo: Sendable {
         public let url: URL
         public let warnings: [String]
+        /// Keeps a prepared MKV remux from being evicted while any copy of this value is alive.
+        /// Hold the value, not only `url`, for as long as the file is read.
+        var lease: MatroskaCacheLease? = nil
     }
 
     public static let videoExtensions: Set<String> = Set(VideoContainer.allCases.map(\.rawValue)).union(["m4v"])

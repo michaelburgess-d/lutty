@@ -26,6 +26,16 @@ public enum PreviewMedia {
             }
         }
 
+        /// True when `image` is a RAW preview developed below the file's own resolution, so the viewer
+        /// should switch to the full-resolution development when it magnifies the preview.
+        public static func isReducedPreview(_ image: CIImage, for url: URL) -> Bool {
+            guard url.pathExtension.lowercased() == "arw" else { return false }
+            let extent = image.extent
+            guard !extent.isInfinite, !extent.isEmpty else { return false }
+            // Developing at preview scale yields a long edge of exactly `rawPreviewLongEdge`.
+            return abs(max(extent.width, extent.height) - GradeEngine.rawPreviewLongEdge) < 2
+        }
+
         public func openStill(_ url: URL, using engine: GradeEngine, lensCorrection: Bool = true) throws -> CIImage {
             guard url.pathExtension.lowercased() == "arw" else {
                 return try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
