@@ -347,12 +347,18 @@ struct AudioCalibrationCache {
 ///   The ceiling then wins over the loudness target, by at most `maximumTrimDB`.
 /// - With Normalize Loudness, the decoded file is metered too. Low-rate encoders remove high-frequency
 ///   energy that K-weighting counts, so a delivery more than `loudnessTolerance` from its reference has
-///   its gain corrected by up to `maximumLoudnessCorrectionDB` and is checked against the ceiling again.
+///   its gain corrected by up to `maximumLoudnessCorrectionDB` in total and is checked against the ceiling
+///   again. After the first correction each step divides the remaining error by the decoded loudness
+///   change per decibel measured between the last two verified encodes. Measured shortfalls reached
+///   2 LU for broadband noise in 96 kbps AAC and 1.4 LU for speech in 32 kbps mono HE-AAC.
 ///   The reference is the PCM output stage's loudness with the manual trim applied, so the correction
 ///   never undoes the trim.
 /// - Every encode that met the ceiling is a verified candidate. When the attempts run out, or no further
 ///   correction can help, the verified candidate closest to the loudness reference is used. Only when no
-///   attempt met the ceiling does calibration fail.
+///   attempt met the ceiling does calibration fail. A chosen candidate more than `loudnessReachedLU` from
+///   its reference is returned with that shortfall, so the export can say the target was not reached:
+///   SBR overshoot after a strong high-frequency burst can hold the limiter about 11 dB down, and the
+///   ceiling then wins by several LU.
 /// The written file is decoded and checked again.
 enum AudioCodecCeiling {
     static let margin = 0.05
@@ -364,20 +370,27 @@ enum AudioCodecCeiling {
     /// on small steps, then followed larger ones.
     static let minimumSlope = 0.2
     static let loudnessTolerance = 0.2
-    static let maximumLoudnessCorrectionDB = 1.0
+    static let maximumLoudnessCorrectionDB = 6.0
+    /// The largest difference from the loudness reference that still counts as reaching the target.
+    static let loudnessReachedLU = 0.5
+    /// Bounds on the measured decoded-loudness response per decibel of gain.
+    static let loudnessSlopeRange = 0.5...1.5
 
     /// Returns `plan` with its limiter ceiling lowered, and `gain` trimmed if needed, so the encoded
     /// audio meets the delivery's ceiling.
+    /// `loudnessShortfallLU` is how far the decoded loudness stays from its reference when that is more
+    /// than `loudnessReachedLU`, positive when quieter.
     static func calibrate(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
                           stallTimeout: Duration) async throws
-        -> (plan: AudioTrackPlan, gain: Double) {
-        guard plan.verifiesAAC else { return (plan, gain) }
+        -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
+        guard plan.verifiesAAC else { return (plan, gain, nil) }
         let reference = try await loudnessReference(plan, track: track, asset: asset, edits: edits, gain: gain,
                                                     timeRange: timeRange, boundaries: boundaries,
                                                     stallTimeout: stallTimeout)
-        let chosen = try await selectCandidate(delivery: plan.delivery, gain: gain,
-                                               referenceLUFS: reference) { candidate, _ in
+        var shortfall: Double?
+        let chosen = try await selectCandidate(delivery: plan.delivery, gain: gain, referenceLUFS: reference,
+                                               loudnessShortfall: { shortfall = $0 }) { candidate, _ in
             try await measureCandidate(candidate.applied(to: plan).plan, track: track, asset: asset,
                                        edits: edits, gain: candidate.gain, timeRange: timeRange,
                                        boundaries: boundaries, stallTimeout: stallTimeout)
@@ -385,26 +398,35 @@ enum AudioCodecCeiling {
         guard let chosen else {
             throw LuttyError.message("The AAC encoder kept this audio above its \(plan.delivery.ceilingDB.formatted()) dBTP ceiling.")
         }
-        return chosen.applied(to: plan)
+        let applied = chosen.applied(to: plan)
+        return (applied.plan, applied.gain, shortfall)
     }
 
     /// Measures up to `attempts` candidates with `measure` and returns the chosen verified one, or nil
     /// when none met the ceiling.
+    /// `loudnessShortfall` receives the chosen candidate's distance from the reference when it is more
+    /// than `loudnessReachedLU`.
     static func selectCandidate(
         delivery: AudioDeliveryFormat, gain: Double, referenceLUFS: Double?,
+        loudnessShortfall: (Double) -> Void = { _ in },
         measure: (Candidate, Int) async throws -> (truePeakDB: Double, integratedLUFS: Double?)
     ) async throws -> Candidate? {
         var search = Search(delivery: delivery, gain: gain, referenceLUFS: referenceLUFS)
-        for attempt in 0..<attempts {
+        var chosen: Candidate?
+        selection: for attempt in 0..<attempts {
             try Task.checkCancellation()
             let levels = try await measure(search.current, attempt)
             switch search.record(truePeakDB: levels.truePeakDB, integratedLUFS: levels.integratedLUFS) {
-            case .accept(let chosen): return chosen
+            case .accept(let accepted):
+                chosen = accepted
+                break selection
             case .retry: continue
-            case .exhausted: return search.best
+            case .exhausted: break selection
             }
         }
-        return search.best
+        chosen = chosen ?? search.best
+        if chosen != nil, let miss = search.bestShortfallLU, abs(miss) > loudnessReachedLU { loudnessShortfall(miss) }
+        return chosen
     }
 
     /// The loudness the decoded AAC should match: the PCM output stage's, manual trim included. Nil when
@@ -459,8 +481,12 @@ enum AudioCodecCeiling {
         /// The verified candidate closest to the loudness reference; the earliest wins a tie.
         private(set) var best: Candidate?
         private var bestErrorDB = Double.infinity
+        /// The signed reference minus decoded loudness of `best`, positive when quieter.
+        private(set) var bestShortfallLU: Double?
         private var trimDB = 0.0
         private var loudnessCorrectionDB = 0.0
+        /// The gain and decoded loudness of the last verified encode, for the loudness response.
+        private var lastLoudness: (gainDB: Double, lufs: Double)?
         /// The size of the last limiter step and the decoded peak before it.
         private var last: (stepDB: Double, peakDB: Double)?
 
@@ -478,14 +504,22 @@ enum AudioCodecCeiling {
                 if abs(error ?? 0) < bestErrorDB {
                     best = current
                     bestErrorDB = abs(error ?? 0)
+                    bestShortfallLU = error
                 }
                 let chosen = best ?? current
                 // Correct the delivered loudness once the ceiling holds, unless the ceiling already cost loudness.
-                guard trimDB == 0, let error, abs(error) > AudioCodecCeiling.loudnessTolerance else {
+                guard trimDB == 0, let error, let lufs, abs(error) > AudioCodecCeiling.loudnessTolerance else {
                     return .accept(chosen)
                 }
                 let limit = AudioCodecCeiling.maximumLoudnessCorrectionDB
-                let wanted = max(-limit, min(limit, error))
+                let gainDB = 20 * log10(current.gain)
+                var response = 1.0
+                if let previous = lastLoudness, abs(gainDB - previous.gainDB) > 0.05 {
+                    let range = AudioCodecCeiling.loudnessSlopeRange
+                    response = min(range.upperBound, max(range.lowerBound, (lufs - previous.lufs) / (gainDB - previous.gainDB)))
+                }
+                lastLoudness = (gainDB, lufs)
+                let wanted = max(-limit, min(limit, error / response))
                 let change = max(-limit - loudnessCorrectionDB, min(limit - loudnessCorrectionDB, wanted))
                 guard abs(change) > 0.01 else { return .accept(chosen) }
                 loudnessCorrectionDB += change
@@ -493,6 +527,8 @@ enum AudioCodecCeiling {
                 last = nil
                 return .retry
             }
+            // Peak shaping or a trim changes the loudness response; measure it afresh.
+            lastLoudness = nil
             let slope = last.map { ($0.peakDB - peak) / $0.stepDB } ?? 1
             let step = (excess + AudioCodecCeiling.margin) / min(1, max(AudioCodecCeiling.minimumSlope, slope))
             let room = AudioCodecCeiling.maximumCorrectionDB - (ceilingDB - current.limiterCeilingDB)
