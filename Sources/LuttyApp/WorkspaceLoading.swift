@@ -144,14 +144,12 @@ extension Workspace {
                         snapshot.recentFolders = recentFolders.map(\.path)
                         scheduleLibraryWrite()
                     }
-                    mediaSelection = []
                     mediaDates = [:]
                     posterCache.clearEntries()
                     posters.reset()
                 }, completion: { [self] in
                     folderScan = nil
                     requestedFolder = nil
-                    if let selection { mediaSelection = [selection] }
                     scheduleFolderEnhance()
                     completion?()
                 })
@@ -201,21 +199,16 @@ extension Workspace {
         return true
     }
 
+    /// A click on a media tile in the tray, Media's catalogue or Batch's grid, or a keyboard move. A plain click shows
+    /// the file in the preview and never changes the selection. Command toggles the file's place in the selection
+    /// and leaves the preview alone. Shift adds every shown file from the last toggled one (or the current file)
+    /// and shows the clicked file, so Shift-arrow keys extend as they move.
     func chooseMedia(_ url: URL, modifiers: NSEvent.ModifierFlags) {
-        let visible = visibleMedia
-        if modifiers.contains(.shift), let anchor = selectionAnchor,
-           let start = visible.firstIndex(of: anchor), let end = visible.firstIndex(of: url) {
-            mediaSelection.formUnion(visible[min(start, end)...max(start, end)])
-            select(url, keepSelection: true)
+        if modifiers.contains(.shift) {
+            toggleSelection(url, extends: true)
+            select(url)
         } else if modifiers.contains(.command) {
-            if mediaSelection.contains(url) {
-                mediaSelection.remove(url)
-                if selection == url { select(visible.first(where: { mediaSelection.contains($0) }), keepSelection: true) }
-            } else {
-                mediaSelection.insert(url)
-                selectionAnchor = url
-                select(url, keepSelection: true)
-            }
+            toggleSelection(url, extends: false)
         } else {
             select(url)
         }
@@ -594,11 +587,8 @@ extension Workspace {
         }
     }
 
-    func select(_ url: URL?, keepSelection: Bool = false) {
-        if !keepSelection {
-            mediaSelection = url.map { [$0] } ?? []
-            selectionAnchor = url
-        }
+    /// Shows `url` in the preview: it becomes the current file. The selection does not change.
+    func select(_ url: URL?) {
         guard selection != url else { return }
         let styleWarning = reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {

@@ -48,8 +48,9 @@ struct LuttyApp: App {
                 Button("Quick Export", action: workspace.quickExport)
                     .disabled(!workspace.loadedExamples)
                 Button("AI Generation") { workspace.page = .generation }
-                Button("Automation") { workspace.page = .automation }
-                Button("Workflows") { workspace.page = .workflows }
+                Button("Workflows") { workspace.page = .automation }
+                // Records on the current file, or on the Unify reel when Unify is open, from any tab.
+                WorkflowRecordingCommands(workspace: workspace, automation: workspace.automation)
                 Button("Settings…") { workspace.page = .settings }
             }
             CommandGroup(after: .toolbar) {

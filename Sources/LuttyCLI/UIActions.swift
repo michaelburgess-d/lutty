@@ -421,7 +421,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
     func paletteResults(_ query: String, limit: Int) -> [PaletteEntry] {
         let actions = PaletteIndex.shortcutEntries(profile: shortcuts, disabledReason: shortcutUnavailableInPalette)
-        let tabs = shortcutPages.map { action, page in
+        // ⌘9's Go to Workflows (Alternate) opens the same page as ⌘8, so the page is listed once.
+        let tabs = shortcutPages.filter { $0.key != .workflowsTab }.map { action, page in
             PaletteEntry(id: "tab:\(page)", kind: .tab, title: String(action.title.dropFirst("Go to ".count)),
                          shortcutText: shortcuts.bindings(for: action).first?.display,
                          suggestedAction: "Open", shortcutAction: action)
@@ -535,14 +536,14 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private let shortcutPages: [ShortcutAction: String] = [
         .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .audioTab: "audio", .textTab: "text",
         .exportTab: "export", .unifyTab: "unify", .batchTab: "batch", .generationTab: "generation", .automationTab: "automation",
-        .workflowsTab: "workflows", .settingsTab: "settings",
+        .workflowsTab: "automation", .settingsTab: "settings",
     ]
 
     private var shortcutScopes: Set<ShortcutScope> {
         let page = state.view.page == "looks" ? "styles" : state.view.page
         var scopes: Set<ShortcutScope> = [.global]
         if let tab = ShortcutScope(rawValue: page) { scopes.insert(tab) }
-        if ["settings", "generation", "automation", "workflows", "help"].contains(page) { return scopes }
+        if ["settings", "generation", "automation", "help"].contains(page) { return scopes }
         if page == "media" || page == "batch" || page == "unify" { scopes.insert(.browser) }
         if page == "unify" { return scopes }
         if let current = state.current {

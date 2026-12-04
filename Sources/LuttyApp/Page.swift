@@ -17,15 +17,15 @@ enum Page: String, CaseIterable {
     case unify = "Unify"
     case batch = "Batch"
     case generation = "AI Generation"
-    case automation = "Automation"
-    case workflows = "Workflows"
+    /// Workflows: record, edit, save and run saved workflows. Its automation and CLI name stays `automation`.
+    case automation = "Workflows"
     case settings = "Settings"
     case help = "Help"
 
     var railPage: Page {
         switch self {
         case .generation: .media
-        case .workflows, .automation: .batch
+        case .automation: .batch
         default: self
         }
     }
@@ -33,7 +33,7 @@ enum Page: String, CaseIterable {
     var sectionPages: [Page] {
         switch railPage {
         case .media: [.media, .generation]
-        case .batch: [.batch, .workflows, .automation]
+        case .batch: [.batch, .automation]
         default: []
         }
     }
@@ -41,7 +41,6 @@ enum Page: String, CaseIterable {
     var sectionTitle: String {
         switch self {
         case .generation: "AI"
-        case .automation: "Repeat"
         default: rawValue
         }
     }
@@ -50,8 +49,7 @@ enum Page: String, CaseIterable {
     var accessibilityTitle: String {
         switch self {
         case .generation: "AI, generate media"
-        case .workflows: "Workflows, saved workflows"
-        case .automation: "Repeat, automation"
+        case .automation: "Workflows, record and run saved workflows"
         default: rawValue
         }
     }
@@ -68,7 +66,6 @@ enum Page: String, CaseIterable {
         case .batch: "square.stack"
         case .generation: "sparkles.rectangle.stack"
         case .automation: "flowchart"
-        case .workflows: "folder"
         case .settings: "gearshape"
         case .help: "questionmark.circle"
         }
@@ -83,10 +80,10 @@ enum Page: String, CaseIterable {
         case .text: "Add titles, text overlays, and watermarks."
         case .export: "Choose an output preset, framing, and destination for the current file."
         case .unify: "Turn many photos and videos into one finished video with a chosen style."
-        case .batch: "Choose many files and export them all with one preset."
+        case .batch: "Apply edits to the selected files, then export them all with one preset."
         case .generation: "Generate and clean up images and videos with OpenRouter."
-        case .automation: "Automation. Record edits and build a workflow to repeat on other files."
-        case .workflows: "Browse saved workflows and send one to Batch."
+        case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection "
+            + "or the Unify reel."
         case .settings: "Configure keyboard shortcuts, tooltips and appearance."
         case .help: "Learn Lutty with step-by-step tutorials."
         }
@@ -96,9 +93,17 @@ enum Page: String, CaseIterable {
     var railDetail: String {
         switch self {
         case .batch:
-            "Export many files with one preset. Also here, from the title: Workflows (saved workflows) and "
-                + "Repeat (automation)."
+            "Apply edits to the selected files and export them. Also here, from the title: Workflows (record and "
+                + "run saved workflows)."
         default: detail
+        }
+    }
+
+    /// Other words the command palette finds this page by, such as the names it had before.
+    var paletteKeywords: [String] {
+        switch self {
+        case .automation: ["automation", "repeat", "record", "workflow"]
+        default: []
         }
     }
 
@@ -109,6 +114,7 @@ enum Page: String, CaseIterable {
         switch self {
         case .looks: "looks"
         case .generation: "generation"
+        case .automation: "automation"
         default: rawValue.lowercased()
         }
     }
@@ -124,8 +130,8 @@ enum Page: String, CaseIterable {
         case .unify: .unifyTab
         case .batch: .batchTab
         case .generation: .generationTab
+        // ⌘9 (Go to Workflows, Alternate) opens this page too; both actions are kept so saved profiles resolve.
         case .automation: .automationTab
-        case .workflows: .workflowsTab
         case .settings: .settingsTab
         case .help: nil
         }

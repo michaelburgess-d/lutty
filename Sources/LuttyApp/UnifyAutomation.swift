@@ -85,7 +85,7 @@ struct UnifyWorkflowControls: View {
                     }
                 }
                 .disabled(unifyWorkflows.isEmpty || !automation.canEdit || automation.running)
-                Button("Edit Workflows in Automation") { workspace.page = .automation }
+                Button("Edit Workflows") { workspace.page = .automation }
                 Divider()
                 Button("Open Reel Recipe…", action: openRecipe)
                 Button("Save Reel Recipe…", action: saveRecipe)

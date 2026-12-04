@@ -182,8 +182,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .unifyTab: "Go to Unify"
         case .batchTab: "Go to Batch"
         case .generationTab: "Go to AI Generation"
-        case .automationTab: "Go to Automation"
-        case .workflowsTab: "Go to Workflows"
+        case .automationTab: "Go to Workflows"
+        // Workflows and Repeat became one page. Both actions open it so saved shortcut profiles still resolve.
+        case .workflowsTab: "Go to Workflows (Alternate)"
         case .settingsTab: "Go to Settings"
         case .previousMedia: "Previous Media"
         case .nextMedia: "Next Media"

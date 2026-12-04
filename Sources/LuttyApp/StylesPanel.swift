@@ -45,7 +45,7 @@ struct StylesPanel: View {
                                 action: workspace.importLooks)
                 LuttyIconMenu(title: "Apply to Other Media", systemImage: "square.stack",
                               detail: "Apply these styles to selected media, filtered media, or the folder.") {
-                    Button("Selected Media") { workspace.applyStyle(to: workspace.mediaSelection) }
+                    Button("Selected Media") { workspace.applyStyle(to: workspace.selectedTargets) }
                     Button("Filtered Media") { workspace.applyStyle(to: Set(workspace.visibleMedia)) }
                     Button("Entire Folder") { workspace.applyLookToFolder() }
                     Toggle("Include Video Input Settings", isOn: $workspace.copyStyleInput)

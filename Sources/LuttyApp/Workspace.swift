@@ -135,11 +135,11 @@ final class Workspace: ObservableObject {
     /// keeps its place; a tab whose filters match nothing shows an empty strip.
     var showsTraySelector: Bool { !media.isEmpty || !visibleMedia.isEmpty }
 
-    /// The media the shared selector lists on the current tab, in order.
+    /// The media the shared selector lists on the current tab, in order: the library filter's files everywhere but
+    /// Unify, whose browser keeps its own filters.
     var trayMedia: [URL] {
         switch traySelectorRole {
         case .choose: visibleMedia
-        case .batchSelection: workflow.visibleBatchMedia(media)
         case .storyboardMembership: unifyVisibleMedia
         }
     }
@@ -183,7 +183,8 @@ final class Workspace: ObservableObject {
         }
     }
     @Published var showExamples = true
-    @Published var mediaSelection: Set<URL> = []
+    /// The one library filter's search text and kind, with `workflow.mediaMarkFilter` its mark (`libraryFilter`).
+    /// Media's inspector and Batch's toolbar edit the same values; `visibleMedia` lists what they match.
     @Published var mediaSearch = "" { didSet { invalidateMediaLists() } }
     @Published var mediaKind = MediaKind.all { didSet { invalidateMediaLists() } }
     @Published var mediaSort = MediaSort.name { didSet { mediaOrderChanged(oldValue != mediaSort) } }
@@ -211,6 +212,8 @@ final class Workspace: ObservableObject {
     var mediaDates: [URL: Date] = [:]
     @Published var mediaInfoRevision = 0
     var pendingPosters: Set<URL> = []
+    /// The last file added to or removed from the selection; shift-click extends from it, or from the current
+    /// file when there is none.
     var selectionAnchor: URL?
     private var cachedMedia: [URL]?
     private var cachedMarkedMedia: (revision: Int, urls: [URL])?
@@ -244,11 +247,40 @@ final class Workspace: ObservableObject {
         return marked
     }
 
+    /// The one library filter: search, kind and mark. Media's metadata filters (`mediaFilter`) apply on top.
+    var libraryFilter: LibraryFilter {
+        LibraryFilter(search: mediaSearch, kind: mediaKind.filterKind, mark: workflow.mediaMarkFilter)
+    }
+
+    /// Whether any filter hides part of the library, including Media's metadata filters.
+    var libraryFiltersActive: Bool { libraryFilter.isActive || !mediaFilter.isEmpty }
+
+    /// Shows the whole library again. The selection does not change.
+    func clearLibraryFilters() {
+        if !mediaSearch.isEmpty { mediaSearch = "" }
+        if mediaKind != .all { mediaKind = .all }
+        if workflow.mediaMarkFilter != nil { workflow.mediaMarkFilter = nil }
+        if !mediaFilter.isEmpty { mediaFilter = MediaFilterState() }
+    }
+
+    /// Selected files that the filters hide. They stay selected and are included when the selection is used.
+    var hiddenSelectionCount: Int {
+        batchSelection.isEmpty ? 0 : LibrarySelection.hiddenCount(batchSelection, shown: visibleMedia)
+    }
+
+    /// "12 selected (3 hidden by filters)".
+    var selectionSummary: String {
+        LibrarySelection.summary(selected: batchSelection.count, hidden: hiddenSelectionCount)
+    }
+
+    /// What a "Selected" command acts on: the selection when the current file is in it, otherwise the current file.
+    var selectedTargets: Set<URL> { LibrarySelection.targets(current: selection, selection: batchSelection) }
+
     private func filteredMedia(_ urls: [URL]) -> [URL] {
+        // Mark filtering is cached separately in `visibleMedia`, because marks change without a list change.
+        let filter = LibraryFilter(search: mediaSearch, kind: mediaKind.filterKind)
         let filtered = urls.filter { url in
-            let kind = GradeEngine.isVideo(url) ? MediaKind.video : .still
-            return (mediaKind == .all || mediaKind == kind) &&
-                (mediaSearch.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(mediaSearch))
+            filter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked)
         }
         // Name and Modified without a group or metadata filter keep the immediate scan-based order.
         if mediaCatalogNeeded { return catalogOrdered(filtered) }
@@ -607,19 +639,18 @@ final class Workspace: ObservableObject {
     @Published var exportFillColor = "000000"
     @Published var exportDirectory: URL?
     @Published var deliveryBudget = DeliveryBudget()
+    /// The one multi-selection. Media, the tray on every tab but Unify, Batch, Copy and Paste Edits, recipes, styles
+    /// and workflows all use it; the UI calls it "the selection". A plain click on a tile never changes it.
     @Published var batchSelection: Set<URL> = [] {
         didSet {
             if oldValue != batchSelection, batchEnhance.running { batchEnhanceMembershipChanged() }
         }
     }
-    /// The last file added to or removed from the Batch selection; shift-click in the media selector extends from it.
-    var batchSelectionAnchor: URL?
+    /// What Batch's Apply section commits to the selection. Choosing a Batch workflow elsewhere shows Workflow.
+    @Published var batchApplyKind = BatchApplyKind.enhance
+    var batchWorkflowWatch: AnyCancellable?
     @Published var batchTarget = ExportTarget.custom
     @Published var batchCustomExport = CustomExportSettings()
-    @Published var batchStyle = ""
-    @Published var batchStyleStrength = 1.0
-    @Published var batchApplyPicture = false
-    @Published var batchPicture = PictureAdjustments()
     @Published var exportScope = AppExportScope.current
     @Published var exportLocation = false
     @Published var highDefCodec = "prores"
@@ -883,6 +914,12 @@ final class Workspace: ObservableObject {
     }
 
     init() {
+        // Workflows' "Use in Batch" sets the Batch workflow, so Batch's Apply picker shows Workflow.
+        batchWorkflowWatch = automation.$batchWorkflowID.dropFirst().removeDuplicates()
+            .sink { [weak self] id in
+                guard id != nil else { return }
+                MainActor.assumeIsolated { self?.batchApplyKind = .workflow }
+            }
         profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
         profilePreviewRequest = profileTabRequest
         playerRateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in

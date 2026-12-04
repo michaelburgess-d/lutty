@@ -102,3 +102,15 @@ import Testing
     #expect(TooltipLayout.frame(size: CGSize(width: 124, height: 40),
           for: nearEdge, in: screen, placement: .left) == nil)
 }
+
+/// Repeat and Workflows merged into one Workflows page. ⌘8 and ⌘9 both stay, so saved profiles still resolve, and
+/// neither title names the old pages.
+@Test(.fastTest, .timeLimit(.minutes(1))) func bothWorkflowsTabActionsSurviveTheMerge() {
+    #expect(ShortcutAction.automationTab.defaults == [ShortcutChord("8", .command)])
+    #expect(ShortcutAction.workflowsTab.defaults == [ShortcutChord("9", .command)])
+    for action in [ShortcutAction.automationTab, .workflowsTab] {
+        #expect(action.title.hasPrefix("Go to Workflows"))
+        #expect(action.group == .navigation)
+    }
+    #expect(!ShortcutAction.allCases.contains { $0.title.contains("Repeat") || $0.title.contains("Automation") })
+}

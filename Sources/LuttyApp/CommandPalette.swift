@@ -429,7 +429,7 @@ extension Workspace {
         for target in Page.allCases {
             let keys = target.shortcut.map { profile.bindings(for: $0).map(\.display) } ?? []
             add(PaletteEntry(id: "tab:\(target.automationName)", kind: .tab, title: target.rawValue,
-                             keywords: [target.sectionTitle, "tab", "page"],
+                             keywords: [target.sectionTitle, "tab", "page"] + target.paletteKeywords,
                              shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "), suggestedAction: "Open"),
                 .tab(target))
         }

@@ -40,7 +40,7 @@ final class PhotosWorkspace: ObservableObject {
         let continuation: CheckedContinuation<PhotosTransfer?, any Error>
     }
 
-    func importItems(_ items: [PhotosPickerItem], workspace: Workspace, forBatch: Bool) {
+    func importItems(_ items: [PhotosPickerItem], workspace: Workspace, selectsImported: Bool) {
         guard importTask == nil, !items.isEmpty else { return }
         let jobs = workspace.jobs
         let startPage = workspace.page
@@ -82,8 +82,9 @@ final class PhotosWorkspace: ObservableObject {
 
             if let workspace, let first = files.first {
                 workspace.add(files, preservingOrder: true)
-                if forBatch { workspace.batchSelection.formUnion(files) }
-                if workspace.page == startPage && !forBatch { workspace.select(first) }
+                // From Batch, imported files join the selection and the current file stays.
+                if selectsImported { workspace.batchSelection.formUnion(files) }
+                if workspace.page == startPage && !selectsImported { workspace.select(first) }
             }
             let imported = "Imported \(files.count) of \(items.count) items from Photos."
             let summary = Task.isCancelled ? "Import stopped. " + imported : imported
@@ -184,7 +185,8 @@ struct PhotosImportControl<Leading: View>: View {
     @ObservedObject private var photos: PhotosWorkspace
     @StateObject private var picker = Picker()
     let workspace: Workspace
-    let forBatch: Bool
+    /// Adds the imported files to the selection, as Batch's Selection section does.
+    let selectsImported: Bool
     let leading: Leading
 
     private final class Picker: ObservableObject {
@@ -192,9 +194,9 @@ struct PhotosImportControl<Leading: View>: View {
         @Published var selection: [PhotosPickerItem] = []
     }
 
-    init(workspace: Workspace, forBatch: Bool = false, @ViewBuilder leading: () -> Leading) {
+    init(workspace: Workspace, selectsImported: Bool = false, @ViewBuilder leading: () -> Leading) {
         self.workspace = workspace
-        self.forBatch = forBatch
+        self.selectsImported = selectsImported
         self.leading = leading()
         _photos = ObservedObject(wrappedValue: workspace.photos)
     }
@@ -242,7 +244,7 @@ struct PhotosImportControl<Leading: View>: View {
                       photoLibrary: .shared())
         .onChange(of: picker.selection) { _, selection in
             guard !selection.isEmpty else { return }
-            photos.importItems(selection, workspace: workspace, forBatch: forBatch)
+            photos.importItems(selection, workspace: workspace, selectsImported: selectsImported)
             picker.selection = []
         }
     }

@@ -148,8 +148,6 @@ struct WorkspaceView: View {
             }
         case .automation:
             AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
-        case .workflows:
-            WorkflowsPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
         case .help:
             TutorialPanel(workspace: workspace, paneWidth: inspectorWidth)
         default:
@@ -253,7 +251,7 @@ struct WorkspaceView: View {
             UnifyPanel(workspace: workspace, unify: workspace.unify)
         case .batch:
             BatchPanel(workspace: workspace)
-        case .generation, .automation, .workflows, .settings, .help:
+        case .generation, .automation, .settings, .help:
             EmptyView()
         }
     }

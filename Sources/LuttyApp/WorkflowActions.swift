@@ -16,18 +16,15 @@ extension Workspace {
         }
     }
 
-    func selectPicksForBatch() {
+    /// Makes the selection every file marked Pick, and only those.
+    func selectPicks() {
         batchSelection = Set(media.filter { workflow.mark(for: $0) == .pick })
-        page = .batch
+        selectionAnchor = nil
     }
 
+    /// Marks the selection on Batch; elsewhere the selection when the current file is in it, or the current file.
     func markCurrent(_ mark: MediaMark) {
-        if page == .batch {
-            workflow.mark(mark, urls: batchSelection)
-        } else if let selection {
-            let targets = mediaSelection.contains(selection) ? mediaSelection : [selection]
-            workflow.mark(mark, urls: targets)
-        }
+        workflow.mark(mark, urls: page == .batch ? batchSelection : selectedTargets)
     }
 
     func saveCurrentFrame() {

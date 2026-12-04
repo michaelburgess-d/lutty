@@ -65,8 +65,7 @@ struct LuttyPaneMasthead: View {
     }
 
     /// Type size, width and word gap for a grouped title, widest first. Both groups fit at the normal title size:
-    /// "Batch | Workflows | Repeat" lays out at 287pt of the 304pt a 340pt pane leaves. Later entries are a safety
-    /// net only.
+    /// "Batch | Workflows" lays out well inside the 304pt a 340pt pane leaves. Later entries are a safety net only.
     private static let titleFits: [SectionTitleFit] = [
         .init(size: 23, width: .standard, gap: 8), .init(size: 20, width: .standard, gap: 7),
         .init(size: 17, width: .standard, gap: 6), .init(size: 17, width: .condensed, gap: 5),
@@ -195,7 +194,7 @@ struct TabArtwork: View {
     private static let names: [Page: String] = [
         .media: "TabMedia", .looks: "TabStyles", .picture: "TabPicture", .audio: "TabAudio", .text: "TabText",
         .export: "TabExport", .unify: "TabUnify", .batch: "TabBatch", .settings: "TabSettings",
-        .generation: "TabGeneration", .automation: "TabAutomation", .workflows: "TabWorkflows", .help: "TabHelp",
+        .generation: "TabGeneration", .automation: "TabWorkflows", .help: "TabHelp",
     ]
     private static let cache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()

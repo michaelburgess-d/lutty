@@ -2,12 +2,13 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-// One-press Enhance for the Batch (Plans/90-one-press-enhance.md, stage 2). It runs the same core runner as the
-// Enhance bar on every Batch member, including members a filter hides, one source at a time, then commits every
-// change as one undoable "Enhance Batch" edit. Nothing is written until every source has been analysed and
-// rechecked, so Cancel, a Batch change or a changed file leaves every edit as it was.
+// One-press Enhance for the selection (Plans/90-one-press-enhance.md, stage 2; Plans/55). Batch's Apply section
+// runs it. It runs the same core runner as the Enhance bar on every selected file, including files a filter hides,
+// one source at a time, then commits every change as one undoable "Enhance Selection" edit. Nothing is written
+// until every source has been analysed and rechecked, so Cancel, a selection change or a changed file leaves every
+// edit as it was.
 
-/// What the Batch panel shows for Batch Enhance.
+/// What Batch's Apply section shows for Enhance.
 struct BatchEnhanceState {
     var running = false
     /// True once a run has taken over 500 ms, so quick runs never flash a progress bar.
@@ -18,7 +19,7 @@ struct BatchEnhanceState {
     var summary: String?
 }
 
-/// One Batch member as captured when Enhance was pressed.
+/// One selected file as captured when Enhance was pressed.
 private struct BatchEnhanceTarget: Sendable {
     let url: URL
     let grade: Grade
@@ -41,7 +42,7 @@ private enum BatchEnhanceItem: Sendable {
 extension Workspace {
     /// Why Batch Enhance cannot start now. Nil means it can.
     var batchEnhanceUnavailableReason: String? {
-        if batchSelection.isEmpty { return "Add photos or videos to the Batch first." }
+        if batchSelection.isEmpty { return "Select photos or videos first." }
         if automation.running { return "Wait for the running workflow to finish." }
         if EnhancePreferences.steps(video: false).isEmpty && EnhancePreferences.steps(video: true).isEmpty {
             return "Tick at least one step in the Enhance menu."
@@ -49,7 +50,7 @@ extension Workspace {
         return nil
     }
 
-    /// Runs the ticked Enhance steps on every Batch member and commits the result as one edit.
+    /// Runs the ticked Enhance steps on every selected file and commits the result as one edit.
     func enhanceBatch() {
         if let reason = batchEnhanceUnavailableReason {
             batchEnhance.summary = reason
@@ -68,7 +69,7 @@ extension Workspace {
             return steps.isEmpty ? nil : (url, steps)
         }
         batchEnhance = BatchEnhanceState(running: true, done: 0, total: selected.count)
-        status = "Enhancing \(selected.count) Batch files…"
+        status = "Enhancing \(selected.count) selected files…"
         Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             guard let self, self.batchEnhanceRequest == request, self.batchEnhance.running else { return }
@@ -110,7 +111,7 @@ extension Workspace {
                 }
                 guard let self, self.batchEnhanceRequest == request, !Task.isCancelled else { return }
                 guard self.batchSelection == members else {
-                    self.finishBatchEnhance("The Batch changed, so Enhance stopped. Nothing was changed.")
+                    self.finishBatchEnhance("The selection changed, so Enhance stopped. Nothing was changed.")
                     return
                 }
                 items.append(item)
@@ -126,7 +127,7 @@ extension Workspace {
 
     func batchEnhanceMembershipChanged() {
         stopBatchEnhance(announce: false)
-        finishBatchEnhance("Batch membership changed. Enhance stopped before applying any edits.")
+        finishBatchEnhance("The selection changed. Enhance stopped before applying any edits.")
     }
 
     private func stopBatchEnhance(announce: Bool) {
@@ -154,7 +155,7 @@ extension Workspace {
 
     private func commitBatchEnhance(_ items: [BatchEnhanceItem], members: Set<URL>, noSteps: Int, outsideFolder: Int) {
         guard batchSelection == members else {
-            finishBatchEnhance("The Batch changed, so Enhance stopped. Nothing was changed.")
+            finishBatchEnhance("The selection changed, so Enhance stopped. Nothing was changed.")
             return
         }
         var changes: [EditHistoryChange] = []
@@ -256,7 +257,7 @@ extension Workspace {
 
         if !changes.isEmpty {
             if reopenCrop { cancelCrop() }
-            applyGradeChanges(changes, grades: grades, label: "Enhance Batch", scope: .batch, enhance: recording)
+            applyGradeChanges(changes, grades: grades, label: "Enhance Selection", scope: .batch, enhance: recording)
             if reopenCrop, page == .picture { beginCrop() }
             for receipt in receipts { enhanceReceipts[receipt.asset] = receipt }
             // Receipts are a session convenience; keep the store bounded, as the Enhance bar does.
@@ -270,10 +271,10 @@ extension Workspace {
         let total = members.count
         var parts: [String] = []
         if changes.isEmpty {
-            parts.append("Enhance changed nothing in the \(total) Batch \(total == 1 ? "file" : "files").")
+            parts.append("Enhance changed nothing in the \(total) selected \(total == 1 ? "file" : "files").")
         } else {
             let steps = EnhanceStep.allCases.compactMap { step in applied[step].map { "\(step.barTitle) \($0)" } }
-            parts.append("Enhanced \(changes.count) of \(total) Batch files (\(steps.joined(separator: ", "))). "
+            parts.append("Enhanced \(changes.count) of \(total) selected files (\(steps.joined(separator: ", "))). "
                 + "Undo restores them all.")
         }
         if unchanged > 0 { parts.append("\(unchanged) already looked fine or had those steps off.") }
@@ -290,7 +291,7 @@ extension Workspace {
     }
 }
 
-/// Analyses one Batch member off the main actor with the Enhance bar's runner.
+/// Analyses one selected file off the main actor with the Enhance bar's runner.
 private enum BatchEnhanceAnalysis {
     static func analyse(_ target: BatchEnhanceTarget, engine: GradeEngine) async throws -> BatchEnhanceItem {
         try Task.checkCancellation()

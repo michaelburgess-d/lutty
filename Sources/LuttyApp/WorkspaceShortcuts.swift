@@ -46,11 +46,12 @@ extension Workspace {
             // The shared tray's transport is on screen on every tab, so its keys follow it.
             if isVideo { scopes.insert(.video) }
             return scopes
-        case .automation, .workflows, .settings, .help:
+        case .automation, .settings, .help:
             if isVideo { scopes.insert(.video) }
             return scopes
         }
-        if page == .media || page == .batch { scopes.insert(.browser) }
+        // Select Shown and Clear Selection act on the one selection, which the tray shows on every tab with it.
+        scopes.insert(.browser)
         if selection != nil { scopes.insert(.asset) }
         if cropEditing { scopes.insert(.crop) }
         // Batch shows the shared canvas and tray too, so the transport keys work there as on the editing tabs.
@@ -138,7 +139,7 @@ extension Workspace {
         case .batchTab: page = .batch
         case .generationTab: page = .generation
         case .automationTab: page = .automation
-        case .workflowsTab: page = .workflows
+        case .workflowsTab: page = .automation
         case .settingsTab: page = .settings
         case .focusGenerationPrompt: generation.focusPrompt()
         case .addGenerationReference:
@@ -151,13 +152,9 @@ extension Workspace {
         case .extendNextMedia: navigateMedia(by: 1, extending: true)
         case .focusSearch: searchFocusRequest += 1
         case .selectVisible:
-            if page == .batch { batchSelection.formUnion(workflow.visibleBatchMedia(media)) }
-            else if page == .unify { unify.add(unifyVisibleMedia) }
-            else { mediaSelection = Set(visibleMedia) }
+            if page == .unify { unify.add(unifyVisibleMedia) } else { selectShown() }
         case .clearSelection:
-            if page == .batch { batchSelection = []; batchSelectionAnchor = nil }
-            else if page == .unify { unify.clear() }
-            else { mediaSelection = [] }
+            if page == .unify { unify.clear() } else { clearSelection() }
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)

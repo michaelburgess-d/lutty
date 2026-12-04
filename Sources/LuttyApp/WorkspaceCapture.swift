@@ -47,7 +47,7 @@ extension Workspace {
         if let captureContent {
             // A canvas showing media needs its rendered frame: AppKit's view capture reads the Metal layer as black.
             let needsFrame = page == .batch ? selection != nil
-                : ![.unify, .settings, .generation, .automation, .workflows, .help].contains(page)
+                : ![.unify, .settings, .generation, .automation, .help].contains(page)
             guard image != nil || !needsFrame else {
                 // A probe noticed the window is ready; render again so the Viewer delivers the frame.
                 if page == .batch { requestViewerRedraw() }

@@ -134,6 +134,10 @@ struct WorkspaceState: Codable {
         var sort = "name"
         var mark: MediaMark?
 
+        var library: LibraryFilter {
+            LibraryFilter(search: search, kind: LibraryFilter.Kind(rawValue: kind) ?? .all, mark: mark)
+        }
+
         mutating func update(_ command: Invocation, includeSort: Bool = true) throws {
             if let value = command["kind"] {
                 kind = try command.choice(value, from: ["all", "still", "video"], label: "kind")
@@ -159,6 +163,11 @@ struct WorkspaceState: Codable {
 
         static let editorPages = WorkspaceSurface.stagePages
         static let pages = WorkspaceSurface.allPages
+        /// Other names `view page` and `ui screenshot --page` accept: Styles is `looks`, and the former Workflows
+        /// page is now part of the Workflows page named `automation`.
+        static let pageAliases = ["styles": "looks", "workflows": "automation"]
+
+        static func page(named name: String) -> String { pageAliases[name] ?? name }
 
         mutating func navigate(to destination: String) {
             if page != destination { previewMode = nil }
@@ -296,11 +305,11 @@ struct WorkspaceState: Codable {
 
     func filtered(using override: Filter? = nil) -> [String] {
         let filter = override ?? self.filter
+        // The app's one library filter: Media, Batch and the tray list the same files.
+        let library = filter.library
         let candidates = files.filter { file in
             let url = URL(fileURLWithPath: file)
-            return (filter.kind == "all" || (filter.kind == "video") == GradeEngine.isVideo(url)) &&
-                (filter.search.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(filter.search)) &&
-                (filter.mark.map { $0 == mark(for: file) } ?? true)
+            return library.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: mark(for: file))
         }
         let dates: [String: Date] = filter.sort == "modified" ? Dictionary(uniqueKeysWithValues: candidates.map { file in
             let date = try? URL(fileURLWithPath: file).resourceValues(forKeys: [.contentModificationDateKey])

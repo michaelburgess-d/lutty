@@ -34,8 +34,9 @@ struct RecipeControls: View {
                     LuttyIconMenu(title: "Apply Recipe", systemImage: "checkmark.circle") {
                         Button("Current Media") { apply(current, to: workspace.selection.map { [$0] } ?? []) }
                             .disabled(workspace.selection == nil)
-                        Button("Selected Media") { apply(current, to: workspace.mediaSelection) }
-                            .disabled(workspace.mediaSelection.isEmpty)
+                        // The selection when the current file is in it, otherwise the current file.
+                        Button("Selected Media") { apply(current, to: workspace.selectedTargets) }
+                            .disabled(workspace.selectedTargets.isEmpty)
                     }
                     .disabled(state.included.isEmpty)
                 }

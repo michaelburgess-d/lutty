@@ -457,7 +457,7 @@ final class MediaSectionCollapse: ObservableObject {
     }
 }
 
-/// How much of a group the media selection or Batch holds. Only the group's shown items count.
+/// How much of a group the selection holds. Only the group's shown items count.
 enum MediaSectionCoverage: Equatable {
     case empty, partial(Int), full
 
@@ -468,42 +468,18 @@ enum MediaSectionCoverage: Equatable {
 }
 
 extension Workspace {
-    /// The header checkbox. Selecting adds the group's shown items to the media selection and keeps any other
-    /// selected items, like Command-click does for one item. If the current item is outside the group, the group's
-    /// first item becomes current and the anchor for Shift-click, unless `movesCurrent` is false (a collapsed group,
-    /// which would otherwise open to show it) and there is a current item. Deselecting removes only this group's
-    /// items; if the current item was among them, the first remaining selected item in list order becomes current.
-    func toggleMediaSectionSelection(_ urls: [URL], movesCurrent: Bool = true) {
-        guard let first = urls.first else { return }
-        if MediaSectionCoverage(urls, in: mediaSelection) == .full {
-            mediaSelection.subtract(urls)
-            if let selection, urls.contains(selection) {
-                let next = visibleMedia.first(where: { mediaSelection.contains($0) })
-                selectionAnchor = next
-                select(next, keepSelection: true)
-            } else if let anchor = selectionAnchor, urls.contains(anchor) {
-                selectionAnchor = selection.flatMap { mediaSelection.contains($0) ? $0 : nil }
-            }
+    /// The header checkbox. Selecting adds the group's shown items to the selection and keeps any other selected
+    /// items, like Command-click does for one item. Deselecting removes only this group's items. The current item
+    /// never changes.
+    func toggleMediaSectionSelection(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if MediaSectionCoverage(urls, in: batchSelection) == .full {
+            batchSelection.subtract(urls)
+            if let anchor = selectionAnchor, urls.contains(anchor) { selectionAnchor = nil }
         } else {
-            mediaSelection.formUnion(urls)
-            if let selection, urls.contains(selection) {
-                selectionAnchor = selection
-            } else if !movesCurrent, selection != nil {
-                return
-            } else {
-                selectionAnchor = first
-                select(first, keepSelection: true)
-            }
+            batchSelection.formUnion(urls)
+            selectionAnchor = urls.last
         }
-    }
-
-    /// Adds the group's shown items to the Batch selection. Items already in Batch, and other Batch items, stay.
-    func addMediaSectionToBatch(_ urls: [URL], title: String) {
-        let added = urls.filter { !batchSelection.contains($0) }
-        guard !added.isEmpty else { return }
-        batchSelection.formUnion(added)
-        status = added.count == 1 ? "Added 1 item from \(title) to Batch."
-            : "Added \(added.count) items from \(title) to Batch."
     }
 }
 
@@ -542,9 +518,9 @@ enum MediaSectionTitle {
     }
 }
 
-/// A group heading in the Media grid: collapse, select-all checkbox, title, item count, total duration and Add to
-/// Batch. The title is a VoiceOver header carrying the counts; the controls are separate elements beside it. In a
-/// narrow inspector the title truncates first and the counts and controls keep their size.
+/// A group heading in the Media grid: collapse, select-all checkbox, title, item count and total duration. The title
+/// is a VoiceOver header carrying the counts; the controls are separate elements beside it. In a narrow inspector
+/// the title truncates first and the counts and controls keep their size.
 struct MediaSectionHeader: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var collapse: MediaSectionCollapse
@@ -553,8 +529,7 @@ struct MediaSectionHeader: View {
 
     var body: some View {
         let collapsed = collapse.contains(section.id)
-        let selected = MediaSectionCoverage(section.urls, in: workspace.mediaSelection)
-        let batch = MediaSectionCoverage(section.urls, in: workspace.batchSelection)
+        let selected = MediaSectionCoverage(section.urls, in: workspace.batchSelection)
         let details = [section.countText, section.durationText].compactMap { $0 }.joined(separator: " · ")
         HStack(spacing: 4) {
             Button { collapse.toggle(section.id) } label: {
@@ -570,7 +545,7 @@ struct MediaSectionHeader: View {
             .optionTooltip(collapsed ? "Expand Group" : "Collapse Group",
                            detail: "Shows or hides this group’s items. Selected items stay selected.")
 
-            Button { workspace.toggleMediaSectionSelection(section.urls, movesCurrent: !collapsed) } label: {
+            Button { workspace.toggleMediaSectionSelection(section.urls) } label: {
                 Image(systemName: checkboxSymbol(selected))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(selected == .empty ? LuttyTheme.secondary : LuttyTheme.accent)
@@ -585,7 +560,7 @@ struct MediaSectionHeader: View {
             .accessibilityHint(selected == .full ? "Deselects this group’s items. Other selected items stay selected."
                                : "Selects every item shown in this group. Other selected items stay selected.")
             .optionTooltip(selected == .full ? "Deselect Group" : "Select Group",
-                           detail: "Applies to the items shown in this group. Other selected items stay selected; Command-click and Shift-click on tiles work as before.")
+                           detail: "Applies to the items shown in this group. Other selected items stay selected; Command-click, Shift-click and the tiles' checks work as before.")
 
             Text(section.title)
                 .font(LuttyTheme.secondaryFont.weight(.semibold))
@@ -602,12 +577,6 @@ struct MediaSectionHeader: View {
                 .lineLimit(1)
                 .fixedSize()
                 .accessibilityHidden(true)
-            LuttyIconButton(title: "Add \(section.title) to Batch", systemImage: "rectangle.stack.badge.plus",
-                            detail: batchDetail(batch)) {
-                workspace.addMediaSectionToBatch(section.urls, title: section.title)
-            }
-            .disabled(batch == .full || section.urls.isEmpty)
-            .accessibilityValue(batchValue(batch))
         }
         .padding(.top, 6)
         .accessibilityElement(children: .contain)
@@ -619,10 +588,8 @@ struct MediaSectionHeader: View {
         }
         .contextMenu {
             Button(selected == .full ? "Deselect Group" : "Select Group") {
-                workspace.toggleMediaSectionSelection(section.urls, movesCurrent: !collapsed)
+                workspace.toggleMediaSectionSelection(section.urls)
             }
-            Button("Add Group to Batch") { workspace.addMediaSectionToBatch(section.urls, title: section.title) }
-                .disabled(batch == .full)
             Button(collapsed ? "Expand Group" : "Collapse Group") { collapse.toggle(section.id) }
         }
     }
@@ -640,22 +607,6 @@ struct MediaSectionHeader: View {
         case .empty: "None selected"
         case .partial(let count): "\(count) of \(section.urls.count) selected"
         case .full: section.urls.count == 1 ? "Selected" : "All \(section.urls.count) selected"
-        }
-    }
-
-    private func batchValue(_ coverage: MediaSectionCoverage) -> String {
-        switch coverage {
-        case .empty: "Not in Batch"
-        case .partial(let count): "\(count) of \(section.urls.count) in Batch"
-        case .full: "In Batch"
-        }
-    }
-
-    private func batchDetail(_ coverage: MediaSectionCoverage) -> String {
-        switch coverage {
-        case .full: "Every item shown in this group is in Batch."
-        case .partial(let count): "\(count) of \(section.urls.count) are in Batch. Adds the rest; other Batch items stay."
-        case .empty: "Adds the items shown in this group to Batch. Other Batch items stay."
         }
     }
 

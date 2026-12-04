@@ -285,8 +285,6 @@ extension Workspace {
              usesEnhance ? enhanceDeclined(for: $0) : [])
         }
         let styles = importedLayerStyles
-        let preset = batchTarget
-        let custom = batchCustomExport
         let monitor = jobs
         let job = monitor.start(workflow.name, kind: .automation)
         monitor.update(job, completed: 0, total: originals.count)
@@ -314,12 +312,6 @@ extension Workspace {
                         sourceRevisions[url] = revision
                     }
                     let video = GradeEngine.isVideo(url)
-                    if purpose == .export || purpose == .batchPreview {
-                        let settings = preset == .custom ? custom.settings(video: video) : [:]
-                        guard try !ProductionExport.outputExtensions(source: url, preset: preset.rawValue, settings: settings).isEmpty else {
-                            throw LuttyError.message("The Batch export preset does not support this asset.")
-                        }
-                    }
                     if usesMoments {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(url) : nil
                         let result = try await prepared.apply(to: grade, moments: originalMoments, source: url,
@@ -406,18 +398,10 @@ extension Workspace {
                     message = failed ? "Choose compatible assets to apply this workflow." :
                         "Applied workflow to \(grades.count) assets."
                 }
-                if purpose == .export, !grades.isEmpty {
-                    let eligible = urls.filter { grades[$0] != nil }
-                    let count = self.exportJobs.count
-                    failed = !self.enqueueExports(eligible, preset: preset, aspect: .keep,
-                        location: [.highDefImage, .highDefVideo].contains(preset), batch: true,
-                        workflowGrades: grades, workflowExportSettings: custom)
-                    message = failed ? self.status : "Queued \(self.exportJobs.count - count) exports using \(workflow.name)."
-                }
+                // The app no longer applies a workflow at export time: Batch applies it, then exports committed
+                // edits. The CLI's `export batch --workflow` keeps its headless pipeline.
                 if usesMoments, !failed {
-                    if purpose == .export {
-                        message += " Evaluated \(workflow.momentStepCount) moment steps for this export. The changes are temporary."
-                    } else if purpose == .preview || purpose == .batchPreview {
+                    if purpose == .preview {
                         message += " Previewed \(workflow.momentStepCount) moment steps. Apply the workflow to save them."
                     }
                 }

@@ -462,3 +462,54 @@ struct AutomationRunItem: Identifiable, Sendable {
     let id: URL
     let error: String?
 }
+
+/// What the app-wide record command does now. The menu bar uses it, so recording can start or pause on any tab.
+enum WorkflowRecordingCommand: Equatable, Sendable {
+    /// A recording is in progress; the command pauses it.
+    case pause
+    /// Record edits on the current file.
+    case recordCurrentFile
+    /// Unify is open: record changes to the Unify reel.
+    case recordUnify
+
+    var menuTitle: String {
+        switch self {
+        case .pause: "Pause Workflow Recording"
+        case .recordCurrentFile: "Record Workflow"
+        case .recordUnify: "Record Unify Changes"
+        }
+    }
+
+    /// The command for a recording state and the current page.
+    static func current(recording: Bool, onUnify: Bool) -> Self {
+        recording ? .pause : onUnify ? .recordUnify : .recordCurrentFile
+    }
+}
+
+extension Workspace {
+    var workflowRecordingCommand: WorkflowRecordingCommand {
+        .current(recording: automation.recordingAsset != nil || automation.recordingUnify, onUnify: page == .unify)
+    }
+
+    /// Why the record command cannot run now, or nil when it can.
+    var workflowRecordingUnavailableReason: String? {
+        let command = workflowRecordingCommand
+        guard command != .pause else { return nil }
+        if !automation.loaded { return "Workflows are still loading." }
+        if automation.running { return "Wait for the running workflow to finish." }
+        if !automation.canEdit { return "Wait for the workflow to finish saving or processing steps." }
+        if command == .recordCurrentFile, selection == nil { return "Select a photo or video to record edits on it." }
+        return nil
+    }
+
+    /// Starts recording on the current file, or on the Unify reel when Unify is open, or pauses the recording.
+    /// New steps go at the end of the workflow open in Workflows.
+    func performWorkflowRecordingCommand() {
+        guard workflowRecordingUnavailableReason == nil else { return }
+        switch workflowRecordingCommand {
+        case .pause: automation.pause()
+        case .recordUnify: automation.beginUnify()
+        case .recordCurrentFile: if let selection { automation.begin(on: selection) }
+        }
+    }
+}

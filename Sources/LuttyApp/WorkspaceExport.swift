@@ -86,7 +86,7 @@ extension Workspace {
         let sources: [URL]
         switch scope {
         case .current: sources = [selection]
-        case .selected: sources = media.filter { mediaSelection.contains($0) }
+        case .selected: sources = media.filter { batchSelection.contains($0) }
         case .filtered: sources = visibleMedia
         }
         return enqueueExports(sources, preset: exportTarget, aspect: exportAspect, location: exportLocation,
@@ -105,12 +105,10 @@ extension Workspace {
         return queued
     }
 
+    /// Batch's Export N: every selected file, including files the filters hide, with its committed edits. Nothing
+    /// is applied at export time; Batch's Apply section commits edits first, so the preview shows what exports.
     func exportBatch() {
-        let sources = media.filter { batchSelection.contains($0) }
-        if let automationWorkflow = automation.batchWorkflow {
-            runAutomation(automationWorkflow, on: sources, purpose: .export)
-            return
-        }
+        let sources = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
         enqueueExports(sources, preset: batchTarget, aspect: .keep,
                        location: [.highDefImage, .highDefVideo].contains(batchTarget), batch: true)
     }
@@ -120,31 +118,18 @@ extension Workspace {
     }
 
     @discardableResult
+    /// Queues each source with its committed edits. Batch exports use Batch's preset and custom settings.
     func enqueueExports(_ sources: [URL], preset: ExportTarget, aspect: ExportAspect,
                                 location: Bool, batch: Bool, quick: QuickExportConfiguration? = nil,
-                                workflowGrades: [URL: Grade]? = nil, workflowExportSettings: CustomExportSettings? = nil,
                                 tutorialSource: URL? = nil) -> Bool {
         if let tutorialSource, tutorials.run?.source == tutorialSource, tutorials.run?.pendingExport != nil {
             return false
         }
         // A clip that was never opened takes its camera's log tag as its default input, as the viewer would.
-        guard workflowGrades != nil || whenCameraTagsKnown(sources, { [weak self] in
+        guard whenCameraTagsKnown(sources, { [weak self] in
             self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
-                                 workflowGrades: workflowGrades, workflowExportSettings: workflowExportSettings,
                                  tutorialSource: tutorialSource)
         }) else { return true }
-        let batchRecipe: PortableEditRecipe.Prepared?
-        do {
-            batchRecipe = batch && workflowGrades == nil ? try workflow.batchRecipe?.prepared(groups: workflow.batchRecipeGroups,
-                                                                      availableStyles: importedLayerStyles) : nil
-        } catch {
-            status = error.localizedDescription
-            return false
-        }
-        if let batchRecipe, batchRecipe.runsAutoFrame {
-            return prepareAutoFramedBatch(sources, recipe: batchRecipe, preset: preset, aspect: aspect,
-                                          location: location, workflowExportSettings: workflowExportSettings)
-        }
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
         var pending: [AppExportJob] = []
         var skipped: [String] = []
@@ -154,7 +139,7 @@ extension Workspace {
             do {
                 let directory = overrideDirectory ?? defaultExportDirectory(for: source, batch: batch)
                 let settings = batch
-                    ? (preset == .custom ? (workflowExportSettings ?? batchCustomExport).settings(video: GradeEngine.isVideo(source)) : [:])
+                    ? (preset == .custom ? batchCustomExport.settings(video: GradeEngine.isVideo(source)) : [:])
                     : (quick?.settings(for: source) ?? exportSettings(for: source))
                 let formats = try ProductionExport.outputExtensions(source: source, preset: preset.rawValue, settings: settings)
                 guard !formats.isEmpty else {
@@ -165,22 +150,8 @@ extension Workspace {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                     preparedFolders.insert(directory)
                 }
-                var decision = workflowGrades?[source] ?? resolvedGrade(for: source)
+                var decision = resolvedGrade(for: source)
                 if source != selection || loadedAutoKey != autoKey { decision.autoAdjustment = nil }
-                if let batchRecipe {
-                    decision = batchRecipe.applying(to: decision)
-                } else if batch, workflowGrades == nil {
-                    if batchStyle == "current" {
-                        decision.look = grade.look
-                        decision.strength = grade.strength
-                        decision.styleLayers = grade.styleLayers
-                    } else if batchStyle != "" {
-                        decision.look = StockLook(rawValue: batchStyle).map(Cube.init(stock:)) ?? importedLayerStyles[batchStyle]
-                        decision.strength = batchStyleStrength
-                        decision.styleLayers = []
-                    }
-                    if batchApplyPicture { decision.picture = batchPicture }
-                }
                 for ext in formats {
                     let stem = source.deletingPathExtension().lastPathComponent + "__" + preset.rawValue
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
@@ -210,57 +181,6 @@ extension Workspace {
         if let first = skipped.first {
             status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
         }
-        return true
-    }
-
-    /// Frame each source with Auto Frame, then queue the batch once. The preparation is a background job: it can
-    /// be cancelled, quitting waits for it, and nothing is queued after it is cancelled. While one batch is being
-    /// prepared, another is not started.
-    private func prepareAutoFramedBatch(_ sources: [URL], recipe: PortableEditRecipe.Prepared, preset: ExportTarget,
-                                        aspect: ExportAspect, location: Bool,
-                                        workflowExportSettings: CustomExportSettings?) -> Bool {
-        guard exportPreparation == nil else {
-            status = "Auto Frame is still preparing the previous batch. Cancel it or wait for it to queue."
-            return false
-        }
-        let inputs = sources.map { ($0, recipe.applying(to: resolvedGrade(for: $0))) }
-        let title = sources.count == 1 ? sources[0].lastPathComponent : "\(sources.count) files"
-        let id = jobs.start("Auto Frame · \(title)", kind: .export, detail: "Preparing Auto Frame") { [weak self] in
-            self?.exportPreparation?.task.cancel()
-        }
-        let task = Task { [weak self] in
-            var framed = [URL: Grade]()
-            var failure: Error?
-            do {
-                for (index, (url, input)) in inputs.enumerated() {
-                    try Task.checkCancellation()
-                    framed[url] = try await GradeEngine().autoFramed(input, source: url)
-                    self?.jobs.update(id, detail: "Preparing Auto Frame", completed: index + 1, total: inputs.count)
-                }
-            } catch {
-                failure = error
-            }
-            guard let self else { return }
-            if self.exportPreparation?.id == id { self.exportPreparation = nil }
-            // No suspension between this check and queueing, so a cancellation always wins.
-            if Task.isCancelled || failure is CancellationError {
-                self.jobs.finish(id, state: .cancelled)
-                return
-            }
-            if let failure {
-                self.jobs.finish(id, state: .failed, detail: failure.localizedDescription)
-                self.status = failure.localizedDescription
-                return
-            }
-            let queued = self.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: true,
-                                             workflowGrades: framed, workflowExportSettings: workflowExportSettings)
-            if queued {
-                self.jobs.finish(id, detail: "Queued exports")
-            } else {
-                self.jobs.finish(id, state: .failed, detail: self.status)
-            }
-        }
-        exportPreparation = (id, task)
         return true
     }
 
