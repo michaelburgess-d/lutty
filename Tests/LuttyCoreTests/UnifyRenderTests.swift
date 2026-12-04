@@ -399,9 +399,16 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     let reported = await progress.values
     #expect(reported.last == 1 && reported == reported.sorted())
 
-    await #expect(throws: LuttyError.self) {
+    let originalIdentity = try #require(UnifyFileIdentity.regularFile(at: output))
+    let originalBytes = try Data(contentsOf: output)
+    let collision = try await #require(throws: UnifyPublicationFailure.self) {
         try await Unify.render(sources: sources, plan: project.plan, options: options, to: output)
     }
+    #expect(collision.errnoCode == EEXIST)
+    #expect(collision.url == output)
+    #expect(UnifyFileIdentity.regularFile(at: output) == originalIdentity)
+    #expect(try Data(contentsOf: output) == originalBytes)
+
     await #expect(throws: LuttyError.self) {
         try await Unify.render(sources: sources, plan: project.plan, options: options,
                                to: directory.appending(path: "movie.mov"))

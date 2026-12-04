@@ -377,11 +377,12 @@ enum UnifyCommands {
             _ = try await job.value
         } catch is CancellationError {
             throw CLIError.failed("E_CANCELLED", "The Unify render was cancelled.")
+        } catch let failure as UnifyPublicationFailure where failure.errnoCode == EEXIST && failure.url == output {
+            throw CLIError.failed("E_EXISTS", "Output already exists at \(output.path).")
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST)
+            && (error.userInfo[NSFilePathErrorKey] as? String) == output.path {
+            throw CLIError.failed("E_EXISTS", "Output already exists at \(output.path).")
         } catch {
-            let posix = (error as NSError).domain == NSPOSIXErrorDomain && (error as NSError).code == Int(EEXIST)
-            if posix || error.localizedDescription.hasPrefix("Output already exists") {
-                throw CLIError.failed("E_EXISTS", "Output already exists at \(output.path).")
-            }
             throw CLIError.failed("E_UNIFY", error.localizedDescription)
         }
         var result = try await inspect(output)
