@@ -102,7 +102,7 @@ struct WorkspaceStage: View {
 @MainActor
 struct WorkspaceTray: View {
     @ObservedObject var workspace: Workspace
-    let layout: PreviewLayout
+    let layout: LuttyCore.PreviewLayout
 
     var body: some View {
         VStack(spacing: 0) {
@@ -112,14 +112,14 @@ struct WorkspaceTray: View {
                     TransportView(workspace: workspace)
                     VideoFrameActions(workspace: workspace).padding(.trailing, 8)
                 }
-                .frame(height: PreviewLayout.transportHeight)
+                .frame(height: LuttyCore.PreviewLayout.transportHeight)
                 .background(LuttyTheme.rail)
                 .accessibilityIdentifier("lutty.tray.transport")
                 VStack(spacing: 0) {
                     TimelineEditor(workspace: workspace)
                     AudioTimeline(workspace: workspace)
                 }
-                .frame(height: PreviewLayout.videoLaneHeight + PreviewLayout.audioLaneHeight, alignment: .top)
+                .frame(height: LuttyCore.PreviewLayout.videoLaneHeight + LuttyCore.PreviewLayout.audioLaneHeight, alignment: .top)
                 .clipped()
                 .background(LuttyTheme.rail)
                 .accessibilityIdentifier("lutty.tray.timeline")

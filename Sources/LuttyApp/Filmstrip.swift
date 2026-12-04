@@ -1,3 +1,8 @@
+import AppKit
+import Combine
+import LuttyCore
+import SwiftUI
+
 /// The media selector at the bottom of the shared tray. It is one view for every tab: it lists the library in the
 /// same place with the same size, and only the click action and badges follow the tab (`TraySelectorRole`):
 /// choose the media to edit, change the Batch selection, or add and remove Unify sources.
