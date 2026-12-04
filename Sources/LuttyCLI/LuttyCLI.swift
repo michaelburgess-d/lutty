@@ -5,9 +5,10 @@ import LuttyCore
 @main
 struct LuttyCLI {
     static let legacy = [
-        Command("frame SOURCE OUTPUT [--lut FILE] [--slog3] [--time SECONDS]", 2...2,
-                values: ["lut", "time"], flags: ["slog3"]),
-        Command("export SOURCE OUTPUT [--lut FILE] [--slog3]", 2...2, values: ["lut"], flags: ["slog3"]),
+        Command("frame SOURCE OUTPUT [--lut FILE] [--slog3] [--input PROFILE] [--time SECONDS]", 2...2,
+                values: ["lut", "time", "input"], flags: ["slog3"]),
+        Command("export SOURCE OUTPUT [--lut FILE] [--slog3] [--input PROFILE]", 2...2,
+                values: ["lut", "input"], flags: ["slog3"]),
     ]
 
     static func main() async {
@@ -103,9 +104,23 @@ struct LuttyCLI {
         let file = URL(fileURLWithPath: source)
         try Render.requireNewFile(URL(fileURLWithPath: output))
         var grade = Grade()
+        guard command["slog3"] == nil || command["input"] == nil else {
+            throw CLIError.usage("Use either --slog3 or --input.")
+        }
         if command["slog3"] != nil {
             guard GradeEngine.isVideo(file) else { throw CLIError.usage("--slog3 requires a video.") }
             grade.input = .slog3Cine
+        } else if let name = command["input"] {
+            let profile = try command.choice(name, from: InputProfile.allCases.map(\.cliName), label: "input")
+            let input = InputProfile(cliName: profile) ?? .display
+            guard input.supported(for: file) == input else {
+                throw CLIError.usage("\(file.lastPathComponent) cannot use the \(profile) input.")
+            }
+            grade.input = input
+        } else {
+            // The default the app opens the file with: a video's camera log tag (Apple Log), then the sample names.
+            await PreviewMedia.CameraLogTags.shared.inspect(file)
+            grade.input = PreviewMedia.defaultInput(for: file, inherited: nil)
         }
         if let lut = command["lut"] { grade.look = try Cube(file: URL(fileURLWithPath: lut)) }
         let render = Render()

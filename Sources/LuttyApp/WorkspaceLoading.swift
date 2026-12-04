@@ -357,6 +357,7 @@ extension Workspace {
             }
         }
         media = (replaceMedia ? [] : media) + imported
+        inspectCameraTags(imported, refresh: true)
         batchSelection.formIntersection(media)
         if replaceMedia || selection == nil {
             select(media.first)
@@ -727,11 +728,13 @@ extension Workspace {
     /// The opening grade is not an edit, so this adds no undo step, automation record or saved decision;
     /// once the user changes the input, their choice is saved and wins over the tag.
     private func adoptTaggedLogInput(_ descriptions: [CMFormatDescription], for url: URL) {
-        let untagged = resolvedGrade(for: url, includingSelection: false).input
+        let previous = resolvedGrade(for: url, includingSelection: false).input
         PreviewMedia.CameraLogTags.shared.record(descriptions, for: url)
-        // Leave a grade the user has already changed while the clip was loading.
+        // The clip may have been selected before or after library ingest read its tag, so its opening grade is
+        // either default. Leave a grade the user has already changed while the clip was loading.
+        let untagged = PreviewMedia.defaultInput(for: url, inherited: inheritedInput(for: url), detected: .some(nil))
         guard selection == url, decisions[url] == nil, snapshot.edits[url.path] == nil,
-              grade.input == untagged else { return }
+              grade.input == previous || grade.input == untagged else { return }
         let opening = resolvedGrade(for: url, includingSelection: false).input
         guard opening != grade.input else { return }
         switchingMedia = true

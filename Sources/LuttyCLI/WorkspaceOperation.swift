@@ -12,7 +12,14 @@ struct WorkspaceOperation {
 
     func run() async throws -> (Any, WorkspaceState?) {
         var operation = self
-        return try await operation.execute()
+        // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
+        // a decision, and again for media the command added. A read-only command saves only the tags.
+        let tagsChanged = await operation.state.refreshCameraLogTags()
+        let refreshed = operation.state
+        let (output, update) = try await operation.execute()
+        guard var update else { return (output, tagsChanged ? refreshed : nil) }
+        await update.refreshCameraLogTags()
+        return (output, update)
     }
 
     private mutating func execute() async throws -> (Any, WorkspaceState?) {
@@ -22,7 +29,7 @@ struct WorkspaceOperation {
         case "workspace status":
             return (try json(state), nil)
         case "media open", "media add", "media drop", "media filter", "media select", "media move":
-            return try changeMedia()
+            return try await changeMedia()
         case "media list":
             var filter = state.filter
             try filter.update(command)
@@ -93,7 +100,8 @@ struct WorkspaceOperation {
                                                      preview: id == "automation preview")
         case "edit reset":
             let file = try state.item(command["file"])
-            var reset = Decision(file: file)
+            // As the app's Reset Edits: the inherited input, otherwise the camera tag or the file's default.
+            var reset = AdditionalCommands.defaultDecision(file, state: state)
             reset.auto = AutoMode.off.rawValue
             state.decisions[file] = reset
             if file == state.current {
@@ -223,7 +231,7 @@ struct WorkspaceOperation {
                 "current": state.current.map { $0 as Any } ?? NSNull(), "items": try items.map(mediaInfo)]
     }
 
-    private mutating func changeMedia() throws -> (Any, WorkspaceState?) {
+    private mutating func changeMedia() async throws -> (Any, WorkspaceState?) {
         switch id {
         case "media open": try state.open(args[0], recursive: command["recursive"] != nil)
         case "media add", "media drop": try state.add(args, drop: id == "media drop")
@@ -238,6 +246,8 @@ struct WorkspaceOperation {
             state.select([files[index]], extend: command["extend"] != nil)
         default: break
         }
+        // New media lists the input the app would open it with.
+        if ["media open", "media add", "media drop"].contains(id) { await state.refreshCameraLogTags() }
         return (try listing(), state)
     }
 

@@ -228,6 +228,8 @@ extension Workspace {
 
     func runAutomation(_ workflow: AutomationWorkflow, on urls: [URL], purpose: AutomationRunPurpose) {
         guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
+        guard whenCameraTagsKnown(urls, { [weak self] in self?.runAutomation(workflow, on: urls, purpose: purpose) })
+        else { return }
         let originals = urls.map { ($0, resolvedGrade(for: $0)) }
         let styles = importedLayerStyles
         let preset = batchTarget

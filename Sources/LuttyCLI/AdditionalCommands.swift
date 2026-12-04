@@ -88,7 +88,8 @@ enum AdditionalCommands {
 
         var defaults = state.inheritedDefaults?.removeValue(forKey: old) ?? Defaults()
         if GradeEngine.isVideo(url), defaults.input == nil {
-            defaults.input = MediaFiles.input(for: URL(fileURLWithPath: old)).rawValue
+            // Keep the input the old file defaulted to (its camera tag, stored even while it is missing).
+            defaults.input = PreviewMedia.defaultInput(for: URL(fileURLWithPath: old), inherited: nil).rawValue
         }
         if state.inheritedDefaults == nil { state.inheritedDefaults = [:] }
         state.inheritedDefaults?[new] = defaults

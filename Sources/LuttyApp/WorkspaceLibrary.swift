@@ -110,6 +110,8 @@ extension Workspace {
     /// when it finishes. The media file itself is stamped by the Unify tab.
     func unifyGrades(for files: [URL]) -> [(grade: Grade, fingerprint: Data)] {
         reloadChangedStyleFiles()
+        // Unread camera tags are read in the background; a changed default input re-plans through `gradesChanged`.
+        inspectCameraTags(files)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var stamps: [URL: Data] = [:]

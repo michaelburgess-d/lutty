@@ -49,6 +49,9 @@ struct LuttyApp: App {
                 Button("Workflows") { workspace.page = .workflows }
                 Button("Settings…") { workspace.page = .settings }
             }
+            CommandGroup(after: .toolbar) {
+                ViewingTransformMenu()
+            }
             CommandGroup(replacing: .help) {
                 Button("Lutty Tutorials") { workspace.page = .help }
             }

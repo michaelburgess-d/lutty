@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import CoreMedia
 import CoreVideo
@@ -148,39 +149,145 @@ public enum PreviewMedia {
     }
 
     /// Log profiles read from video format descriptions, keyed by file. `defaultInput` is synchronous,
-    /// while reading a track's format descriptions is not, so the viewer records each tag when it
-    /// opens a clip and later defaults reuse it.
+    /// while reading a track's format descriptions is not. The viewer records each tag when it opens a
+    /// clip, and library ingest, batch export, Unify, generation and the CLI call `inspect` first, so a
+    /// clip nobody has opened gets the same default the viewer would give it.
+    ///
+    /// Each record keeps the file revision (`UnifyFileFingerprint`) it was read from. `inspect` reads the
+    /// file again when the file at that path has changed, for example a clip replaced with an untagged
+    /// export of the same name, and keeps the last known tag while the file is missing. Synchronous lookups
+    /// never touch the disk, so they are safe on the main actor.
     public final class CameraLogTags: @unchecked Sendable {
         public static let shared = CameraLogTags()
 
+        /// A recorded tag. `revision` is nil when it is unknown (a tag the viewer recorded from descriptions
+        /// it had already loaded, or a read that failed), so the next `inspect` reads the file again.
+        public struct Record: Codable, Equatable, Sendable {
+            public var profile: InputProfile?
+            public var revision: UnifyFileFingerprint?
+
+            public init(profile: InputProfile?, revision: UnifyFileFingerprint?) {
+                self.profile = profile
+                self.revision = revision
+            }
+        }
+
         private let lock = NSLock()
-        private var profiles: [URL: InputProfile?] = [:]
+        private var records: [URL: Record] = [:]
 
         public init() {}
 
         /// The recorded profile: `nil` when the file has not been inspected, `.some(nil)` when it has no tag.
         public func profile(for source: URL) -> InputProfile?? {
-            lock.withLock { profiles[source.standardizedFileURL] }
+            lock.withLock { records[source.standardizedFileURL].map(\.profile) }
         }
 
-        /// Records the tag and returns true when it differs from what was known.
+        /// The full record, as `inspect` stored it.
+        public func record(for source: URL) -> Record? {
+            lock.withLock { records[source.standardizedFileURL] }
+        }
+
+        /// Records the tag and returns true when the profile differs from what was known.
         @discardableResult
-        public func record(_ profile: InputProfile?, for source: URL) -> Bool {
-            lock.withLock {
-                let key = source.standardizedFileURL
-                if let known = profiles[key], known == profile { return false }
-                if profiles.count >= 512 { profiles.removeAll(keepingCapacity: true) }
-                profiles[key] = profile
-                return true
-            }
+        public func record(_ profile: InputProfile?, for source: URL, revision: UnifyFileFingerprint? = nil) -> Bool {
+            // A tag recorded without a revision (the viewer's descriptions) keeps the revision of an equal record.
+            let known = record(for: source)
+            let kept = revision ?? (known.map { $0.profile == profile } == true ? known?.revision : nil)
+            return store(Record(profile: profile, revision: kept), for: source)
         }
 
         /// Records the tag in already loaded format descriptions.
         @discardableResult
-        public func record(_ descriptions: [CMFormatDescription], for source: URL) -> InputProfile? {
+        public func record(_ descriptions: [CMFormatDescription], for source: URL,
+                           revision: UnifyFileFingerprint? = nil) -> InputProfile? {
             let profile = GradeEngine.detectedLogProfile(in: descriptions)
-            record(profile, for: source)
+            record(profile, for: source, revision: revision)
             return profile
+        }
+
+        /// Adds a record saved earlier (a CLI workspace) unless this process already knows the file.
+        public func seed(_ record: Record, for source: URL) {
+            lock.withLock {
+                let key = source.standardizedFileURL
+                if records[key] == nil { insert(record, for: key) }
+            }
+        }
+
+        /// The tag of the file at `source` as it is now. Reads the format descriptions only when the file was
+        /// never inspected or has changed at the same path; a missing or unreadable file keeps its last known
+        /// tag (or none). Stills and Matroska files have no tag. Runs off the caller's actor.
+        @discardableResult
+        public func inspect(_ source: URL) async -> Record {
+            await Task.detached(priority: .utility) { await self.read(source) }.value
+        }
+
+        /// Inspects files one at a time (parallel AVFoundation reads can stall) and returns the files whose
+        /// profile changed.
+        @discardableResult
+        public func inspect(_ sources: [URL]) async -> [URL] {
+            let videos = sources.filter(GradeEngine.isVideo)
+            guard !videos.isEmpty else { return [] }
+            return await Task.detached(priority: .utility) {
+                var changed: [URL] = []
+                for source in videos {
+                    if Task.isCancelled { break }
+                    let before = self.profile(for: source)
+                    let after = await self.read(source).profile
+                    if before.map({ $0 != after }) ?? true { changed.append(source) }
+                }
+                return changed
+            }.value
+        }
+
+        private func read(_ source: URL) async -> Record {
+            let known = record(for: source)
+            guard GradeEngine.isVideo(source), !MediaFormats.isMatroska(source) else {
+                let none = Record(profile: nil, revision: nil)
+                if known != none { store(none, for: source) }
+                return none
+            }
+            guard let revision = UnifyFileFingerprint.resolved(source) else {
+                // Missing: keep what was known until the file returns.
+                if let known { return known }
+                let none = Record(profile: nil, revision: nil)
+                store(none, for: source)
+                return none
+            }
+            if let known, known.revision == revision { return known }
+            let profile: InputProfile?
+            do {
+                if let track = try await AVURLAsset(url: source).loadTracks(withMediaType: .video).first {
+                    profile = try await GradeEngine.detectedLogProfile(track)
+                } else {
+                    profile = nil
+                }
+            } catch {
+                // Unreadable now (for example still being copied): no tag, and read again next time.
+                let failed = Record(profile: known?.profile, revision: nil)
+                store(failed, for: source)
+                return failed
+            }
+            // A file replaced while it was read is read again next time.
+            let stable = UnifyFileFingerprint.resolved(source) == revision
+            let result = Record(profile: profile, revision: stable ? revision : nil)
+            store(result, for: source)
+            return result
+        }
+
+        @discardableResult
+        private func store(_ record: Record, for source: URL) -> Bool {
+            lock.withLock {
+                let key = source.standardizedFileURL
+                let changed = records[key].map { $0.profile != record.profile } ?? true
+                insert(record, for: key)
+                return changed
+            }
+        }
+
+        // Not evicted: a record is a few dozen bytes per library file, and callers that wait for a tag rely on
+        // it staying known once read.
+        private func insert(_ record: Record, for key: URL) {
+            records[key] = record
         }
     }
 

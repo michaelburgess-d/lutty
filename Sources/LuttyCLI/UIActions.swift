@@ -459,6 +459,8 @@ extension AdditionalCommands {
                 workspace.select(firstVideo.map { [$0] } ?? [])
             }
         }
+        // Unedited videos show the input the app opens them with (their camera log tag).
+        await workspace.refreshCameraLogTags()
         let profile = try command["profile"].map(LuttyCLI.loadShortcutProfile) ?? ShortcutProfile()
         let problems = profile.validationProblems()
         guard problems.isEmpty else { throw CLIError.usage(problems.joined(separator: "\n")) }

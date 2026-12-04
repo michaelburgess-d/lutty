@@ -91,6 +91,11 @@ extension Workspace {
     func enqueueExports(_ sources: [URL], preset: ExportTarget, aspect: ExportAspect,
                                 location: Bool, batch: Bool, quick: QuickExportConfiguration? = nil,
                                 workflowGrades: [URL: Grade]? = nil, workflowExportSettings: CustomExportSettings? = nil) -> Bool {
+        // A clip that was never opened takes its camera's log tag as its default input, as the viewer would.
+        guard workflowGrades != nil || whenCameraTagsKnown(sources, { [weak self] in
+            self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
+                                 workflowGrades: workflowGrades, workflowExportSettings: workflowExportSettings)
+        }) else { return true }
         let batchRecipe: PortableEditRecipe.Prepared?
         do {
             batchRecipe = batch && workflowGrades == nil ? try workflow.batchRecipe?.prepared(groups: workflow.batchRecipeGroups,

@@ -21,8 +21,10 @@ struct Decision: Codable {
     var timeline: TimelineEdits?
     var audio: AudioEdits?
 
+    /// The default decision for an unedited file. A video takes its camera log tag (Apple Log) once
+    /// `CameraTagIngest` has read it, then the bundled-sample names, as the app's viewer does.
     init(file: String) {
-        input = MediaFiles.input(for: URL(fileURLWithPath: file)).rawValue
+        input = PreviewMedia.defaultInput(for: URL(fileURLWithPath: file), inherited: nil).rawValue
     }
 
     func grade(library: [URL] = []) throws -> Grade {
@@ -99,6 +101,8 @@ struct WorkspaceState: Codable {
     var recentFolders: [String]?
     var folderDefaults: [String: AdditionalCommands.Defaults]?
     var inheritedDefaults: [String: AdditionalCommands.Defaults]?
+    /// Camera log tags by file, with the file revision each was read from (`CameraTagIngest`).
+    var cameraLogTags: [String: PreviewMedia.CameraLogTags.Record]?
     var styleURLs: [URL] { looks.filter { $0.status != "unsupported" }.map { URL(fileURLWithPath: $0.path) } }
     var files: [String] = []
     var dropped: [String] = []
@@ -115,7 +119,7 @@ struct WorkspaceState: Codable {
 
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, selected, current, looks, decisions, filter, view, transport, jobs
-        case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks
+        case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags
     }
 
     struct Filter: Codable {

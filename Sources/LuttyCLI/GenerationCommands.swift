@@ -44,8 +44,8 @@ enum GenerationCommands {
                 }
                 return ["models": try json(await service.models(kind: kind, refresh: command["refresh"] != nil))]
             case "generate plan", "generate submit":
-                let request = try request(command.arguments[0], workspace: workspace,
-                                          defaultDirectory: service.defaultOutputDirectory)
+                let request = try await request(command.arguments[0], workspace: workspace,
+                                                defaultDirectory: service.defaultOutputDirectory)
                 let quote = try await service.plan(request)
                 if let ceiling {
                     let job = try await service.submit(quote, maxCostUSD: ceiling)
@@ -53,7 +53,8 @@ enum GenerationCommands {
                 }
                 return try publicQuote(quote)
             case "generate cleanup":
-                let request = try cleanupRequest(command, workspace: workspace, defaultDirectory: service.defaultOutputDirectory)
+                let request = try await cleanupRequest(command, workspace: workspace,
+                                                       defaultDirectory: service.defaultOutputDirectory)
                 if ceiling != nil, !hasKeySource { throw GenerationError.missingCredential }
                 let quote = try await service.plan(request)
                 if let ceiling {
@@ -109,7 +110,7 @@ enum GenerationCommands {
         }
     }
 
-    private static func request(_ path: String, workspace: String?, defaultDirectory: URL) throws -> GenerationRequest {
+    private static func request(_ path: String, workspace: String?, defaultDirectory: URL) async throws -> GenerationRequest {
         let file = URL(fileURLWithPath: WorkspaceState.path(path))
         let data = try FileHandle(forReadingFrom: file)
         defer { try? data.close() }
@@ -120,11 +121,20 @@ enum GenerationCommands {
         do { request = try JSONDecoder().decode(GenerationRequest.self, from: bytes) }
         catch { throw CLIError.usage("Invalid generation request JSON. See the request fields in CLI.md.") }
         let folder = file.deletingLastPathComponent()
-        request.references = try request.references?.map { reference in
+        // A video frame without "input" uses the default the app opens the clip with (its camera log tag).
+        let explicitInputs = Self.referencesWithExplicitInput(bytes)
+        var defaulted: [String] = []
+        for (index, reference) in (request.references ?? []).enumerated()
+            where reference.videoFrame != nil && !explicitInputs.contains(index) {
+            defaulted.append(try localURL(reference.file, relativeTo: folder).path)
+        }
+        if !defaulted.isEmpty { await CameraTagIngest.prepare(defaulted, state: nil) }
+        request.references = try request.references?.enumerated().map { index, reference in
+            let source = try localURL(reference.file, relativeTo: folder)
             let videoFrame = try reference.videoFrame.map { frame in
                 GenerationReference.VideoFrame(
                     seconds: frame.seconds,
-                    input: frame.input,
+                    input: explicitInputs.contains(index) ? frame.input : PreviewMedia.defaultInput(for: source, inherited: nil),
                     rendering: frame.rendering,
                     technicalLUT: try frame.technicalLUT.map { try localURL($0, relativeTo: folder) },
                     exposure: frame.exposure,
@@ -132,8 +142,7 @@ enum GenerationCommands {
                     tint: frame.tint
                 )
             }
-            return GenerationReference(file: try localURL(reference.file, relativeTo: folder), role: reference.role,
-                                       videoFrame: videoFrame)
+            return GenerationReference(file: source, role: reference.role, videoFrame: videoFrame)
         }
         if let destination = request.outputDirectory {
             request.outputDirectory = try localURL(destination, relativeTo: folder)
@@ -143,7 +152,17 @@ enum GenerationCommands {
         return request
     }
 
-    private static func cleanupRequest(_ command: Invocation, workspace: String?, defaultDirectory: URL) throws -> GenerationRequest {
+    /// Indices of request references whose video frame names an input.
+    private static func referencesWithExplicitInput(_ json: Data) -> Set<Int> {
+        guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let references = object["references"] as? [Any] else { return [] }
+        return Set(references.indices.filter { index in
+            ((references[index] as? [String: Any])?["videoFrame"] as? [String: Any])?["input"] != nil
+        })
+    }
+
+    private static func cleanupRequest(_ command: Invocation, workspace: String?,
+                                       defaultDirectory: URL) async throws -> GenerationRequest {
         guard let model = command["model"], !model.isEmpty, let target = command["target"] else {
             throw CLIError.usage("Specify --target photo, frame, or clip and --model ID.")
         }
@@ -170,9 +189,12 @@ enum GenerationCommands {
                   time.isFinite, time >= 0 else {
                 throw CLIError.usage("Frame cleanup requires a video and --time with nonnegative source seconds.")
             }
-            let decision = try workspace.map { try WorkspaceLock($0).load().decision(path) }
+            let state = try workspace.map { try WorkspaceLock($0).load() }
+            await CameraTagIngest.prepare([path], state: state)
+            let decision = state?.decision(path)
+            // Without --input, the frame uses the workspace input or the default the app opens the clip with.
             let input: InputProfile
-            switch command["input"] ?? decision?.input ?? "display" {
+            switch command["input"] ?? decision?.input ?? PreviewMedia.defaultInput(for: file, inherited: nil).rawValue {
             case "display": input = .display
             case "slog3-cine", "slog3Cine": input = .slog3Cine
             case "slog3-gamut3", "slog3Gamut3": input = .slog3Gamut3

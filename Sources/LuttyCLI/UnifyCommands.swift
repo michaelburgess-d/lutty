@@ -11,7 +11,7 @@ enum UnifyCommands {
 
     static func run(_ command: Invocation, workspace: String?) async throws -> Any {
         if command.command.id == "unify styles" { return try styles() }
-        if command.command.id == "unify recipe" { return try recipe(command, input: Input(command, workspace: workspace)) }
+        if command.command.id == "unify recipe" { return try await recipe(command, input: Input(command, workspace: workspace)) }
         let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
         switch command.command.id {
         case "unify plan":
@@ -74,7 +74,7 @@ enum UnifyCommands {
         private let decisions: [Decision]
         private let library: [URL]
 
-        init(_ command: Invocation, workspace: String?) throws {
+        init(_ command: Invocation, workspace: String?) async throws {
             let id = command.command.id
             let paths = id == "unify plan" ? command.arguments : Array(command.arguments.dropFirst())
             let manifest = command["files-from"]
@@ -111,6 +111,8 @@ enum UnifyCommands {
             guard !files.isEmpty else { throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.") }
             for file in files { try UnifyCommands.checkSource(file) }
             let library = state?.styleURLs ?? []
+            // Never-opened clips default to their camera log tag, as in the app.
+            await CameraTagIngest.prepare(files, state: state)
             let decisions = files.map { state?.decision($0) ?? Decision(file: $0) }
             let sources = try zip(files, decisions).map { file, decision in
                 do {
