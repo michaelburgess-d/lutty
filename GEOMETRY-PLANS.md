@@ -79,7 +79,7 @@ One button in the Picture inspector that sets straighten, perspective, stretch a
 
 - **It only writes visible values.** The result is ordinary `PictureGeometry` plus a crop rectangle. Every number it chose appears on a slider the user can then move. There is no hidden transform and no stored analysis mode.
 - **It says what it did.** Each result carries a method and a short summary such as "Removed letterbox", "Framed on doorway edges" or "Straightened 1.8°, composed on subject". The edges it relied on flash over the picture for about 1.5 seconds.
-- **It can decline.** If nothing clears the confidence threshold, or the best result is not clearly better than the current framing, the button reports "Framing already looks good" and records no edit.
+- **It can decline.** If nothing clears the confidence threshold, or the best result is not clearly better than the current framing, Auto Frame explains the reason in the crop status and CLI result. For a clip, the reason can identify disagreement between sampled frames or a face the proposed crop would cut off. A decline records no edit.
 - **It respects what the user set.** Quarter turns, flips and a manual stretch are kept. A locked aspect tile is honoured. Straighten, perspective and the crop rectangle are replaced.
 - **It is deterministic and local.** The same file and settings give the same result. Analysis uses Core Image, Accelerate and on-device Vision requests. Vision supplies saliency maps and bounding boxes for faces, people and animals. Nobody is identified and nothing but the resulting numbers is saved. DESIGN.md lists facial recognition and semantic scene detection as non-goals, so reword that line when this ships to say detection boxes are used for framing only.
 

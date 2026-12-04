@@ -9,17 +9,25 @@ The release worktree starts at fetched `origin/main` revision `2f27d598`. Use th
 | Area | Latest verified result | Outstanding |
 | --- | --- | --- |
 | Build and packaging | Stable debug no-ops measured under 1.25 s. The universal installer rehearsal passed on Apple silicon. Both binary slices and the packaged RNNoise resource passed inspection. | Final signed package and published download. This host cannot execute the Intel slice. |
-| Geometry and colour | The 81-case level sweep completed. Decoded crop, brush and text registration passed. Original Sony RAWs, the photographed ColorChecker and limited-range Sony video passed preview/export comparisons. | Native display and optical checks, including the extreme near-blue ramp. |
+| Geometry and colour | The 81-case level sweep completed. Decoded crop, brush and text registration passed. Original Sony RAWs, the photographed ColorChecker and limited-range Sony video passed preview/export comparisons. | The integrated GPU ramp and optical regression passed. Native HDR display verification is in progress. |
 | Audio | The decoded AAC baseline reproduces a three-LU shortfall on mono delivery. Two audio cases failed in the 515-test Swift run. | Verify corrected timing, loudness and true peaks on decoded exports, then rerun both test tiers. |
-| Export and Unify | APFS and ExFAT file-preservation checks passed, including an actual disk-full queue interruption. Repeated CLI runs reproduced plans and decoded frames for three styles. | Independent review of the verified SMB and cancellation repairs, soundtrack loop timing and native interactions. |
+| Export and Unify | APFS and ExFAT file-preservation checks passed, including an actual disk-full queue interruption. Repeated CLI runs reproduced plans and decoded frames for three styles. | Verify the latest quit-confirmation and recovery-message changes independently and exercise the native interactions. |
 | Editor | Signed content captures cover every tab. Native events exercised stacking, brushing, hover and undo. Exported pixels passed the mask check. | Actual viewer pixels, same-window state, contextual menus and Generation cost review. |
 | Release | The full CLI checkpoint passed 113 scenarios. | Final whole-codebase reviews, repairs, integrated suites and GitHub release. |
 
 The package built from the code at `8588b15` passed strict signing. Thirteen end-to-end CLI checks confirmed Apple Log first use, an explicit Display override, folder defaults and same-path replacement. On a mounted loopback SMB2 share, Unify exported its movie and the second attempt preserved it. The ordinary queue rendered two decodable movies under distinct names and preserved the first checksum. The 66-test camera, interruption, publication and editor selection passed in 1.665 s. See `camera-first-use.log`, `packaged-smb-wusrgzdw/result.json` and `camera-smb-final-tests.log`.
 
-All 15 signed-package content captures succeeded, covering all 13 tabs, two Generation modes and a still. Inspection shows a decoded Batch frame, visible text selection handles, loaded style thumbnails and the Generation action row above the tray. Each capture used a separate window. See `rendered-editor-captures-5nyp3qvh/`.
+All 15 signed-package content captures succeeded, covering all 13 tabs, two Generation modes and a still. Inspection shows a decoded Batch frame, visible text selection handles, loaded style thumbnails and the Generation action row above the tray. The earlier 1280×820 Generation capture clipped the third mode row. In the `9b4604c` signed package all three rows, the selected SVG mode and Review Cost are visible together; Styles opens with Style Layers above its library. Each capture used a separate window and a disconnected catalog. Fixture-catalog references and same-window gestures need separate evidence. See `state-editor-capture-7t_9c_b9/`. See `rendered-editor-captures-5nyp3qvh/`.
 
 The built CLI at `7260074` measured a 3.8 s soundtrack loop in a 5 s movie with two native-rate audio tracks. Two fresh processes produced identical plans. Across two loop boundaries, 18 planned beats followed the decoded clicks in a 9.708 s MP4 with 1.26 ms maximum variation around the measured 11.88 ms analysis offset. All 15 focused Swift cases passed in 41.535 s, including per-track ripple boundaries, staggered sample rates, first-block failures and cancellation. The existing CLI Beat Sync scenario also passed. See `cli-loop-edges-zxlhj29r/summary.json`, `soundtrack-integrated-tests.log` and `soundtrack-cli-regression.log`.
+
+Independent review closed soundtrack loop drift after decoding all 20 clicks. A second fixture with every audio track starting at 0.400 s retained its leading silence and reproduced the same onset at frame 19,202 of each of three 48 kHz passes. See `finding-3-independent-recheck-1559922.md` and `all-tracks-late-x5xxvb4c/result.json`.
+
+At `f650cb6` Lutty collects recovery locations throughout the quit confirmation and checks the identity of a displaced file before reporting its location. All 37 focused cases passed. A separate timing test retained failures from before and after confirmation through history trimming. See `quit-recovery-final-tests.log` and `quit-timing-coverage/result.txt`.
+
+The packaged CLI exercised Balanced, Subtle and Levels on neutral, underexposed, warm and backlit scenes. On the dark fixture they selected +1.85, +0.95 and +2.00 EV respectively. Applying a single automatic control preserved the other stored settings. See `packaged-style-auto-x1nbcs2l/summary.json`.
+
+At `570d5e9` the package built and all 35 selected colour, optical, viewer and Auto Frame tests passed in 8.657 s. The near-blue ramp's largest measured adjacent step fell from 0.044 to 0.006. Applying the source-relative optical radius reduced the 1200-pixel preview/export fringe discrepancy from 0.37 to 0.03. Unify stills receive full-size grading; current style cards omit the optical correction. The real clip CLI returned the face-protection reason on a dry run. See `visual-scale-final-tests.log`, `visual-gamut-fringe-autoframe/REPORT.md` and `decline-reason-sfAlYy/result.json`.
 
 <details>
 <summary>Earlier checkpoints and measurements, in execution order</summary>
@@ -310,7 +318,7 @@ No SCNet, HTDemucs, TransNetV2 or OpenCLIP checkpoint is declared in the baselin
 ## 6. Housekeeping
 
 - Backups of the pre-merge work are in `/Users/michael/repo/lutty-backups/`. Keep them until `main` has passed a full test run.
-- The worktrees `log-rendering` and `geometry-plans` are merged into `main` and can be removed. `.claude/worktrees/` is untracked in the main checkout.
+- The merged `geometry-plans` worktree was backed up, compared and removed. Its branch was retained. See `merged-geometry-worktree-FNChYL/`. Two running CLI processes still use the merged `log-rendering` tree. It remains in place until those processes exit. The main checkout’s untracked `.claude/` is preserved.
 - The recovery worktree `~/Library/Caches/lutty-unify-recovery-20261203` (branch `recovery/unify-core-20261203`) is merged into `main` through `c07c9f1`. The Unify thread owns its clean-up.
 
 ## 7. Unify generator
