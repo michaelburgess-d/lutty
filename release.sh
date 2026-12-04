@@ -46,9 +46,8 @@ printf 'Local app: %s\nOpen it with: open %q\n' "$bundle" "$bundle"
 {
     printf '%s\n\n' 'Lutty for Apple silicon Macs running macOS 14 or later.'
     printf '%s\n' '### Install or update' '' 'Quit Lutty before updating.' '' '```sh'
-    printf '%s\n' 'installer=$(mktemp -t lutty-install)'
-    printf 'curl --fail --silent --show-error --location "https://github.com/%s/releases/download/%s/install.sh" --output "$installer" && sudo /bin/bash "$installer" %s\n' "$repo" "$tag" "$tag"
-    printf '%s\n' 'rm -f "$installer"' '```' ''
+    printf 'curl -fsSL https://github.com/%s/releases/download/%s/install.sh | sudo /bin/bash -s -- %s\n' "$repo" "$tag" "$tag"
+    printf '%s\n' '```' ''
     printf '%s %s %s\n' 'The installer checks for Apple silicon and macOS 14 or later.' \
         'It verifies the archive SHA-256 checksum and requires an executable Lutty file, the expected bundle identifier, and an app version matching the release tag.' \
         'It signs Lutty ad hoc and verifies the staged signature before installing it in `/Applications`.'

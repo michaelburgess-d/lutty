@@ -206,95 +206,99 @@ cleanup() {
     exit "$status"
 }
 
-if [[ $# -gt 1 ]]; then
-    fail 'Usage: install.sh [vMAJOR.MINOR.PATCH]'
-fi
-[[ $(/usr/bin/uname -s) == Darwin ]] || fail 'Lutty requires macOS.'
-macos_version=$(/usr/bin/sw_vers -productVersion)
-[[ ${macos_version%%.*} -ge 14 ]] || fail 'Lutty requires macOS 14 or later.'
-# Query the hardware from a native process even if this shell is translated.
-[[ $(/usr/bin/arch -arm64 /usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null) == 1 ]] ||
-    fail 'This Lutty installer requires an Apple silicon Mac.'
+# Bash parses this whole block before acquiring the install lock or changing the app.
+# This also holds when a download feeds the script to Bash on stdin.
+{
+    if [[ $# -gt 1 ]]; then
+        fail 'Usage: install.sh [vMAJOR.MINOR.PATCH]'
+    fi
+    [[ $(/usr/bin/uname -s) == Darwin ]] || fail 'Lutty requires macOS.'
+    macos_version=$(/usr/bin/sw_vers -productVersion)
+    [[ ${macos_version%%.*} -ge 14 ]] || fail 'Lutty requires macOS 14 or later.'
+    # Query the hardware from a native process even if this shell is translated.
+    [[ $(/usr/bin/arch -arm64 /usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null) == 1 ]] ||
+        fail 'This Lutty installer requires an Apple silicon Mac.'
 
-applications=/Applications
-destination="$applications/Lutty.app"
-[[ -w "$applications" ]] || fail 'Run this installer with sudo to install into /Applications.'
+    applications=/Applications
+    destination="$applications/Lutty.app"
+    [[ -w "$applications" ]] || fail 'Run this installer with sudo to install into /Applications.'
 
-tag=${1:-}
-if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    fail 'Expected a release tag such as v0.1.0.'
-fi
+    tag=${1:-}
+    if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        fail 'Expected a release tag such as v0.1.0.'
+    fi
 
-# Lock the Applications directory inode itself. The kernel releases the
-# lease when the last inherited descriptor closes, even after SIGKILL.
-exec 9<"$applications"
-system_ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' ||
-    fail "Could not lock $applications. Check for another Lutty installation in progress."
-bundle_id=com.michaelburgess-d.lutty
-umask 077
-stage="$applications/.lutty-install-stage"
-work="$stage/work"
-preparing_work="$stage/preparing-work"
-work_owner="$stage/work.owner"
-candidate="$stage/Lutty.app"
-receipt="$stage/swap.receipt"
-recover_stage
-/bin/mkdir "$stage"
-created_stage_id=$(work_tree_identity "$stage") || fail "Could not identify $stage."
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-/bin/mkdir "$preparing_work"
-created_work_id=$(work_tree_identity "$preparing_work") || fail "Could not identify $preparing_work."
-/bin/ln -s "$created_stage_id.$created_work_id" "$work_owner"
-rename_directory "$preparing_work" "$work" "$(bundle_identity "$preparing_work")" -
-[[ $(work_tree_identity "$work") == "$created_work_id" ]] || fail "The work tree changed at $work."
-recover_legacy_stage
+    # Lock the Applications directory inode itself. The kernel releases the
+    # lease when the last inherited descriptor closes, even after SIGKILL.
+    exec 9<"$applications"
+    system_ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' ||
+        fail "Could not lock $applications. Check for another Lutty installation in progress."
+    bundle_id=com.michaelburgess-d.lutty
+    umask 077
+    stage="$applications/.lutty-install-stage"
+    work="$stage/work"
+    preparing_work="$stage/preparing-work"
+    work_owner="$stage/work.owner"
+    candidate="$stage/Lutty.app"
+    receipt="$stage/swap.receipt"
+    recover_stage
+    /bin/mkdir "$stage"
+    created_stage_id=$(work_tree_identity "$stage") || fail "Could not identify $stage."
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    /bin/mkdir "$preparing_work"
+    created_work_id=$(work_tree_identity "$preparing_work") || fail "Could not identify $preparing_work."
+    /bin/ln -s "$created_stage_id.$created_work_id" "$work_owner"
+    rename_directory "$preparing_work" "$work" "$(bundle_identity "$preparing_work")" -
+    [[ $(work_tree_identity "$work") == "$created_work_id" ]] || fail "The work tree changed at $work."
+    recover_legacy_stage
 
-releases=https://github.com/michaelburgess-d/lutty/releases
-if [[ -z "$tag" ]]; then
-    latest_url=$(download --output /dev/null --write-out '%{url_effective}' "$releases/latest")
-    [[ "$latest_url" == "$releases/tag/"* ]] || fail 'Could not find the latest Lutty release.'
-    tag=${latest_url#"$releases/tag/"}
-fi
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Expected a release tag such as v0.1.0.'
+    releases=https://github.com/michaelburgess-d/lutty/releases
+    if [[ -z "$tag" ]]; then
+        latest_url=$(download --output /dev/null --write-out '%{url_effective}' "$releases/latest")
+        [[ "$latest_url" == "$releases/tag/"* ]] || fail 'Could not find the latest Lutty release.'
+        tag=${latest_url#"$releases/tag/"}
+    fi
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Expected a release tag such as v0.1.0.'
 
-archive=Lutty.app.zip
-assets="$releases/download/$tag"
-printf 'Downloading Lutty %s…\n' "$tag"
-download --output "$work/$archive.sha256" "$assets/$archive.sha256"
-read -r checksum filename < "$work/$archive.sha256"
-[[ "$checksum" =~ ^[0-9a-f]{64}$ && "$filename" == "$archive" ]] ||
-    fail 'The release checksum file is invalid.'
-download --output "$work/$archive" "$assets/$archive"
-(
-    cd "$work"
-    printf '%s  %s\n' "$checksum" "$archive" | /usr/bin/shasum -a 256 --check --status
-) || fail 'The app download did not match its SHA-256 checksum.'
+    archive=Lutty.app.zip
+    assets="$releases/download/$tag"
+    printf 'Downloading Lutty %s…\n' "$tag"
+    download --output "$work/$archive.sha256" "$assets/$archive.sha256"
+    read -r checksum filename < "$work/$archive.sha256"
+    [[ "$checksum" =~ ^[0-9a-f]{64}$ && "$filename" == "$archive" ]] ||
+        fail 'The release checksum file is invalid.'
+    download --output "$work/$archive" "$assets/$archive"
+    (
+        cd "$work"
+        printf '%s  %s\n' "$checksum" "$archive" | /usr/bin/shasum -a 256 --check --status
+    ) || fail 'The app download did not match its SHA-256 checksum.'
 
-/usr/bin/ditto -x -k "$work/$archive" "$work/unpacked"
-bundle="$work/unpacked/Lutty.app"
-plist="$bundle/Contents/Info.plist"
-[[ -x "$bundle/Contents/MacOS/Lutty" ]] && is_lutty_app "$bundle" &&
-    [[ $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist") == "${tag#v}" ]] ||
-    fail 'The archive does not contain the expected Lutty app.'
+    /usr/bin/ditto -x -k "$work/$archive" "$work/unpacked"
+    bundle="$work/unpacked/Lutty.app"
+    plist="$bundle/Contents/Info.plist"
+    [[ -x "$bundle/Contents/MacOS/Lutty" ]] && is_lutty_app "$bundle" &&
+        [[ $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist") == "${tag#v}" ]] ||
+        fail 'The archive does not contain the expected Lutty app.'
 
-/usr/bin/codesign --force --sign - "$bundle"
-/usr/bin/ditto --noacl "$bundle" "$work/Lutty.app"
-/usr/bin/codesign --verify --deep --strict "$work/Lutty.app"
+    /usr/bin/codesign --force --sign - "$bundle"
+    /usr/bin/ditto --noacl "$bundle" "$work/Lutty.app"
+    /usr/bin/codesign --verify --deep --strict "$work/Lutty.app"
 
-previous_id=-
-if occupied "$destination"; then
-    is_lutty_app "$destination" || fail "$destination exists and is not a Lutty app bundle."
-    previous_id=$(bundle_identity "$destination")
-fi
-new_id=$(bundle_identity "$work/Lutty.app")
-printf '%s %s\n' "$new_id" "$previous_id" > "$receipt"
-rename_directory "$work/Lutty.app" "$candidate" "$new_id" -
+    previous_id=-
+    if occupied "$destination"; then
+        is_lutty_app "$destination" || fail "$destination exists and is not a Lutty app bundle."
+        previous_id=$(bundle_identity "$destination")
+    fi
+    new_id=$(bundle_identity "$work/Lutty.app")
+    printf '%s %s\n' "$new_id" "$previous_id" > "$receipt"
+    rename_directory "$work/Lutty.app" "$candidate" "$new_id" -
 
-# Exchange both bundles in one same-volume operation. An interrupted
-# upgrade keeps either the old app or the verified new app at its name.
-rename_directory "$candidate" "$destination" "$new_id" "$previous_id"
-recover_stage
-trap - EXIT
-printf 'Installed Lutty %s at %s\n' "$tag" "$destination"
+    # Exchange both bundles in one same-volume operation. An interrupted
+    # upgrade keeps either the old app or the verified new app at its name.
+    rename_directory "$candidate" "$destination" "$new_id" "$previous_id"
+    recover_stage
+    trap - EXIT
+    printf 'Installed Lutty %s at %s\n' "$tag" "$destination"
+}
