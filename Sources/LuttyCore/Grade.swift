@@ -169,10 +169,18 @@ public enum FrameCrop: String, CaseIterable, Identifiable, Sendable {
 public struct Grade: Sendable {
     public var input: InputProfile = .display
     public var rendering: LogRendering = .standard
-    public var technicalLook: Cube?
+    public var technicalLook: Cube? {
+        didSet { unresolvedTechnicalStyle = nil }
+    }
+    /// Library reference retained while the technical style cannot be loaded.
+    public var unresolvedTechnicalStyle: String?
     public var autoMode: AutoMode = .folderDefault
     public var autoAdjustment: AutoAdjustment?
-    public var look: Cube?
+    public var look: Cube? {
+        didSet { unresolvedCreativeStyle = nil }
+    }
+    /// Library reference retained while the creative style cannot be loaded.
+    public var unresolvedCreativeStyle: String?
     public var strength: Double = 1
     public var crop: FrameCrop = .original
     public var cropRectangle: CGRect?

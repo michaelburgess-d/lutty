@@ -38,8 +38,8 @@ extension Workspace {
         captureContent = value("--capture-content").map { URL(fileURLWithPath: $0) }
         captureTargetTime = value("--capture-time").flatMap(Double.init)
         if captureReceipt == nil {
-            await loadLibrary()
-            saveEnabled = true
+            saveEnabled = await loadLibrary()
+            if hasDirtyLibrary { scheduleLibraryWrite() }
         }
         if let pageName = value("--capture-page"),
            let requestedPage = Page.allCases.first(where: { $0.automationName == pageName || $0.rawValue.lowercased() == pageName }) {
@@ -52,7 +52,9 @@ extension Workspace {
         }
         if let samples, FileManager.default.fileExists(atPath: samples.path) {
             let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
-            examples = exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+            examples = await Task.detached(priority: .utility) {
+                exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+            }.value
             await addAndWait([samples.appending(path: "Looks")] + examples)
         }
         if let filePath = value("--capture-file") {
@@ -99,59 +101,100 @@ extension Workspace {
         if panel.runModal() == .OK, let url = panel.url { openFolder(url) }
     }
 
-    func openFolder(_ url: URL) {
-        do {
-            let files = try MediaFiles.scan(url, recursive: includeSubfolders)
-            let styles = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil,
+    func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
+        folderScan?.cancel()
+        folderScanRequest += 1
+        let revision = folderScanRequest
+        let folder = url.standardizedFileURL
+        let recursive = includeSubfolders
+        requestedFolder = folder
+        let scan = Task.detached(priority: .utility) {
+            let files = try MediaFiles.scan(folder, recursive: recursive)
+            try Task.checkCancellation()
+            let extensions = Cube.supportedExtensions.subtracting(["png"])
+            let styles = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil,
                                                                      options: .skipsHiddenFiles)
-                .filter { Cube.supportedExtensions.subtracting(["png"]).contains($0.pathExtension.lowercased()) }
-            add(files + styles, replaceMedia: true, prepareMedia: { [self] in
-                currentFolder = url
-                recentFolders.removeAll { $0 == url }
-                recentFolders.insert(url, at: 0)
-                recentFolders = Array(recentFolders.prefix(10))
-                snapshot.recentFolders = recentFolders.map(\.path)
-                scheduleLibraryWrite()
-                mediaSelection = []
-                mediaDates = [:]
-                posterCache.clearEntries()
-                posters.reset()
-            }, completion: { [self] in
-                if let selection { mediaSelection = [selection] }
-            })
-        } catch {
-            status = error.localizedDescription
+                .filter { extensions.contains($0.pathExtension.lowercased()) }
+            var dates: [URL: Date] = [:]
+            for file in files {
+                try Task.checkCancellation()
+                dates[file] = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }
+            try Task.checkCancellation()
+            let ordered = (files + styles).sorted {
+                $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+            }
+            return (urls: ordered, dates: dates)
+        }
+        folderScan = scan
+        Task { [weak self] in
+            do {
+                let found = try await scan.value
+                guard let self, self.folderScanRequest == revision else { return }
+                self.addFiles(found.urls, replaceMedia: true, preservingOrder: true, mediaDates: found.dates,
+                              isCurrent: { [weak self] in self?.folderScanRequest == revision },
+                              prepareMedia: { [self] in
+                    currentFolder = folder
+                    recentFolders.removeAll { $0 == folder }
+                    recentFolders.insert(folder, at: 0)
+                    recentFolders = Array(recentFolders.prefix(10))
+                    if snapshot.recentFolders != recentFolders.map(\.path) {
+                        snapshot.recentFolders = recentFolders.map(\.path)
+                        scheduleLibraryWrite()
+                    }
+                    mediaSelection = []
+                    mediaDates = [:]
+                    posterCache.clearEntries()
+                    posters.reset()
+                }, completion: { [self] in
+                    folderScan = nil
+                    requestedFolder = nil
+                    if let selection { mediaSelection = [selection] }
+                    completion?()
+                })
+            } catch {
+                guard let self, self.folderScanRequest == revision else { return }
+                self.folderScan = nil
+                self.requestedFolder = nil
+                self.status = error.localizedDescription
+                completion?()
+            }
         }
     }
 
     func rescanFolder() {
-        if let currentFolder { openFolder(currentFolder) }
+        if let folder = requestedFolder ?? currentFolder { openFolder(folder) }
     }
 
     func dropFiles(_ urls: [URL]) -> Bool {
         guard !urls.isEmpty else { return false }
         let dropSelection = selection
         let folder = urls.first { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-        if let folder { openFolder(folder) }
-        add(urls.filter { $0 != folder }, completion: { [self] in
-            let canonical = urls.map(\.standardizedFileURL)
-            let file = canonical.first { media.contains($0) }
-            if let file { select(file) }
-            if let style = canonical.last(where: {
-                Cube.supportedExtensions.subtracting(["png"]).contains($0.pathExtension.lowercased())
-            }), let imported = looks.last(where: { styleFiles[$0.id] == style }) {
-                let target = file ?? (folder == nil ? dropSelection : selection)
-                if target == selection {
-                    grade.look = imported
-                } else if let target {
-                    let original = resolvedGrade(for: target)
-                    var updated = original
-                    updated.look = imported
-                    applyGradeChanges([EditHistoryChange(media: target, before: original, after: updated)],
-                                      grades: [target: updated], label: "Edit Style Layers", scope: .styles)
+        let importDroppedFiles = { [self] in
+            let individual = urls.filter { $0 != folder }
+            guard !individual.isEmpty else { return }
+            add(individual, completion: { [self] in
+                let canonical = individual.map(\.standardizedFileURL)
+                let file = canonical.first { media.contains($0) }
+                if let file { select(file) }
+                if let style = canonical.last(where: {
+                    Cube.supportedExtensions.subtracting(["png"]).contains($0.pathExtension.lowercased())
+                }), let imported = looks.last(where: { styleFiles[$0.id] == style }) {
+                    let target = file ?? (folder == nil ? dropSelection : selection)
+                    if target == selection {
+                        grade.look = imported
+                    } else if let target {
+                        let original = resolvedGrade(for: target)
+                        var updated = original
+                        updated.look = imported
+                        applyGradeChanges([EditHistoryChange(media: target, before: original, after: updated)],
+                                          grades: [target: updated], label: "Edit Style Layers", scope: .styles)
+                    }
                 }
-            }
-        })
+            })
+        }
+        if let folder { openFolder(folder, completion: importDroppedFiles) }
+        else { importDroppedFiles() }
         return true
     }
 
@@ -278,22 +321,38 @@ extension Workspace {
                 } else {
                     additions.append(url)
                 }
-            } catch { messages.append(error.localizedDescription) }
+            } catch {
+                if styleOnly, Cube.supportedExtensions.contains(url.pathExtension.lowercased()) {
+                    additions.append(url)
+                } else {
+                    messages.append(error.localizedDescription)
+                }
+            }
         }
+        addFiles(additions, replaceMedia: replaceMedia, styleOnly: styleOnly, preservingOrder: preservingOrder,
+                 messages: messages, prepareMedia: prepareMedia, completion: completion)
+    }
+
+    private func addFiles(_ additions: [URL], replaceMedia: Bool = false, styleOnly: Bool = false,
+                          preservingOrder: Bool = false, messages: [String] = [], mediaDates: [URL: Date]? = nil,
+                          isCurrent: (() -> Bool)? = nil, prepareMedia: (() -> Void)? = nil,
+                          completion: (() -> Void)? = nil) {
         let canonical = additions.map(\.standardizedFileURL)
         let ordered = preservingOrder ? canonical : canonical.sorted {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
-        func finish(_ parsed: [(URL, Result<Cube, any Error>)]) {
-            prepareMedia?()
-            finishAdd(ordered, parsed: parsed, messages: messages, replaceMedia: replaceMedia, styleOnly: styleOnly)
-            completion?()
-        }
-
         let styles = ordered.filter {
             Cube.supportedExtensions.contains($0.pathExtension.lowercased()) &&
                 ($0.pathExtension.lowercased() != "png" || styleOnly)
         }
+        func finish(_ parsed: [StyleImportOutcome]) {
+            guard isCurrent?() != false else { return }
+            prepareMedia?()
+            finishAdd(ordered, styles: styles, parsed: parsed, messages: messages, replaceMedia: replaceMedia,
+                      styleOnly: styleOnly, dates: mediaDates)
+            completion?()
+        }
+
         let previousImport = styleImportTask
         let followsStyleImport = previousImport != nil && (!styles.isEmpty || completion != nil)
         guard followsStyleImport || styles.contains(where: { !importedLooks.contains($0) }) else {
@@ -306,17 +365,17 @@ extension Workspace {
             await previousImport?.value
             var knownStyles = importedLooks
             let library = Array(knownStyles) + ordered
-            var parsed: [(URL, Result<Cube, any Error>)] = []
+            var parsed: [StyleImportOutcome] = []
             for url in styles where !knownStyles.contains(url) {
+                guard isCurrent?() != false else { break }
+                // Record the revision from before the read so a concurrent on-disk change is reloaded later.
+                let revision = UnifyFileFingerprint.resolved(url)
                 do {
-                    // The revision is taken before reading, so a change during the parse is reloaded later.
-                    let revision = UnifyFileFingerprint.resolved(url)
                     let cube = try await Cube.load(file: url, library: library)
-                    styleRevisions.record(url, revision: revision)
                     knownStyles.insert(url)
-                    parsed.append((url, .success(cube)))
+                    parsed.append((url, revision, .success(cube)))
                 } catch {
-                    parsed.append((url, .failure(error)))
+                    parsed.append((url, revision, .failure(error)))
                 }
             }
             pendingStyleImports -= 1
@@ -324,12 +383,15 @@ extension Workspace {
             finish(parsed)
         }
     }
-    private func finishAdd(_ ordered: [URL], parsed: [(URL, Result<Cube, any Error>)], messages: [String],
-                           replaceMedia: Bool, styleOnly: Bool) {
+    private typealias StyleImportOutcome = (URL, UnifyFileFingerprint, Result<Cube, any Error>)
+
+    private func finishAdd(_ ordered: [URL], styles: [URL], parsed: [StyleImportOutcome], messages: [String],
+                           replaceMedia: Bool, styleOnly: Bool, dates: [URL: Date]?) {
         var messages = messages
-        for (url, result) in parsed {
+        for (url, revision, result) in parsed {
             switch result {
             case .success(let cube):
+                styleRevisions.record(url, revision: revision)
                 unsupportedStyles.removeValue(forKey: url)
                 looks.append(cube)
                 styleFiles[cube.id] = url
@@ -346,14 +408,18 @@ extension Workspace {
         let imported = ordered.filter {
             !styleOnly && (GradeEngine.isStill($0) || GradeEngine.isVideo($0)) && known.insert($0).inserted
         }
+        var changed = false
         for file in imported {
-            mediaDates[file] = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            if saveEnabled {
+            if let dates {
+                mediaDates[file] = dates[file]
+            } else {
+                mediaDates[file] = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }
+            if saveEnabled, snapshot.inheritedDefaults?[file.path] == nil {
                 if snapshot.inheritedDefaults == nil { snapshot.inheritedDefaults = [:] }
-                if snapshot.inheritedDefaults?[file.path] == nil {
-                    snapshot.inheritedDefaults?[file.path] = currentFolder.flatMap { snapshot.defaults[$0.path] }
-                        ?? LibrarySnapshot.FolderSettings()
-                }
+                snapshot.inheritedDefaults?[file.path] = currentFolder.flatMap { snapshot.defaults[$0.path] }
+                    ?? LibrarySnapshot.FolderSettings()
+                changed = true
             }
         }
         media = (replaceMedia ? [] : media) + imported
@@ -362,12 +428,21 @@ extension Workspace {
         if replaceMedia || selection == nil {
             select(media.first)
         }
-        if styleOnly || !importedLooks.isEmpty {
-            snapshot.styles = importedLooks.filter { !$0.path.contains("/Contents/Resources/Samples/") }.map(\.path).sorted()
+        var knownPaths = Set(snapshot.styles.map { URL(fileURLWithPath: $0).standardizedFileURL })
+        for style in styles where !style.path.contains("/Contents/Resources/Samples/") {
+            if knownPaths.insert(style).inserted {
+                snapshot.styles.append(style.path)
+                changed = true
+            }
+        }
+        if changed {
+            snapshot.styles.sort()
             scheduleLibraryWrite()
         }
         if let message = messages.first {
             status = message
+        } else if let warning = missingStyleWarning(for: grade) {
+            status = warning
         } else {
             let fileLabel = media.count == 1 ? "file" : "files"
             let styleLabel = looks.count == 1 ? "style" : "styles"
@@ -454,6 +529,11 @@ extension Workspace {
     /// file once; this repeats it only while media whose grade depends on that file is being opened, and it stops
     /// as soon as the file returns, because the check in `select` runs first.
     func missingStyleWarning(for grade: Grade) -> String? {
+        let unavailable = [grade.unresolvedCreativeStyle, isVideo ? grade.unresolvedTechnicalStyle : nil]
+        if let token = unavailable.compactMap({ $0 }).first {
+            let name = URL(fileURLWithPath: token).lastPathComponent
+            return "Saved style \(name) is unavailable. Its reference is kept in the library."
+        }
         guard !styleRevisions.missing.isEmpty else { return nil }
         let used = [grade.look, grade.technicalLook].compactMap { $0 } + Array(grade.layerStyles.values)
         let files = Set(used.compactMap { styleFiles[$0.id] }).intersection(styleRevisions.missing)
@@ -516,7 +596,6 @@ extension Workspace {
             profileSeekWaitingForFrame = nil
             profileScrub = nil
         }
-        updateSavedDecision()
         switchingMedia = true
         defer { switchingMedia = false }
         cancelCrop()

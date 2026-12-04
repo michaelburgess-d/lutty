@@ -185,6 +185,9 @@ final class Workspace: ObservableObject {
     var posterCache = PinnedLRUCache<URL>()
     let rawPreviewCache = PreviewMedia.RawPreviewCache()
     var currentFolder: URL?
+    var folderScan: Task<(urls: [URL], dates: [URL: Date]), Error>?
+    var folderScanRequest = 0
+    var requestedFolder: URL?
     var mediaDates: [URL: Date] = [:]
     var pendingPosters: Set<URL> = []
     var selectionAnchor: URL?
@@ -410,14 +413,15 @@ final class Workspace: ObservableObject {
         if let look {
             guard let key = styleToken(look) else { return }
             promoteLegacyStyle(in: &settings)
-            settings.look = nil
+            if mode == .only { settings.look = nil }
             selectedStyleLayer = mode.apply(key: key, name: look.title, to: &settings.styleLayers)
-            if settings.styleLayers != grade.styleLayers || grade.look != nil {
+            if settings.styleLayers != grade.styleLayers || grade.look != nil ||
+                settings.unresolvedCreativeStyle != grade.unresolvedCreativeStyle {
                 let enabled = settings.styleLayers.first { $0.id == selectedStyleLayer }?.enabled ?? false
                 let label = mode == .only ? "Choose " : (enabled ? "Enable " : "Disable ")
                 edit(label + look.title, scope: .styles, grade: settings)
             }
-        } else if mode == .only, settings.look != nil || !settings.styleLayers.isEmpty {
+        } else if mode == .only, settings.look != nil || settings.unresolvedCreativeStyle != nil || !settings.styleLayers.isEmpty {
             settings.look = nil
             mode.apply(key: nil, name: "", to: &settings.styleLayers)
             selectedStyleLayer = nil
@@ -645,8 +649,9 @@ final class Workspace: ObservableObject {
                 }
             }
             if oldValue.input != grade.input || oldValue.rendering != grade.rendering ||
-                oldValue.look?.id != grade.look?.id ||
-                oldValue.technicalLook?.id != grade.technicalLook?.id || oldValue.strength != grade.strength ||
+                oldValue.look?.id != grade.look?.id || oldValue.unresolvedCreativeStyle != grade.unresolvedCreativeStyle ||
+                oldValue.technicalLook?.id != grade.technicalLook?.id ||
+                oldValue.unresolvedTechnicalStyle != grade.unresolvedTechnicalStyle || oldValue.strength != grade.strength ||
                 oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
                 oldValue.geometry != grade.geometry ||
@@ -775,6 +780,11 @@ final class Workspace: ObservableObject {
     @Published var missingFiles: [URL] = []
     var snapshot = LibrarySnapshot()
     var writeLibraryTask: Task<Void, Never>?
+    var flushingLibrary = false
+    var libraryRevision = 0
+    var savedLibraryRevision = 0
+    @Published var libraryRecoveryMessage: String?
+    @Published var libraryWriteError: String?
     var saveEnabled = false
     var switchingMedia = false
     var loadTask: Task<Void, Never>?
@@ -852,7 +862,8 @@ final class Workspace: ObservableObject {
         if original.input != grade.input, original.input == .cameraRaw || grade.input == .cameraRaw {
             return ("Change RAW Rendering", .styles)
         }
-        if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id {
+        if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id ||
+            original.unresolvedTechnicalStyle != grade.unresolvedTechnicalStyle {
             return ("Change Input Style", .styles)
         }
         if original.rendering != grade.rendering {

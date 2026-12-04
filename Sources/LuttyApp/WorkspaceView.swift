@@ -37,12 +37,19 @@ struct WorkspaceView: View {
                 AutomationRecordingBadge(automation: workspace.automation)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            if !workspace.previewFullscreen && (workspace.exporting || workspace.status != workspace.selection?.lastPathComponent) {
+            let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
+                            workspace.libraryWriteError].compactMap { $0 }
+            if !workspace.previewFullscreen && (!recovery.isEmpty || workspace.exporting ||
+                                                workspace.status != workspace.selection?.lastPathComponent) {
                 Divider()
                 HStack {
-                    Text(workspace.status)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(workspace.status).lineLimit(2)
+                        ForEach(recovery, id: \.self) { message in
+                            Text(message)
+                        }
+                    }
+                    .textSelection(.enabled)
                     Spacer()
                     if workspace.exporting { ProgressView().controlSize(.small) }
                 }

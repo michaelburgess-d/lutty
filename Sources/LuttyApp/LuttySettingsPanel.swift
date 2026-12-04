@@ -37,6 +37,8 @@ struct LuttySettingsPanel: View {
         @Published var includeImporter = false
         @Published var includeExporter = false
         @Published var pendingConflict: Assignment?
+        var profileImport: Task<ShortcutProfile, Error>?
+        var profileImportRevision = 0
     }
 
     private struct Assignment {
@@ -346,23 +348,61 @@ struct LuttySettingsPanel: View {
         }
     }
 
+    @MainActor
     private func importProfile(_ result: Result<URL, Error>) {
+        model.profileImport?.cancel()
+        model.profileImport = nil
+        model.profileImportRevision += 1
+        let revision = model.profileImportRevision
         do {
             let url = try result.get()
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let profile = try JSONDecoder().decode(ShortcutProfile.self, from: Data(contentsOf: url))
-            let issues = profile.validationProblems()
-            guard issues.isEmpty else {
-                model.message = issues.joined(separator: " ")
-                return
+            let request = Task.detached(priority: .userInitiated) {
+                try Self.readShortcutProfile(at: url)
             }
-            cancelRecording()
-            settings.shortcuts = profile
-            model.message = "Shortcut profile imported."
+            model.profileImport = request
+            Task { @MainActor in
+                defer {
+                    if model.profileImportRevision == revision { model.profileImport = nil }
+                }
+                do {
+                    let profile = try await request.value
+                    guard model.profileImportRevision == revision else { return }
+                    cancelRecording()
+                    settings.shortcuts = profile
+                    model.message = "Shortcut profile imported."
+                } catch {
+                    guard model.profileImportRevision == revision else { return }
+                    model.message = error.localizedDescription
+                }
+            }
         } catch {
             model.message = error.localizedDescription
         }
+    }
+
+    private nonisolated static func readShortcutProfile(at url: URL) throws -> ShortcutProfile {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw LuttyError.message("Choose a shortcut profile file.")
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let limit = 1024 * 1024
+        var data = Data()
+        while data.count <= limit {
+            try Task.checkCancellation()
+            guard let chunk = try handle.read(upToCount: min(64 * 1024, limit + 1 - data.count)),
+                  !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
+        guard data.count <= limit else {
+            throw LuttyError.message("The shortcut profile exceeds the 1 MiB limit.")
+        }
+        let profile = try JSONDecoder().decode(ShortcutProfile.self, from: data)
+        let issues = profile.validationProblems()
+        guard issues.isEmpty else { throw LuttyError.message(issues.joined(separator: " ")) }
+        return profile
     }
 
     private var toolSettings: some View {

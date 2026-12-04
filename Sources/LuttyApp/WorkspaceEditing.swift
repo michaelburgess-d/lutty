@@ -205,6 +205,7 @@ extension Workspace {
             let original = resolvedGrade(for: url)
             var decision = original
             decision.look = grade.look
+            decision.unresolvedCreativeStyle = grade.unresolvedCreativeStyle
             decision.strength = grade.strength
             decision.styleLayers = grade.styleLayers
             decision.autoMode = grade.autoMode
@@ -213,6 +214,7 @@ extension Workspace {
                 decision.input = grade.input
                 decision.rendering = grade.rendering
                 decision.technicalLook = grade.technicalLook
+                decision.unresolvedTechnicalStyle = grade.unresolvedTechnicalStyle
             }
             changes.append(.init(media: url, before: original, after: decision))
             grades[url] = decision

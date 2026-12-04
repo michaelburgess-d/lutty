@@ -10,27 +10,54 @@ import UniformTypeIdentifiers
 /// Saved edits: the library snapshot, per-file grades, folder defaults and relinking.
 @MainActor
 extension Workspace {
-    func loadLibrary() async {
+    func loadLibrary() async -> Bool {
+        let loaded: LibrarySnapshot
         do {
-            snapshot = try LibraryStore.load()
-            recentFolders = snapshot.recentFolders.map { URL(fileURLWithPath: $0) }
-            for (path, settings) in snapshot.edits where !FileManager.default.fileExists(atPath: path) {
+            loaded = try await LibraryStore.shared.load()
+        } catch {
+            libraryRecoveryMessage = "Could not read the Lutty library. Library changes last only for this session. "
+                + error.localizedDescription
+            return false
+        }
+        snapshot = loaded
+        recentFolders = loaded.recentFolders.map { URL(fileURLWithPath: $0) }
+        let moves = await Task.detached(priority: .utility) {
+            loaded.edits.keys.sorted().compactMap { path -> (String, URL?)? in
+                guard !FileManager.default.fileExists(atPath: path) else { return nil }
                 var stale = false
-                if let bookmark = settings.bookmark,
-                   let moved = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
-                                        relativeTo: nil, bookmarkDataIsStale: &stale),
-                   FileManager.default.fileExists(atPath: moved.path) {
-                    snapshot.edits.removeValue(forKey: path)
-                    snapshot.edits[moved.path] = settings
-                    moveMediaPreferences(from: URL(fileURLWithPath: path), to: moved)
+                if let bookmark = loaded.edits[path]?.bookmark,
+                   let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                                      relativeTo: nil, bookmarkDataIsStale: &stale),
+                   FileManager.default.fileExists(atPath: url.path) {
+                    let replacement = url.standardizedFileURL
+                    return (path, replacement)
+                }
+                return (path, nil)
+            }
+        }.value
+        var changed = completeMarkRelinks(loaded.pendingMarkRelinks ?? [])
+        let destinations = Dictionary(grouping: moves.compactMap { $0.1 }, by: { $0 })
+        var collision: String?
+        for (path, replacement) in moves {
+            let missing = URL(fileURLWithPath: path)
+            if let replacement {
+                let problem = destinations[replacement]?.count == 1
+                    ? relinkProblem(missing, to: replacement)
+                    : "Several missing files point to \(replacement.lastPathComponent). Relink them individually."
+                if let problem {
+                    collision = collision ?? problem
                 } else {
-                    missingFiles.append(URL(fileURLWithPath: path))
+                    applyRelink(missing, to: replacement)
+                    changed = true
+                    continue
                 }
             }
-            await addAndWait(snapshot.styles.map { URL(fileURLWithPath: $0) }, styleOnly: true)
-        } catch {
-            status = error.localizedDescription
+            missingFiles.append(missing)
         }
+        await addAndWait(snapshot.styles.map { URL(fileURLWithPath: $0) }, styleOnly: true)
+        if changed { libraryRevision += 1 }
+        if let collision { status = collision }
+        return true
     }
 
     /// Every imported style at its loaded revision, by identity. Grades captured before a reload, such as undo history,
@@ -63,19 +90,16 @@ extension Workspace {
 
     private func savedGrade(for file: URL) -> Grade? {
         guard let edit = snapshot.edits[file.path] else { return nil }
-        func style(_ key: String?) -> Cube? {
-            guard let key else { return nil }
-            if let stock = StockLook(rawValue: key) { return Cube(stock: stock) }
-            return looks.first { styleFiles[$0.id]?.path == key }
-        }
         var restored = Grade()
         // Log profiles return for video and RAW scene development for a Sony RAW still.
         restored.input = (InputProfile(rawValue: edit.input) ?? .display).supported(for: file)
         if GradeEngine.isVideo(file) {
-            restored.technicalLook = style(edit.technical)
+            restored.technicalLook = libraryStyle(edit.technical)
         }
+        if restored.technicalLook == nil { restored.unresolvedTechnicalStyle = edit.technical }
         restored.rendering = edit.rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
-        restored.look = style(edit.look)
+        restored.look = libraryStyle(edit.look)
+        if restored.look == nil { restored.unresolvedCreativeStyle = edit.look }
         restored.strength = edit.strength
         restored.crop = FrameCrop(rawValue: edit.crop) ?? .original
         restored.cropRectangle = edit.rectangle
@@ -89,6 +113,13 @@ extension Workspace {
         restored.timeline = edit.timeline ?? TimelineEdits()
         restored.audio = edit.audio ?? AudioEdits()
         return restored
+    }
+
+    private func libraryStyle(_ token: String?) -> Cube? {
+        guard let token else { return nil }
+        if let stock = StockLook(rawValue: token) { return Cube(stock: stock) }
+        let url = URL(fileURLWithPath: token).standardizedFileURL
+        return looks.first { styleFiles[$0.id] == url }
     }
 
     func styleToken(_ look: Cube?) -> String? {
@@ -138,8 +169,10 @@ extension Workspace {
     }
 
     private func libraryEdit(_ decision: Grade, bookmark: Data?) -> LibrarySnapshot.Edit {
-        .init(bookmark: bookmark, input: decision.input.rawValue, look: styleToken(decision.look),
-            technical: styleToken(decision.technicalLook), strength: decision.strength, crop: decision.crop.rawValue,
+        .init(bookmark: bookmark, input: decision.input.rawValue,
+            look: styleToken(decision.look) ?? decision.unresolvedCreativeStyle,
+            technical: styleToken(decision.technicalLook) ?? decision.unresolvedTechnicalStyle,
+            strength: decision.strength, crop: decision.crop.rawValue,
             rectangle: decision.cropRectangle, customCropRatio: decision.customCropRatio,
             cropVariants: decision.cropVariants.isEmpty ? nil : decision.cropVariants,
             geometry: decision.geometry.isIdentity ? nil : decision.geometry.normalized,
@@ -160,13 +193,45 @@ extension Workspace {
         // through here. A visible Unify tab plans again; unchanged fingerprints leave its storyboard alone.
         if unifyLoaded, page == .unify { unify.gradesChanged() }
         guard saveEnabled else { return }
+        libraryRevision += 1
+        guard !flushingLibrary else { return }
         writeLibraryTask?.cancel()
         writeLibraryTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
-            do { try await LibraryStore.shared.save(self.snapshot) }
-            catch where !Task.isCancelled { self.status = error.localizedDescription }
-            catch {}
+            _ = await self.writeLibraryRevision()
+        }
+    }
+
+    var hasDirtyLibrary: Bool { saveEnabled && savedLibraryRevision < libraryRevision }
+
+    func flushLibrary() async -> Bool {
+        guard hasDirtyLibrary else { return true }
+        flushingLibrary = true
+        defer { flushingLibrary = false }
+        writeLibraryTask?.cancel()
+        while hasDirtyLibrary {
+            guard await writeLibraryRevision() else { return false }
+        }
+        return true
+    }
+
+    private func writeLibraryRevision() async -> Bool {
+        let revision = libraryRevision
+        let pending = snapshot.pendingMarkRelinks ?? []
+        do {
+            try await LibraryStore.shared.save(snapshot)
+            if revision > savedLibraryRevision {
+                savedLibraryRevision = revision
+                libraryWriteError = nil
+                if completeMarkRelinks(pending) { scheduleLibraryWrite() }
+            }
+            return true
+        } catch {
+            if !Task.isCancelled, (flushingLibrary || revision == libraryRevision), revision > savedLibraryRevision {
+                libraryWriteError = "Changes are still open in Lutty. " + error.localizedDescription
+            }
+            return false
         }
     }
 
@@ -174,29 +239,85 @@ extension Workspace {
         guard let currentFolder else { return }
         snapshot.defaults[currentFolder.path] = .init(input: grade.input.rawValue, auto: grade.autoMode.rawValue)
         scheduleLibraryWrite()
-        status = "Saved input and Auto defaults for new media."
+        status = saveEnabled ? "Saved input and Auto defaults for new media." : "Set defaults for this session."
     }
 
     func relink(_ missing: URL) {
+        guard saveEnabled else { return }
         let panel = NSOpenPanel()
-        guard panel.runModal() == .OK, let replacement = panel.url,
-              MediaFiles.isMedia(replacement), GradeEngine.isVideo(missing) == GradeEngine.isVideo(replacement) else { return }
-        if var edit = snapshot.edits.removeValue(forKey: missing.path) {
-            edit.bookmark = try? replacement.bookmarkData(options: .minimalBookmark)
-            snapshot.edits[replacement.path] = edit
+        guard panel.runModal() == .OK, let replacement = panel.url?.standardizedFileURL else { return }
+        if let problem = relinkProblem(missing, to: replacement) {
+            status = problem
+            return
         }
+        applyRelink(missing, to: replacement)
         missingFiles.removeAll { $0 == missing }
-        moveMediaPreferences(from: missing, to: replacement)
+        scheduleLibraryWrite()
         add([replacement])
         select(replacement)
-        scheduleLibraryWrite()
     }
 
-    private func moveMediaPreferences(from old: URL, to replacement: URL) {
-        workflow.relink(from: old, to: replacement)
-        if let inherited = snapshot.inheritedDefaults?.removeValue(forKey: old.path),
-           snapshot.inheritedDefaults?[replacement.path] == nil {
+    private func relinkProblem(_ missing: URL, to replacement: URL) -> String? {
+        if let message = workflow.recoveryMessage { return message }
+        guard MediaFiles.isMedia(replacement), GradeEngine.isVideo(missing) == GradeEngine.isVideo(replacement),
+              missing.standardizedFileURL != replacement else {
+            return "Choose a different file of the same media type."
+        }
+        let target = replacement.path
+        let sourceDefaults = snapshot.inheritedDefaults?[missing.path]
+        let targetDefaults = snapshot.inheritedDefaults?[target]
+        let hasDifferentDefaults = targetDefaults != nil && targetDefaults != LibrarySnapshot.FolderSettings() &&
+            sourceDefaults != targetDefaults
+        guard !snapshot.edits.keys.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL == replacement }),
+              !decisions.keys.contains(where: { $0.standardizedFileURL == replacement }),
+              !editHistory.entries.contains(where: { $0.media.contains(replacement) }),
+              workflow.mark(for: replacement) == .unmarked,
+              !hasDifferentDefaults,
+              !(snapshot.pendingMarkRelinks ?? []).contains(where: { $0.source == target || $0.destination == target }) else {
+            return "\(replacement.lastPathComponent) already has saved or open decisions. Choose another file to relink."
+        }
+        return nil
+    }
+
+    private func applyRelink(_ missing: URL, to replacement: URL) {
+        if selection == replacement {
+            select(nil)
+            decisions[replacement] = nil
+        } else if selection == missing {
+            select(nil)
+        }
+        editHistory.relink(from: missing.standardizedFileURL, to: replacement)
+        if var edit = snapshot.edits.removeValue(forKey: missing.path) {
+            edit.bookmark = (try? replacement.bookmarkData(options: .minimalBookmark)) ?? edit.bookmark
+            snapshot.edits[replacement.path] = edit
+        }
+        if let decision = decisions.removeValue(forKey: missing.standardizedFileURL) {
+            decisions[replacement] = decision
+        }
+        if let inherited = snapshot.inheritedDefaults?.removeValue(forKey: missing.path) {
             snapshot.inheritedDefaults?[replacement.path] = inherited
         }
+        let mark = workflow.mark(for: missing)
+        if mark != .unmarked {
+            var pending = snapshot.pendingMarkRelinks ?? []
+            pending.append(.init(source: missing.standardizedFileURL.path, destination: replacement.path, mark: mark))
+            snapshot.pendingMarkRelinks = pending
+        }
+    }
+
+    private func completeMarkRelinks(_ committed: [LibrarySnapshot.MarkRelink]) -> Bool {
+        guard let pending = snapshot.pendingMarkRelinks else { return false }
+        let remaining = pending.filter { move in
+            guard committed.contains(move) else { return true }
+            if workflow.completeRelink(move) { return false }
+            if workflow.recoveryMessage == nil {
+                status = "Could not move the mark to \(URL(fileURLWithPath: move.destination).lastPathComponent). "
+                    + "The original mark was kept."
+            }
+            return true
+        }
+        guard remaining != pending else { return false }
+        snapshot.pendingMarkRelinks = remaining.isEmpty ? nil : remaining
+        return true
     }
 }

@@ -26,7 +26,9 @@ final class WorkflowStore {
     }
 
     private static let defaultsKey = "lutty.workflow.v1"
+    private let defaults: UserDefaults
     private var saved: Saved
+    let recoveryMessage: String?
     var mediaMarkFilter: MediaMark? {
         didSet { if oldValue != mediaMarkFilter { markRevision += 1 } }
     }
@@ -37,9 +39,27 @@ final class WorkflowStore {
     var selectedBatchRecipeID: UUID?
     var batchRecipeGroups: Set<RecipeGroup> = []
 
-    init() {
-        saved = UserDefaults.standard.data(forKey: Self.defaultsKey)
-            .flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        do {
+            if let value = defaults.object(forKey: Self.defaultsKey) {
+                guard let data = value as? Data else {
+                    throw LuttyError.message("The saved preferences have an unexpected format.")
+                }
+                let decoded = try JSONDecoder().decode(Saved.self, from: data)
+                guard decoded.recipes.allSatisfy({ $0.version == 1 }) else {
+                    throw LuttyError.message("A saved recipe requires a newer version of Lutty.")
+                }
+                saved = decoded
+            } else {
+                saved = Saved()
+            }
+            recoveryMessage = nil
+        } catch {
+            saved = Saved()
+            recoveryMessage = "Could not read saved recipes and marks. Workflow changes last only for this session. "
+                + error.localizedDescription
+        }
     }
 
     var lastExport: QuickExportConfiguration? {
@@ -105,19 +125,29 @@ final class WorkflowStore {
         save()
     }
 
-    func relink(from old: URL, to new: URL) {
-        let oldPath = old.standardizedFileURL.path
-        let newPath = new.standardizedFileURL.path
-        guard oldPath != newPath, let previous = saved.marks.removeValue(forKey: oldPath) else { return }
-        saved.marks[newPath] = previous
+    /// Runs only after SQLite has committed the corresponding edit move. Keep the source mark if either
+    /// workflow record has changed in the meantime.
+    func completeRelink(_ move: LibrarySnapshot.MarkRelink) -> Bool {
+        guard recoveryMessage == nil else { return false }
+        guard let source = saved.marks[move.source] else { return true }
+        guard source == move.mark, saved.marks[move.destination] == nil else { return false }
+        var updated = saved
+        updated.marks[move.source] = nil
+        updated.marks[move.destination] = source
+        guard persist(updated) else { return false }
+        saved = updated
         markRevision += 1
-        save()
+        return true
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(saved) {
-            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
-        }
+        _ = persist(saved)
+    }
+
+    private func persist(_ value: Saved) -> Bool {
+        guard recoveryMessage == nil, let data = try? JSONEncoder().encode(value) else { return false }
+        defaults.set(data, forKey: Self.defaultsKey)
+        return true
     }
 }
 

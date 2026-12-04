@@ -305,7 +305,10 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             dependencies[fingerprint] = name
             return fingerprint
         }
-        func styleChange(_ cube: Cube?) throws -> StyleChange {
+        func styleChange(_ cube: Cube?, unresolved: String?) throws -> StyleChange {
+            if let unresolved {
+                return try .use(portable(unresolved, name: URL(fileURLWithPath: unresolved).lastPathComponent))
+            }
             guard let cube else { return .clear }
             if let stock = cube.stockLook { return .use(stock.rawValue) }
             guard let path = library.first(where: { $0.value.id == cube.id })?.key else {
@@ -313,10 +316,13 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             }
             return try .use(portable(path, name: cube.title))
         }
-        technical = before.technicalLook?.id == after.technicalLook?.id ? nil : try styleChange(after.technicalLook)
-        let lookChanged = before.look?.id != after.look?.id
-        look = lookChanged ? try styleChange(after.look) : nil
-        strength = (after.look != nil && (lookChanged || after.strength != before.strength)) ? after.strength : nil
+        let technicalChanged = before.technicalLook?.id != after.technicalLook?.id ||
+            before.unresolvedTechnicalStyle != after.unresolvedTechnicalStyle
+        technical = technicalChanged ? try styleChange(after.technicalLook, unresolved: after.unresolvedTechnicalStyle) : nil
+        let lookChanged = before.look?.id != after.look?.id || before.unresolvedCreativeStyle != after.unresolvedCreativeStyle
+        look = lookChanged ? try styleChange(after.look, unresolved: after.unresolvedCreativeStyle) : nil
+        let hasLook = after.look != nil || after.unresolvedCreativeStyle != nil
+        strength = (hasLook && (lookChanged || after.strength != before.strength)) ? after.strength : nil
         if var layers = try AutomationStackChange.capture(before: before.styleLayers, after: after.styleLayers,
                                                           fields: Self.styleFields) {
             for index in layers.upserts.indices {

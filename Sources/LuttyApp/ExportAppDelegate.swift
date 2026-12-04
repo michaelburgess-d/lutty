@@ -20,7 +20,15 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !deciding else { return .terminateLater }
-        guard let workspace, workspace.hasPendingExports else { return .terminateNow }
+        guard let workspace else { return .terminateNow }
+        guard workspace.hasPendingExports else {
+            guard workspace.hasDirtyLibrary else { return .terminateNow }
+            deciding = true
+            Task { @MainActor in
+                await finishQuit(sender, workspace: workspace)
+            }
+            return .terminateLater
+        }
         deciding = true
         workspace.jobs.beginQuitRequest()
         // Ask the Unify tab only if it exists; reading `workspace.unify` would create it.
@@ -47,14 +55,26 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
                 await workspace.cancelAllExports()
                 let remaining = workspace.jobs.finishQuitRequest()
                 if !remaining.isEmpty { Self.showRemaining(remaining) }
-                sender.reply(toApplicationShouldTerminate: true)
+                await finishQuit(sender, workspace: workspace)
             } else {
                 _ = workspace.jobs.finishQuitRequest()
+                deciding = false
                 sender.reply(toApplicationShouldTerminate: false)
             }
-            deciding = false
         }
         return .terminateLater
+    }
+
+    private func finishQuit(_ sender: NSApplication, workspace: Workspace) async {
+        while workspace.hasDirtyLibrary {
+            guard await workspace.flushLibrary() else {
+                deciding = false
+                sender.reply(toApplicationShouldTerminate: false)
+                return
+            }
+        }
+        deciding = false
+        sender.reply(toApplicationShouldTerminate: true)
     }
 
     /// Before quitting, say where interrupted exports left something, so the location is not lost.

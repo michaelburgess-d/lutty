@@ -2,13 +2,13 @@ import Foundation
 import LuttyCore
 import SQLite3
 
-struct LibrarySnapshot: Codable {
-    struct FolderSettings: Codable {
+struct LibrarySnapshot: Codable, Sendable {
+    struct FolderSettings: Codable, Sendable, Equatable {
         var input: String?
         var auto: String?
     }
 
-    struct Edit: Codable {
+    struct Edit: Codable, Sendable {
         var bookmark: Data?
         var input: String
         var look: String?
@@ -28,36 +28,50 @@ struct LibrarySnapshot: Codable {
         var rendering: String? = nil
     }
 
+    struct MarkRelink: Codable, Equatable, Sendable {
+        let source: String
+        let destination: String
+        let mark: MediaMark
+    }
+
     var edits: [String: Edit] = [:]
     var recentFolders: [String] = []
     var defaults: [String: FolderSettings] = [:]
     var styles: [String] = []
     var page: String?
     var inheritedDefaults: [String: FolderSettings]?
+    var pendingMarkRelinks: [MarkRelink]?
 }
 
 actor LibraryStore {
     static let shared = LibraryStore()
 
-    private static func database<T>(_ operation: (OpaquePointer?) throws -> T) throws -> T {
-        let folder = URL.applicationSupportDirectory.appending(path: "Lutty", directoryHint: .isDirectory)
+    private let file: URL
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    init(file: URL = URL.applicationSupportDirectory.appending(path: "Lutty/library.sqlite")) {
+        self.file = file
+    }
+
+    private func database<T>(_ operation: (OpaquePointer?) throws -> T) throws -> T {
+        let folder = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var connection: OpaquePointer?
-        let status = sqlite3_open_v2(folder.appending(path: "library.sqlite").path, &connection,
+        let status = sqlite3_open_v2(file.path, &connection,
                                      SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil)
         defer { sqlite3_close(connection) }
         guard status == SQLITE_OK else { throw LuttyError.message("Could not open the Lutty library.") }
         sqlite3_busy_timeout(connection, 1000)
-        let version = try scalar(connection, "PRAGMA user_version")
+        let version = try Self.scalar(connection, "PRAGMA user_version")
         guard version <= 1 else { throw LuttyError.message("The Lutty library needs a newer version of the app.") }
         if version == 0 {
-            try exec(connection, "CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, snapshot BLOB NOT NULL); PRAGMA user_version = 1;")
+            try Self.exec(connection, "CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, snapshot BLOB NOT NULL); PRAGMA user_version = 1;")
         }
         return try operation(connection)
     }
 
-    static func load() throws -> LibrarySnapshot {
-        try Self.database { connection in
+    func load() throws -> LibrarySnapshot {
+        try database { connection in
             var row: OpaquePointer?
             defer { sqlite3_finalize(row) }
             guard sqlite3_prepare_v2(connection, "SELECT snapshot FROM workspace WHERE id = 1", -1, &row, nil) == SQLITE_OK else {
@@ -75,7 +89,10 @@ actor LibraryStore {
     func save(_ snapshot: LibrarySnapshot) throws {
         try Task.checkCancellation()
         let data = try JSONEncoder().encode(snapshot)
-        try Self.database { connection in
+        guard let length = Int32(exactly: data.count) else {
+            throw LuttyError.message("The Lutty library is too large to save.")
+        }
+        try database { connection in
             var row: OpaquePointer?
             defer { sqlite3_finalize(row) }
             guard sqlite3_prepare_v2(connection, "INSERT INTO workspace VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot",
@@ -83,7 +100,7 @@ actor LibraryStore {
                 throw LuttyError.message("Could not update the Lutty library.")
             }
             let result = data.withUnsafeBytes { bytes in
-                guard sqlite3_bind_blob(row, 1, bytes.baseAddress, Int32(data.count), nil) == SQLITE_OK else { return SQLITE_ERROR }
+                guard sqlite3_bind_blob(row, 1, bytes.baseAddress, length, Self.transient) == SQLITE_OK else { return SQLITE_ERROR }
                 return sqlite3_step(row)
             }
             guard result == SQLITE_DONE else { throw LuttyError.message("Could not write the Lutty library.") }

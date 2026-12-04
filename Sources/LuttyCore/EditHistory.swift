@@ -40,7 +40,8 @@ public struct EditHistoryChange: Sendable {
                 return "Change RAW Rendering"
             }
             let onlyRendering = before.input == after.input && before.rendering != after.rendering &&
-                before.technicalLook?.id == after.technicalLook?.id
+                before.technicalLook?.id == after.technicalLook?.id &&
+                before.unresolvedTechnicalStyle == after.unresolvedTechnicalStyle
             return onlyRendering ? "Change Log Rendering" : "Change Input Profile"
         case .auto: return "Change Auto"
         case .picture: return "Adjust Style Controls"
@@ -209,6 +210,22 @@ public struct EditHistory: Sendable {
         return EditHistoryApplication(entries: selected.map { transactions[$0].entry }, grades: grades)
     }
 
+    /// Retarget an asset's journal entries after the caller has checked for decision collisions.
+    public mutating func relink(from old: URL, to replacement: URL) {
+        guard old != replacement, !entries.contains(where: { $0.media.contains(replacement) }) else { return }
+        for index in transactions.indices where transactions[index].entry.media.contains(old) {
+            let previous = transactions[index]
+            let patches = previous.patches.map { patch in
+                patch.media == old ? MediaPatch(media: replacement, deltas: patch.deltas) : patch
+            }
+            var entry = previous.entry
+            entry.media = patches.map(\.media)
+            var moved = Transaction(entry: entry, patches: patches, key: nil, time: previous.time)
+            moved.undoOrder = previous.undoOrder
+            transactions[index] = moved
+        }
+    }
+
     private func indices(for direction: EditDirection, scope: EditScope?) -> [Int] {
         let matches = transactions.indices.filter { index in
             let entry = transactions[index].entry
@@ -347,9 +364,9 @@ private enum Field: CaseIterable, Sendable {
 
     func value(in grade: Grade) -> Value {
         switch self {
-        case .input: return .input(grade.input, grade.rendering, grade.technicalLook)
+        case .input: return .input(grade.input, grade.rendering, grade.technicalLook, grade.unresolvedTechnicalStyle)
         case .auto: return .auto(grade.autoMode)
-        case .styles: return .styles(grade.look, grade.strength, grade.styleLayers)
+        case .styles: return .styles(grade.look, grade.unresolvedCreativeStyle, grade.strength, grade.styleLayers)
         case .picture: return .picture(grade.picture)
         case .crop: return .crop(grade.crop, grade.cropRectangle, grade.customCropRatio, grade.cropVariants, grade.geometry.normalized)
         case .text: return .text(grade.textOverlays)
@@ -363,9 +380,9 @@ private enum Field: CaseIterable, Sendable {
 }
 
 private enum Value: Sendable, Equatable {
-    case input(InputProfile, LogRendering, Cube?)
+    case input(InputProfile, LogRendering, Cube?, String?)
     case auto(AutoMode)
-    case styles(Cube?, Double, [StyleLayerDecision])
+    case styles(Cube?, String?, Double, [StyleLayerDecision])
     case picture(PictureAdjustments)
     case crop(FrameCrop, CGRect?, Double?, [String: CGRect], PictureGeometry)
     case text([TextOverlay])
@@ -382,9 +399,9 @@ private enum Value: Sendable, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
-        case let (.input(a, m, x), .input(b, n, y)): a == b && m == n && sameLook(x, y)
+        case let (.input(a, m, x, s), .input(b, n, y, t)): a == b && m == n && sameLook(x, y) && s == t
         case let (.auto(a), .auto(b)): a == b
-        case let (.styles(a, x, i), .styles(b, y, j)): sameLook(a, b) && x == y && i == j
+        case let (.styles(a, s, x, i), .styles(b, t, y, j)): sameLook(a, b) && s == t && x == y && i == j
         case let (.picture(a), .picture(b)): a == b
         case let (.crop(a, x, r, v, i), .crop(b, y, s, w, j)): a == b && x == y && r == s && v == w && i == j
         case let (.text(a), .text(b)): a == b
@@ -396,18 +413,20 @@ private enum Value: Sendable, Equatable {
 
     func apply(to grade: inout Grade) {
         switch self {
-        case .input(let input, let rendering, let technical):
+        case .input(let input, let rendering, let technical, let token):
             let invalidatesAuto = grade.input != input || !Self.sameLook(grade.technicalLook, technical)
             grade.input = input
             grade.rendering = rendering
             grade.technicalLook = technical
+            grade.unresolvedTechnicalStyle = token
             if invalidatesAuto { grade.autoAdjustment = nil }
         case .auto(let auto):
             let invalidatesAuto = grade.autoMode != auto
             grade.autoMode = auto
             if invalidatesAuto { grade.autoAdjustment = nil }
-        case .styles(let look, let strength, let layers):
+        case .styles(let look, let token, let strength, let layers):
             grade.look = look
+            grade.unresolvedCreativeStyle = token
             grade.strength = strength
             grade.styleLayers = layers
         case .picture(let picture): grade.picture = picture

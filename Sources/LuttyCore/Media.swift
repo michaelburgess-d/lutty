@@ -13,6 +13,7 @@ public enum MediaFiles {
         var index = 0
         var files: [URL] = []
         while index < folders.count && files.count < limit {
+            try Task.checkCancellation()
             let folder = folders[index]
             index += 1
             let children = try manager.contentsOfDirectory(
@@ -20,6 +21,7 @@ public enum MediaFiles {
                 options: .skipsHiddenFiles
             ).sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
             for child in children {
+                try Task.checkCancellation()
                 let values = try child.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
                 if values.isDirectory == true, recursive, values.isSymbolicLink != true,
                    !exportFolders.contains(child.lastPathComponent.lowercased()) {
