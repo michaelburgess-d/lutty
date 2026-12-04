@@ -257,7 +257,8 @@ enum MatroskaMedia {
     }
 
     static func remux(_ source: URL, to destination: URL, plan: ProductionExport.Plan,
-                      audioTracks: Int, includeLocation: Bool, tools: FFmpegTools) async throws {
+                      audioTracks: Int, includeLocation: Bool, tools: FFmpegTools,
+                      didWrite: () throws -> Void) async throws {
         let videoCodec = plan.codec == "h264" ? "h264" : "hevc"
         let source = try localFile(source)
         let base = [
@@ -269,6 +270,7 @@ enum MatroskaMedia {
         ]
         _ = try await FFmpegCall.run(tools.ffmpeg, arguments: base + location + ["-f", "matroska", destination.path],
                                     title: "package the encoded tracks into MKV")
+        try didWrite()
         let result = try await inspect(destination, ffprobe: tools.ffprobe)
         guard result.video.count == 1, result.primary?.name == videoCodec,
               result.audio.count == audioTracks, result.audio.allSatisfy({ $0.name == "aac" }),

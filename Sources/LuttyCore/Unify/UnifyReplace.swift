@@ -273,7 +273,7 @@ final class UnifyPrivateFolder: @unchecked Sendable {
         identity = UnifyFileIdentity(info)
     }
 
-    private static func volumeEnforcesOwnership(_ url: URL) -> Bool {
+    static func volumeEnforcesOwnership(_ url: URL) -> Bool {
         var volume = statfs()
         guard statfs(url.path, &volume) == 0 else { return true }
         if volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 { return false }

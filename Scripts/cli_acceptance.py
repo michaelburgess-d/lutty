@@ -564,23 +564,29 @@ def queue_recovery(cli, root):
     [finished] = cli.call("export", "run", root / "exports")["jobs"]
     media = Path(finished["output"])
     before = digest(media)
-    stats = media.stat()
     envelope = loads(cli.workspace.read_text())
     jobs = envelope["state"]["jobs"]
-    jobs[0].update(status="publishing", stagedIdentity=f"{stats.st_dev}:{stats.st_ino}")
+    assert len(jobs[0]["stagedIdentity"].split(":")) == 4
+    jobs[0].update(status="publishing")
     cli.workspace.write_text(dumps(envelope))
     assert cli.call("export", "wait", finished["id"], "--seconds", 15)["status"] == "done"
     assert digest(media) == before
 
     envelope = loads(cli.workspace.read_text())
     lost = envelope["state"]["jobs"][0]
-    lost.update(status="rendering", output=str(media.with_name("interrupted.mp4")))
+    unrelated = media.with_name("interrupted.mp4")
+    unrelated.write_bytes(b"keep this file")
+    stats = unrelated.stat()
+    # An old receipt without birth time cannot establish that the path is still the output.
+    lost.update(status="publishing", output=str(unrelated), stagedIdentity=f"{stats.st_dev}:{stats.st_ino}")
     staging = media.parent / (".lutty-job-" + lost["id"].upper())
     staging.mkdir()
-    (staging / "partial.mp4").write_bytes(b"incomplete")
+    (staging / "partial.mp4").write_bytes(b"unverified staging")
     cli.workspace.write_text(dumps(envelope))
     recovered = cli.call("export", "wait", finished["id"], "--seconds", 15)
-    assert recovered["status"] == "failed" and not staging.exists()
+    assert recovered["status"] == "failed"
+    assert unrelated.read_bytes() == b"keep this file"
+    assert (staging / "partial.mp4").read_bytes() == b"unverified staging"
     assert digest(media) == before
     retried = cli.call("export", "retry", lost["id"])
     assert cli.call("export", "wait", retried["id"], "--seconds", 15)["status"] == "done"

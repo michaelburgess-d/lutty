@@ -11,30 +11,38 @@ struct ExportRecipe: Codable {
 }
 
 enum ExportRunner {
-    static func result(for job: WorkspaceState.Job, at output: URL) async -> Result<[String: String], Error> {
+    struct Output: Sendable {
+        let metadata: [String: String]
+        let identity: UnifyFileIdentity
+    }
+
+    static func result(for job: WorkspaceState.Job, at output: URL,
+                       in staging: ExportStaging) async -> Result<Output, Error> {
         do {
             guard let recipe = job.recipe else { throw CLIError.failed("E_EXPORT", "This job has no export recipe.") }
             let source = URL(fileURLWithPath: job.file)
             let grade = try recipe.decision.grade(library: (recipe.library ?? []).map { URL(fileURLWithPath: $0) })
+            try staging.requireUnused(output)
+            let identity: UnifyFileIdentity
             if recipe.preset == "prototype", !grade.timeline.changesPlayback {
                 let render = Render()
                 let prepared = try await render.prepare(grade, source: job.file)
                 if GradeEngine.isVideo(source) {
-                    try await render.engine.exportVideo(from: source, with: prepared, to: output)
+                    identity = try await render.engine.exportVideoVerified(from: source, with: prepared, to: output)
                 } else {
                     let frame = try await render.frame(job.file, at: nil, grade: prepared)
-                    try render.write(render.graded(frame, with: prepared), to: output.path)
+                    identity = try render.write(render.graded(frame, with: prepared), to: output.path)
                 }
             } else {
-                try await ProductionExport.run(source: source, grade: grade, destination: output,
-                                               preset: recipe.preset, aspect: recipe.aspect,
-                                               includeLocation: recipe.location == "include", settings: recipe.settings)
+                identity = try await ProductionExport.runVerified(source: source, grade: grade, destination: output,
+                                                                  preset: recipe.preset, aspect: recipe.aspect,
+                                                                  includeLocation: recipe.location == "include",
+                                                                  settings: recipe.settings)
             }
-            var metadata = ["locationPolicy": recipe.location]
-            if let size = try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                metadata["actualBytes"] = String(size)
-            }
-            return .success(metadata)
+            try staging.recordWritten(output, expected: identity)
+            let written = try staging.verifiedFile(output)
+            let metadata = ["locationPolicy": recipe.location, "actualBytes": String(written.size)]
+            return .success(Output(metadata: metadata, identity: identity))
         } catch {
             return .failure(error)
         }

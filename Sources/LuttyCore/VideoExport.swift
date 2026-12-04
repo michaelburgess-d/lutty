@@ -2,6 +2,7 @@ import AudioToolbox
 import AVFoundation
 import CoreImage
 import CoreVideo
+import Darwin
 import Foundation
 import os
 import VideoToolbox
@@ -129,7 +130,7 @@ struct ExportVideoSource {
         }
     }
 
-    func write(to destination: URL, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
+    func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                stallTimeout: Duration = .seconds(45),
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws {
@@ -138,6 +139,7 @@ struct ExportVideoSource {
         let quickTime = destination.pathExtension == "mov"
         let writer = try AVAssetWriter(outputURL: destination, fileType: quickTime ? .mov : .mp4)
         writer.shouldOptimizeForNetworkUse = plan.container == "mp4"
+        writer.directoryForTemporaryFiles = staging.url
         writer.metadata = await videoMetadata(grade, includeLocation: includeLocation, quickTime: quickTime)
         let encodeSettings = Self.videoSettings(for: plan)
         guard writer.canApply(outputSettings: encodeSettings, forMediaType: .video) else {
@@ -202,30 +204,23 @@ struct ExportVideoSource {
         let audioWriterQueues = sound.indices.map {
             DispatchQueue(label: "lutty.export.audio.\($0).writer", qos: .userInitiated)
         }
-        let writerQueues = [videoWriterQueue] + audioWriterQueues
         let finalizationQueue = DispatchQueue(label: "lutty.export.finalize", qos: .utility)
         let writerBox = UncheckedBox(writer)
-        let cancelWriter: @Sendable () -> Void = {
-            // AVFoundation must not be torn down from another queue during append.
-            // Let the caller return even if the framework has not unwound yet.
-            let drained = DispatchGroup()
-            for queue in writerQueues {
-                queue.async(group: drained) {}
-            }
-            drained.notify(queue: finalizationQueue) {
-                if writerBox.value.status == .writing { writerBox.value.cancelWriting() }
-            }
-        }
+        // AVAssetWriter.cancelWriting() can delete a substituted path. Close the pumps on
+        // abort and let the writer unwind once any append or finalization call releases it.
         let pumpState = ExportPumpState(trackCount: 1 + sound.count) {
             videoReader.cancel()
             videoBuffer.close()
             for buffer in audioBuffers { buffer.close() }
-            cancelWriter()
         }
 
+        try Task.checkCancellation()
+        try staging.requireUnused(destination)
+        let beforeStart = try staging.writerEntries()
         guard writer.startWriting() else {
             throw writer.error ?? LuttyError.message("Could not start video encoding.")
         }
+        try staging.recordMovie(destination, since: beforeStart)
         writer.startSession(atSourceTime: .zero)
 
         let frames = ExportFrames(reader: videoReader, step: frameStep, end: min(end, videoEnd), gaps: gaps,
@@ -235,7 +230,8 @@ struct ExportVideoSource {
         let videoPump = ExportTrackPump(
             label: "video", writerQueue: videoWriterQueue, buffer: videoBuffer, input: pictureInput, state: pumpState,
             requiresSamples: true, read: frames.next
-        ) { sample, frameIndex in
+        ) { [weak writer] sample, frameIndex in
+            guard let writer else { throw CancellationError() }
             try append(sample.0, at: sample.1, frameIndex: frameIndex, isEightBit: isEightBit,
                        plan: plan, grade: grade, engine: engine, picture: picture, writer: writer)
             return min(1, max(0, sample.1.seconds / end.seconds))
@@ -245,7 +241,8 @@ struct ExportVideoSource {
                 label: "audio.\(index)", writerQueue: audioWriterQueues[index],
                 buffer: audioBuffers[index], input: pipe.input,
                 state: pumpState, read: pipe.readNextSample
-            ) { sample, _ in
+            ) { [weak writer] sample, _ in
+                guard let writer else { throw CancellationError() }
                 guard pipe.input.append(sample) else {
                     throw writer.error ?? LuttyError.message("Could not write the audio track.")
                 }
@@ -278,7 +275,11 @@ struct ExportVideoSource {
 
         try Task.checkCancellation()
         await progress?(.finalizing)
-        let finalizing = ExportPumpState(trackCount: 1, onAbort: cancelWriter)
+        try Task.checkCancellation()
+        guard staging.holdsRecordedFile(destination) else {
+            throw ExportPublication.error(ESTALE, at: destination)
+        }
+        let finalizing = ExportPumpState(trackCount: 1, onAbort: {})
         finalizationQueue.async {
             guard !finalizing.isAborted else { return }
             let writer = writerBox.value

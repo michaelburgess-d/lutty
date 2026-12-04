@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import CoreVideo
+import Darwin
 import Foundation
 
 public extension GradeEngine {
@@ -118,13 +119,19 @@ public extension GradeEngine {
 
     func exportVideo(from source: URL, with grade: Grade, to destination: URL,
                      maximumDuration: Double = 3) async throws {
+        _ = try await exportVideoVerified(from: source, with: grade, to: destination, maximumDuration: maximumDuration)
+    }
+
+    package func exportVideoVerified(from source: URL, with grade: Grade, to destination: URL,
+                                     maximumDuration: Double = 3) async throws -> UnifyFileIdentity {
         let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(source))
-        try await exportVideo(asset, with: grade, to: destination, maximumDuration: maximumDuration,
-                              on: MediaReaderQueue("video.export"))
+        return try await exportVideo(asset, with: grade, to: destination, maximumDuration: maximumDuration,
+                                     on: MediaReaderQueue("video.export"))
     }
 
     private func exportVideo(_ asset: AVURLAsset, with grade: Grade, to destination: URL,
-                             maximumDuration: Double, on queue: isolated MediaReaderQueue) async throws {
+                             maximumDuration: Double, on queue: isolated MediaReaderQueue) async throws
+        -> UnifyFileIdentity {
         let (reader, output, track) = try await videoReader(asset, on: queue)
         let orientation = try await track.load(.preferredTransform)
         let naturalSize = try await track.load(.naturalSize)
@@ -135,10 +142,12 @@ public extension GradeEngine {
         let height = Int(crop.height * ratio) / 2 * 2
         guard width > 0, height > 0 else { throw LuttyError.message("Video dimensions are too small.") }
 
-        let staging = destination.deletingLastPathComponent()
-            .appending(path: ".lutty-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: staging) }
+        try Task.checkCancellation()
+        let folder = try ExportStaging(beside: destination)
+        defer { folder.finish() }
+        let staging = folder.url.appending(path: "output.mp4")
         let writer = try AVAssetWriter(outputURL: staging, fileType: .mp4)
+        writer.directoryForTemporaryFiles = folder.url
         let writerInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width, AVVideoHeightKey: height,
@@ -156,14 +165,14 @@ public extension GradeEngine {
         ])
         guard writer.canAdd(writerInput) else { throw LuttyError.message("Could not set up H.264 encoding.") }
         writer.add(writerInput)
+        try folder.requireUnused(staging)
+        let beforeStart = try folder.writerEntries()
+        defer { if reader.status == .reading { reader.cancelReading() } }
         guard reader.startReading(), writer.startWriting() else {
             throw reader.error ?? writer.error ?? LuttyError.message("Could not start video export.")
         }
+        try folder.recordMovie(staging, since: beforeStart)
         writer.startSession(atSourceTime: .zero)
-        defer {
-            if reader.status == .reading { reader.cancelReading() }
-            if writer.status == .writing { writer.cancelWriting() }
-        }
         var start: CMTime?
         var frameIndex = 0
         while let sample = output.copyNextSampleBuffer(), let pixels = sample.imageBuffer {
@@ -196,12 +205,16 @@ public extension GradeEngine {
         }
         if let error = reader.error { throw error }
         guard start != nil else { throw LuttyError.message("No video frames were decoded.") }
+        try Task.checkCancellation()
+        guard folder.holdsRecordedFile(staging) else { throw ExportPublication.error(ESTALE, at: staging) }
         writerInput.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else {
             throw writer.error ?? LuttyError.message("Video export did not finish.")
         }
-        try ProductionExport.publish(staging, to: destination)
+        let encoded = try folder.verifiedFile(staging)
+        try Task.checkCancellation()
+        return try ExportPublication.publish(staging, expected: encoded.identity, to: destination)
     }
 
     private func videoReader(_ asset: AVURLAsset, on queue: isolated MediaReaderQueue) async throws

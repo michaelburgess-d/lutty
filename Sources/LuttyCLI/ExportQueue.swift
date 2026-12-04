@@ -28,17 +28,20 @@ enum ExportQueue {
         }
         try recover(workspace)
         while let job = try claim(workspace, lease: lease) {
-            let directory = stagingDirectory(job)
-            let staged = directory.appending(path: URL(fileURLWithPath: job.output).lastPathComponent)
+            let destination = URL(fileURLWithPath: job.output)
+            let staging: ExportStaging
             do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                staging = try ExportStaging(beside: destination, prefix: ".lutty-job-")
             } catch {
-                try complete(job, staged: staged, result: .failure(error), workspace: workspace)
+                _ = try beginPublication(job, result: .failure(error), workspace: workspace)
                 continue
             }
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let result = await encode(job, at: staged, workspace: workspace)
-            try complete(job, staged: staged, result: result, workspace: workspace)
+            defer { staging.finish() }
+            let staged = staging.url.appending(path: destination.lastPathComponent)
+            let result = await encode(job, at: staged, in: staging, workspace: workspace)
+            guard let output = try beginPublication(job, result: result, workspace: workspace) else { continue }
+            let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
+            try finishPublication(job, output: output, publication: publication, workspace: workspace)
         }
     }
 
@@ -66,20 +69,21 @@ enum ExportQueue {
             if job.status == "cancelling" {
                 state.jobs[index].status = "cancelled"
             } else if job.status == "publishing", let identity = job.stagedIdentity,
-                      fileIdentity(URL(fileURLWithPath: job.output)) == identity {
+                      ExportPublication.matches(identity, at: URL(fileURLWithPath: job.output)) {
                 state.jobs[index].status = "done"
             } else {
                 state.jobs[index].status = "failed"
                 state.jobs[index].error = "Export worker stopped before it finished. Retry this job."
             }
-            try? FileManager.default.removeItem(at: stagingDirectory(job))
+            // A restarted worker cannot verify ownership of abandoned scratch paths.
         }
         try lock.save(state)
     }
 
-    private static func encode(_ job: WorkspaceState.Job, at staged: URL, workspace: String) async -> Result<[String: String], Error> {
-        await withTaskGroup(of: Result<[String: String], Error>.self) { tasks in
-            tasks.addTask { await ExportRunner.result(for: job, at: staged) }
+    private static func encode(_ job: WorkspaceState.Job, at staged: URL, in staging: ExportStaging,
+                               workspace: String) async -> Result<ExportRunner.Output, Error> {
+        await withTaskGroup(of: Result<ExportRunner.Output, Error>.self) { tasks in
+            tasks.addTask { await ExportRunner.result(for: job, at: staged, in: staging) }
             tasks.addTask {
                 var observer = WorkspaceObserver()
                 while !Task.isCancelled {
@@ -98,37 +102,63 @@ enum ExportQueue {
         }
     }
 
-    private static func complete(_ job: WorkspaceState.Job, staged: URL, result: Result<[String: String], Error>,
-                                 workspace: String) throws {
+    private static func beginPublication(_ job: WorkspaceState.Job, result: Result<ExportRunner.Output, Error>,
+                                         workspace: String) throws -> ExportRunner.Output? {
         let lock = try WorkspaceLock(workspace)
         var state = try lock.load()
-        guard let index = state.jobs.firstIndex(where: { $0.id == job.id }), active.contains(state.jobs[index].status) else { return }
-        if state.jobs[index].status == "cancelling" {
+        guard let index = state.jobs.firstIndex(where: { $0.id == job.id }) else { return nil }
+        switch state.jobs[index].status {
+        case "cancelling":
             state.jobs[index].status = "cancelled"
-        } else {
-            do {
-                state.jobs[index].metadata = try result.get()
-                state.jobs[index].stagedIdentity = fileIdentity(staged)
+        case "rendering":
+            switch result {
+            case let .success(output):
+                state.jobs[index].metadata = output.metadata
+                state.jobs[index].stagedIdentity = ExportPublication.receipt(for: output.identity)
                 state.jobs[index].status = "publishing"
                 try lock.save(state)
-                try publish(staged, to: URL(fileURLWithPath: job.output))
-                state.jobs[index].status = "done"
-            } catch {
-                if let identity = state.jobs[index].stagedIdentity,
-                   fileIdentity(URL(fileURLWithPath: job.output)) == identity {
-                    state.jobs[index].status = "done"
-                } else {
-                    state.jobs[index].status = "failed"
-                    state.jobs[index].error = error.localizedDescription
-                    if ExportFailure.isDiskFull(error) {
-                        var paused = state.pausedExportVolumes ?? []
-                        paused.insert(volume(job))
-                        state.pausedExportVolumes = paused
-                    }
-                }
+                return output
+            case let .failure(error):
+                fail(job, at: index, in: &state, error: error)
             }
+        default: return nil
         }
         try lock.save(state)
+        return nil
+    }
+
+    private static func finishPublication(_ job: WorkspaceState.Job, output: ExportRunner.Output,
+                                          publication: Result<UnifyFileIdentity, Error>, workspace: String) throws {
+        // The publishing transition commits the job to its final write. An exclusive copy can take
+        // time, so release the workspace lock during that write and reload before recording its result.
+        let lock = try WorkspaceLock(workspace)
+        var state = try lock.load()
+        guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
+              state.jobs[index].stagedIdentity == ExportPublication.receipt(for: output.identity) else { return }
+        switch publication {
+        case let .success(identity):
+            let destination = URL(fileURLWithPath: job.output)
+            let receipt = ExportPublication.receipt(for: identity)
+            if ExportPublication.matches(receipt, at: destination) {
+                state.jobs[index].stagedIdentity = receipt
+                state.jobs[index].status = "done"
+            } else {
+                fail(job, at: index, in: &state, error: ExportPublication.error(ESTALE, at: destination))
+            }
+        case let .failure(error):
+            fail(job, at: index, in: &state, error: error)
+        }
+        try lock.save(state)
+    }
+
+    private static func fail(_ job: WorkspaceState.Job, at index: Int, in state: inout WorkspaceState, error: Error) {
+        state.jobs[index].status = "failed"
+        state.jobs[index].error = error.localizedDescription
+        if ExportFailure.isDiskFull(error) {
+            var paused = state.pausedExportVolumes ?? []
+            paused.insert(volume(job))
+            state.pausedExportVolumes = paused
+        }
     }
 
     private static func volume(_ job: WorkspaceState.Job) -> String {
@@ -138,27 +168,6 @@ enum ExportQueue {
     private static func isPaused(_ job: WorkspaceState.Job, in state: WorkspaceState) -> Bool {
         guard let paused = state.pausedExportVolumes, !paused.isEmpty else { return false }
         return paused.contains(volume(job))
-    }
-
-    private static func stagingDirectory(_ job: WorkspaceState.Job) -> URL {
-        // Job IDs are UUIDs assigned before claiming. Normalize loaded values to
-        // ensure staging paths always remain within the destination's parent.
-        let id = UUID(uuidString: job.id)?.uuidString ?? "invalid"
-        return URL(fileURLWithPath: job.output).deletingLastPathComponent().appending(path: ".lutty-job-\(id)", directoryHint: .isDirectory)
-    }
-
-    private static func fileIdentity(_ url: URL) -> String? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let volume = attributes[.systemNumber] as? NSNumber,
-              let inode = attributes[.systemFileNumber] as? NSNumber else { return nil }
-        return "\(volume):\(inode)"
-    }
-
-    private static func publish(_ staged: URL, to destination: URL) throws {
-        let result = staged.withUnsafeFileSystemRepresentation { from in
-            destination.withUnsafeFileSystemRepresentation { to in renamex_np(from, to, UInt32(RENAME_EXCL)) }
-        }
-        if result != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     static func wait(_ workspace: String, ids: [String], seconds: Double?) async throws -> [WorkspaceState.Job] {

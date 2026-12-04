@@ -337,19 +337,28 @@ public enum ProductionExport {
     public static func run(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
                            includeLocation: Bool, settings: [String: String],
                            progress: (@Sendable (Progress) async -> Void)? = nil) async throws {
+        _ = try await runVerified(source: source, grade: grade, destination: destination, preset: preset,
+                                  aspect: aspect, includeLocation: includeLocation, settings: settings, progress: progress)
+    }
+
+    package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
+                                    includeLocation: Bool, settings: [String: String],
+                                    progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> UnifyFileIdentity {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
-        guard !FileManager.default.fileExists(atPath: destination.path) else {
-            throw LuttyError.message("Output already exists at \(destination.path).")
+        switch UnifyPathState.at(destination) {
+        case .missing: break
+        case .present: throw LuttyError.message("Output already exists at \(destination.path).")
+        case let .unreadable(code): throw ExportPublication.error(code, at: destination)
         }
         try Task.checkCancellation()
-        let staging = destination.deletingLastPathComponent().appending(path: ".lutty-\(UUID().uuidString).\(ext)")
+        let folder = try ExportStaging(beside: destination)
+        defer { folder.finish() }
+        let staging = folder.url.appending(path: "output.\(ext)")
         let tools = ext == "mkv" ? try FFmpegTools() : nil
-        let encodeDestination = tools == nil ? staging : staging.deletingPathExtension().appendingPathExtension("mp4")
-        defer { try? FileManager.default.removeItem(at: staging) }
-        defer { if tools != nil { try? FileManager.default.removeItem(at: encodeDestination) } }
+        let encodeDestination = tools == nil ? staging : folder.url.appending(path: "encode.mp4")
         let engine = GradeEngine()
         let grade = try await engine.preparedGrade(for: source, with: grade)
         if configuration.isVideo {
@@ -372,24 +381,29 @@ public enum ProductionExport {
                                                                           ceilingDB: ceiling)
                     }
                 }
-                try await video.write(to: encodeDestination, configuration: configuration, plan: plan, grade: grade,
-                                      engine: engine, loudness: loudness, includeLocation: includeLocation, progress: progress)
+                try await video.write(to: encodeDestination, in: folder, configuration: configuration, plan: plan,
+                                      grade: grade, engine: engine, loudness: loudness, includeLocation: includeLocation,
+                                      progress: progress)
                 if let tools {
                     await progress?(.remuxing)
                     let audioTracks = plan.audioMode == .none ? 0 : audioTrackCount
+                    _ = try folder.verifiedFile(encodeDestination)
+                    try folder.requireUnused(staging)
                     try await MatroskaMedia.remux(encodeDestination, to: staging, plan: plan, audioTracks: audioTracks,
-                                                  includeLocation: includeLocation, tools: tools)
-                    try FileManager.default.removeItem(at: encodeDestination)
+                                                  includeLocation: includeLocation, tools: tools) {
+                        try folder.recordWritten(staging)
+                    }
+                    try folder.discard(encodeDestination)
                 }
                 guard let target = plan.targetBytes, let budget = planningBytes else { break }
-                let actual = try outputSize(staging)
+                let actual = try folder.verifiedFile(staging).size
                 guard actual > target else { break }
                 guard attempt < 2 else {
                     throw LuttyError.message("The video encoder could not fit this clip into the target size.")
                 }
                 let correction = min(0.84, Double(target) / Double(actual) * 0.88)
                 planningBytes = Int64(Double(budget) * correction)
-                try FileManager.default.removeItem(at: staging)
+                try folder.discard(staging)
                 await progress?(.retrying)
             }
         } else {
@@ -400,12 +414,14 @@ public enum ProductionExport {
                 try Task.checkCancellation()
                 let plan = try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext,
                                                      imageScale: imageScale, qualityCap: qualityCap)
+                try folder.requireUnused(staging)
                 try autoreleasepool {
                     try writeStill(image, from: source, to: staging, plan: plan, grade: grade, engine: engine,
                                    includeLocation: includeLocation)
                 }
+                try folder.recordWritten(staging)
                 guard let target = plan.targetBytes else { break }
-                let actual = try outputSize(staging)
+                let actual = try folder.verifiedFile(staging).size
                 guard actual > target else { break }
                 guard attempt < 5 else {
                     throw LuttyError.message("JPEG data and source metadata could not fit into the target size.")
@@ -414,12 +430,13 @@ public enum ProductionExport {
                 if attempt > 0 || Double(actual) > 1.8 * Double(target) {
                     imageScale *= min(0.88, sqrt(Double(target) / Double(actual) * 0.80))
                 }
-                try FileManager.default.removeItem(at: staging)
+                try folder.discard(staging)
                 await progress?(.retrying)
             }
         }
+        let encoded = try folder.verifiedFile(staging)
         try Task.checkCancellation()
-        try publish(staging, to: destination)
+        return try ExportPublication.publish(staging, expected: encoded.identity, to: destination)
     }
 
     static func publish(_ staging: URL, to destination: URL) throws {
@@ -436,7 +453,7 @@ public enum ProductionExport {
     }
 
     private static func outputSize(_ url: URL) throws -> Int64 {
-        // A retry replaces the staged file at the same path. Read fresh attributes for that path.
+        // Read fresh attributes for the source used in the delivery estimate.
         guard let size = try FileManager.default.attributesOfItem(atPath: url.path())[.size] as? NSNumber else {
             throw LuttyError.message("Could not measure the encoded file size.")
         }

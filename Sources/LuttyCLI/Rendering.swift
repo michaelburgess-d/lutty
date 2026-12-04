@@ -63,12 +63,16 @@ struct Render {
         return engine.render(frame.image, with: result, at: frame.time, includeText: includeText)
     }
 
-    func write(_ image: CIImage, to path: String) throws {
+    @discardableResult
+    func write(_ image: CIImage, to path: String) throws -> UnifyFileIdentity {
         let url = URL(fileURLWithPath: path)
         let extensionName = url.pathExtension.lowercased()
         try Self.requireNewFile(url)
-        let staging = url.deletingLastPathComponent().appending(path: ".lutty-\(UUID().uuidString).\(extensionName)")
-        defer { try? FileManager.default.removeItem(at: staging) }
+        try Task.checkCancellation()
+        let folder = try ExportStaging(beside: url)
+        defer { folder.finish() }
+        let staging = folder.url.appending(path: "output.\(extensionName)")
+        try folder.requireUnused(staging)
         switch extensionName {
         case "jpg", "jpeg":
             try engine.context.writeJPEGRepresentation(of: image, to: staging, colorSpace: GradeEngine.sRGB)
@@ -77,7 +81,14 @@ struct Render {
                                                       colorSpace: GradeEngine.sRGB)
         default: throw CLIError.usage("Use a .jpg, .jpeg, or .png output path.")
         }
-        try Self.publish(staging, to: url)
+        try folder.recordWritten(staging)
+        let encoded = try folder.verifiedFile(staging)
+        try Task.checkCancellation()
+        do {
+            return try ExportPublication.publish(staging, expected: encoded.identity, to: url)
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
+            throw CLIError.failed("E_EXISTS", "Output already exists at \(url.path).")
+        }
     }
 
     static func requireNewFile(_ url: URL) throws {
