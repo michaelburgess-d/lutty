@@ -700,7 +700,8 @@ def main():
         from cli_acceptance import scenarios
         from cli_unify import scenarios as unify_scenarios
         from cli_unify_automation import scenarios as unify_automation_scenarios
-        cases += scenarios() + unify_scenarios() + unify_automation_scenarios()
+        from cli_recipe_fidelity import scenarios as recipe_fidelity_scenarios
+        cases += scenarios() + unify_scenarios() + unify_automation_scenarios() + recipe_fidelity_scenarios()
         if options.with_ui:
             cases.append(("visual", lambda cli, root: visual(cli, root, options.app.resolve())))
     if options.suite == "visual":

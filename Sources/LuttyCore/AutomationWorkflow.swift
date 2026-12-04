@@ -3,14 +3,19 @@ import Foundation
 public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public static let fileSizeLimit = 8 * 1024 * 1024
     public static let stepLimit = 1_000
-    /// The newest workflow format this build reads. Version 2 adds `unify` steps; version 1 files are unchanged.
-    public static let currentVersion = 2
+    /// The newest workflow format this build reads. Version 2 adds `unify` steps. Version 3 adds the content records
+    /// of LUTs that darktable and RawTherapee presets reference. Version 1 files are unchanged.
+    public static let currentVersion = 3
 
     public let id: UUID
-    /// The oldest format that holds this workflow: 1 without Unify steps, so older builds still read it, otherwise 2.
-    public var version: Int { unify.isEmpty ? 1 : 2 }
+    /// The oldest format that holds this workflow: 1 without Unify steps or preset LUT records, so older builds still
+    /// read it, 2 with Unify steps, and 3 when a step records the LUTs a preset baked in.
+    public var version: Int { steps.contains(where: \.recordsLUTs) ? 3 : (unify.isEmpty ? 1 : 2) }
     /// The version the file declared. A newer one is refused by `validate()`.
     private let declaredVersion: Int
+    /// True when a file declared a version before 3 yet holds preset LUT records. Steps recorded later, into a
+    /// workflow loaded from an older file, raise the version written instead.
+    private let mislabelledLUTRecords: Bool
     public var name: String
     /// Edits replayed on each file's grade.
     public var steps: [AutomationStep]
@@ -20,6 +25,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public init(id: UUID = UUID(), name: String, steps: [AutomationStep] = [], unify: [AutomationUnifyStep] = []) {
         self.id = id
         self.declaredVersion = Self.currentVersion
+        self.mislabelledLUTRecords = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -38,10 +44,12 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         guard (1...Self.currentVersion).contains(declaredVersion) else {
             steps = []
             unify = []
+            mislabelledLUTRecords = false
             return
         }
         steps = try container.decode([AutomationStep].self, forKey: .steps)
         unify = try container.decodeIfPresent([AutomationUnifyStep].self, forKey: .unify) ?? []
+        mislabelledLUTRecords = declaredVersion < 3 && steps.contains(where: \.recordsLUTs)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -64,6 +72,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         guard declaredVersion >= 2 || unify.isEmpty else {
             throw LuttyError.message("Unify steps need a version 2 workflow.")
         }
+        guard !mislabelledLUTRecords else {
+            throw LuttyError.message("Preset LUT records need a version 3 workflow.")
+        }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
         }
@@ -75,6 +86,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             try Task.checkCancellation()
             try step.validate()
         }
+        _ = try recordedLUTs()
         for step in unify {
             try Task.checkCancellation()
             try step.validate()
@@ -103,25 +115,53 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public func prepared(stylePaths: [String], loadStyle: (String) throws -> Cube?) throws -> Prepared {
         try validate()
         let required = Set(steps.flatMap { $0.styleDependencies })
+        let recorded = try recordedLUTs()
         var resolved: [String: ResolvedAutomationStyle] = [:]
+        var differing: Set<String> = []
         if !required.isEmpty {
             for path in Set(stylePaths).sorted() {
                 try Task.checkCancellation()
                 let url = URL(fileURLWithPath: path)
                 guard let key = try? PortableEditRecipe.styleFingerprint(of: url),
                       required.contains(key), resolved[key] == nil, let style = try loadStyle(path) else { continue }
+                // The same preset file renders differently when the library's LUTs it names differ. Workflows
+                // recorded before version 3 hold no such record and match on the preset file alone.
+                if let expected = recorded[key], style.lutDependencies != expected {
+                    differing.insert(key)
+                    continue
+                }
                 resolved[key] = ResolvedAutomationStyle(path: url.path, cube: style)
                 if resolved.count == required.count { break }
             }
             let missing = required.subtracting(resolved.keys)
+            func titles(_ keys: Set<String>) -> String {
+                Set(steps.flatMap { step in keys.compactMap { step.dependencyNames[$0] } }).sorted()
+                    .joined(separator: ", ")
+            }
+            let changed = missing.intersection(differing)
+            if !changed.isEmpty {
+                throw LuttyError.message("The library's LUTs for the workflow styles differ from those it was " +
+                                         "recorded with: \(titles(changed)).")
+            }
             if !missing.isEmpty {
-                let titles = Set(steps.flatMap { step in
-                    missing.compactMap { step.dependencyNames[$0] }
-                }).sorted()
-                throw LuttyError.message("Import the missing workflow styles: \(titles.joined(separator: ", ")).")
+                throw LuttyError.message("Import the missing workflow styles: \(titles(missing)).")
             }
         }
         return Prepared(steps: steps, styles: resolved)
+    }
+
+    /// The LUT content each recorded preset baked in, by preset fingerprint, across all steps.
+    private func recordedLUTs() throws -> [String: [String: String]] {
+        var recorded: [String: [String: String]] = [:]
+        for step in steps {
+            for (key, luts) in step.lutDependencies ?? [:] {
+                if let earlier = recorded[key], earlier != luts {
+                    throw LuttyError.message("The workflow records different LUTs for the same style.")
+                }
+                recorded[key] = luts
+            }
+        }
+        return recorded
     }
 
     public struct Prepared: Sendable {
@@ -187,6 +227,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     /// Estimates Style Controls again on each target, instead of copying the recorded numbers.
     private let styleAuto: StyleAutoRequest?
     fileprivate let dependencyNames: [String: String]
+    /// For a recorded preset fingerprint, the LUTs the preset names, with the fingerprint of the content it baked in
+    /// or `Cube.unavailableLUT` (version 3). Absent in steps recorded by earlier builds.
+    fileprivate let lutDependencies: [String: [String: String]]?
+
+    fileprivate var recordsLUTs: Bool { lutDependencies != nil }
 
     private struct StyleAutoRequest: Codable, Sendable {
         let method: StyleAutoMethod
@@ -297,24 +342,30 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         let library = availableStyles.merging(after.layerStyles) { _, current in current }
         var keys: [String: String] = [:]
         var dependencies: [String: String] = [:]
-        func portable(_ key: String, name: String) throws -> String {
+        var luts: [String: [String: String]] = [:]
+        func portable(_ key: String, name: String, style: Cube?) throws -> String {
             if StockLook(rawValue: key) != nil { return key }
             if let saved = keys[key] { return saved }
-            let fingerprint = try PortableEditRecipe.styleFingerprint(of: URL(fileURLWithPath: key))
+            let url = URL(fileURLWithPath: key)
+            let fingerprint = try PortableEditRecipe.styleFingerprint(of: url)
+            // A style kept only as an unresolved reference has no loaded content to record; its step matches on
+            // the style file alone, as steps recorded before version 3 do.
+            if let style, !style.lutDependencies.isEmpty { luts[fingerprint] = style.lutDependencies }
             keys[key] = fingerprint
             dependencies[fingerprint] = name
             return fingerprint
         }
         func styleChange(_ cube: Cube?, unresolved: String?) throws -> StyleChange {
             if let unresolved {
-                return try .use(portable(unresolved, name: URL(fileURLWithPath: unresolved).lastPathComponent))
+                return try .use(portable(unresolved, name: URL(fileURLWithPath: unresolved).lastPathComponent,
+                                         style: nil))
             }
             guard let cube else { return .clear }
             if let stock = cube.stockLook { return .use(stock.rawValue) }
             guard let path = library.first(where: { $0.value.id == cube.id })?.key else {
                 throw LuttyError.message("Import \(cube.title) before recording it.")
             }
-            return try .use(portable(path, name: cube.title))
+            return try .use(portable(path, name: cube.title, style: cube))
         }
         let technicalChanged = before.technicalLook?.id != after.technicalLook?.id ||
             before.unresolvedTechnicalStyle != after.unresolvedTechnicalStyle
@@ -327,7 +378,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                                                           fields: Self.styleFields) {
             for index in layers.upserts.indices {
                 if let key = layers.upserts[index].styleKey {
-                    layers.upserts[index].styleKey = try portable(key, name: layers.upserts[index].name)
+                    layers.upserts[index].styleKey = try portable(key, name: layers.upserts[index].name,
+                                                                  style: library[key])
                 }
             }
             styles = layers
@@ -335,6 +387,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             styles = nil
         }
         dependencyNames = dependencies
+        lutDependencies = luts.isEmpty ? nil : luts
     }
 
     fileprivate var styleDependencies: [String] {
@@ -353,6 +406,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
               Set(dependencyNames.keys) == Set(styleDependencies),
               dependencyNames.values.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 512 }),
               styleDependencies.allSatisfy(Self.validFingerprint),
+              (lutDependencies ?? [:]).allSatisfy({ key, luts in
+                  dependencyNames[key] != nil && !luts.isEmpty && luts.count <= 64 && luts.allSatisfy { reference, value in
+                      reference.utf8.count <= 4_096 && (value == Cube.unavailableLUT || Self.validFingerprint(value))
+                  }
+              }),
               input.map({ InputProfile(rawValue: $0) != nil }) ?? true,
               strength.map({ (0...1).contains($0) }) ?? true else {
             throw LuttyError.message("The workflow contains an invalid edit step.")

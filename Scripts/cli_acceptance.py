@@ -888,8 +888,9 @@ def workflow_portable_recipe(cli, root):
     cli.call("edit", "recipe", dumps({"picture": {"exposure": 1.25}}))
     recipe_file = root / "portable.json"
     saved = cli.call("recipe", "save", "Warm Light", recipe_file)["recipe"]
-    assert saved["version"] == 1 and str(WARM) not in recipe_file.read_text()
-    assert saved["styleLayers"][0]["styleKey"].startswith("sha256:")
+    # The creative slot stays a slot, which needs version 2; the layers are empty.
+    assert saved["version"] == 2 and str(WARM) not in recipe_file.read_text()
+    assert saved["look"]["styleKey"].startswith("sha256:") and saved["styleLayers"] == [], saved
     cli.call("look", "remove", WARM)
     cli.call("look", "select", COOL)
     cli.call("edit", "recipe", "--recipe-file", recipe_file, "--groups", "picture")
@@ -901,7 +902,7 @@ def workflow_portable_recipe(cli, root):
     cli.call("look", "import", renamed)
     cli.call("edit", "recipe", "--recipe-file", recipe_file, "--groups", "styles")
     grade = cli.call("grade", "show")
-    assert not grade.get("look") and grade["styleLayers"][0]["styleKey"] == str(renamed)
+    assert grade["look"] == str(renamed) and not grade.get("styleLayers"), grade
     assert grade["picture"]["exposure"] == 1.25
 
 

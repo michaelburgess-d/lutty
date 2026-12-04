@@ -183,6 +183,12 @@ public struct Cube: Identifiable, Sendable {
     /// Settings that are applied, but with a documented approximation of the original application.
     public let approximated: [String]
     public let metadata: Metadata?
+    /// For a darktable or RawTherapee preset, each LUT it references, keyed by the reference as the preset writes
+    /// it, with the `sha256:` fingerprint of the bytes baked into this look, or `Cube.unavailableLUT` when the library
+    /// held no usable match and the preset skipped that step. Empty for every other look.
+    public internal(set) var lutDependencies: [String: String] = [:]
+    /// The `lutDependencies` value of a referenced LUT the library could not supply.
+    public static let unavailableLUT = "unavailable"
     public var partial: Bool { kind.partial }
     public var status: String { partial ? "partial" : "ready" }
     /// Table LUTs that can replace the built-in log rendering under Input Style.
@@ -234,6 +240,16 @@ public struct Cube: Identifiable, Sendable {
             let text = try StyleTable.decodeLenientText(data, format: ext)
             self = try StylePresets.pp3(text, name: name, library: library)
         }
+    }
+
+    /// A table LUT a preset references, with the fingerprint of the exact bytes it was parsed from.
+    static func referencedTable(_ file: URL) throws -> (cube: Cube, fingerprint: String) {
+        let ext = file.pathExtension.lowercased()
+        guard tableExtensions.contains(ext) else { throw LuttyError.message("Unsupported LUT extension: \(ext).") }
+        let data = try readLookFile(file)
+        let content = try LUTParseCache.shared?.content(data, ext: ext) ?? parseContent(data, ext: ext)
+        let cube = Cube(parsed: content.resolved(name: file.deletingPathExtension().lastPathComponent))
+        return (cube, PortableEditRecipe.fingerprint(of: data))
     }
 
     init(text: String, name: String) throws {

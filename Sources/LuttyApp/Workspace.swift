@@ -459,6 +459,18 @@ final class Workspace: ObservableObject {
 
     func scrollStyleStrength(_ look: Cube, by amount: Double) {
         guard let key = styleToken(look) else { return }
+        // A tile showing the legacy look's slot (see `tileStyle`) changes the slot's strength and keeps the slot.
+        if !grade.styleLayers.contains(where: { $0.styleKey == key && $0.mask == .whole }),
+           let legacy = legacyStyleLayer, legacy.styleKey == key {
+            var row = legacy
+            row.strength = min(1, max(0, legacy.strength + amount))
+            if let settings = StyleStackEditing.committing([row] + grade.styleLayers, slot: legacy,
+                                                           promotedID: UUID(), to: grade) {
+                grade = settings
+            }
+            if selectedStyleLayer != originalStyleID { selectedStyleLayer = originalStyleID }
+            return
+        }
         var settings = grade
         promoteLegacyStyle(in: &settings)
         guard let index = settings.styleLayers.firstIndex(where: { $0.styleKey == key && $0.mask == .whole }) else { return }
@@ -910,6 +922,7 @@ final class Workspace: ObservableObject {
             let changed = controls.filter { original.picture[keyPath: $0.1] != grade.picture[keyPath: $0.1] }
             return changed.count == 1 ? "picture." + changed[0].0 : nil
         }
+        if let key = StyleStackEditing.slotStrengthEditKey(from: original, to: grade) { return key }
         if original.styleLayers != grade.styleLayers,
            original.styleLayers.map(\.id) == grade.styleLayers.map(\.id) {
             let changes = zip(original.styleLayers, grade.styleLayers).filter(!=)

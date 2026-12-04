@@ -146,7 +146,9 @@ enum AutomationCommands {
     }
 }
 
-private extension Decision {
+extension Decision {
+    /// The decision that stores `grade`, keeping the stored form of `original` where the grade leaves it unchanged.
+    /// Automation replay and portable edit recipes both read their result back through it.
     init(edited grade: Grade, source original: Decision) throws {
         self = original
         func key(for style: Cube) throws -> String {

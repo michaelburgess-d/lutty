@@ -41,8 +41,10 @@ extension Workspace {
     }
 
     /// The layers Style Layers shows and edits. A legacy look appears as its bottom row, so Show Layer Settings
-    /// from its tile finds it. The first change to the list promotes the look to a real layer with a new ID, in
-    /// the same grade edit, so its strength and position carry over and one Undo restores the look.
+    /// from its tile finds it. Changing only that row's strength keeps the look in its slot, where a darktable
+    /// exposure stays on scene light, so a strength drag is one Undo entry and one Automation step. Any other change
+    /// promotes the look to a real layer with a new ID, in the same grade edit, so its strength and position carry
+    /// over and one Undo restores the look.
     var displayedStyleLayers: Binding<[StyleLayerDecision]> {
         Binding(get: { [self] in
             legacyStyleLayer.map { [$0] + grade.styleLayers } ?? grade.styleLayers
@@ -56,16 +58,10 @@ extension Workspace {
             if grade.styleLayers != layers { grade.styleLayers = layers }
             return
         }
-        guard layers != [legacy] + grade.styleLayers else { return }
         let promoted = UUID()
-        var settings = grade
-        settings.look = nil
-        settings.styleLayers = layers.map { layer in
-            var layer = layer
-            if layer.id == originalStyleID { layer.id = promoted }
-            return layer
-        }
-        if selectedStyleLayer == originalStyleID {
+        guard let settings = StyleStackEditing.committing(layers, slot: legacy, promotedID: promoted, to: grade)
+        else { return }
+        if settings.look == nil, selectedStyleLayer == originalStyleID {
             selectedStyleLayer = settings.styleLayers.contains { $0.id == promoted } ? promoted : nil
         }
         grade = settings
@@ -75,6 +71,21 @@ extension Workspace {
     /// layer first. Returns the identifier the layer has afterwards.
     @discardableResult
     func updateStyleLayer(_ id: UUID, _ label: String, _ change: (inout StyleLayerDecision) -> Void) -> UUID? {
+        if id == originalStyleID, let legacy = legacyStyleLayer {
+            // A strength-only change stays on the look's slot; any other change promotes it, as in the list.
+            var row = legacy
+            change(&row)
+            let promoted = UUID()
+            guard let settings = StyleStackEditing.committing([row] + grade.styleLayers, slot: legacy,
+                                                              promotedID: promoted, to: grade)
+            else { return originalStyleID }
+            let target = settings.look == nil ? promoted : originalStyleID
+            // The legacy row may be the one open in Style Layers; keep it open under its new ID.
+            if target != originalStyleID, selectedStyleLayer == originalStyleID { selectedStyleLayer = target }
+            edit(label, scope: .styles, grade: settings)
+            repairStyleSelection()
+            return target
+        }
         var settings = grade
         let legacy = id == originalStyleID && styleToken(settings.look) != nil
         promoteLegacyStyle(in: &settings)

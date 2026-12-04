@@ -3,8 +3,7 @@ import LuttyCore
 
 struct EditRecipe {
     private let fields: [String: Any]
-    private let analyzeFraming: Bool
-    private let portable: (changes: Grade, groups: Set<RecipeGroup>)?
+    private let portable: (prepared: PortableEditRecipe.Prepared, groups: Set<RecipeGroup>)?
 
     init(_ encoded: String, groups: String?, state: WorkspaceState) throws {
         let data = Data(encoded.utf8)
@@ -22,14 +21,12 @@ struct EditRecipe {
             let prepared = try recipe.prepared(groups: selected, stylePaths: creativePaths) { path in
                 try Cube(file: URL(fileURLWithPath: path), library: library)
             }
-            analyzeFraming = prepared.runsAutoFrame
-            portable = (prepared.applying(to: Grade()), selected)
+            portable = (prepared, selected)
             self.fields = [:]
         } else {
             guard groups == nil else { throw CLIError.usage("--groups requires a portable edit recipe.") }
             try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "styleLayers", "textOverlays", "audio"])
             self.fields = fields
-            analyzeFraming = false
             portable = nil
         }
     }
@@ -47,15 +44,15 @@ struct EditRecipe {
 
     func apply(to input: Decision, state: WorkspaceState, file: String) async throws -> Decision {
         if let portable {
-            var decision = applyPortable(portable, to: input)
-            if analyzeFraming {
-                decision.geometry = input.geometry
-                decision.rectangle = input.rectangle
-                let grade = try decision.grade(library: state.styleURLs)
-                let framed = try await GradeEngine().autoFramed(grade, source: URL(fileURLWithPath: file))
-                decision.geometry = framed.geometry.isIdentity ? nil : framed.geometry.normalized
-                decision.rectangle = framed.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
-                return decision
+            // As the app does: the recipe applies to the target's own grade, which keeps everything outside the
+            // recipe's groups, and saved per-aspect crops when the recipe's crop has none.
+            var grade = try portable.prepared.applying(to: input.grade(library: state.styleURLs))
+            if portable.prepared.runsAutoFrame {
+                grade = try await GradeEngine().autoFramed(grade, source: URL(fileURLWithPath: file))
+            }
+            var decision = try Decision(edited: grade, source: input)
+            if portable.groups.contains(.crop), grade.crop == .original, grade.cropRectangle != nil {
+                decision.crop = "free"
             }
             return decision
         }
@@ -124,30 +121,6 @@ struct EditRecipe {
                 return value
             }
         }
-        return result
-    }
-
-    private func applyPortable(_ portable: (changes: Grade, groups: Set<RecipeGroup>), to input: Decision) -> Decision {
-        var result = input
-        let (changes, groups) = portable
-        if groups.contains(.styles) {
-            result.look = nil
-            result.strength = 1
-            result.styleLayers = changes.styleLayers
-        }
-        if groups.contains(.picture) { result.picture = changes.picture }
-        if groups.contains(.crop) {
-            result.crop = changes.crop == .original
-                ? (changes.cropRectangle == nil ? "original" : "free") : changes.crop.rawValue
-            result.rectangle = changes.cropRectangle.map { [$0.origin.x, $0.origin.y, $0.width, $0.height] }
-            result.customCropRatio = changes.customCropRatio
-            result.cropVariants = changes.cropVariants.isEmpty ? nil : changes.cropVariants.mapValues {
-                [$0.origin.x, $0.origin.y, $0.width, $0.height]
-            }
-            result.geometry = changes.geometry.isIdentity ? nil : changes.geometry.normalized
-        }
-        if groups.contains(.auto) { result.auto = changes.autoMode.rawValue }
-        if groups.contains(.audio) { result.audio = changes.audio }
         return result
     }
 

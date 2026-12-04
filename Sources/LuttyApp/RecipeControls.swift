@@ -141,7 +141,7 @@ struct RecipeControls: View {
                 throw LuttyError.message("The edit recipe exceeds the 4 MiB limit.")
             }
             let recipe = try JSONDecoder().decode(PortableEditRecipe.self, from: data)
-            guard recipe.version == 1, !recipe.groups.isEmpty else {
+            guard (1...PortableEditRecipe.currentVersion).contains(recipe.version), !recipe.groups.isEmpty else {
                 throw LuttyError.message("This file has no supported edit recipe.")
             }
             workspace.workflow.saveRecipe(recipe)

@@ -774,24 +774,6 @@ public extension GradeEngine {
         let across = edges.horizontal.scan(findBorders: wantsFrame)
         let down = edges.vertical.scan(findBorders: wantsFrame)
         if Task.isCancelled { return advice }
-        if ProcessInfo.processInfo.environment["LUTTY_AUTOFRAME_DEBUG"] != nil { // DEBUGPROBE
-            func f(_ e: LevelEvidence) -> String { String(format: "t=%+.2f r=%.1f sup=%.2f%@", e.tilt, e.ratio, e.support, e.atLimit ? " L" : "") } // DEBUGPROBE
-            print("  [\(mode)] H[\(f(across.level))] V[\(f(down.level))] vision=\(cues.horizonTilt.map { String(format: "%+.2f", $0) } ?? "nil") n=\(edges.horizontal.pixels.count)/\(edges.vertical.pixels.count) \(sample.width)x\(sample.height)") // DEBUGPROBE
-            var rows = [Int: (Int, Int, Float)]() // DEBUGPROBE
-            for pixel in edges.horizontal.pixels where abs(pixel.tilt) < 3 { let k = Int(pixel.y.rounded()); let o = rows[k] ?? (0, 0, 0); rows[k] = (o.0 + (pixel.rising ? 1 : 0), o.1 + (pixel.rising ? 0 : 1), o.2 + pixel.weight) } // DEBUGPROBE
-            print("   rows:", rows.sorted { $0.value.2 > $1.value.2 }.prefix(4).map { "y=\($0.key) up=\($0.value.0) down=\($0.value.1) w=\(Int($0.value.2))" }) // DEBUGPROBE
-            let c0 = edges.horizontal.coverage(tilt: across.level.tilt, rho: Double(rows.max { $0.value.2 < $1.value.2 }?.key ?? 0), rising: true) // DEBUGPROBE
-            print("   coverage at top row rising:", c0) // DEBUGPROBE
-            print("   column:", (40..<60).map { Int(sample.luma[$0 * sample.width + sample.width / 2]) }, "gaps", sample.hasGaps) // DEBUGPROBE
-            print("   alpha rows 46-49:", (46..<50).map { y in (0..<4).map { x in "\(sample.luma[y * sample.width + x * 60])" } }) // DEBUGPROBE
-            print("   invalid:", sample.valid.filter { !$0 }.count, "rows", Set(sample.valid.indices.filter { !sample.valid[$0] }.map { $0 / sample.width }).sorted().prefix(12)) // DEBUGPROBE
-            print("   near:", edges.horizontal.pixels.filter { abs($0.x) < 1 && $0.y > -45 && $0.y < -30 }.map { "y=\($0.y) w=\($0.weight) t=\($0.tilt)" }) // DEBUGPROBE
-            if let dump = ProcessInfo.processInfo.environment["LUTTY_AUTOFRAME_DUMP"] { // DEBUGPROBE
-                var data = Data("P5\n\(sample.width) \(sample.height)\n255\n".utf8) // DEBUGPROBE
-                for y in stride(from: sample.height - 1, through: 0, by: -1) { for x in 0..<sample.width { data.append(UInt8(max(0, min(255, sample.luma[y * sample.width + x])))) } } // DEBUGPROBE
-                try? data.write(to: URL(fileURLWithPath: dump)) // DEBUGPROBE
-            } // DEBUGPROBE
-        } // DEBUGPROBE
 
         // 1. A border or frame inside the picture decides both the straightening and the crop.
         if wantsFrame {

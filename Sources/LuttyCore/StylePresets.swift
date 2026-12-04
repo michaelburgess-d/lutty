@@ -647,10 +647,10 @@ enum StylePresets {
         }
 
         // 7. [Film Simulation]: the CLUT is indexed with sRGB-encoded values and blended by Strength (spec 2.3.I).
+        var lutDependencies: [String: String] = [:]
         if let fields = sections["Film Simulation"], isEnabled(fields), let clutName = fields["ClutFilename"],
            !clutName.isEmpty {
-            if let url = libraryLUT(clutName, in: library),
-               let look = try? Cube(file: url), look.isTableLUT {
+            if let look = referencedLUT(clutName, in: library, dependencies: &lutDependencies) {
                 let strength = bounded(number(fields, "Strength") ?? 100, 0, 100) / 100
                 if strength > 1e-4 {
                     operations.append(.blend(inSRGB(look.lutOperations), strength: strength))
@@ -752,8 +752,10 @@ enum StylePresets {
             let summary = skipped.sorted().joined(separator: ", ")
             throw LuttyError.message("PP3 contains no supported non-default adjustments (unsupported: \(summary)).")
         }
-        return Cube(title: name, kind: .pp3Partial, operations: operations, applied: applied, skipped: Array(skipped),
-                    approximated: approximated)
+        var cube = Cube(title: name, kind: .pp3Partial, operations: operations, applied: applied, skipped: Array(skipped),
+                        approximated: approximated)
+        cube.lutDependencies = lutDependencies
+        return cube
     }
 
     /// RawTherapee Black & White: Desaturation keeps CIELAB L (linear luminance) with zero chroma; the
@@ -921,6 +923,7 @@ enum StylePresets {
         var operations: [Cube.Operation] = []
         var applied: [String] = []
         var approximated: [String] = []
+        var lutDependencies: [String: String] = [:]
 
         for entry in ordered {
             let plugin = entry.node
@@ -976,8 +979,7 @@ enum StylePresets {
                 let colorspace = params.flatMap { word($0, 128) }
                 if colorspace != 0 && colorspace != 2 {
                     skipped.append("lut3d (requires sRGB or gamma Rec.709)")
-                } else if let path, let url = libraryLUT(path, in: library),
-                          let look = try? Cube(file: url), look.isTableLUT {
+                } else if let path, let look = referencedLUT(path, in: library, dependencies: &lutDependencies) {
                     // Colourspace 0 is sRGB: darktable indexes the table with sRGB-encoded values.
                     operations.append(contentsOf: colorspace == 0 ? inSRGB(look.lutOperations) : look.lutOperations)
                     applied.append("lut3d")
@@ -994,14 +996,30 @@ enum StylePresets {
             throw LuttyError.message("darktable style contains no usable modules." + details)
         }
         let title = root.child("info")?.child("name")?.value
-        return Cube(title: title.flatMap { $0.isEmpty ? nil : $0 } ?? name, kind: .dtstylePartial,
-                    operations: operations, applied: applied, skipped: skipped, approximated: approximated)
+        var cube = Cube(title: title.flatMap { $0.isEmpty ? nil : $0 } ?? name, kind: .dtstylePartial,
+                        operations: operations, applied: applied, skipped: skipped, approximated: approximated)
+        cube.lutDependencies = lutDependencies
+        return cube
     }
 
     private static func darktableHasActiveBlend(_ encoded: String) -> Bool {
         guard let decoded = darktableParams(encoded), let maskMode = word(decoded, 0) else { return true }
         // In darktable blendop_params, mask_mode == 0 means DEVELOP_MASK_DISABLED (no blending/masking).
         return maskMode != 0
+    }
+
+    /// The table LUT a preset references, resolved in the library and parsed from bytes read once. Records the
+    /// SHA-256 of those bytes under the reference, or `Cube.unavailableLUT` when no usable table resolves and the
+    /// preset's LUT step is skipped, so a recording can tell two libraries with a same-named LUT apart.
+    private static func referencedLUT(_ reference: String, in library: [URL],
+                                      dependencies: inout [String: String]) -> Cube? {
+        guard let url = libraryLUT(reference, in: library),
+              let resolved = try? Cube.referencedTable(url), resolved.cube.isTableLUT else {
+            dependencies[reference] = Cube.unavailableLUT
+            return nil
+        }
+        dependencies[reference] = resolved.fingerprint
+        return resolved.cube
     }
 
     private static func libraryLUT(_ path: String, in library: [URL]) -> URL? {

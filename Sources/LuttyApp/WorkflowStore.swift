@@ -47,7 +47,7 @@ final class WorkflowStore {
                     throw LuttyError.message("The saved preferences have an unexpected format.")
                 }
                 let decoded = try JSONDecoder().decode(Saved.self, from: data)
-                guard decoded.recipes.allSatisfy({ $0.version == 1 }) else {
+                guard decoded.recipes.allSatisfy({ (1...PortableEditRecipe.currentVersion).contains($0.version) }) else {
                     throw LuttyError.message("A saved recipe requires a newer version of Lutty.")
                 }
                 saved = decoded

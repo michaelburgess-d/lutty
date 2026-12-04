@@ -22,9 +22,14 @@ public enum MediaMark: String, CaseIterable, Codable, Sendable {
 }
 
 public struct PortableEditRecipe: Codable, Identifiable, Sendable {
+    /// The newest recipe format this build reads. Version 2 keeps the creative style slot apart from the style layers
+    /// and records the content of the LUTs that darktable and RawTherapee presets reference. A recipe with neither is
+    /// still written as version 1, so older builds read it; they refuse a version 2 recipe instead of misreading it.
+    public static let currentVersion = 2
+
     public let id: UUID
     public let name: String
-    public let version: Int
+    public private(set) var version: Int
 
     private var styleLayers: [StyleLayerDecision]?
     private var picture: PictureAdjustments?
@@ -32,6 +37,18 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var auto: AutoMode?
     private var audio: AudioEdits?
     private var references: [String: String]?
+    /// The creative style slot (version 2). A darktable exposure at its head runs on scene light ahead of the
+    /// rendering, so it is not the same edit as a style layer. Version 1 recipes folded it into the first layer.
+    private var look: CreativeSlot?
+    /// For each recorded preset fingerprint, the LUTs it references, by the reference the preset writes, with the
+    /// fingerprint of the content baked into the look or `Cube.unavailableLUT` (version 2).
+    private var lutDependencies: [String: [String: String]]?
+
+    private struct CreativeSlot: Codable, Sendable {
+        let name: String
+        var styleKey: String
+        let strength: Double
+    }
 
     private struct Crop: Codable, Sendable {
         let aspect: String
@@ -47,14 +64,13 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     public var usesAutoFrame: Bool { crop?.autoFrame == true }
 
     public var usesImportedStyles: Bool {
-        styleLayers?.contains { layer in
-            layer.styleKey.map { StockLook(rawValue: $0) == nil } ?? false
-        } ?? false
+        let keys = (styleLayers?.compactMap(\.styleKey) ?? []) + (look.map { [$0.styleKey] } ?? [])
+        return keys.contains { StockLook(rawValue: $0) == nil }
     }
 
     public var groups: Set<RecipeGroup> {
         var groups: Set<RecipeGroup> = []
-        if styleLayers != nil { groups.insert(.styles) }
+        if styleLayers != nil || look != nil { groups.insert(.styles) }
         if picture != nil { groups.insert(.picture) }
         if crop != nil { groups.insert(.crop) }
         if auto != nil { groups.insert(.auto) }
@@ -83,7 +99,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if groups.contains(.audio) { audio = grade.audio }
         guard groups.contains(.styles) else { return }
 
-        var layers = grade.styleLayers
+        var slot: CreativeSlot?
         if let look = grade.look {
             let key: String
             if look.kind == .stock, let stock = StockLook(name: look.title) {
@@ -93,25 +109,34 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             } else {
                 throw LuttyError.message("Import the style \(look.title) before including it in a portable recipe.")
             }
-            layers.insert(StyleLayerDecision(name: look.title, styleKey: key, strength: grade.strength), at: 0)
+            slot = CreativeSlot(name: look.title, styleKey: key, strength: grade.lookStrength)
         }
 
         var keys: [String: String] = [:]
         var titles: [String: String] = [:]
-        for index in layers.indices {
-            guard let key = layers[index].styleKey, StockLook(rawValue: key) == nil else { continue }
-            if let cached = keys[key] {
-                layers[index].styleKey = cached
-                continue
-            }
+        var dependencies: [String: [String: String]] = [:]
+        func portable(_ key: String) throws -> String {
+            if StockLook(rawValue: key) != nil { return key }
+            if let cached = keys[key] { return cached }
             let url = URL(fileURLWithPath: key)
+            let title = grade.layerStyles[key]?.title ?? url.deletingPathExtension().lastPathComponent
             let fingerprint = try Self.styleFingerprint(of: url)
+            // A style that is not loaded has no content to record; it matches on its file alone, as in version 1.
+            if let luts = grade.layerStyles[key]?.lutDependencies, !luts.isEmpty { dependencies[fingerprint] = luts }
             keys[key] = fingerprint
-            titles[fingerprint] = grade.layerStyles[key]?.title ?? url.deletingPathExtension().lastPathComponent
-            layers[index].styleKey = fingerprint
+            titles[fingerprint] = title
+            return fingerprint
         }
+        var layers = grade.styleLayers
+        for index in layers.indices {
+            if let key = layers[index].styleKey { layers[index].styleKey = try portable(key) }
+        }
+        if let key = slot?.styleKey { slot?.styleKey = try portable(key) }
         styleLayers = layers
+        look = slot
         if !titles.isEmpty { references = titles }
+        if !dependencies.isEmpty { lutDependencies = dependencies }
+        if look != nil || lutDependencies != nil { version = 2 }
     }
 
     public func prepared(groups requestedGroups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Prepared {
@@ -120,35 +145,71 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
 
     public func prepared(groups requestedGroups: Set<RecipeGroup>, stylePaths: [String],
                          loadStyle: (String) throws -> Cube?) throws -> Prepared {
-        guard version == 1 else { throw LuttyError.message("This recipe requires a newer version of Lutty.") }
+        guard (1...Self.currentVersion).contains(version) else {
+            throw LuttyError.message("This recipe requires a newer version of Lutty.")
+        }
+        guard version >= 2 || (look == nil && lutDependencies == nil) else {
+            throw LuttyError.message("The recipe's creative style and LUT records need a version 2 recipe.")
+        }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
         var layers: [StyleLayerDecision]?
+        var creative: Prepared.Creative?
         var resolvedStyles: [String: Cube] = [:]
-        if groups.contains(.styles), let styleLayers {
-            let dependencies = Set(styleLayers.compactMap(\.styleKey).filter { StockLook(rawValue: $0) == nil })
+        if groups.contains(.styles) {
+            let recorded = styleLayers ?? []
+            if let look {
+                guard look.strength.isFinite, (0...1).contains(look.strength) else {
+                    throw LuttyError.message("The recipe's style strength is out of range.")
+                }
+            }
+            let keys = recorded.compactMap(\.styleKey) + (look.map { [$0.styleKey] } ?? [])
+            let dependencies = Set(keys.filter { StockLook(rawValue: $0) == nil })
+            var paths: [String: String] = [:]
+            var differing: Set<String> = []
             if !dependencies.isEmpty {
-                var paths: [String: String] = [:]
                 for path in stylePaths.sorted() {
                     try Task.checkCancellation()
                     guard let fingerprint = try? Self.styleFingerprint(of: URL(fileURLWithPath: path)),
                           dependencies.contains(fingerprint), paths[fingerprint] == nil,
                           let style = try loadStyle(path) else { continue }
+                    // A preset bakes the LUTs it names from the library in, so the same preset file renders
+                    // differently when those LUTs differ. Version 1 recipes did not record them.
+                    if let expected = lutDependencies?[fingerprint], style.lutDependencies != expected {
+                        differing.insert(fingerprint)
+                        continue
+                    }
                     paths[fingerprint] = path
                     resolvedStyles[path] = style
                     if paths.count == dependencies.count { break }
                 }
-                let missing = dependencies.subtracting(paths.keys).sorted().map { references?[$0] ?? $0 }
+                let unresolved = dependencies.subtracting(paths.keys)
+                let changed = unresolved.intersection(differing).sorted().map { references?[$0] ?? $0 }
+                guard changed.isEmpty else {
+                    throw LuttyError.message("The library's LUTs for the recipe styles differ from those the recipe " +
+                                             "was saved with: \(changed.joined(separator: ", ")).")
+                }
+                let missing = unresolved.sorted().map { references?[$0] ?? $0 }
                 guard missing.isEmpty else {
                     throw LuttyError.message("Import the missing recipe styles: \(missing.joined(separator: ", ")).")
                 }
-                layers = styleLayers.map { item in
+            }
+            func local(_ key: String) -> String { paths[key] ?? key }
+            if styleLayers != nil {
+                layers = recorded.map { item in
                     var layer = item
-                    if let key = layer.styleKey, let path = paths[key] { layer.styleKey = path }
+                    if let key = layer.styleKey { layer.styleKey = local(key) }
                     return layer
                 }
             } else {
-                layers = styleLayers
+                layers = []
+            }
+            if let look {
+                let key = local(look.styleKey)
+                guard let style = StockLook(rawValue: key).map(Cube.init(stock:)) ?? resolvedStyles[key] else {
+                    throw LuttyError.message("Import the missing recipe styles: \(look.name).")
+                }
+                creative = .init(style: style, strength: look.strength)
             }
         }
         var framing: Prepared.Framing?
@@ -166,7 +227,8 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         let sound = groups.contains(.audio) ? audio : nil
         guard sound?.isValid ?? true else { throw LuttyError.message("The recipe's audio adjustments are out of range.") }
-        return Prepared(layers: layers, styles: resolvedStyles, picture: groups.contains(.picture) ? picture : nil,
+        return Prepared(layers: layers, creative: creative, styles: resolvedStyles,
+                        picture: groups.contains(.picture) ? picture : nil,
                         framing: framing, auto: groups.contains(.auto) ? auto : nil, audio: sound)
     }
 
@@ -184,7 +246,13 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             let autoFrame: Bool
         }
 
+        fileprivate struct Creative: Sendable {
+            let style: Cube
+            let strength: Double
+        }
+
         fileprivate let layers: [StyleLayerDecision]?
+        fileprivate let creative: Creative?
         fileprivate let styles: [String: Cube]
         fileprivate let picture: PictureAdjustments?
         fileprivate let framing: Framing?
@@ -193,11 +261,13 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
 
         public var runsAutoFrame: Bool { framing?.autoFrame == true }
 
+        /// The target's own settings outside the recipe's groups are kept, including saved per-aspect crops when
+        /// the recipe's crop has none.
         public func applying(to existing: Grade) -> Grade {
             var grade = existing
             if let layers {
-                grade.look = nil
-                grade.strength = 1
+                grade.look = creative?.style
+                grade.strength = creative?.strength ?? 1
                 grade.styleLayers = layers
                 grade.layerStyles.merge(styles) { _, resolved in resolved }
             }
@@ -234,6 +304,15 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             try Task.checkCancellation()
             hash.update(data: bytes)
         }
-        return "sha256:" + hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return Self.fingerprint(hash.finalize())
+    }
+
+    /// The fingerprint of bytes already in memory, in the same form as `styleFingerprint(of:)`.
+    static func fingerprint(of data: Data) -> String {
+        fingerprint(SHA256.hash(data: data))
+    }
+
+    private static func fingerprint(_ digest: SHA256.Digest) -> String {
+        "sha256:" + digest.map { String(format: "%02x", $0) }.joined()
     }
 }
