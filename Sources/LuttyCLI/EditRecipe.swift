@@ -182,13 +182,19 @@ struct EditRecipe {
                 equalized.setEQGain(gain, for: band, channel: channel)
             }
         }
-        if let target = updates["loudnessTarget"], !(target is NSNull),
-           (target as? String).flatMap(AudioEdits.LoudnessTarget.init(rawValue:)) == nil {
-            throw CLIError.usage("Loudness target must be social, podcast or broadcast.")
+        // Automatic (or null) follows the export preset; an absent key keeps the current target.
+        var target = equalized.loudnessTarget
+        if let value = updates.removeValue(forKey: "loudnessTarget") {
+            if value is NSNull {
+                target = nil
+            } else if let setting = (value as? String).flatMap(AudioEdits.LoudnessTargetSetting.init(rawValue:)) {
+                target = setting.target
+            } else {
+                throw CLIError.usage("Loudness target must be automatic, social, podcast or broadcast.")
+            }
         }
         var edits = try updating(equalized, with: updates, optional: ["loudnessTarget"])
-        // Store the default Podcast target as nil, as the app does.
-        edits.resolvedLoudnessTarget = edits.resolvedLoudnessTarget
+        edits.loudnessTarget = target
         guard edits.isValid else {
             throw CLIError.usage("Audio gain must be between -24 and 12 dB, EQ between -12 and 12 dB, and noise reduction between 0 and 1.")
         }

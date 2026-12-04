@@ -100,12 +100,23 @@ public final class AudioNeuralDenoiser {
     private var wasBypassed = false
     private var primingFrames = 0
 
-    public init(
+    public convenience init(
         sampleRate: Double,
         channelCount: Int,
         amount: Float = 1,
         vadGate: VADGate? = nil
     ) {
+        self.init(sampleRate: sampleRate, channelCount: channelCount, amount: amount, vadGate: vadGate,
+                  makeModel: { _ in rnnoise_create(nil) })
+    }
+
+    /// A model state as the public initializer allocates it, for tests that inject allocation failures.
+    static func makeModel() -> OpaquePointer? { rnnoise_create(nil) }
+
+    /// `makeModel` allocates the model state for one channel. The instance uses the model only
+    /// when every channel's allocation succeeds.
+    init(sampleRate: Double, channelCount: Int, amount: Float, vadGate: VADGate?,
+         makeModel: (Int) -> OpaquePointer?) {
         let rate = (1...Double(UInt32.max)).contains(sampleRate) ? sampleRate : Self.rnnoiseSampleRate
         self.sampleRate = rate
         self.channelCount = max(1, channelCount)
@@ -138,8 +149,9 @@ public final class AudioNeuralDenoiser {
         let middleBlockSize = reverse == nil ? 0 : Int(ceil(Double(blockSize) * Self.rnnoiseSampleRate / rate)) + 1
         let latency = latencyFrames
         let inputBlockSize = blockSize
-        let channelStates = (0..<self.channelCount).map { _ in
+        let channelStates = (0..<self.channelCount).map { channel in
             ChannelState(
+                model: makeModel(channel),
                 latency: latency,
                 inputCapacity: fwdHalf == 0 ? 0 : 2 * fwdHalf + inputBlockSize,
                 middleCapacity: revHalf == 0 ? 0 : 2 * revHalf + middleBlockSize + 4,
@@ -445,8 +457,9 @@ private final class ChannelState {
     var middleScratch: [Float]
     var wetScratch: [Float]
 
-    init(latency: Int, inputCapacity: Int, middleCapacity: Int, middleBlockSize: Int, outputBlockSize: Int) {
-        model = rnnoise_create(nil)
+    init(model: OpaquePointer?, latency: Int, inputCapacity: Int, middleCapacity: Int, middleBlockSize: Int,
+         outputBlockSize: Int) {
+        self.model = model
         dryDelay = DelayLine(length: latency)
         forward = SlidingBuffer(capacity: inputCapacity)
         reverse = SlidingBuffer(capacity: middleCapacity)
@@ -454,7 +467,7 @@ private final class ChannelState {
         wetScratch = [Float](repeating: 0, count: outputBlockSize)
     }
 
-    deinit { rnnoise_destroy(model) }
+    deinit { if let model { rnnoise_destroy(model) } }
 
     func runModel() -> Float {
         guard let model else { return 0 }

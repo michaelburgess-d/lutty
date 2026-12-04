@@ -38,9 +38,34 @@ public struct AudioEdits: Codable, Equatable, Sendable {
 
         public var detail: String {
             switch self {
-            case .social: "−14 LUFS for YouTube, Instagram and TikTok."
+            case .social: "−14 LUFS for YouTube, Instagram and WhatsApp."
             case .podcast: "−16 LUFS for podcasts and spoken word."
             case .broadcast: "−23 LUFS for EBU R 128 broadcast delivery."
+            }
+        }
+    }
+
+    /// A loudness target as stored and recorded: Automatic follows the export preset.
+    public enum LoudnessTargetSetting: String, CaseIterable, Identifiable, Codable, Sendable {
+        case automatic, social, podcast, broadcast
+
+        public var id: Self { self }
+
+        public init(_ target: LoudnessTarget?) {
+            self = switch target {
+            case nil: .automatic
+            case .social: .social
+            case .podcast: .podcast
+            case .broadcast: .broadcast
+            }
+        }
+
+        public var target: LoudnessTarget? {
+            switch self {
+            case .automatic: nil
+            case .social: .social
+            case .podcast: .podcast
+            case .broadcast: .broadcast
             }
         }
     }
@@ -64,24 +89,28 @@ public struct AudioEdits: Codable, Equatable, Sendable {
     public var highMidDB: Double?
     public var leftEQ: ChannelEQ?
     public var rightEQ: ChannelEQ?
-    /// nil keeps the original −16 LUFS (Podcast) target, so settings saved before targets existed decode unchanged.
+    /// An explicit target, or nil for Automatic: Social for YouTube, Instagram and WhatsApp exports,
+    /// Podcast elsewhere. Settings saved before Automatic existed decode with an explicit Podcast target.
     public var loudnessTarget: LoudnessTarget?
 
     public init() {}
 
-    /// The target Normalize Loudness aims for. Setting Podcast stores nil.
-    public var resolvedLoudnessTarget: LoudnessTarget {
-        get { loudnessTarget ?? .podcast }
-        set { loudnessTarget = newValue == .podcast ? nil : newValue }
+    /// The target used where no export preset applies. Automatic resolves to Podcast.
+    public var resolvedLoudnessTarget: LoudnessTarget { loudnessTarget ?? .podcast }
+
+    /// A copy whose Automatic target is resolved to `fallback`, the delivery's default.
+    public func resolvingLoudnessTarget(_ fallback: LoudnessTarget) -> Self {
+        var copy = self
+        if copy.loudnessTarget == nil { copy.loudnessTarget = fallback }
+        return copy
     }
 
     public var isNeutral: Bool { canonical == Self() }
 
-    /// Equivalent settings compare equal here: the default target is stored as nil, and a
-    /// target has no effect while Normalize Loudness is off.
+    /// Equivalent settings compare equal here: a target has no effect while Normalize Loudness is off.
     var canonical: Self {
         var copy = self
-        if copy.loudnessTarget == .podcast || !copy.normalizeLoudness { copy.loudnessTarget = nil }
+        if !copy.normalizeLoudness { copy.loudnessTarget = nil }
         return copy
     }
 
@@ -108,8 +137,68 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         source.noiseReduction = noiseReduction
         source.voiceMode = voiceMode
         // The analysis gain depends on the target, so a target change needs a new analysis.
-        source.loudnessTarget = loudnessTarget == .podcast ? nil : loudnessTarget
+        source.loudnessTarget = resolvedLoudnessTarget
         return source
+    }
+
+    // MARK: Coding
+
+    private enum CodingKeys: String, CodingKey {
+        case muted, removed, leftMuted, rightMuted, normalizeLoudness, gainDB, bassDB, midDB, trebleDB
+        case noiseReduction, voiceMode, lowMidDB, highMidDB, leftEQ, rightEQ, loudnessTarget
+    }
+
+    /// Version 2 writes `"loudnessTarget": "automatic"` for Normalize Loudness with no explicit target.
+    /// Version 1 stored the default Podcast target as an absent key, so a normalized setting without
+    /// the key migrates to an explicit Podcast target and keeps its −16 LUFS loudness.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T {
+            try container.decodeIfPresent(T.self, forKey: key) ?? fallback
+        }
+        muted = try value(.muted, false)
+        removed = try value(.removed, false)
+        leftMuted = try value(.leftMuted, false)
+        rightMuted = try value(.rightMuted, false)
+        normalizeLoudness = try value(.normalizeLoudness, false)
+        gainDB = try value(.gainDB, 0.0)
+        bassDB = try value(.bassDB, 0.0)
+        midDB = try value(.midDB, 0.0)
+        trebleDB = try value(.trebleDB, 0.0)
+        noiseReduction = try value(.noiseReduction, 0.0)
+        voiceMode = try value(.voiceMode, VoiceMode.off)
+        lowMidDB = try container.decodeIfPresent(Double.self, forKey: .lowMidDB)
+        highMidDB = try container.decodeIfPresent(Double.self, forKey: .highMidDB)
+        leftEQ = try container.decodeIfPresent(ChannelEQ.self, forKey: .leftEQ)
+        rightEQ = try container.decodeIfPresent(ChannelEQ.self, forKey: .rightEQ)
+        if container.contains(.loudnessTarget) {
+            let setting = try container.decodeIfPresent(LoudnessTargetSetting.self, forKey: .loudnessTarget)
+            loudnessTarget = setting?.target
+        } else {
+            loudnessTarget = normalizeLoudness ? .podcast : nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(muted, forKey: .muted)
+        try container.encode(removed, forKey: .removed)
+        try container.encode(leftMuted, forKey: .leftMuted)
+        try container.encode(rightMuted, forKey: .rightMuted)
+        try container.encode(normalizeLoudness, forKey: .normalizeLoudness)
+        try container.encode(gainDB, forKey: .gainDB)
+        try container.encode(bassDB, forKey: .bassDB)
+        try container.encode(midDB, forKey: .midDB)
+        try container.encode(trebleDB, forKey: .trebleDB)
+        try container.encode(noiseReduction, forKey: .noiseReduction)
+        try container.encode(voiceMode, forKey: .voiceMode)
+        try container.encodeIfPresent(lowMidDB, forKey: .lowMidDB)
+        try container.encodeIfPresent(highMidDB, forKey: .highMidDB)
+        try container.encodeIfPresent(leftEQ, forKey: .leftEQ)
+        try container.encodeIfPresent(rightEQ, forKey: .rightEQ)
+        if loudnessTarget != nil || normalizeLoudness {
+            try container.encode(LoudnessTargetSetting(loudnessTarget), forKey: .loudnessTarget)
+        }
     }
 
     /// Store only the knobs a recorded step changes, so replay retains other audio settings.
@@ -129,7 +218,8 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         var rightEQ: ChannelEQChange?
         var noiseReduction: Double?
         var voiceMode: VoiceMode?
-        var loudnessTarget: LoudnessTarget?
+        /// Steps recorded before Automatic existed hold an explicit target, including Podcast.
+        var loudnessTarget: LoudnessTargetSetting?
 
         var isEmpty: Bool {
             muted == nil && removed == nil && leftMuted == nil && rightMuted == nil && normalizeLoudness == nil &&
@@ -157,7 +247,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             rightEQ = ChannelEQChange(before: before.rightEQ, after: after.rightEQ)
             noiseReduction = changed(\.noiseReduction)
             voiceMode = changed(\.voiceMode)
-            loudnessTarget = changed(\.resolvedLoudnessTarget)
+            loudnessTarget = before.loudnessTarget == after.loudnessTarget ? nil : LoudnessTargetSetting(after.loudnessTarget)
         }
 
         func apply(to audio: inout AudioEdits) {
@@ -176,7 +266,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             rightEQ?.apply(to: &audio.rightEQ)
             if let noiseReduction { audio.noiseReduction = noiseReduction }
             if let voiceMode { audio.voiceMode = voiceMode }
-            if let loudnessTarget { audio.resolvedLoudnessTarget = loudnessTarget }
+            if let loudnessTarget { audio.loudnessTarget = loudnessTarget.target }
         }
     }
 }

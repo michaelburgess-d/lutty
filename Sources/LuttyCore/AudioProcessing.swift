@@ -289,7 +289,15 @@ private struct NoiseExpander {
 /// followed by a 10 ms hold, an 80 ms release and a moving-average smoother. The audio is
 /// delayed by `delayLength` frames so the gain reaches its value before the peak arrives.
 /// Transparent (exact 1.0 gain) whenever the signal stays below the ceiling.
+///
+/// The gain acts `headroomDB` below the requested ceiling. A gain ramp scales neighbouring samples
+/// differently, so the interpolated peaks of the output can exceed the gain-scaled detected peak.
+/// Measured on 48 kHz sines from 1 kHz to fs/4 and on full-scale noise bursts driven 6–24 dB over,
+/// that excess stayed within 0.06 dB.
 struct LookAheadLimiter {
+    static let headroomDB = 0.1
+
+    /// Linear level the gain holds detected peaks to, `headroomDB` below the requested ceiling.
     let ceiling: Double
     let delayLength: Int
     private let channels: Int
@@ -324,7 +332,7 @@ struct LookAheadLimiter {
     init(rate: Double, channels: Int, ceilingDB: Double = AudioTruePeak.defaultCeilingDB,
          lookAheadSeconds: Double = 0.0015, releaseSeconds: Double = 0.080, holdSeconds: Double = 0.010) {
         self.channels = max(1, channels)
-        ceiling = pow(10.0, ceilingDB / 20.0)
+        ceiling = pow(10.0, (ceilingDB - Self.headroomDB) / 20.0)
         smoothLength = max(1, Int((lookAheadSeconds * rate).rounded()))
         // A peak at output frame m is detected between input frames m and m + detectionDelay.
         // Every window that feeds the smoother for frame m must contain all of those detections.
@@ -466,6 +474,12 @@ public struct AudioCleanupEngines: Equatable, Sendable {
     /// Apple Sound Isolation for mono and stereo tracks, otherwise the crossover filter.
     public let voiceIsolation: Bool
 
+    public init(neuralDenoise: Bool, voiceIsolation: Bool) {
+        self.neuralDenoise = neuralDenoise
+        self.voiceIsolation = voiceIsolation
+    }
+
+    /// Probes the model and the Audio Unit. The first call loads RNNoise, so call it off the main thread.
     public static func available(channels: Int) -> Self {
         Self(neuralDenoise: AudioNeuralDenoiser.isModelAvailable,
              voiceIsolation: VoiceIsolationUnit.isAvailable(channels: channels))
@@ -474,6 +488,18 @@ public struct AudioCleanupEngines: Equatable, Sendable {
     public var denoiseTitle: String { neuralDenoise ? "RNNoise" : "Expander" }
     public var voiceTitle: String { voiceIsolation ? "Apple Sound Isolation" : "Voice filter" }
 }
+
+/// The voice stage's rendering contract, so tests can count renders and inject failures.
+protocol VoiceRendering: AnyObject {
+    var channels: Int { get }
+    var latencyFrames: Int { get }
+    func reset()
+    /// Renders planar `frames` from `input` into `destination`; false leaves `destination` undefined.
+    func render(_ input: UnsafePointer<Float>, into destination: UnsafeMutablePointer<Float>,
+                stride: Int, frames: Int) -> Bool
+}
+
+extension VoiceIsolationUnit: VoiceRendering {}
 
 /// Latency-bearing stages and the block scratch memory of one processor. The stage set is fixed
 /// when it is built, so the processor's latency never changes while it runs.
@@ -484,9 +510,11 @@ final class AudioProcessorStages {
     let channels: Int
     let sampleRate: Double
     let denoiser: AudioNeuralDenoiser?
-    let voice: VoiceIsolationUnit?
+    let voice: VoiceRendering?
     /// Frames added by the denoiser and voice unit, excluding the limiter.
     let latencyFrames: Int
+    /// Blocks the voice unit failed to render. Each one played the aligned dry signal instead.
+    private(set) var voiceFailures = 0
 
     /// Planar block scratch, `channels × blockFrames`.
     let block: UnsafeMutablePointer<Float>
@@ -498,15 +526,29 @@ final class AudioProcessorStages {
     private var voiceDelayIndex = 0
     private var dryWeight: Float
     private var isolatedWeight: Float
+    /// Whether the unit has been fed every frame since its last reset. Voice Off stops rendering
+    /// once the ramp to dry has settled; only the dry delay keeps running.
+    private var voiceRunning: Bool
+    /// Frames the restarted unit still needs before its output is aligned with the dry path.
+    private var voiceWarmup = 0
 
-    init(topology: AudioProcessor.Topology, sampleRate: Double, channels: Int, voiceMode: AudioEdits.VoiceMode = .off) {
+    convenience init(topology: AudioProcessor.Topology, sampleRate: Double, channels: Int,
+                     voiceMode: AudioEdits.VoiceMode = .off) {
+        self.init(topology: topology, sampleRate: sampleRate, channels: channels, voiceMode: voiceMode,
+                  makeDenoiser: { AudioNeuralDenoiser(sampleRate: $0, channelCount: $1, amount: 0) },
+                  makeVoice: { VoiceIsolationUnit(sampleRate: $0, channels: $1) })
+    }
+
+    /// A denoiser joins the chain only when it runs the model on every channel; otherwise the
+    /// expander stays in use and the chain has no denoiser latency.
+    init(topology: AudioProcessor.Topology, sampleRate: Double, channels: Int, voiceMode: AudioEdits.VoiceMode,
+         makeDenoiser: (Double, Int) -> AudioNeuralDenoiser?, makeVoice: (Double, Int) -> VoiceRendering?) {
         self.topology = topology
         let count = max(1, channels)
         self.channels = count
         self.sampleRate = sampleRate
-        denoiser = topology.neuralDenoise && AudioNeuralDenoiser.isModelAvailable
-            ? AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: count, amount: 0) : nil
-        voice = topology.voiceIsolation ? VoiceIsolationUnit(sampleRate: sampleRate, channels: count) : nil
+        denoiser = topology.neuralDenoise ? makeDenoiser(sampleRate, count).flatMap { $0.usesModel ? $0 : nil } : nil
+        voice = topology.voiceIsolation ? makeVoice(sampleRate, count).flatMap { $0.channels == count ? $0 : nil } : nil
         let voiceLatency = voice?.latencyFrames ?? 0
         latencyFrames = (denoiser?.latencyFrames ?? 0) + voiceLatency
 
@@ -531,6 +573,7 @@ final class AudioProcessorStages {
         let weights = Self.voiceWeights(voiceMode)
         dryWeight = weights.dry
         isolatedWeight = weights.isolated
+        voiceRunning = voiceMode != .off
     }
 
     deinit {
@@ -548,6 +591,8 @@ final class AudioProcessorStages {
 
     var hasNeuralDenoise: Bool { denoiser != nil }
     var hasVoiceIsolation: Bool { voice != nil }
+    /// Whether the voice unit is currently rendering.
+    var isVoiceRunning: Bool { voice != nil && voiceRunning }
 
     func reset(voiceMode: AudioEdits.VoiceMode) {
         denoiser?.reset()
@@ -557,6 +602,9 @@ final class AudioProcessorStages {
         let weights = Self.voiceWeights(voiceMode)
         dryWeight = weights.dry
         isolatedWeight = weights.isolated
+        // Both paths start from silence, so a reset unit is aligned without warming up.
+        voiceRunning = voiceMode != .off
+        voiceWarmup = 0
     }
 
     /// Off passes the aligned dry signal, Isolate the unit's voice, Reduce the dry signal minus that voice.
@@ -579,30 +627,51 @@ final class AudioProcessorStages {
             denoiser.process(blockList, frames: frames)
         }
         guard let voice, let voiceDelay else { return }
-        if !voice.render(block, into: isolated, stride: Self.blockFrames, frames: frames) {
-            // A failed render leaves silence in `isolated`; keep the aligned dry path audible.
-            isolated.update(repeating: 0, count: channels * Self.blockFrames)
-        }
         let (dryTarget, isolatedTarget) = Self.voiceWeights(voiceMode)
+        let settledDry = dryWeight == 1 && isolatedWeight == 0
+        if voiceMode == .off, settledDry {
+            voiceRunning = false
+        } else if !voiceRunning {
+            // Restart from silence. Its output lags the dry delay until it has seen a full latency.
+            voice.reset()
+            voiceRunning = true
+            voiceWarmup = voice.latencyFrames
+        }
+        var rendered = false
+        if voiceRunning {
+            rendered = voice.render(block, into: isolated, stride: Self.blockFrames, frames: frames)
+            if !rendered {
+                // Play the aligned dry path for this block, then restart and ramp back in.
+                voiceFailures += 1
+                voiceRunning = false
+                dryWeight = 1
+                isolatedWeight = 0
+            }
+        }
         var dry = dryWeight
         var wet = isolatedWeight
         var index = voiceDelayIndex
+        let ramps = rendered && voiceWarmup == 0
         for frame in 0..<frames {
-            dry += (dryTarget - dry) * smoothing
-            wet += (isolatedTarget - wet) * smoothing
+            if ramps {
+                dry += (dryTarget - dry) * smoothing
+                wet += (isolatedTarget - wet) * smoothing
+            }
             for channel in 0..<channels {
                 let slot = channel * voiceDelayLength + index
                 let delayed = voiceDelay[slot]
                 let offset = channel * Self.blockFrames + frame
                 voiceDelay[slot] = block[offset]
-                block[offset] = dry * delayed + wet * isolated[offset]
+                block[offset] = rendered ? dry * delayed + wet * isolated[offset] : delayed
             }
             index += 1
             if index == voiceDelayLength { index = 0 }
         }
         voiceDelayIndex = index
-        dryWeight = abs(dry - dryTarget) < 1e-6 ? dryTarget : dry
-        isolatedWeight = abs(wet - isolatedTarget) < 1e-6 ? isolatedTarget : wet
+        if rendered, voiceWarmup > 0 { voiceWarmup = max(0, voiceWarmup - frames) }
+        // Float32 steps stall about 4e-5 short of 1, so settle within 1e-4 (−80 dB).
+        dryWeight = abs(dry - dryTarget) < 1e-4 ? dryTarget : dry
+        isolatedWeight = abs(wet - isolatedTarget) < 1e-4 ? isolatedTarget : wet
     }
 }
 
@@ -714,6 +783,9 @@ struct AudioProcessor {
     private var edits: AudioEdits
     private var normalizedGain: Double
     private var limiterTransitionFrames = 0
+    /// Holds every frame to the ceiling, for final output whose timeline can raise peaks on its own,
+    /// such as an equal-power crossfade. Otherwise the limiter engages only while edits change the level.
+    private let limitsAlways: Bool
 
     // Smoothed linear parameters
     private var currentGain: Double
@@ -741,13 +813,18 @@ struct AudioProcessor {
     var outputChannelCount: Int { channelCount }
     var usesNeuralDenoise: Bool { stages.hasNeuralDenoise }
     var usesVoiceIsolation: Bool { stages.hasVoiceIsolation }
+    /// Whether Apple Sound Isolation is rendering. It stops once Voice Off has ramped to the dry path.
+    var isVoiceRendering: Bool { stages.isVoiceRunning }
+    /// Blocks where the voice unit failed and the aligned dry signal played instead.
+    var voiceFailures: Int { stages.voiceFailures }
 
     /// `stages` defaults to the basic chain. Pass stages built for the same rate and channel count
     /// to use RNNoise and Apple Sound Isolation.
     init(edits: AudioEdits, rate: Double, channels: Int, normalizedGain: Double = 1,
-         applyLimiter: Bool = true, channelLabels: [AudioChannelLabel]? = nil,
+         applyLimiter: Bool = true, limitsAlways: Bool = false, channelLabels: [AudioChannelLabel]? = nil,
          ceilingDB: Double = AudioTruePeak.defaultCeilingDB, stages: AudioProcessorStages? = nil) {
         self.rate = rate
+        self.limitsAlways = applyLimiter && limitsAlways
         let count = max(1, channels)
         self.channelCount = count
         let labels = channelLabels.flatMap { $0.count == count ? $0 : nil }
@@ -800,13 +877,14 @@ struct AudioProcessor {
 
     /// Builds the stages `engines` allow for `edits`.
     init(edits: AudioEdits, rate: Double, channels: Int, normalizedGain: Double = 1,
-         applyLimiter: Bool = true, channelLabels: [AudioChannelLabel]? = nil,
+         applyLimiter: Bool = true, limitsAlways: Bool = false, channelLabels: [AudioChannelLabel]? = nil,
          ceilingDB: Double = AudioTruePeak.defaultCeilingDB, engines: Engines) {
         let count = max(1, channels)
         let stages = AudioProcessorStages(topology: engines.topology(for: edits, channels: count),
                                           sampleRate: rate, channels: count, voiceMode: edits.voiceMode)
         self.init(edits: edits, rate: rate, channels: count, normalizedGain: normalizedGain,
-                  applyLimiter: applyLimiter, channelLabels: channelLabels, ceilingDB: ceilingDB, stages: stages)
+                  applyLimiter: applyLimiter, limitsAlways: limitsAlways, channelLabels: channelLabels,
+                  ceilingDB: ceilingDB, stages: stages)
     }
 
     /// Smoothly updates parameters on the existing processor without resetting filter or envelope state.
@@ -866,7 +944,7 @@ struct AudioProcessor {
         }
 
         limiter?.beginBlock()
-        let limiterEngaged = !edits.isNeutral || normalizedGain != 1 || limiterTransitionFrames > 0
+        let limiterEngaged = limitsAlways || !edits.isNeutral || normalizedGain != 1 || limiterTransitionFrames > 0
         limiterTransitionFrames = max(0, limiterTransitionFrames - frames)
 
         var leftPeak: Float = 0
@@ -885,38 +963,37 @@ struct AudioProcessor {
 
         var offset = 0
         while offset < frames {
-            let count = min(blockFrames, frames - offset)
-            // 1. Gather the block into planar scratch; missing or non-finite samples become silence.
-            for ch in 0..<channelCount {
-                let destination = block + ch * blockFrames
-                for i in 0..<count {
-                    let frame = offset + i
-                    var value: Float = 0
-                    if ch < activeChannels {
-                        if planar {
-                            if let pointer = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
-                               frame < Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size {
-                                value = pointer[frame]
-                            }
-                        } else {
-                            value = firstData[frame * stride + ch]
-                        }
-                    }
-                    destination[i] = value.isFinite ? value : 0
-                }
-            }
-
-            // 2. Block stages: RNNoise, then Apple Sound Isolation. Both keep a fixed latency.
+            let count = runsStages ? min(blockFrames, frames - offset) : frames - offset
             if runsStages {
+                // 1. Gather the block into planar scratch; missing or non-finite samples become silence.
+                for ch in 0..<channelCount {
+                    let destination = block + ch * blockFrames
+                    for i in 0..<count {
+                        destination[i] = ch < activeChannels
+                            ? Self.sample(buffers, planar: planar, interleaved: firstData, stride: stride,
+                                          frame: offset + i, channel: ch)
+                            : 0
+                    }
+                }
+                // 2. Block stages: RNNoise, then Apple Sound Isolation. Both keep a fixed latency.
                 stages.process(frames: count, denoise: currentNoise, voiceMode: edits.voiceMode,
                                smoothing: stageSmoothing)
             }
 
-            // 3. Per-frame chain and output.
+            // 3. Per-frame chain and output. The basic chain reads each frame directly.
             for i in 0..<count {
-                for ch in 0..<channelCount { work[ch] = Double(block[ch * blockFrames + i]) }
-                processFrame(activeChannels: activeChannels, limiterEngaged: limiterEngaged)
                 let frame = offset + i
+                for ch in 0..<channelCount {
+                    if runsStages {
+                        work[ch] = Double(block[ch * blockFrames + i])
+                    } else {
+                        work[ch] = ch < activeChannels
+                            ? Double(Self.sample(buffers, planar: planar, interleaved: firstData, stride: stride,
+                                                 frame: frame, channel: ch))
+                            : 0
+                    }
+                }
+                processFrame(activeChannels: activeChannels, limiterEngaged: limiterEngaged)
                 for ch in 0..<activeChannels {
                     if planar {
                         if let pointer = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
@@ -1019,6 +1096,22 @@ struct AudioProcessor {
         if !clipped {
             clipped = work[..<activeChannels].contains { abs($0) >= 1 }
         }
+    }
+
+    /// One input sample; missing or non-finite samples read as silence.
+    private static func sample(_ buffers: UnsafeMutableAudioBufferListPointer, planar: Bool,
+                               interleaved: UnsafeMutablePointer<Float>, stride: Int,
+                               frame: Int, channel: Int) -> Float {
+        var value: Float = 0
+        if planar {
+            if let pointer = buffers[channel].mData?.assumingMemoryBound(to: Float.self),
+               frame < Int(buffers[channel].mDataByteSize) / MemoryLayout<Float>.size {
+                value = pointer[frame]
+            }
+        } else {
+            value = interleaved[frame * stride + channel]
+        }
+        return value.isFinite ? value : 0
     }
 
     private func smooth(_ current: Double, toward target: Double, coeff: Double) -> Double {

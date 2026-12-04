@@ -178,6 +178,8 @@ Use these commands with a workspace that has a video selected.
 "$cli" --workspace "$session" audio waveform --bins 128
 ```
 
+With Normalize enabled, `loudnessTarget` accepts `social` (−14 LUFS), `podcast` (−16 LUFS) and `broadcast` (−23 LUFS). Set it to `automatic` or `null` to follow the export preset. Automatic chooses Social for YouTube, Instagram and WhatsApp, and Podcast elsewhere. The production export plan includes the resolved `loudnessTarget` when normalization is enabled.
+
 The EQ bands are `bassDB`, `lowMidDB`, `midDB`, `highMidDB`, and `trebleDB`. A top-level band writes to both channels. Nested `leftEQ` and `rightEQ` values override individual channels. Set an override to `null` to inherit the shared gain. Audio edits also travel with portable recipes through the `audio` group. Audio cleanup runs locally.
 
 ### Saved automation workflows

@@ -1,0 +1,168 @@
+import Accelerate
+import AVFoundation
+import Foundation
+import Testing
+@testable import LuttyCore
+
+/// Decoded audio with the format the file actually carries.
+struct DecodedAudio {
+    let samples: [Float]
+    let channels: Int
+    let rate: Double
+    /// The stored format of the track, such as AAC, HE-AAC or LPCM.
+    let formatID: AudioFormatID
+    let storedRate: Double
+    let storedChannels: Int
+
+    var frames: Int { samples.count / max(1, channels) }
+
+    func channel(_ index: Int) -> [Float] {
+        stride(from: index, to: samples.count, by: channels).map { samples[$0] }
+    }
+}
+
+/// Decodes the first audio track to interleaved Float32 at its decoded rate, placing every buffer
+/// by its timestamp in that rate. Holes become silence.
+func decodeAudio(_ url: URL) async throws -> DecodedAudio {
+    let asset = AVURLAsset(url: url)
+    let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+    let description = try #require(try await track.load(.formatDescriptions).first)
+    // HE-AAC in MP4 is signalled as AAC; its richest decodable format names the SBR layer.
+    let stored = try #require(AudioExportConfig.decodedFormat(of: description))
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: AudioEditing.floatPCM)
+    reader.add(output)
+    try #require(reader.startReading())
+    var result: [Float] = []
+    var channels = 0
+    var rate = 0.0
+    while let sample = output.copyNextSampleBuffer() {
+        let format = try #require(sample.formatDescription.flatMap {
+            CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee
+        })
+        channels = Int(format.mChannelsPerFrame)
+        rate = format.mSampleRate
+        try sample.withAudioBufferList { buffers, _ in
+            guard let first = buffers.first, let data = first.mData?.assumingMemoryBound(to: Float.self) else { return }
+            let frames = min(sample.numSamples, Int(first.mDataByteSize) / (channels * 4))
+            let start = Int((sample.presentationTimeStamp.seconds * rate).rounded())
+            let have = result.count / channels
+            if start > have { result.append(contentsOf: repeatElement(0, count: (start - have) * channels)) }
+            let overlap = max(0, result.count / channels - start)
+            if frames > overlap {
+                result.append(contentsOf: UnsafeBufferPointer(start: data + overlap * channels,
+                                                              count: (frames - overlap) * channels))
+            }
+        }
+    }
+    if let error = reader.error { throw error }
+    return DecodedAudio(samples: result, channels: max(1, channels), rate: rate, formatID: stored.mFormatID,
+                        storedRate: stored.mSampleRate, storedChannels: Int(stored.mChannelsPerFrame))
+}
+
+/// An independent true-peak reading: 8× oversampling with a Blackman–Harris windowed sinc spanning
+/// 32 input samples, evaluated per channel with vDSP. Unlike BS.1770 Annex 2 (4×, 48 taps) it reads
+/// inter-sample peaks between the Annex 2 phases.
+func referenceTruePeakDB(_ samples: [Float], channels: Int) -> Double {
+    let factor = 8
+    let half = 16
+    let taps = 2 * half
+    var phases: [[Float]] = []
+    for phase in 0..<factor {
+        let offset = Double(phase) / Double(factor)
+        var kernel = (0..<taps).map { index -> Double in
+            let x = Double(index - half + 1) - offset
+            let sinc = x == 0 ? 1 : sin(.pi * x) / (.pi * x)
+            let position = (Double(index) + 1 - offset) / Double(taps)
+            let window = 0.35875 - 0.48829 * cos(2 * .pi * position) + 0.14128 * cos(4 * .pi * position)
+                - 0.01168 * cos(6 * .pi * position)
+            return sinc * window
+        }
+        let sum = kernel.reduce(0, +)
+        kernel = kernel.map { $0 / sum }
+        // vDSP_conv correlates, so store the kernel reversed.
+        phases.append(kernel.reversed().map(Float.init))
+    }
+    var peak: Float = 0
+    for channel in 0..<channels {
+        let lane = stride(from: channel, to: samples.count, by: channels).map { samples[$0] }
+        let padded = [Float](repeating: 0, count: taps) + lane + [Float](repeating: 0, count: taps)
+        let count = padded.count - taps + 1
+        var output = [Float](repeating: 0, count: count)
+        for kernel in phases {
+            vDSP_conv(padded, 1, kernel, 1, &output, 1, vDSP_Length(count), vDSP_Length(taps))
+            var maximum: Float = 0
+            vDSP_maxmgv(output, 1, &maximum, vDSP_Length(count))
+            peak = max(peak, maximum)
+        }
+        var raw: Float = 0
+        vDSP_maxmgv(lane, 1, &raw, vDSP_Length(lane.count))
+        peak = max(peak, raw)
+    }
+    return peak > 0 ? 20 * log10(Double(peak)) : -.infinity
+}
+
+/// Loudness of steady 997 Hz tones from their mean squares. BS.1770 calibrates K-weighting so a
+/// full-scale 997 Hz sine in one channel reads −3.01 LUFS, so L = 10·log10(Σ Gᵢ·msᵢ).
+func referenceToneLUFS(_ audio: DecodedAudio, weights: [Double], frames range: Range<Int>) -> Double {
+    var sum = 0.0
+    for channel in 0..<audio.channels {
+        let lane = audio.channel(channel)
+        let slice = lane[range.clamped(to: 0..<lane.count)]
+        let meanSquare = slice.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(max(1, slice.count))
+        sum += (channel < weights.count ? weights[channel] : 1) * meanSquare
+    }
+    return 10 * log10(sum)
+}
+
+/// A movie with a 64×36 picture and Float32 audio from `sample(frame, channel)`.
+func makeAudioClip(in directory: URL, name: String, rate: Double = 48_000, channels: Int = 1,
+                   layoutTag: AudioChannelLayoutTag? = nil, seconds: Double,
+                   sample: (Int, Int) -> Float) async throws -> URL {
+    let audioURL = directory.appending(path: "\(name).caf")
+    let layout = try #require(AVAudioChannelLayout(layoutTag: layoutTag ?? (channels == 1
+        ? kAudioChannelLayoutTag_Mono : channels == 2 ? kAudioChannelLayoutTag_Stereo
+        : kAudioChannelLayoutTag_DiscreteInOrder | AudioChannelLayoutTag(channels))))
+    let format = AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: layout)
+    let frames = Int((seconds * rate).rounded())
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+    buffer.frameLength = buffer.frameCapacity
+    let data = try #require(buffer.floatChannelData)
+    for channel in 0..<channels {
+        for frame in 0..<frames { data[channel][frame] = sample(frame, channel) }
+    }
+    do {
+        let file = try AVAudioFile(forWriting: audioURL, settings: format.settings)
+        try file.write(from: buffer)
+    }
+    let video = directory.appending(path: "\(name)-picture.mp4")
+    try await writeTestVideo(to: video, frameCount: max(2, Int((seconds * 30).rounded(.up))))
+    let composition = AVMutableComposition()
+    let duration = CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(rate))
+    for (url, type): (URL, AVMediaType) in [(video, .video), (audioURL, .audio)] {
+        let asset = AVURLAsset(url: url)
+        let input = try #require(try await asset.loadTracks(withMediaType: type).first)
+        let track = try #require(composition.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid))
+        let available = try await asset.load(.duration)
+        try track.insertTimeRange(CMTimeRange(start: .zero, duration: min(duration, available)), of: input, at: .zero)
+    }
+    let session = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+    let output = directory.appending(path: "\(name).mov")
+    session.outputURL = output
+    session.outputFileType = .mov
+    await session.export()
+    guard session.status == .completed else { throw session.error ?? LuttyError.message("Could not create \(name).") }
+    return output
+}
+
+/// Uniform values in [−1, 1) from a 64-bit LCG, using the top 53 bits as an unsigned mantissa.
+struct TestNoise {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> Double {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Double(state >> 11) / Double(UInt64(1) << 53) * 2 - 1
+    }
+}

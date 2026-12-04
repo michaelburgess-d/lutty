@@ -159,30 +159,70 @@ struct AudioPanel: View {
             adjustment("Gain", value: $workspace.grade.audio.gainDB, range: AudioEdits.gainRange)
             Toggle("Normalize Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
             if workspace.grade.audio.normalizeLoudness {
+                let automatic = ProductionExport.defaultLoudnessTarget(forPreset: workspace.exportTarget.rawValue)
                 LuttyPicker("Target", selection: loudnessTarget,
-                            choices: AudioEdits.LoudnessTarget.allCases.map {
-                                LuttyChoice($0, "\($0.title) · \($0.lufs.formatted(.number.precision(.fractionLength(0)))) LUFS")
+                            choices: AudioEdits.LoudnessTargetSetting.allCases.map { setting in
+                                let target = setting.target ?? automatic
+                                let lufs = target.lufs.formatted(.number.precision(.fractionLength(0))) + " LUFS"
+                                return LuttyChoice(setting, setting == .automatic
+                                    ? "Automatic · \(target.title) · \(lufs)" : "\(target.title) · \(lufs)")
                             })
-                Text(workspace.grade.audio.resolvedLoudnessTarget.detail + " Peaks stay below −1 dBTP, or −2 dBTP for low-rate AAC.")
+                Text(loudnessDetail(automatic: automatic))
                     .font(.system(size: 11))
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let reading = loudnessReading {
+                    Text(reading)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .accessibilityLabel("Loudness. " + reading)
+                }
             }
         }
     }
 
-    private var loudnessTarget: Binding<AudioEdits.LoudnessTarget> {
+    private func loudnessDetail(automatic: AudioEdits.LoudnessTarget) -> String {
+        let target = workspace.previewLoudnessTarget
+        var detail = target.detail
+        if workspace.grade.audio.loudnessTarget == nil {
+            detail = "Automatic follows the export preset: Social for YouTube, Instagram and WhatsApp, "
+                + "Podcast otherwise. \(workspace.exportTarget.title) uses \(automatic.title)."
+        }
+        return detail + " Exported audio is checked after encoding to peak below −1 dBTP, "
+            + "or −2 dBTP for AAC at 48 kbps per channel or less."
+    }
+
+    /// The measured source loudness and the gain that reaches the target, once analysis finishes.
+    private var loudnessReading: String? {
+        if workspace.measuringLoudness { return "Measuring loudness…" }
+        guard let analysis = workspace.loudnessAnalysis, analysis.target == workspace.previewLoudnessTarget,
+              let lufs = analysis.integratedLUFS, let gain = analysis.gainDB else { return nil }
+        let level = lufs.formatted(.number.precision(.fractionLength(1)))
+        let change = gain.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always()))
+        return "Source \(level) LUFS · normalizing \(change) dB"
+    }
+
+    private var loudnessTarget: Binding<AudioEdits.LoudnessTargetSetting> {
         Binding {
-            workspace.grade.audio.resolvedLoudnessTarget
-        } set: { target in
+            AudioEdits.LoudnessTargetSetting(workspace.grade.audio.loudnessTarget)
+        } set: { setting in
             var audio = workspace.grade.audio
-            audio.resolvedLoudnessTarget = target
+            audio.loudnessTarget = setting.target
             if audio != workspace.grade.audio { workspace.grade.audio = audio }
         }
     }
 
-    private var engines: AudioCleanupEngines {
-        AudioCleanupEngines.available(channels: workspace.audioChannelCount)
+    /// The engines each stage runs: the prepared chain's while the stage is in use, otherwise
+    /// what this Mac would use. Nil until the background probe finishes.
+    private var engines: AudioCleanupEngines? {
+        guard let available = workspace.audioEngines else { return nil }
+        let prepared = workspace.audioPlaybackSession?.engines
+        let audio = workspace.grade.audio
+        return AudioCleanupEngines(
+            neuralDenoise: audio.noiseReduction > 0 ? prepared?.neuralDenoise ?? available.neuralDenoise
+                : available.neuralDenoise,
+            voiceIsolation: audio.voiceMode != .off ? prepared?.voiceIsolation ?? available.voiceIsolation
+                : available.voiceIsolation)
     }
 
     private var cleanup: some View {
@@ -198,10 +238,22 @@ struct AudioPanel: View {
                               case .reduce: "person.fill.xmark"
                               }
                           })
-            Text("Denoise: \(engines.denoiseTitle) · Voice: \(engines.voiceTitle)")
-                .font(.system(size: 11))
-                .foregroundStyle(LuttyTheme.secondary)
-                .accessibilityLabel("Denoise uses \(engines.denoiseTitle). Voice uses \(engines.voiceTitle).")
+            if let engines {
+                Text("Denoise: \(engines.denoiseTitle) · Voice: \(engines.voiceTitle)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityLabel("Denoise uses \(engines.denoiseTitle). Voice uses \(engines.voiceTitle).")
+            } else {
+                Text("Checking cleanup engines…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            if let latency = workspace.audioPlaybackSession?.latencySeconds, latency >= 0.005 {
+                Text("Preview reads \(Int((latency * 1_000).rounded())) ms ahead so processed sound stays in sync.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

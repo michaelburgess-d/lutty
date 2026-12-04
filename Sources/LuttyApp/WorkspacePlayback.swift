@@ -20,6 +20,8 @@ extension Workspace {
         waveformTask?.cancel()
         audioMixTask?.cancel()
         loudnessAnalysis = nil
+        measuringLoudness = false
+        audioEngines = nil
         audioPlaybackSession = nil
         audioPlaybackItem = nil
         audioWaveform = nil
@@ -39,6 +41,12 @@ extension Workspace {
                     audioLaneStatus = "No audio track"
                     return
                 }
+                // The first probe loads the RNNoise model; keep it off the main thread.
+                let engines = await Task.detached(priority: .utility) {
+                    AudioCleanupEngines.available(channels: channels)
+                }.value
+                guard !Task.isCancelled, player.currentItem === item else { return }
+                audioEngines = engines
                 let waveform = try await AudioEditing.waveform(for: item.asset, bins: 360)
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 audioWaveform = waveform
@@ -54,13 +62,19 @@ extension Workspace {
         player.isMuted = grade.audio.muted || grade.audio.removed || !(speed > 0 && speed <= 3)
     }
 
+    /// The target an Automatic loudness setting previews: the selected export preset's default.
+    var previewLoudnessTarget: AudioEdits.LoudnessTarget {
+        grade.audio.loudnessTarget ?? ProductionExport.defaultLoudnessTarget(forPreset: exportTarget.rawValue)
+    }
+
     func refreshAudioMix() {
         updatePlayerMute()
         audioMixTask?.cancel()
+        measuringLoudness = false
         guard let item = player.currentItem else { return }
         let asset = item.asset
         let source = AudioEditing.PlaybackSource(asset)
-        let edits = grade.audio
+        let edits = grade.audio.resolvingLoudnessTarget(previewLoudnessTarget)
         let cachedAnalysis = edits.normalizeLoudness
             ? loudnessAnalysis.flatMap { $0.matches(asset, edits: edits) ? $0 : nil }
             : nil
@@ -91,8 +105,11 @@ extension Workspace {
                     audioPlaybackSession = built?.session
                     guard let built else { return }
                     session = built.session
+                    reportAudioPreviewIssue(of: session, item: item)
                 }
                 guard needsAnalysis else { return }
+                measuringLoudness = true
+                defer { if player.currentItem === item { measuringLoudness = false } }
                 try await Task.sleep(for: .milliseconds(80))
                 let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits)
                 guard !Task.isCancelled, player.currentItem === item else { return }
@@ -102,6 +119,16 @@ extension Workspace {
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 status = "Audio preview: \(error.localizedDescription)"
             }
+        }
+    }
+
+    /// The player prepares the tap shortly after the mix is attached. Report a format it cannot process.
+    private func reportAudioPreviewIssue(of session: AudioEditing.PlaybackSession, item: AVPlayerItem) {
+        Task { [weak self, weak item] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, let item, player.currentItem === item, audioPlaybackSession === session,
+                  let issue = session.issue else { return }
+            status = "Audio preview: \(issue)"
         }
     }
 

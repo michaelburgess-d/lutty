@@ -305,7 +305,11 @@ Scrubbing prefers `AVAssetImageGenerator` with a tolerance of half a frame when 
 
 Frame step uses the asset's nominal frame rate. If the track reports nothing usable, the step is 1/30 s.
 
-Audio follows `AVPlayer` at 1× only. Above 1× and in reverse, audio is muted. The transport does not offer an audio panel.
+### Audio playback and delivery
+
+The Audio panel applies denoising, voice processing, EQ, gain and true-peak limiting. Where available, denoising uses RNNoise and Voice uses Apple's Sound Isolation unit. The panel reports the engines that the playback session prepared. Ripple joins use 20 ms equal-power crossfades. The preview tap reads ahead by the chain latency on start and seek. The current player can reach end of stream one latency early, approximately 2 ms with limiting alone and up to about 0.1 s with both cleanup engines. Export drains the tail.
+
+Normalization measures the delivered sample rate and channel layout for each track. Automatic chooses −14 LUFS for social destinations and −16 LUFS elsewhere. Existing normalized edits retain their previous target. Users can also select −23 LUFS for broadcast. Eligible unchanged bitstreams pass through. Neutral PCM masters keep the decoded levels when their layout and timeline are unchanged. AAC transcodes run through the limiter, with 0.1 dB internal headroom. Calibration encodes and decodes the track to account for codec overshoot, and the writer checks the completed file before publication. The delivery ceiling is −1 dBTP or −2 dBTP at up to 48 kbps per channel.
 
 ### Look file support
 

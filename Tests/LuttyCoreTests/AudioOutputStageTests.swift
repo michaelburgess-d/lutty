@@ -3,12 +3,14 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
+/// Processes `input` in 480-frame blocks. With `flush`, a latency of silence follows, as export
+/// appends, so the output also holds the chain's delayed tail.
 private func process(_ input: [Float], channels: Int, edits: AudioEdits, gain: Double = 1,
                      ceilingDB: Double = AudioTruePeak.defaultCeilingDB,
-                     engines: AudioProcessor.Engines = .basic) -> (output: [Float], latency: Int) {
+                     engines: AudioProcessor.Engines = .basic, flush: Bool = false) -> (output: [Float], latency: Int) {
     var processor = AudioProcessor(edits: edits, rate: 48_000, channels: channels, normalizedGain: gain,
                                    ceilingDB: ceilingDB, engines: engines)
-    var output = input
+    var output = input + [Float](repeating: 0, count: flush ? processor.latencyFrames * channels : 0)
     // Feed blocks of 480 frames, as a render callback would.
     let block = 480
     output.withUnsafeMutableBufferPointer { samples in
@@ -55,28 +57,41 @@ private func sine48k(frames: Int, frequency: Double, amplitude: Double = 1, phas
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func limiterHoldsTheTruePeakCeilingNotJustSamplePeaks() {
     // Sample peaks at −3 dBFS hide a true peak at 0 dBTP. +6 dB gain drives it to +6 dBTP.
+    // The chain is flushed as export flushes it, so the abrupt end is limited and measured too.
     let sine = sine48k(frames: 24_000, frequency: 12_000, phase: .pi / 4)
     var edits = AudioEdits()
     edits.gainDB = 6
     for ceiling in [AudioTruePeak.defaultCeilingDB, AudioTruePeak.lowRateAACCeilingDB] {
-        let (output, latency) = process(sine, channels: 1, edits: edits, ceilingDB: ceiling)
+        let (output, latency) = process(sine, channels: 1, edits: edits, ceilingDB: ceiling, flush: true)
         let settled = Array(output[(latency + 4_800)...])
         let measured = AudioTruePeak.measureDBTP(interleaved: settled, channels: 1)
         #expect(measured <= ceiling + 0.01, "Limited fs/4 sine reached \(measured) dBTP above \(ceiling)")
         #expect(measured > ceiling - 0.3, "Limiter over-attenuated to \(measured) dBTP")
+        // An independent 8× windowed-sinc reading of the same output.
+        let reference = referenceTruePeakDB(settled, channels: 1)
+        #expect(reference <= ceiling + 0.05, "Reference meter read \(reference) dBTP above \(ceiling)")
     }
 
     // A full-scale noise burst after silence, as a clap would be.
-    var state: UInt64 = 42
+    var noise = TestNoise(seed: 42)
     let burst = (0..<14_400).map { index -> Float in
-        guard (4_800..<5_280).contains(index) else { return 0 }
-        state = state &* 6364136223846793005 &+ 1442695040888963407
-        return Float(Double(Int64(bitPattern: state) >> 11) / Double(Int64(1) << 52)) * 2 - 1
+        (4_800..<5_280).contains(index) ? Float(noise.next()) : 0
     }
+    let values = burst[4_800..<5_280]
+    #expect(abs(values.reduce(0, +) / Float(values.count)) < 0.1, "noise should be centred")
+    #expect((values.max() ?? 0) > 0.9 && (values.min() ?? 0) < -0.9 && values.allSatisfy { abs($0) <= 1 })
     var hot = AudioEdits()
     hot.gainDB = 9
-    let limited = process(burst, channels: 1, edits: hot).output
+    let limited = process(burst, channels: 1, edits: hot, flush: true).output
     #expect(AudioTruePeak.measureDBTP(interleaved: limited, channels: 1) <= AudioTruePeak.defaultCeilingDB + 0.01)
+    // Annex 2's 4× interpolator reads broadband noise about 0.2 dB below an 8× reference, on the
+    // input as well. Limiting must not widen that gap: no peak may hide between Annex 2's phases.
+    let annex2 = AudioTruePeak.measureDBTP(interleaved: limited, channels: 1)
+    let independent = referenceTruePeakDB(limited, channels: 1)
+    let inherent = referenceTruePeakDB(burst, channels: 1) - AudioTruePeak.measureDBTP(interleaved: burst, channels: 1)
+    #expect(inherent >= 0 && inherent < 0.5)
+    #expect(independent - annex2 <= inherent + 0.05,
+            "8× reference read \(independent) dBTP against Annex 2's \(annex2) dBTP")
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func lowRateAACUsesTheLowerTruePeakCeiling() {
@@ -105,9 +120,9 @@ private func sine48k(frames: Int, frequency: Double, amplitude: Double = 1, phas
 @Test(.fastTest, .timeLimit(.minutes(1))) func loudnessTargetsDecodeCompareAndReplay() throws {
     var edits = AudioEdits()
     #expect(edits.resolvedLoudnessTarget == .podcast)
-    edits.resolvedLoudnessTarget = .podcast
-    #expect(edits.loudnessTarget == nil)
-    edits.resolvedLoudnessTarget = .broadcast
+    edits.loudnessTarget = .podcast
+    #expect(edits.loudnessTarget == .podcast)
+    edits.loudnessTarget = .broadcast
     #expect(edits.loudnessTarget == .broadcast)
     // A target alone changes nothing until Normalize Loudness is on.
     #expect(edits.isNeutral)
@@ -117,30 +132,34 @@ private func sine48k(frames: Int, frequency: Double, amplitude: Double = 1, phas
 
     let legacy = Data(#"{"muted":false,"removed":false,"leftMuted":false,"rightMuted":false,"normalizeLoudness":true,"gainDB":0,"bassDB":0,"midDB":0,"trebleDB":0,"noiseReduction":0,"voiceMode":"off"}"#.utf8)
     let decoded = try JSONDecoder().decode(AudioEdits.self, from: legacy)
-    #expect(decoded.resolvedLoudnessTarget == .podcast)
+    #expect(decoded.resolvedLoudnessTarget == .podcast && decoded.loudnessTarget == .podcast)
     let encoded = try JSONEncoder().encode(edits)
     #expect(try JSONDecoder().decode(AudioEdits.self, from: encoded) == edits)
-    #expect(!String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self).contains("loudnessTarget"))
+    #expect(String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self).contains(#""loudnessTarget":"podcast""#))
 
     var social = Grade()
     social.audio.normalizeLoudness = true
-    social.audio.resolvedLoudnessTarget = .social
+    social.audio.loudnessTarget = .social
     let captured = try #require(try AutomationStep.capture(before: Grade(), after: social, title: "Social loudness"))
     let replayed = try AutomationWorkflow(name: "Social", steps: [captured])
         .prepared(availableStyles: [:]).apply(to: Grade(), isVideo: true)
     #expect(replayed.audio.resolvedLoudnessTarget == .social && replayed.audio.normalizeLoudness)
 
     var back = social
-    back.audio.resolvedLoudnessTarget = .podcast
+    back.audio.loudnessTarget = .podcast
     let reset = try #require(try AutomationStep.capture(before: social, after: back, title: "Podcast loudness"))
     let restored = try AutomationWorkflow(name: "Podcast", steps: [reset])
         .prepared(availableStyles: [:]).apply(to: social, isVideo: true)
-    #expect(restored.audio.loudnessTarget == nil)
+    #expect(restored.audio.loudnessTarget == .podcast)
 
     // Analyses are keyed by target.
     var podcast = edits
-    podcast.resolvedLoudnessTarget = .podcast
+    podcast.loudnessTarget = .podcast
     #expect(podcast.loudnessSource != edits.loudnessSource)
+    // Automatic previews Podcast, so it shares Podcast's analysis.
+    var automatic = podcast
+    automatic.loudnessTarget = nil
+    #expect(automatic.loudnessSource == podcast.loudnessSource)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func normalizationGainFollowsTheTarget() {
@@ -188,11 +207,9 @@ func neuralDenoiseKeepsLatencyAlignedAndSuppressesSteadyNoise() {
     #expect(loudest == 6_000 + latency, "impulse emerged at \(loudest ?? -1), expected \(6_000 + latency)")
 
     // Full Denoise removes steady white noise that is not speech.
-    var state: UInt64 = 7
-    let noise = (0..<48_000).map { _ -> Float in
-        state = state &* 6364136223846793005 &+ 1442695040888963407
-        return Float(0.02 * (Double(Int64(bitPattern: state) >> 11) / Double(Int64(1) << 52) * 2 - 1))
-    }
+    var generator = TestNoise(seed: 7)
+    let noise = (0..<48_000).map { _ in Float(0.02 * generator.next()) }
+    #expect(abs(noise.reduce(0, +) / Float(noise.count)) < 0.001 && (noise.map(abs).max() ?? 1) <= 0.02)
     edits.noiseReduction = 1
     let (cleaned, _) = process(noise, channels: 1, edits: edits, engines: .automatic)
     let before = 20 * log10(rms(noise[24_000...]))
@@ -206,17 +223,17 @@ func neuralDenoiseKeepsLatencyAlignedAndSuppressesSteadyNoise() {
 
 @Test(.fastTest, .timeLimit(.minutes(1)), .enabled(if: VoiceIsolationUnit.isAvailable(channels: 2)))
 func appleVoiceIsolationIsLatencyAlignedAndReduceIsItsComplement() throws {
-    // Broadband noise with a click: the click is not voice, so Reduce passes it on its own frame.
-    var state: UInt64 = 99
+    // Independent broadband noise in each channel, with a click on the left at 12 000 and on the
+    // right at 18 000: clicks are not voice, so Reduce passes each on its own frame and channel.
+    var leftNoise = TestNoise(seed: 99)
+    var rightNoise = TestNoise(seed: 1_234)
     var input = [Float](repeating: 0, count: 2 * 48_000)
     for frame in 0..<48_000 {
-        state = state &* 6364136223846793005 &+ 1442695040888963407
-        let value = Float(0.01 * (Double(Int64(bitPattern: state) >> 11) / Double(Int64(1) << 52) * 2 - 1))
-        input[2 * frame] = value
-        input[2 * frame + 1] = value
+        input[2 * frame] = Float(0.01 * leftNoise.next())
+        input[2 * frame + 1] = Float(0.006 * rightNoise.next())
     }
     input[2 * 12_000] = 0.6
-    input[2 * 12_000 + 1] = 0.6
+    input[2 * 18_000 + 1] = 0.5
 
     var isolate = AudioEdits()
     isolate.voiceMode = .isolate
@@ -228,21 +245,24 @@ func appleVoiceIsolationIsLatencyAlignedAndReduceIsItsComplement() throws {
     let unit = try #require(VoiceIsolationUnit(sampleRate: 48_000, channels: 2))
     #expect(latency == unit.latencyFrames + LookAheadLimiter(rate: 48_000, channels: 2).delayLength)
 
-    let left = stride(from: 0, to: reduced.count, by: 2).map { reduced[$0] }
-    let loudest = left.indices.max { abs(left[$0]) < abs(left[$1]) }
-    #expect(loudest == 12_000 + latency, "Reduce moved the click to \(loudest ?? -1)")
+    for (channel, click) in [(0, 12_000), (1, 18_000)] {
+        let lane = stride(from: channel, to: reduced.count, by: 2).map { reduced[$0] }
+        let loudest = lane.indices.max { abs(lane[$0]) < abs(lane[$1]) }
+        #expect(loudest == click + latency, "Reduce moved channel \(channel)'s click to \(loudest ?? -1)")
 
-    // Isolate + Reduce reconstructs the aligned input wherever the limiter is idle.
-    let window = (latency + 2_000)..<(48_000 - 1)
-    var error = 0.0
-    var reference = 0.0
-    for frame in window where frame - latency != 12_000 {
-        let sum = Double(isolated[2 * frame]) + Double(reduced[2 * frame])
-        let original = Double(input[2 * (frame - latency)])
-        error += (sum - original) * (sum - original)
-        reference += original * original
+        // Isolate + Reduce reconstructs each aligned input channel wherever the limiter is idle.
+        let window = (latency + 2_000)..<(48_000 - 1)
+        var error = 0.0
+        var reference = 0.0
+        for frame in window where abs(frame - latency - click) > 200 {
+            let sum = Double(isolated[2 * frame + channel]) + Double(reduced[2 * frame + channel])
+            let original = Double(input[2 * (frame - latency) + channel])
+            error += (sum - original) * (sum - original)
+            reference += original * original
+        }
+        #expect(sqrt(error / reference) < 0.01,
+                "Channel \(channel): Isolate + Reduce differed from the input by \(sqrt(error / reference))")
     }
-    #expect(sqrt(error / reference) < 0.01, "Isolate + Reduce differed from the input by \(sqrt(error / reference))")
     // Steady noise is not voice: Isolate removes most of it.
     let isolatedNoise = rms(isolated[(2 * (latency + 24_000))..<(2 * 47_000)])
     let inputNoise = rms(input[(2 * 24_000)..<(2 * 47_000)])

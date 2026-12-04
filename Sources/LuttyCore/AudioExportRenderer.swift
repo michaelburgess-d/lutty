@@ -1,11 +1,112 @@
 import AVFoundation
 import Foundation
 
-/// Applies the audio chain to decoded export audio after sample-rate conversion and compensates
-/// its latency: the first `latencyFrames` output frames are dropped and the same number are
-/// flushed from the chain after the last input, so every sample keeps its source timestamp.
-/// Downmixing happens after the limiter; its headroom-normalised matrix cannot raise true peak.
+/// The PCM one audio track delivers: resolved once and shared by export and loudness analysis, so
+/// normalization measures the rate, channel map and limiter that produce the writer's samples.
+struct AudioDeliveryFormat: Equatable, Sendable {
+    /// What a loudness analysis depends on besides the edits.
+    struct Key: Hashable, Sendable {
+        let sampleRate: Double
+        let outputChannels: Int
+        let ceilingDB: Double
+    }
+
+    let sampleRate: Double
+    let sourceChannels: Int
+    let outputChannels: Int
+    /// The true-peak ceiling of the delivered audio. For AAC it applies to the decoded file.
+    let ceilingDB: Double
+    /// The ceiling the limiter holds ahead of the encoder. An AAC codec correction lowers it below `ceilingDB`.
+    var limiterCeilingDB: Double
+    /// The source's channel layout, for channel labels and the downmix matrix.
+    let sourceLayout: Data?
+    /// The encoder settings, or nil for PCM.
+    let aac: AudioExportConfig.AACEncodeSettings?
+
+    init(sampleRate: Double, sourceChannels: Int, outputChannels: Int, ceilingDB: Double,
+         sourceLayout: Data?, aac: AudioExportConfig.AACEncodeSettings?) {
+        self.sampleRate = sampleRate
+        self.sourceChannels = max(1, sourceChannels)
+        self.outputChannels = max(1, outputChannels)
+        self.ceilingDB = ceilingDB
+        limiterCeilingDB = ceilingDB
+        self.sourceLayout = sourceLayout
+        self.aac = aac
+    }
+
+    /// Preview plays the source format, limited to `ceilingDB`.
+    static func preview(of description: CMAudioFormatDescription,
+                        ceilingDB: Double = AudioTruePeak.defaultCeilingDB) -> Self? {
+        guard let stream = AudioExportConfig.decodedFormat(of: description),
+              stream.mSampleRate > 0, stream.mChannelsPerFrame > 0 else { return nil }
+        return Self(sampleRate: stream.mSampleRate, sourceChannels: Int(stream.mChannelsPerFrame),
+                    outputChannels: Int(stream.mChannelsPerFrame), ceilingDB: ceilingDB,
+                    sourceLayout: layoutData(of: description), aac: nil)
+    }
+
+    static func layoutData(of description: CMAudioFormatDescription) -> Data? {
+        var size = 0
+        return CMAudioFormatDescriptionGetChannelLayout(description, sizeOut: &size)
+            .flatMap { size > 0 ? Data(bytes: $0, count: size) : nil }
+    }
+
+    var key: Key { Key(sampleRate: sampleRate, outputChannels: outputChannels, ceilingDB: ceilingDB) }
+
+    /// Float32 interleaved PCM at the delivered rate in the source's channel layout. The reader
+    /// converts the rate; the renderer maps the channels after the limiter.
+    var decodeSettings: [String: Any] {
+        var settings: [String: Any] = AudioEditing.floatPCM
+        settings[AVSampleRateKey] = sampleRate
+        settings[AVNumberOfChannelsKey] = sourceChannels
+        if let sourceLayout { settings[AVChannelLayoutKey] = sourceLayout }
+        return settings
+    }
+
+    /// Rows of `outputChannels × sourceChannels` gains, or nil when the layout is unchanged.
+    /// Downmixes use the headroom-normalised BS.775 matrix; a mono source upmixes to every output
+    /// at unity, and other upmixes keep the source channels in order with silent extras.
+    var channelMatrix: [Float]? {
+        guard outputChannels != sourceChannels else { return nil }
+        if outputChannels < sourceChannels {
+            return AudioDownmixer.buildMatrix(sourceChannels: sourceChannels, targetChannels: outputChannels,
+                                              channelLayoutData: sourceLayout)
+        }
+        var matrix = [Float](repeating: 0, count: outputChannels * sourceChannels)
+        for output in 0..<outputChannels {
+            let input = sourceChannels == 1 ? 0 : output
+            if input < sourceChannels { matrix[output * sourceChannels + input] = 1 }
+        }
+        return matrix
+    }
+
+    /// The layout of the delivered channels: the source's when unchanged, otherwise standard mono or stereo.
+    var outputLayout: Data? {
+        if outputChannels == sourceChannels { return sourceLayout }
+        let tag: AudioChannelLayoutTag
+        switch outputChannels {
+        case 1: tag = kAudioChannelLayoutTag_Mono
+        case 2: tag = kAudioChannelLayoutTag_Stereo
+        default: return nil
+        }
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = tag
+        return Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    }
+}
+
+/// Applies the audio chain to decoded audio at the delivered rate and compensates its latency:
+/// the first `latencyFrames` output frames are dropped and the same number are flushed from the
+/// chain after the last input, so every sample keeps its source timestamp. The limiter always
+/// holds the delivery's ceiling, because a crossfade can raise peaks with neutral edits. Channel
+/// mapping happens after the limiter; the downmix matrix is headroom-normalised and cannot raise true peak.
+///
+/// Input timestamps are followed: a hole shorter than `maximumSilenceFill` is rendered as silence
+/// through the chain, a longer one drains the chain and starts a new run at the next timestamp,
+/// and input that overlaps audio already rendered is trimmed.
 final class AudioExportRenderer {
+    static let maximumSilenceSeconds = 1.0
+
+    let delivery: AudioDeliveryFormat
     let sampleRate: Double
     let sourceChannels: Int
     let outputChannels: Int
@@ -15,52 +116,49 @@ final class AudioExportRenderer {
     private let matrix: [Float]?
     private let formatDescription: CMAudioFormatDescription
     private let timeScale: CMTimeScale
+    private let maximumSilenceFill: Int
+    /// Output frames still owed to the chain's latency in the current run.
     private var framesToDrop: Int
-    private var firstFrame: Int64?
-    private var emitted: Int64 = 0
+    /// Delivered frame index of the first output frame of the current run.
+    private var runStart: Int64?
+    private var emittedInRun: Int64 = 0
+    /// Delivered frame index the next input buffer should start at.
+    private var nextInput: Int64?
     private var finished = false
     private var scratch: [Float] = []
+    private var mapped: [Float] = []
 
-    /// `downmixer` maps `sourceChannels` to its target layout; `layoutData` describes the output
-    /// channels when they are unchanged.
-    init(edits: AudioEdits, gain: Double, sampleRate: Double, sourceChannels: Int,
-         channelLabels: [AudioChannelLabel]?, ceilingDB: Double, downmixer: AudioDownmixer?,
-         layoutData: Data?, engines: AudioProcessor.Engines = .automatic) throws {
+    init(edits: AudioEdits, gain: Double, delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
+         limits: Bool = true, engines: AudioProcessor.Engines = .automatic) throws {
+        let sampleRate = delivery.sampleRate
         guard sampleRate.isFinite, sampleRate >= 1, sampleRate <= Double(Int32.max) else {
             throw LuttyError.message("Audio sample rate is out of range.")
         }
-        let channels = max(1, sourceChannels)
+        self.delivery = delivery
         self.sampleRate = sampleRate
-        self.sourceChannels = channels
-        let chain = AudioProcessor(edits: edits, rate: sampleRate, channels: channels, normalizedGain: gain,
-                                   applyLimiter: true, channelLabels: channelLabels, ceilingDB: ceilingDB,
+        sourceChannels = delivery.sourceChannels
+        outputChannels = delivery.outputChannels
+        let chain = AudioProcessor(edits: edits, rate: sampleRate, channels: delivery.sourceChannels,
+                                   normalizedGain: gain, applyLimiter: limits, limitsAlways: limits,
+                                   channelLabels: channelLabels, ceilingDB: delivery.limiterCeilingDB,
                                    engines: engines)
-        let resolvedMatrix: [Float]?
-        let resolvedOutputs: Int
-        if let downmixer, downmixer.sourceChannels == channels, downmixer.targetChannels < channels {
-            resolvedMatrix = downmixer.matrix
-            resolvedOutputs = downmixer.targetChannels
-        } else {
-            resolvedMatrix = nil
-            resolvedOutputs = channels
-        }
         processor = chain
         latencyFrames = chain.latencyFrames
         framesToDrop = chain.latencyFrames
-        matrix = resolvedMatrix
-        outputChannels = resolvedOutputs
+        matrix = delivery.channelMatrix
         timeScale = CMTimeScale(sampleRate.rounded())
+        maximumSilenceFill = max(chain.latencyFrames, Int(sampleRate * Self.maximumSilenceSeconds))
 
+        let output = delivery.outputChannels
         var stream = AudioStreamBasicDescription(
             mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: UInt32(resolvedOutputs * MemoryLayout<Float>.size), mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(resolvedOutputs * MemoryLayout<Float>.size),
-            mChannelsPerFrame: UInt32(resolvedOutputs), mBitsPerChannel: 32, mReserved: 0
+            mBytesPerPacket: UInt32(output * MemoryLayout<Float>.size), mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(output * MemoryLayout<Float>.size),
+            mChannelsPerFrame: UInt32(output), mBitsPerChannel: 32, mReserved: 0
         )
         var description: CMAudioFormatDescription?
-        let layout = resolvedMatrix == nil ? layoutData : nil
-        let status: OSStatus = if let layout, !layout.isEmpty {
+        let status: OSStatus = if let layout = delivery.outputLayout, !layout.isEmpty {
             layout.withUnsafeBytes { bytes in
                 CMAudioFormatDescriptionCreate(
                     allocator: kCFAllocatorDefault, asbd: &stream, layoutSize: bytes.count,
@@ -81,15 +179,25 @@ final class AudioExportRenderer {
     var usesNeuralDenoise: Bool { processor.usesNeuralDenoise }
     var usesVoiceIsolation: Bool { processor.usesVoiceIsolation }
 
-    /// Processes one decoded Float32 buffer at `sampleRate` with `sourceChannels`. Returns nil
-    /// while the chain's latency is still being absorbed.
-    func render(_ sample: CMSampleBuffer) throws -> CMSampleBuffer? {
-        let frames = sample.numSamples
-        guard frames > 0 else { return nil }
-        if firstFrame == nil {
-            let start = sample.presentationTimeStamp
-            firstFrame = start.isNumeric ? Int64((start.seconds * sampleRate).rounded()) : 0
+    /// BS.1770 channel weights of the delivered layout.
+    var outputWeights: [Double] {
+        guard let layout = delivery.outputLayout, !layout.isEmpty else {
+            return AudioLoudnessMeter.defaultWeights(for: outputChannels)
         }
+        return layout.withUnsafeBytes { bytes in
+            AudioLoudnessMeter.weights(for: bytes.baseAddress?.assumingMemoryBound(to: AudioChannelLayout.self),
+                                       channelCount: outputChannels)
+        }
+    }
+
+    /// Delivered output: interleaved frames in the output layout and the delivered frame index of the first.
+    typealias Sink = (UnsafeBufferPointer<Float>, Int64) throws -> Void
+
+    /// Processes one decoded Float32 buffer at the delivered rate with the source's channels.
+    func render(_ sample: CMSampleBuffer, into sink: Sink) throws {
+        let frames = sample.numSamples
+        guard frames > 0, !finished else { return }
+        let start = Self.frameIndex(of: sample.presentationTimeStamp, rate: sampleRate) ?? nextInput ?? 0
         let channels = sourceChannels
         if scratch.count < frames * channels { scratch = [Float](repeating: 0, count: frames * channels) }
         try sample.withAudioBufferList { buffers, _ in
@@ -112,26 +220,106 @@ final class AudioExportRenderer {
                 throw LuttyError.message("Decoded audio does not match its channel layout.")
             }
         }
-        processScratch(frames: frames)
-        return try emit(frames: frames)
+        try push(frames: frames, at: start, into: sink)
     }
 
-    /// Flushes the chain's delayed tail once the decoder has finished.
-    func finish() throws -> CMSampleBuffer? {
-        guard !finished, firstFrame != nil, latencyFrames > 0 else {
-            finished = true
-            return nil
-        }
+    /// Processes interleaved Float32 frames that start at delivered frame `start`.
+    func render(_ samples: UnsafeBufferPointer<Float>, at start: Int64, into sink: Sink) throws {
+        let frames = samples.count / sourceChannels
+        guard frames > 0, !finished else { return }
+        if scratch.count < frames * sourceChannels { scratch = [Float](repeating: 0, count: frames * sourceChannels) }
+        scratch.withUnsafeMutableBufferPointer { $0.baseAddress!.update(from: samples.baseAddress!, count: frames * sourceChannels) }
+        try push(frames: frames, at: start, into: sink)
+    }
+
+    /// Convenience for the writer: packages the delivered audio as sample buffers.
+    func render(_ sample: CMSampleBuffer) throws -> [CMSampleBuffer] {
+        var result: [CMSampleBuffer] = []
+        try render(sample) { result.append(try self.package($0, at: $1)) }
+        return result
+    }
+
+    /// Flushes the chain's delayed tail after the decoder finished cleanly. Later calls do nothing.
+    func finish(into sink: Sink) throws {
+        guard !finished else { return }
         finished = true
-        let frames = latencyFrames
-        let channels = sourceChannels
-        if scratch.count < frames * channels { scratch = [Float](repeating: 0, count: frames * channels) }
-        for index in 0..<(frames * channels) { scratch[index] = 0 }
-        processScratch(frames: frames)
-        return try emit(frames: frames)
+        guard runStart != nil else { return }
+        try drain(into: sink)
     }
 
-    private func processScratch(frames: Int) {
+    func finish() throws -> [CMSampleBuffer] {
+        var result: [CMSampleBuffer] = []
+        try finish { result.append(try self.package($0, at: $1)) }
+        return result
+    }
+
+    /// The `scratch` holds `frames` interleaved input frames that start at delivered frame `start`.
+    private func push(frames: Int, at start: Int64, into sink: Sink) throws {
+        var offset = 0
+        if let expected = nextInput {
+            if start > expected {
+                let hole = Int(start - expected)
+                if hole <= maximumSilenceFill {
+                    try renderSilence(frames: hole, into: sink)
+                } else {
+                    // Close this run with its tail, then begin a new one at the later timestamp.
+                    try drain(into: sink)
+                    processor.reset()
+                    framesToDrop = latencyFrames
+                    runStart = start
+                    emittedInRun = 0
+                }
+            } else if start < expected {
+                // Audio already rendered keeps its place; drop the overlapping frames.
+                offset = Int(min(Int64(frames), expected - start))
+            }
+        } else {
+            runStart = start
+        }
+        let count = frames - offset
+        nextInput = max(nextInput ?? start, start + Int64(frames))
+        guard count > 0 else { return }
+        if offset > 0 {
+            let channels = sourceChannels
+            scratch.withUnsafeMutableBufferPointer { buffer in
+                let base = buffer.baseAddress!
+                base.update(from: base + offset * channels, count: count * channels)
+            }
+        }
+        try processScratch(frames: count, into: sink)
+    }
+
+    private func renderSilence(frames: Int, into sink: Sink) throws {
+        var remaining = frames
+        let saved = scratch
+        defer { scratch = saved }
+        let chunk = 4_096
+        if scratch.count < chunk * sourceChannels { scratch = [Float](repeating: 0, count: chunk * sourceChannels) }
+        while remaining > 0 {
+            let count = min(chunk, remaining)
+            for index in 0..<(count * sourceChannels) { scratch[index] = 0 }
+            try processScratch(frames: count, into: sink)
+            remaining -= count
+        }
+    }
+
+    /// Pushes the chain's latency of silence so the run's last frames emerge.
+    private func drain(into sink: Sink) throws {
+        guard latencyFrames > 0, runStart != nil else { return }
+        let saved = scratch
+        defer { scratch = saved }
+        var remaining = latencyFrames
+        let chunk = 4_096
+        if scratch.count < chunk * sourceChannels { scratch = [Float](repeating: 0, count: chunk * sourceChannels) }
+        while remaining > 0 {
+            let count = min(chunk, remaining)
+            for index in 0..<(count * sourceChannels) { scratch[index] = 0 }
+            try processScratch(frames: count, into: sink)
+            remaining -= count
+        }
+    }
+
+    private func processScratch(frames: Int, into sink: Sink) throws {
         let channels = sourceChannels
         scratch.withUnsafeMutableBytes { raw in
             var list = AudioBufferList(
@@ -144,17 +332,46 @@ final class AudioExportRenderer {
                 processor.process(UnsafeMutableAudioBufferListPointer($0), frames: frames)
             }
         }
+        if processor.voiceFailures > 0 {
+            throw LuttyError.message("Voice isolation failed while rendering audio.")
+        }
+        try emit(frames: frames, into: sink)
     }
 
-    /// Drops frames still owed to the latency, then packages the rest with contiguous timestamps.
-    private func emit(frames: Int) throws -> CMSampleBuffer? {
+    /// Drops frames still owed to the latency, maps the channels and hands the rest to `sink`.
+    private func emit(frames: Int, into sink: Sink) throws {
         let skip = min(frames, framesToDrop)
         framesToDrop -= skip
         let count = frames - skip
-        guard count > 0, let firstFrame else { return nil }
+        guard count > 0, let runStart else { return }
         let channels = sourceChannels
         let output = outputChannels
-        let byteCount = count * output * MemoryLayout<Float>.size
+        let start = runStart + emittedInRun
+        emittedInRun += Int64(count)
+        if let matrix {
+            if mapped.count < count * output { mapped = [Float](repeating: 0, count: count * output) }
+            scratch.withUnsafeBufferPointer { source in
+                let base = source.baseAddress! + skip * channels
+                for frame in 0..<count {
+                    for target in 0..<output {
+                        var sum: Float = 0
+                        let row = target * channels
+                        for channel in 0..<channels { sum += matrix[row + channel] * base[frame * channels + channel] }
+                        mapped[frame * output + target] = sum
+                    }
+                }
+            }
+            try mapped.withUnsafeBufferPointer { try sink(UnsafeBufferPointer(rebasing: $0[0..<(count * output)]), start) }
+        } else {
+            try scratch.withUnsafeBufferPointer {
+                try sink(UnsafeBufferPointer(rebasing: $0[(skip * channels)..<((skip + count) * channels)]), start)
+            }
+        }
+    }
+
+    private func package(_ samples: UnsafeBufferPointer<Float>, at start: Int64) throws -> CMSampleBuffer {
+        let count = samples.count / outputChannels
+        let byteCount = samples.count * MemoryLayout<Float>.size
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteCount,
@@ -163,38 +380,28 @@ final class AudioExportRenderer {
         ) == kCMBlockBufferNoErr, let block else {
             throw LuttyError.message("Could not allocate processed audio.")
         }
-        var pointer: UnsafeMutablePointer<Int8>?
-        var length = 0
-        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &length, totalLengthOut: nil,
-                                          dataPointerOut: &pointer) == kCMBlockBufferNoErr,
-              let pointer, length >= byteCount else {
+        guard CMBlockBufferReplaceDataBytes(with: samples.baseAddress!, blockBuffer: block, offsetIntoDestination: 0,
+                                            dataLength: byteCount) == kCMBlockBufferNoErr else {
             throw LuttyError.message("Could not access processed audio.")
         }
-        let destination = UnsafeMutableRawPointer(pointer).assumingMemoryBound(to: Float.self)
-        scratch.withUnsafeBufferPointer { source in
-            let base = source.baseAddress! + skip * channels
-            if let matrix {
-                for frame in 0..<count {
-                    for target in 0..<output {
-                        var sum: Float = 0
-                        let row = target * channels
-                        for channel in 0..<channels { sum += matrix[row + channel] * base[frame * channels + channel] }
-                        destination[frame * output + target] = sum
-                    }
-                }
-            } else {
-                destination.update(from: base, count: count * channels)
-            }
-        }
-        let time = CMTime(value: CMTimeValue(firstFrame + emitted), timescale: timeScale)
-        emitted += Int64(count)
         var sample: CMSampleBuffer?
         guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: formatDescription,
-            sampleCount: count, presentationTimeStamp: time, packetDescriptions: nil, sampleBufferOut: &sample
+            sampleCount: count, presentationTimeStamp: CMTime(value: CMTimeValue(start), timescale: timeScale),
+            packetDescriptions: nil, sampleBufferOut: &sample
         ) == noErr, let sample else {
             throw LuttyError.message("Could not package processed audio.")
         }
         return sample
+    }
+
+    /// The delivered frame a timestamp falls on, rounded to the nearest frame.
+    static func frameIndex(of time: CMTime, rate: Double) -> Int64? {
+        guard time.isNumeric, rate > 0 else { return nil }
+        let scale = CMTimeScale(rate.rounded())
+        if Double(scale) == rate {
+            return CMTimeConvertScale(time, timescale: scale, method: .roundHalfAwayFromZero).value
+        }
+        return Int64((time.seconds * rate).rounded())
     }
 }

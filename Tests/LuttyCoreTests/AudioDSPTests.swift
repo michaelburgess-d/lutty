@@ -105,7 +105,9 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     let fullSine = (0..<frames).map { Float(sin(2.0 * .pi * 997.0 * Double($0) / rate)) }
     let quietSine = fullSine.map { $0 * Float(pow(10.0, -2.0 / 20.0)) } // -2 dBFS (below -1 dBFS ceiling)
     let window = Int(rate)..<Int(rate * 2)
-    let ceiling = Float(pow(10.0, -1.0 / 20.0))
+    // The limiter holds peaks at its operating level, a fixed headroom below the −1 dBTP ceiling.
+    let ceiling = Float(LookAheadLimiter(rate: rate, channels: 1).ceiling)
+    #expect(abs(20 * log10(Double(ceiling)) - (AudioTruePeak.defaultCeilingDB - LookAheadLimiter.headroomDB)) < 1e-5)
 
     // 1. Transparent below ceiling: minor edit engages limiter path, signal stays untouched.
     var transparentEdits = AudioEdits()
@@ -199,18 +201,16 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
 
+    // Two seconds keep each analysis pass short. The clap keeps the original 8 s fixture's share
+    // of the programme, so it dominates the peaks but not the gated loudness.
     let rate = 48_000.0
-    let frames = Int(rate * 8)
-    var state: UInt64 = 0x1234_5678_9ABC_DEF0
-    func nextUniform() -> Double {
-        state = state &* 6364136223846793005 &+ 1442695040888963407
-        return Double(Int64(bitPattern: state) >> 11) / Double(Int64(1) << 52)
-    }
-
+    let frames = Int(rate * 2)
+    let clap = 48_000..<48_120
+    var noise = TestNoise(seed: 0x1234_5678_9ABC_DEF0)
     var bed = 0.0
     let quietWithClap = (0..<frames).map { frame -> Float in
-        bed = 0.9 * bed + 0.1 * nextUniform()
-        return Float((192_000..<192_480).contains(frame) ? 0.79 * nextUniform() : 0.09 * bed)
+        bed = 0.9 * bed + 0.1 * noise.next()
+        return Float(clap.contains(frame) ? 0.79 * noise.next() : 0.09 * bed)
     }
     let audio = directory.appending(path: "quiet-with-clap.wav")
     try writeMono(quietWithClap, to: audio)
@@ -237,25 +237,31 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     var denoise = normalize
     denoise.noiseReduction = 1
     #expect(!baseline.matches(asset, edits: denoise))
+    let denoiseAnalysis = try #require(try await measure(denoise))
 
-    for edits in [normalize, bass, denoise] {
-        let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: edits, analysis: nil,
+    for (edits, analysis) in [(normalize, baseline), (bass, bassAnalysis), (denoise, denoiseAnalysis)] {
+        let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: edits, analysis: analysis,
                                                                  engines: .basic))
         let output = try await decodeMonoSamples(from: asset, mix: mix)
         let loudness = try #require(measureLUFS(output, channels: 1))
         #expect(abs(loudness + 16.0) < 0.12, "Normalized bed with clap landed at \(loudness) LUFS")
+        // The limiter holds true peak, so the clap's sample peak sits below the ceiling. It stays the
+        // loudest sample and its true peak reaches the ceiling.
         let ceiling = Float(AudioLoudnessMeter.limiterCeilingLinear)
         let peak = try #require(output.map(abs).max())
         #expect(peak <= ceiling + 0.00001)
-        #expect(peak > 0.8, "The processed clap should still stand out from the bed")
-        try #require(output.count >= 193_000)
-        #expect((output[192_000..<193_000].map(abs).max() ?? 0) == peak)
+        try #require(output.count >= clap.upperBound + 520)
+        let clapPeak = output[(clap.lowerBound - 20)..<(clap.upperBound + 520)].map(abs).max() ?? 0
+        #expect(clapPeak == peak, "The loudest sample should be the clap")
+        let truePeak = AudioTruePeak.measureDBTP(interleaved: output, channels: 1)
+        #expect(truePeak <= AudioTruePeak.defaultCeilingDB + 0.01 && truePeak > AudioTruePeak.defaultCeilingDB - 1,
+                "The clap's true peak read \(truePeak) dBTP")
     }
 
-    // Each target lands within tolerance.
-    for target in AudioEdits.LoudnessTarget.allCases {
+    // Each target lands within tolerance. Podcast is the baseline above.
+    for target in [AudioEdits.LoudnessTarget.social, .broadcast] {
         var edits = normalize
-        edits.resolvedLoudnessTarget = target
+        edits.loudnessTarget = target
         let analysis = try #require(try await measure(edits))
         #expect(analysis.target == target)
         let mix = try #require(try await AudioEditing.playbackMix(for: asset, edits: edits, analysis: analysis,
@@ -737,11 +743,15 @@ private func decodeMonoSamples(from asset: AVAsset, mix: AVAudioMix? = nil) asyn
     try #require(reader.startReading())
     var result: [Float] = []
     while let sample = output.copyNextSampleBuffer() {
+        // Place each buffer by its own rate; this helper reads the first channel only.
+        let rate = sample.formatDescription.flatMap {
+            CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mSampleRate
+        } ?? 48_000
         try sample.withAudioBufferList { buffers, _ in
             guard let first = buffers.first, let ptr = first.mData?.assumingMemoryBound(to: Float.self) else { return }
             let channels = max(1, Int(first.mNumberChannels))
             let frames = min(sample.numSamples, Int(first.mDataByteSize) / (channels * MemoryLayout<Float>.size))
-            let start = Int((sample.presentationTimeStamp.seconds * 48_000).rounded())
+            let start = Int((sample.presentationTimeStamp.seconds * rate).rounded())
             if start > result.count { result.append(contentsOf: repeatElement(0, count: start - result.count)) }
             let overlap = max(0, result.count - start)
             if frames > overlap {

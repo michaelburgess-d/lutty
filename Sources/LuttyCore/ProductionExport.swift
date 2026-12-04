@@ -162,6 +162,9 @@ public enum ProductionExport {
         public let videoBitrate: Int?
         /// Requested AAC bitrate per audio track. PCM masters have no AAC bitrate.
         public let audioBitrate: Int?
+        /// The loudness target Normalize Loudness delivers, after Automatic resolves to the preset's
+        /// default. Nil when the export does not normalize.
+        public let loudnessTarget: AudioEdits.LoudnessTarget?
         public let audioMode: DeliveryBudget.Audio
         public let jpegQuality: Double?
         public let estimatedBytes: Int64?
@@ -196,7 +199,7 @@ public enum ProductionExport {
         private enum CodingKeys: String, CodingKey {
             case width, height, crop, normalizedCrop, codec, container, backend, preservesAlpha, jpegBackground
             case fill, matteWidth, matteColor, fillColor
-            case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, jpegQuality
+            case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, loudnessTarget, jpegQuality
             case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings
             case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform, contentComplexity
         }
@@ -223,6 +226,7 @@ public enum ProductionExport {
             videoBitrate = try container.decodeIfPresent(Int.self, forKey: .videoBitrate)
             audioBitrate = try container.decodeIfPresent(Int.self, forKey: .audioBitrate)
             audioMode = try container.decode(DeliveryBudget.Audio.self, forKey: .audioMode)
+            loudnessTarget = try container.decodeIfPresent(AudioEdits.LoudnessTarget.self, forKey: .loudnessTarget)
             jpegQuality = try container.decodeIfPresent(Double.self, forKey: .jpegQuality)
             estimatedBytes = try container.decodeIfPresent(Int64.self, forKey: .estimatedBytes)
             targetBytes = try container.decodeIfPresent(Int64.self, forKey: .targetBytes)
@@ -240,7 +244,8 @@ public enum ProductionExport {
              backend: String, preservesAlpha: Bool, jpegBackground: String?, fill: FillMode? = nil,
              matteWidth: Double? = nil, matteColor: String? = nil, fillColor: String? = nil, framesPerSecond: Double?,
              frameRate: FrameRate?, regridsFrameRate: Bool, duration: Double?, videoBitrate: Int?,
-             audioBitrate: Int?, audioMode: DeliveryBudget.Audio, jpegQuality: Double?,
+             audioBitrate: Int?, audioMode: DeliveryBudget.Audio, loudnessTarget: AudioEdits.LoudnessTarget? = nil,
+             jpegQuality: Double?,
              estimatedBytes: Int64?, targetBytes: Int64?, compressionRatio: Double?,
              qualityLoss: DeliveryBudget.QualityLoss?, warnings: [String],
              dynamicRange: DynamicRange = .sdr, stillColorSpace: StillColorSpace = .sRGB,
@@ -266,6 +271,7 @@ public enum ProductionExport {
             self.videoBitrate = videoBitrate
             self.audioBitrate = audioBitrate
             self.audioMode = audioMode
+            self.loudnessTarget = loudnessTarget
             self.jpegQuality = jpegQuality
             self.estimatedBytes = estimatedBytes
             self.targetBytes = targetBytes
@@ -290,6 +296,23 @@ public enum ProductionExport {
         }
     }
 
+    /// The loudness target Automatic uses for `preset`: Social for YouTube, Instagram and WhatsApp,
+    /// Podcast for masters, Custom and the prototype.
+    public static func defaultLoudnessTarget(forPreset preset: String) -> AudioEdits.LoudnessTarget {
+        switch preset {
+        case "instagram-feed", "instagram-story", "instagram-reel", "youtube-1080p", "youtube-4k",
+             "whatsapp", "whatsapp-480p": .social
+        default: .podcast
+        }
+    }
+
+    /// `grade` with an Automatic loudness target resolved for `preset`.
+    static func resolvingLoudness(_ grade: Grade, preset: String) -> Grade {
+        var grade = grade
+        grade.audio = grade.audio.resolvingLoudnessTarget(defaultLoudnessTarget(forPreset: preset))
+        return grade
+    }
+
     /// Extensions for the requested preset, or an empty array if the preset excludes this media type.
     public static func outputExtensions(source: URL, preset: String, settings: [String: String] = [:]) throws -> [String] {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
@@ -303,6 +326,7 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        let grade = resolvingLoudness(grade, preset: preset)
         if MediaFormats.isMatroska(source), configuration.isVideo, !grade.timeline.changesPlayback {
             let clip = try await MatroskaMedia.inspect(source, ffprobe: FFmpegTools().ffprobe)
             guard clip.canPrepare, let track = clip.primary,
@@ -360,7 +384,7 @@ public enum ProductionExport {
         let tools = ext == "mkv" ? try FFmpegTools() : nil
         let encodeDestination = tools == nil ? staging : folder.url.appending(path: "encode.mp4")
         let engine = GradeEngine()
-        let grade = try await engine.preparedGrade(for: source, with: grade)
+        let grade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
         if configuration.isVideo {
             let video = try await ExportVideoSource(source, timeline: grade.timeline)
             let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
@@ -373,12 +397,13 @@ public enum ProductionExport {
                                                      audioTrackCount: audioTrackCount, planningBytes: planningBytes,
                                                      sourceWarnings: video.warnings, frameDuration: video.frameDuration,
                                                      contentComplexity: complexity)
-                if plan.audioMode != .none {
-                    // Low-rate AAC lowers the true-peak ceiling, which changes the normalisation gain.
-                    let ceiling = try await video.audioCeilingDB(for: plan)
-                    if loudness.map({ !$0.matches(video.asset, edits: grade.audio, ceilingDB: ceiling) }) ?? true {
+                if plan.audioMode != .none, grade.audio.normalizeLoudness, !grade.audio.silencesTrack {
+                    // Measure in each track's delivered rate, layout and ceiling; a low-rate AAC retry
+                    // lowers the ceiling, which changes the normalisation gain.
+                    let deliveries = try await video.audioDeliveries(for: plan, edits: grade.audio)
+                    if loudness.map({ !$0.matches(video.asset, edits: grade.audio, deliveries: deliveries) }) ?? true {
                         loudness = try await AudioEditing.measureLoudness(for: video.asset, edits: grade.audio,
-                                                                          ceilingDB: ceiling)
+                                                                          deliveries: deliveries)
                     }
                 }
                 try await video.write(to: encodeDestination, in: folder, configuration: configuration, plan: plan,
@@ -1117,7 +1142,12 @@ extension ProductionExport {
                         fillColor: planFillColor,
                         framesPerSecond: outputFPS, frameRate: outputRate, regridsFrameRate: regridsFrameRate,
                         duration: outputDuration, videoBitrate: bitrate,
-                        audioBitrate: aac, audioMode: audioMode, jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,
+                        audioBitrate: aac, audioMode: audioMode,
+                        loudnessTarget: isVideo && audioMode != .none && grade.audio.normalizeLoudness
+                            && !grade.audio.silencesTrack
+                            ? grade.audio.resolvingLoudnessTarget(ProductionExport.defaultLoudnessTarget(forPreset: id))
+                                .loudnessTarget : nil,
+                        jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,
                         estimatedBytes: estimatedBytes, targetBytes: delivery.targetBytes,
                         compressionRatio: compressionRatio, qualityLoss: qualityLoss, warnings: warnings,
                         dynamicRange: isVideo ? dynamicRange : .sdr,

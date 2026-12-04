@@ -38,9 +38,13 @@ final class VoiceIsolationUnit {
     private let unit: AudioUnit
     private let output: UnsafeMutableAudioBufferListPointer
     private let outputStorage: UnsafeMutablePointer<Float>
+    /// Input buffers for pulls that leave the buffer pointers to the callback.
+    private let inputStorage: UnsafeMutablePointer<Float>
     private var source: UnsafePointer<Float>?
     private var sourceStride = 0
     private var sourceFrames = 0
+    /// Frames of the current block already handed to the unit, so split pulls continue where the last ended.
+    private var sourceOffset = 0
     private var sampleTime: Float64 = 0
 
     init?(sampleRate: Double, channels: Int) {
@@ -79,6 +83,8 @@ final class VoiceIsolationUnit {
         self.sampleRate = sampleRate
         outputStorage = .allocate(capacity: channels * Self.maximumFrames)
         outputStorage.initialize(repeating: 0, count: channels * Self.maximumFrames)
+        inputStorage = .allocate(capacity: channels * Self.maximumFrames)
+        inputStorage.initialize(repeating: 0, count: channels * Self.maximumFrames)
         output = AudioBufferList.allocate(maximumBuffers: channels)
         for channel in 0..<channels {
             output[channel] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(Self.maximumFrames * 4),
@@ -89,8 +95,7 @@ final class VoiceIsolationUnit {
         var callback = AURenderCallbackStruct(inputProc: { refCon, _, _, _, frames, data in
             guard let data else { return kAudio_ParamError }
             let unit = Unmanaged<VoiceIsolationUnit>.fromOpaque(refCon).takeUnretainedValue()
-            unit.provideInput(frames: Int(frames), to: UnsafeMutableAudioBufferListPointer(data))
-            return noErr
+            return unit.provideInput(frames: Int(frames), to: UnsafeMutableAudioBufferListPointer(data))
         }, inputProcRefCon: Unmanaged.passUnretained(self).toOpaque())
         var latency = 0.0
         var latencySize = UInt32(MemoryLayout<Double>.size)
@@ -110,6 +115,8 @@ final class VoiceIsolationUnit {
         free(output.unsafeMutablePointer)
         outputStorage.deinitialize(count: channels * Self.maximumFrames)
         outputStorage.deallocate()
+        inputStorage.deinitialize(count: channels * Self.maximumFrames)
+        inputStorage.deallocate()
     }
 
     func reset() {
@@ -123,10 +130,8 @@ final class VoiceIsolationUnit {
     func render(_ input: UnsafePointer<Float>, into destination: UnsafeMutablePointer<Float>,
                 stride: Int, frames: Int) -> Bool {
         guard frames > 0, frames <= Self.maximumFrames else { return false }
-        source = input
-        sourceStride = stride
-        sourceFrames = frames
-        defer { source = nil }
+        beginBlock(input, stride: stride, frames: frames)
+        defer { endBlock() }
         for channel in 0..<channels {
             output[channel].mData = UnsafeMutableRawPointer(outputStorage + channel * Self.maximumFrames)
             output[channel].mDataByteSize = UInt32(frames * MemoryLayout<Float>.size)
@@ -151,17 +156,44 @@ final class VoiceIsolationUnit {
         return status == noErr
     }
 
-    /// The unit pulls exactly the rendered frame count; anything beyond the block is silence.
-    private func provideInput(frames: Int, to buffers: UnsafeMutableAudioBufferListPointer) {
+    /// Makes `frames` of planar `input` the source for the unit's input pulls.
+    func beginBlock(_ input: UnsafePointer<Float>, stride: Int, frames: Int) {
+        source = input
+        sourceStride = stride
+        sourceFrames = frames
+        sourceOffset = 0
+    }
+
+    func endBlock() { source = nil }
+
+    /// Serves the unit's input pulls from the current block. A render may pull in several parts, so
+    /// each pull continues from the previous one; frames past the block are silence. The unit must
+    /// supply one non-interleaved buffer per channel. Buffers without memory get this unit's own,
+    /// up to `maximumFrames`; others must hold the whole pull.
+    func provideInput(frames: Int, to buffers: UnsafeMutableAudioBufferListPointer) -> OSStatus {
+        guard frames >= 0, buffers.count == channels else { return kAudio_ParamError }
+        let byteCount = frames * MemoryLayout<Float>.size
         for (channel, buffer) in buffers.enumerated() {
-            guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-            let available = source == nil || channel >= channels ? 0 : min(frames, sourceFrames)
+            guard buffer.mNumberChannels == 1 else { return kAudio_ParamError }
+            if buffer.mData == nil {
+                guard frames <= Self.maximumFrames else { return kAudio_ParamError }
+                buffers[channel].mData = UnsafeMutableRawPointer(inputStorage + channel * Self.maximumFrames)
+            } else if Int(buffer.mDataByteSize) < byteCount {
+                return kAudio_ParamError
+            }
+        }
+        let available = source == nil ? 0 : max(0, min(frames, sourceFrames - sourceOffset))
+        for (channel, buffer) in buffers.enumerated() {
+            let data = buffer.mData!.assumingMemoryBound(to: Float.self)
             if let source, available > 0 {
-                data.update(from: source + channel * sourceStride, count: available)
+                data.update(from: source + channel * sourceStride + sourceOffset, count: available)
             }
             if available < frames {
                 (data + available).update(repeating: 0, count: frames - available)
             }
+            buffers[channel].mDataByteSize = UInt32(byteCount)
         }
+        sourceOffset += available
+        return noErr
     }
 }

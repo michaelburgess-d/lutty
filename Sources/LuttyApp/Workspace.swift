@@ -499,7 +499,13 @@ final class Workspace: ObservableObject {
     @Published var matroskaOpenFailed = false
     @Published var exporting = false
     @Published var exportTarget = ExportTarget.instagramFeed {
-        didSet { exportLocation = [.highDefImage, .highDefVideo].contains(exportTarget) }
+        didSet {
+            exportLocation = [.highDefImage, .highDefVideo].contains(exportTarget)
+            // An Automatic loudness target previews the selected preset's default.
+            if oldValue != exportTarget, isVideo, grade.audio.normalizeLoudness, grade.audio.loudnessTarget == nil {
+                refreshAudioMix()
+            }
+        }
     }
     @Published var exportAspect = ExportAspect.keep
     @Published var exportFill = ProductionExport.FillMode.color
@@ -536,7 +542,10 @@ final class Workspace: ObservableObject {
     @Published var audioLaneStatus = "Reading audio…"
     var waveformTask: Task<Void, Never>?
     var audioMixTask: Task<Void, Never>?
-    var loudnessAnalysis: AudioEditing.LoudnessAnalysis?
+    @Published var loudnessAnalysis: AudioEditing.LoudnessAnalysis?
+    @Published var measuringLoudness = false
+    /// RNNoise and Apple Sound Isolation availability, probed off the main thread for each clip.
+    @Published var audioEngines: AudioCleanupEngines?
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
     weak var audioPlaybackItem: AVPlayerItem?
 

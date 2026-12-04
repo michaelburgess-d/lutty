@@ -29,28 +29,50 @@ public enum AudioEditing {
     }
 
     /// Manual gain is a trim on top of the normalization gain and can reuse this analysis.
+    /// An analysis is keyed by the asset, the edits that shape loudness, and for each track the
+    /// delivered rate, channel count and true-peak ceiling it was measured in.
     public struct LoudnessAnalysis: Sendable {
         fileprivate let asset: AnalyzedAsset
         fileprivate let source: AudioEdits
         fileprivate let gains: [CMPersistentTrackID: Double]
         fileprivate let loudnessLUFS: [CMPersistentTrackID: Double]
-        /// The true-peak ceiling the gains were computed with.
+        fileprivate let formats: [CMPersistentTrackID: AudioDeliveryFormat.Key]
+        /// Whether every track was measured in its preview format.
+        fileprivate let isPreview: Bool
+        fileprivate let primaryTrackID: CMPersistentTrackID?
+        /// The true-peak ceiling the primary track's gain was computed with.
         public let ceilingDB: Double
 
         /// Integrated loudness of the primary track before normalisation, after the rest of the chain.
         public var integratedLUFS: Double? {
-            loudnessLUFS.values.first
+            if let primaryTrackID, let value = loudnessLUFS[primaryTrackID] { return value }
+            return loudnessLUFS.values.first
+        }
+
+        /// The normalization gain of the primary track, in decibels.
+        public var gainDB: Double? {
+            let gain = primaryTrackID.flatMap { gains[$0] } ?? gains.values.first
+            return gain.map { 20 * log10($0) }
         }
 
         /// The target the gains aim for.
         public var target: AudioEdits.LoudnessTarget { source.resolvedLoudnessTarget }
 
+        /// Whether this preview analysis applies to `edits` on `asset`.
         public func matches(_ asset: AVAsset, edits: AudioEdits) -> Bool {
-            matches(asset, edits: edits, ceilingDB: AudioTruePeak.defaultCeilingDB)
+            isPreview && self.asset.reference === asset && source == edits.loudnessSource
         }
 
-        public func matches(_ asset: AVAsset, edits: AudioEdits, ceilingDB: Double) -> Bool {
-            self.asset.reference === asset && source == edits.loudnessSource && self.ceilingDB == ceilingDB
+        /// Whether this analysis was measured for these deliveries.
+        func matches(_ asset: AVAsset, edits: AudioEdits, deliveries: [CMPersistentTrackID: AudioDeliveryFormat]) -> Bool {
+            self.asset.reference === asset && source == edits.loudnessSource
+                && deliveries.allSatisfy { formats[$0.key] == $0.value.key }
+        }
+
+        fileprivate func gain(for trackID: CMPersistentTrackID, edits: AudioEdits,
+                              delivery: AudioDeliveryFormat) -> Double? {
+            guard source == edits.loudnessSource, formats[trackID] == delivery.key else { return nil }
+            return gains[trackID]
         }
     }
 
@@ -78,9 +100,20 @@ public enum AudioEditing {
             taps.values.allSatisfy { $0.accommodates(edits) }
         }
 
-        /// Delay the primary track's chain adds in preview. Export compensates the same delay.
+        /// Delay of the primary track's chain. Each tap reads this much audio ahead after every
+        /// start or seek, so preview plays in sync with the picture, as export does.
         public var latencySeconds: Double {
             primaryTap?.latencySeconds ?? 0
+        }
+
+        /// The engines the primary track's prepared chain runs, or nil before playback prepares it.
+        public var engines: AudioCleanupEngines? {
+            primaryTap?.preparedEngines
+        }
+
+        /// A problem that stops the preview applying the audio adjustments, such as an unsupported format.
+        public var issue: String? {
+            taps.values.lazy.compactMap(\.issue).first
         }
 
         /// Applies `edits` in place. Returns false, leaving the session unchanged, when the edits
@@ -132,6 +165,7 @@ public enum AudioEditing {
     /// format matches the handles; otherwise `fallbackFades` dips every boundary instead.
     struct BoundaryPlan: Equatable, @unchecked Sendable {
         var fades: [BoundaryFade] = []
+        /// Ordered by join time.
         var crossfades: [BoundaryCrossfade] = []
         var fallbackFades: [BoundaryFade] = []
         var sampleRate = 0.0
@@ -216,45 +250,82 @@ public enum AudioEditing {
         return mix
     }
 
-    /// A tap that applies only the timeline's fades and crossfades, for export paths that run
-    /// the rest of the chain after sample-rate conversion. Nil when the track has no boundaries.
-    static func boundaryParameters(for track: AVAssetTrack, plan: BoundaryPlan) throws -> AVAudioMixInputParameters? {
+    /// A tap that applies only the timeline's fades and crossfades, for export and analysis readers
+    /// that run the rest of the chain after sample-rate conversion. Nil when the track has no
+    /// boundaries. Check the returned monitor after reading: a format the tap cannot process is an error.
+    static func boundaryMix(for track: AVAssetTrack, plan: BoundaryPlan) throws -> (mix: AVAudioMix, monitor: BoundaryTapMonitor)? {
         guard !plan.isEmpty else { return nil }
         let parameters = AVMutableAudioMixInputParameters(track: track)
-        parameters.audioTapProcessor = try AudioPlayerTap.makeWithClient(
+        let (tap, client) = try AudioPlayerTap.makeWithClient(
             edits: AudioEdits(), gain: 1, boundaries: plan, channelLabels: nil, channels: nil,
             meterOutput: false, stages: nil, processes: false
-        ).tap
-        return parameters
+        )
+        parameters.audioTapProcessor = tap
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [parameters]
+        return (mix, BoundaryTapMonitor(client: client))
+    }
+
+    /// Reports whether a boundary tap skipped audio it could not process.
+    final class BoundaryTapMonitor: @unchecked Sendable {
+        private let client: AudioPlayerTap
+
+        fileprivate init(client: AudioPlayerTap) { self.client = client }
+
+        func check() throws {
+            if let issue = client.issue { throw LuttyError.message("Could not apply cut fades: \(issue)") }
+        }
     }
 
     /// Stream the edited audio on a reader queue, with cancellation checked between decoder buffers.
+    /// The analysis is for preview: each track at its own rate and layout, limited to −1 dBTP.
     public static func measureLoudness(for asset: AVAsset, edits: AudioEdits) async throws -> LoudnessAnalysis? {
-        try await measureLoudness(for: asset, edits: edits, ceilingDB: AudioTruePeak.defaultCeilingDB)
+        try await measureLoudness(for: asset, edits: edits, ceilingDB: AudioTruePeak.defaultCeilingDB, engines: .automatic)
     }
 
-    /// Measures with the true-peak ceiling the delivery uses, so limiting is part of the result.
-    public static func measureLoudness(for asset: AVAsset, edits: AudioEdits,
-                                       ceilingDB: Double) async throws -> LoudnessAnalysis? {
-        try await measureLoudness(for: asset, edits: edits, ceilingDB: ceilingDB, engines: .automatic)
-    }
-
+    /// Preview analysis with another ceiling.
     static func measureLoudness(for asset: AVAsset, edits: AudioEdits, ceilingDB: Double,
                                 engines: AudioProcessor.Engines) async throws -> LoudnessAnalysis? {
+        try await measureLoudness(for: asset, edits: edits, deliveries: nil, ceilingDB: ceilingDB, engines: engines)
+    }
+
+    /// Measures each track in the format its export delivers. Tracks missing from `deliveries`
+    /// use their preview format.
+    static func measureLoudness(for asset: AVAsset, edits: AudioEdits,
+                                deliveries: [CMPersistentTrackID: AudioDeliveryFormat]?,
+                                ceilingDB: Double = AudioTruePeak.defaultCeilingDB,
+                                engines: AudioProcessor.Engines = .automatic) async throws -> LoudnessAnalysis? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
         let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let primary = try await primaryTrack(in: asset)
         var gains: [CMPersistentTrackID: Double] = [:]
         var lufs: [CMPersistentTrackID: Double] = [:]
+        var formats: [CMPersistentTrackID: AudioDeliveryFormat.Key] = [:]
+        var primaryCeiling = ceilingDB
         for track in tracks {
+            guard let delivery = try await delivery(for: track, in: deliveries, ceilingDB: ceilingDB) else { continue }
             let plan = try await boundaryPlan(for: track)
-            let measured = try await measureTrack(track, asset: asset, edits: edits, ceilingDB: ceilingDB,
-                                                  boundaries: plan, engines: engines)
+            let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
+            let duration = try await asset.load(.duration)
+            let measured = try await measureTrack(track, asset: asset, edits: edits, delivery: delivery,
+                                                  channelLabels: labels, duration: duration, boundaries: plan,
+                                                  engines: engines)
             gains[track.trackID] = measured.gain
+            formats[track.trackID] = delivery.key
             if let integrated = measured.integratedLUFS { lufs[track.trackID] = integrated }
+            if track.trackID == primary?.trackID { primaryCeiling = delivery.ceilingDB }
         }
-        return LoudnessAnalysis(asset: AnalyzedAsset(asset), source: edits.loudnessSource,
-                                gains: gains, loudnessLUFS: lufs, ceilingDB: ceilingDB)
+        return LoudnessAnalysis(asset: AnalyzedAsset(asset), source: edits.loudnessSource, gains: gains,
+                                loudnessLUFS: lufs, formats: formats, isPreview: deliveries == nil,
+                                primaryTrackID: primary?.trackID, ceilingDB: primaryCeiling)
+    }
+
+    private static func delivery(for track: AVAssetTrack, in deliveries: [CMPersistentTrackID: AudioDeliveryFormat]?,
+                                 ceilingDB: Double) async throws -> AudioDeliveryFormat? {
+        if let delivery = deliveries?[track.trackID] { return delivery }
+        guard let description = try await track.load(.formatDescriptions).first else { return nil }
+        return AudioDeliveryFormat.preview(of: description, ceilingDB: ceilingDB)
     }
 
     public static func waveform(from sourceURL: URL, timeline: TimelineEdits = .init(),
@@ -309,6 +380,7 @@ public enum AudioEditing {
         guard let track = try await primaryTrack(in: asset), let stream = try await format(of: track) else { return 0 }
         return Int(stream.mChannelsPerFrame)
     }
+
 
     // MARK: Boundary fades and crossfades at timeline cuts and gap edges
 
@@ -451,6 +523,7 @@ public enum AudioEditing {
         let incoming: Int
     }
 
+
     private static func decodeCrossfades(_ requests: [HandleRequest], sources: [HandleSource], sampleRate: Double,
                                          channels: Int, on queue: isolated MediaReaderQueue) throws -> [BoundaryCrossfade] {
         var result: [BoundaryCrossfade] = []
@@ -458,24 +531,36 @@ public enum AudioEditing {
             try Task.checkCancellation()
             let join = request.join
             let half = Int((join.halfSeconds * sampleRate).rounded(.down))
-            guard half > 0 else { continue }
-            let halfTime = CMTime(value: CMTimeValue(half), timescale: CMTimeScale(sampleRate.rounded()))
-            guard let incoming = try decodeHandle(sources[request.incoming], start: join.incomingSourceStart - halfTime,
+            guard half > 0,
+                  let incomingStart = AudioExportRenderer.frameIndex(of: join.incomingSourceStart, rate: sampleRate),
+                  let outgoingEnd = AudioExportRenderer.frameIndex(of: join.outgoingSourceEnd, rate: sampleRate)
+            else { continue }
+            // Handles sit on the same frame grid the composition renders: the incoming handle ends
+            // on the frame before the incoming segment's first, the outgoing one starts on the frame
+            // after the outgoing segment's last.
+            guard let incoming = try decodeHandle(sources[request.incoming], firstFrame: incomingStart - Int64(half),
                                                   frames: half, sampleRate: sampleRate, channels: channels),
-                  let outgoing = try decodeHandle(sources[request.outgoing], start: join.outgoingSourceEnd,
+                  let outgoing = try decodeHandle(sources[request.outgoing], firstFrame: outgoingEnd,
                                                   frames: half, sampleRate: sampleRate, channels: channels)
             else { continue }
             result.append(BoundaryCrossfade(join: join.join, halfFrames: half, incoming: incoming, outgoing: outgoing))
         }
-        return result
+        return result.sorted { $0.join < $1.join }
     }
 
-    /// Decodes exactly `frames` of interleaved Float PCM starting at source time `start`, or nil
-    /// when the source has no audio there or its format differs from the plan.
-    private static func decodeHandle(_ source: HandleSource, start: CMTime, frames: Int,
+    private static func time(ofFrame frame: Int64, rate: Double) -> CMTime {
+        let scale = CMTimeScale(rate.rounded())
+        return Double(scale) == rate ? CMTime(value: frame, timescale: scale)
+            : CMTime(seconds: Double(frame) / rate, preferredTimescale: 1_000_000_000)
+    }
+
+    /// Decodes exactly `frames` of interleaved Float PCM starting at source frame `firstFrame`,
+    /// or nil when the source has no audio there or its format differs from the plan.
+    private static func decodeHandle(_ source: HandleSource, firstFrame: Int64, frames: Int,
                                      sampleRate: Double, channels: Int) throws -> [Float]? {
-        guard start >= .zero, frames > 0 else { return nil }
-        let end = start + CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(sampleRate.rounded()))
+        guard firstFrame >= 0, frames > 0 else { return nil }
+        let start = time(ofFrame: firstFrame, rate: sampleRate)
+        let end = time(ofFrame: firstFrame + Int64(frames), rate: sampleRate)
         guard end <= source.timeRange.end, start >= source.timeRange.start else { return nil }
         let margin = CMTime(value: 1, timescale: 10)
         let reader = try AVAssetReader(asset: source.asset)
@@ -491,8 +576,10 @@ public enum AudioEditing {
         while let sample = output.copyNextSampleBuffer() {
             guard let description = sample.formatDescription,
                   let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
-                  stream.mSampleRate == sampleRate, Int(stream.mChannelsPerFrame) == channels else { return nil }
-            let first = Int(((sample.presentationTimeStamp - start).seconds * sampleRate).rounded())
+                  stream.mSampleRate == sampleRate, Int(stream.mChannelsPerFrame) == channels,
+                  let position = AudioExportRenderer.frameIndex(of: sample.presentationTimeStamp, rate: sampleRate)
+            else { return nil }
+            let first = Int(position - firstFrame)
             if first >= frames { break }
             try sample.withAudioBufferList { buffers, _ in
                 guard let buffer = buffers.first, Int(buffer.mNumberChannels) == channels,
@@ -569,15 +656,30 @@ public enum AudioEditing {
 
     /// Equal-power overlap: before the join the composition holds the outgoing audio and the incoming
     /// handle fades in; after it the composition holds the incoming audio and the outgoing handle fades out.
+    /// Joins and slices are placed on whole frames, so every slice of one stream agrees on each
+    /// join's position. `crossfades` is ordered by join; only joins overlapping the slice are visited.
     static func applyCrossfades(_ crossfades: [BoundaryCrossfade], channels: Int,
                                 to buffers: UnsafeMutableAudioBufferListPointer,
                                 frames: Int, start: CMTime, rate: Double) {
-        let sliceStart = start.seconds * rate
-        for crossfade in crossfades {
+        guard let sliceStart = AudioExportRenderer.frameIndex(of: start, rate: rate) else { return }
+        func joinFrame(_ crossfade: BoundaryCrossfade) -> Int64 {
+            AudioExportRenderer.frameIndex(of: crossfade.join, rate: rate) ?? 0
+        }
+        var lower = 0
+        var upper = crossfades.count
+        while lower < upper {
+            let mid = (lower + upper) / 2
+            let crossfade = crossfades[mid]
+            if joinFrame(crossfade) + Int64(crossfade.halfFrames) <= sliceStart { lower = mid + 1 } else { upper = mid }
+        }
+        let sliceEnd = sliceStart + Int64(frames)
+        for crossfade in crossfades[lower...] {
             let half = crossfade.halfFrames
-            let joinFrame = Int((crossfade.join.seconds * rate - sliceStart).rounded())
-            let first = max(0, joinFrame - half)
-            let last = min(frames, joinFrame + half)
+            let absoluteJoin = joinFrame(crossfade)
+            if absoluteJoin - Int64(half) >= sliceEnd { break }
+            let join = Int(absoluteJoin - sliceStart)
+            let first = max(0, join - half)
+            let last = min(frames, join + half)
             guard first < last else { continue }
             let length = Double(2 * half)
             var channelBase = 0
@@ -588,7 +690,7 @@ public enum AudioEditing {
                 let available = min(last, Int(buffer.mDataByteSize) / (stride * MemoryLayout<Float>.size))
                 guard first < available else { continue }
                 for frame in first..<available {
-                    let position = frame - (joinFrame - half)
+                    let position = frame - (join - half)
                     let progress = (Double(position) + 0.5) / length
                     let outgoingGain = Float(cos(progress * .pi / 2))
                     let incomingGain = Float(sin(progress * .pi / 2))
@@ -656,27 +758,38 @@ public enum AudioEditing {
         AVLinearPCMIsFloatKey: 1, AVLinearPCMIsBigEndianKey: 0, AVLinearPCMIsNonInterleaved: 0,
     ]
 
-    static func gain(for track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
-                     analysis: LoudnessAnalysis?, ceilingDB: Double = AudioTruePeak.defaultCeilingDB,
+
+
+    /// The normalization gain for `track`: from `analysis` when it was measured for this delivery,
+    /// otherwise measured now. Without a delivery the track's preview format is used.
+    static func gain(for track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, analysis: LoudnessAnalysis?,
+                     delivery: AudioDeliveryFormat? = nil,
                      engines: AudioProcessor.Engines = .automatic) async throws -> Double {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return 1 }
-        if let analysis, analysis.ceilingDB == ceilingDB, analysis.source == edits.loudnessSource,
-           let measured = analysis.gains[track.trackID] {
-            return measured
+        let resolved: AudioDeliveryFormat? = if let delivery { delivery } else {
+            try await self.delivery(for: track, in: nil, ceilingDB: AudioTruePeak.defaultCeilingDB)
         }
+        guard let resolved else { return 1 }
+        if let measured = analysis?.gain(for: track.trackID, edits: edits, delivery: resolved) { return measured }
         let plan = try await boundaryPlan(for: track)
-        return try await measureTrack(track, asset: asset, edits: edits, ceilingDB: ceilingDB,
-                                      boundaries: plan, engines: engines).gain
+        let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
+        let duration = try await asset.load(.duration)
+        return try await measureTrack(track, asset: asset, edits: edits, delivery: resolved, channelLabels: labels,
+                                      duration: duration, boundaries: plan, engines: engines).gain
     }
 
-    private static func measureTrack(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, ceilingDB: Double,
-                                     boundaries: BoundaryPlan, engines: AudioProcessor.Engines,
+    private static func measureTrack(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
+                                     delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
+                                     duration: CMTime, boundaries: BoundaryPlan,
+                                     engines: AudioProcessor.Engines,
                                      on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.loudness"))
         throws -> (gain: Double, integratedLUFS: Double?) {
         let source = edits.loudnessSource
         let target = edits.resolvedLoudnessTarget.lufs
         func pass(_ edits: AudioEdits, normalizedGain: Double? = nil) throws -> AudioLoudnessMeter? {
-            try measurePass(track, asset: asset, edits: edits, normalizedGain: normalizedGain, ceilingDB: ceilingDB,
+            try measurePass(track, asset: asset, edits: edits, normalizedGain: normalizedGain, delivery: delivery,
+                            channelLabels: channelLabels,
+                            endFrame: AudioExportRenderer.frameIndex(of: duration, rate: delivery.sampleRate),
                             boundaries: boundaries, engines: engines)
         }
         let measured = try pass(source)
@@ -690,7 +803,7 @@ public enum AudioEditing {
         }
         guard let initial = reference, initial.integratedLUFS != nil else { return (1, nil) }
         var gain = initial.normalizationGain(targetLUFS: target)
-        let ceiling = pow(10.0, ceilingDB / 20.0)
+        let ceiling = pow(10.0, delivery.limiterCeilingDB / 20.0)
         // Leave headroom in the fast-path check for the limiter's true-peak detector.
         if source.noiseReduction > 0 || source.voiceMode != .off || initial.peak * gain > ceiling * 0.8 {
             var bestGain = gain
@@ -711,63 +824,51 @@ public enum AudioEditing {
         return (gain, measured?.integratedLUFS)
     }
 
+    /// One pass through the delivery's pipeline: the reader converts to the delivered rate with
+    /// the cut fades applied, and the export renderer runs the chain, compensates its latency and
+    /// maps the channels. The meter reads exactly the frames the writer would receive: the export
+    /// ends its session at the asset's duration, so frames from `endFrame` on are not measured.
     private static func measurePass(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
-                                    normalizedGain: Double?, ceilingDB: Double, boundaries: BoundaryPlan,
+                                    normalizedGain: Double?, delivery: AudioDeliveryFormat,
+                                    channelLabels: [AudioChannelLabel]?, endFrame: Int64?, boundaries: BoundaryPlan,
                                     engines: AudioProcessor.Engines) throws -> AudioLoudnessMeter? {
-        var processor: AudioProcessor?
-        var meter: AudioLoudnessMeter?
-        var previousEnd: Double?
-        let process = !edits.isNeutral || normalizedGain != nil
-        try read(asset: asset, track: track, copySamples: process || !boundaries.isEmpty) { sample, buffers, format in
-            guard let first = buffers.first, let data = first.mData?.assumingMemoryBound(to: Float.self) else { return }
-            let channels = Int(first.mNumberChannels)
-            guard channels > 0, format.mSampleRate > 0 else { return }
-            if meter == nil {
-                var layoutSize = 0
-                let layout = sample.formatDescription.flatMap {
-                    CMAudioFormatDescriptionGetChannelLayout($0, sizeOut: &layoutSize)
-                }
-                let weights = AudioLoudnessMeter.weights(for: layoutSize > 0 ? layout : nil, channelCount: channels)
-                meter = AudioLoudnessMeter(rate: format.mSampleRate, channels: channels, channelWeights: weights)
-                if process {
-                    processor = AudioProcessor(edits: edits, rate: format.mSampleRate, channels: channels,
-                                               normalizedGain: normalizedGain ?? 1, applyLimiter: normalizedGain != nil,
-                                               channelLabels: channelLabels(for: sample.formatDescription),
-                                               ceilingDB: ceilingDB, engines: engines)
-                }
-            }
-            let frames = min(sample.numSamples, Int(first.mDataByteSize) / (channels * MemoryLayout<Float>.size))
-            let start = sample.presentationTimeStamp.seconds
-            if let previousEnd, start.isFinite, abs(start - previousEnd) > 2 / format.mSampleRate {
-                processor?.reset()
-                let missingFrames = (start - previousEnd) * format.mSampleRate
-                if missingFrames > 0 {
-                    meter?.append(nil, frames: Int(missingFrames.rounded()), channels: channels)
-                }
-            }
-            previousEnd = start.isFinite ? start + Double(frames) / format.mSampleRate : nil
-            applyBoundaries(boundaries, to: buffers, frames: frames,
-                            start: sample.presentationTimeStamp, rate: format.mSampleRate)
-            processor?.process(buffers, frames: frames)
-            meter?.append(data, frames: frames, channels: channels)
+        let renderer = try AudioExportRenderer(edits: edits, gain: normalizedGain ?? 1, delivery: delivery,
+                                               channelLabels: channelLabels, limits: normalizedGain != nil,
+                                               engines: engines)
+        var meter = AudioLoudnessMeter(rate: delivery.sampleRate, channels: renderer.outputChannels,
+                                       channelWeights: renderer.outputWeights)
+        var next: Int64?
+        var received = false
+        let channels = renderer.outputChannels
+        let sink: AudioExportRenderer.Sink = { samples, start in
+            var frames = samples.count / channels
+            if let endFrame { frames = max(0, min(frames, Int(endFrame - start))) }
+            guard frames > 0 else { return }
+            // A run that starts later than the previous one ended leaves silence in the delivered timeline.
+            if let next, start > next { meter.append(nil, frames: Int(start - next), channels: channels) }
+            meter.append(samples.baseAddress, frames: frames, channels: channels)
+            next = start + Int64(frames)
+            received = true
         }
-        // Flush the chain's delayed tail so the end of the clip is measured too.
-        if var processor, let meter, processor.latencyFrames > 0 {
-            var tail = [Float](repeating: 0, count: processor.latencyFrames * processor.outputChannelCount)
-            let channels = processor.outputChannelCount
-            let frames = processor.latencyFrames
-            var flushedMeter = meter
-            tail.withUnsafeMutableBytes { raw in
-                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                    mNumberChannels: UInt32(channels), mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
-                withUnsafeMutablePointer(to: &list) {
-                    processor.process(UnsafeMutableAudioBufferListPointer($0), frames: frames)
-                }
-            }
-            tail.withUnsafeBufferPointer { flushedMeter.append($0.baseAddress, frames: frames, channels: channels) }
-            return flushedMeter
-        }
-        return meter
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: delivery.decodeSettings)
+        let boundaryMix = try boundaryMix(for: track, plan: boundaries)
+        output.audioMix = boundaryMix?.mix
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw LuttyError.message("Could not decode this audio track.") }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? LuttyError.message("Could not start audio decoding.") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        while try autoreleasepool(invoking: {
+            try Task.checkCancellation()
+            guard let sample = output.copyNextSampleBuffer() else { return false }
+            try renderer.render(sample, into: sink)
+            return true
+        }) {}
+        if let error = reader.error { throw error }
+        try boundaryMix?.monitor.check()
+        try renderer.finish(into: sink)
+        return received ? meter : nil
     }
 
     private static func read(asset: AVAsset, track: AVAssetTrack, copySamples: Bool, body: (
@@ -793,7 +894,109 @@ public enum AudioEditing {
     }
 }
 
-private final class AudioPlayerTap: @unchecked Sendable {
+/// Processing state for one validated tap format. Owned by the tap between prepare and unprepare.
+final class AudioTapFormat {
+    let rate: Double
+    let channels: Int
+    /// One buffer per channel when true, otherwise one interleaved buffer.
+    let planar: Bool
+    let maxFrames: Int
+    /// Frames each channel of `storage` holds: a full slice plus the chain's latency.
+    let capacity: Int
+    let storage: UnsafeMutablePointer<Float>
+    let view: UnsafeMutableAudioBufferListPointer
+
+    /// Nil unless `format` is packed native Float32 linear PCM.
+    init?(_ format: AudioStreamBasicDescription, maxFrames: Int, latency: Int) {
+        let float = format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        let bigEndian = format.mFormatFlags & kAudioFormatFlagIsBigEndian != 0
+        let channels = Int(format.mChannelsPerFrame)
+        let planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        let bytesPerFrame = Int(format.mBytesPerFrame)
+        guard format.mFormatID == kAudioFormatLinearPCM, float, !bigEndian, format.mBitsPerChannel == 32,
+              format.mSampleRate.isFinite, format.mSampleRate > 0, channels > 0,
+              bytesPerFrame == (planar ? 4 : 4 * channels), maxFrames > 0 else { return nil }
+        rate = format.mSampleRate
+        self.channels = channels
+        self.planar = planar
+        self.maxFrames = maxFrames
+        capacity = maxFrames + max(0, latency)
+        storage = .allocate(capacity: capacity * channels)
+        storage.initialize(repeating: 0, count: capacity * channels)
+        view = AudioBufferList.allocate(maximumBuffers: planar ? channels : 1)
+    }
+
+    deinit {
+        storage.deinitialize(count: capacity * channels)
+        storage.deallocate()
+        free(view.unsafeMutablePointer)
+    }
+
+    /// Whether `buffers` has this format's layout.
+    func matches(_ buffers: UnsafeMutableAudioBufferListPointer) -> Bool {
+        planar ? buffers.count == channels && buffers.allSatisfy { $0.mNumberChannels == 1 }
+            : buffers.count == 1 && Int(buffers[0].mNumberChannels) == channels
+    }
+
+    /// Points `view` at `frames` of storage starting at frame `offset`.
+    func region(offset: Int, frames: Int) -> UnsafeMutableAudioBufferListPointer {
+        if planar {
+            for channel in 0..<channels {
+                view[channel] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4),
+                                            mData: UnsafeMutableRawPointer(storage + channel * capacity + offset))
+            }
+        } else {
+            view[0] = AudioBuffer(mNumberChannels: UInt32(channels), mDataByteSize: UInt32(frames * channels * 4),
+                                  mData: UnsafeMutableRawPointer(storage + offset * channels))
+        }
+        return view
+    }
+
+    func clear(offset: Int, frames: Int) {
+        guard frames > 0 else { return }
+        if planar {
+            for channel in 0..<channels { (storage + channel * capacity + offset).update(repeating: 0, count: frames) }
+        } else {
+            (storage + offset * channels).update(repeating: 0, count: frames * channels)
+        }
+    }
+
+    /// Copies `frames` from storage at `offset` into `output`, or points output buffers without memory at storage.
+    func deliver(offset: Int, frames: Int, to output: UnsafeMutableAudioBufferListPointer) {
+        let source = region(offset: offset, frames: frames)
+        for index in 0..<min(output.count, source.count) {
+            let bytes = Int(source[index].mDataByteSize)
+            if let destination = output[index].mData {
+                let length = min(bytes, Int(output[index].mDataByteSize))
+                destination.copyMemory(from: source[index].mData!, byteCount: length)
+                output[index].mDataByteSize = UInt32(length)
+            } else {
+                output[index].mData = source[index].mData
+                output[index].mDataByteSize = UInt32(bytes)
+            }
+        }
+    }
+}
+
+/// The source pull a tap makes, as `MTAudioProcessingTapGetSourceAudio` provides it.
+struct AudioTapPull {
+    var status: OSStatus = noErr
+    var frames = 0
+    var flags: MTAudioProcessingTapFlags = 0
+    var timeRange = CMTimeRange.invalid
+}
+
+/// The preview and export audio tap. Preview runs the whole chain; the export reader's tap applies
+/// only the timeline's fades and crossfades.
+///
+/// The chain delays its output by `latencyFrames`. Each callback pulls its slice plus that many frames
+/// beyond it in one call and feeds the chain only frames it has not seen, so every slice it returns is
+/// the processed audio of the same timeline interval, from the first slice after a start or seek. A
+/// second pull in one callback would return the slice again, so the read-ahead cannot come from there.
+/// Readers end a stream once its source is read to the end, so the final `latencyFrames` of a clip
+/// do not play in preview; export flushes them. Formats other than packed Float32 play unprocessed
+/// and are reported through `issue`.
+final class AudioPlayerTap: @unchecked Sendable {
     private struct ParameterState: Sendable {
         var edits: AudioEdits
         var gain: Double
@@ -815,8 +1018,10 @@ private final class AudioPlayerTap: @unchecked Sendable {
     private let parameterLock: OSAllocatedUnfairLock<ParameterState>
     private let meterLock = OSAllocatedUnfairLock(initialState: MeterState())
     private let latencyLock = OSAllocatedUnfairLock(initialState: 0.0)
+    private let issueLock = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private let enginesLock = OSAllocatedUnfairLock<AudioCleanupEngines?>(initialState: nil)
     private let meterOutput: Bool
-    private let processes: Bool
+    let processes: Bool
     private let boundaries: AudioEditing.BoundaryPlan
     private let channelLabels: [AudioChannelLabel]?
     /// Built off the render thread for the track's native format. The tap's prepare callback reuses
@@ -824,9 +1029,19 @@ private final class AudioPlayerTap: @unchecked Sendable {
     private let prebuiltStages: AudioProcessorStages?
     private let topology: AudioProcessor.Topology
     private let channelCount: Int?
-    private var rate = 0.0
     private var appliedVersion: UInt64 = 0
     private var processor: AudioProcessor?
+    /// Valid only between a successful prepare and the next unprepare.
+    private(set) var format: AudioTapFormat?
+
+    // Read-ahead state, reset by every start, seek or discontinuity.
+    private var aligned = false
+    /// The frame the next slice should start at when playback continues.
+    private var expectedFrame: Int64?
+    /// The frame after the last source frame, once a pull has come back short.
+    private var endFrame: Int64?
+    /// Times the chain was reset and read ahead: the first slice, and each seek or discontinuity.
+    private(set) var restarts = 0
 
     private init(edits: AudioEdits, gain: Double, boundaries: AudioEditing.BoundaryPlan,
                  channelLabels: [AudioChannelLabel]?, channels: Int?, meterOutput: Bool, stages: AudioProcessorStages?,
@@ -847,6 +1062,8 @@ private final class AudioPlayerTap: @unchecked Sendable {
     }
 
     var latencySeconds: Double { latencyLock.withLock { $0 } }
+    var issue: String? { issueLock.withLock { $0 } }
+    var preparedEngines: AudioCleanupEngines? { enginesLock.withLock { $0 } }
 
     func update(edits: AudioEdits, gain: Double?) {
         parameterLock.withLock { state in
@@ -883,10 +1100,8 @@ private final class AudioPlayerTap: @unchecked Sendable {
                                channelLabels: [AudioChannelLabel]?, channels: Int?, meterOutput: Bool,
                                stages: AudioProcessorStages?, processes: Bool = true)
         throws -> (tap: MTAudioProcessingTap, client: AudioPlayerTap) {
-        let client = AudioPlayerTap(
-            edits: edits, gain: gain, boundaries: boundaries, channelLabels: channelLabels, channels: channels,
-            meterOutput: meterOutput, stages: stages, processes: processes
-        )
+        let client = makeClient(edits: edits, gain: gain, boundaries: boundaries, channelLabels: channelLabels,
+                                channels: channels, meterOutput: meterOutput, stages: stages, processes: processes)
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: Unmanaged.passUnretained(client).toOpaque(),
@@ -895,86 +1110,22 @@ private final class AudioPlayerTap: @unchecked Sendable {
                 storage.pointee = Unmanaged<AudioPlayerTap>.fromOpaque(clientInfo).retain().toOpaque()
             },
             finalize: { tap in Unmanaged<AudioPlayerTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release() },
-            prepare: { tap, _, format in
-                let client = AudioPlayerTap.client(for: tap)
-                let pcm = format.pointee
-                guard pcm.mFormatID == kAudioFormatLinearPCM, pcm.mFormatFlags & kAudioFormatFlagIsFloat != 0,
-                      pcm.mBitsPerChannel == 32, pcm.mSampleRate > 0, pcm.mChannelsPerFrame > 0 else {
-                    client.processor = nil
-                    return
-                }
-                client.rate = pcm.mSampleRate
-                guard client.processes else { return }
-                let snapshot = client.parameterLock.withLock { $0 }
-                client.appliedVersion = snapshot.version
-                let channels = Int(pcm.mChannelsPerFrame)
-                let stages: AudioProcessorStages? = if let prebuilt = client.prebuiltStages,
-                    prebuilt.sampleRate == pcm.mSampleRate, prebuilt.channels == channels {
-                    prebuilt
-                } else if client.topology != .basic {
-                    AudioProcessorStages(topology: client.topology, sampleRate: pcm.mSampleRate, channels: channels,
-                                         voiceMode: snapshot.edits.voiceMode)
-                } else {
-                    nil
-                }
-                let processor = AudioProcessor(edits: snapshot.edits, rate: pcm.mSampleRate,
-                                               channels: channels, normalizedGain: snapshot.gain,
-                                               applyLimiter: client.meterOutput || !snapshot.edits.isNeutral
-                                                   || client.topology != .basic,
-                                               channelLabels: client.channelLabels, stages: stages)
-                client.latencyLock.withLock { $0 = Double(processor.latencyFrames) / pcm.mSampleRate }
-                client.processor = processor
+            prepare: { tap, maxFrames, format in
+                AudioPlayerTap.client(for: tap).prepare(maxFrames: Int(maxFrames), format: format.pointee)
             },
-            unprepare: { tap in AudioPlayerTap.client(for: tap).processor = nil },
+            unprepare: { tap in AudioPlayerTap.client(for: tap).unprepare() },
             process: { tap, frames, _, buffers, received, flags in
-                var range = CMTimeRange.invalid
-                let result = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flags, &range, received)
-                guard result == noErr else { received.pointee = 0; return }
                 let client = AudioPlayerTap.client(for: tap)
-                let bufferList = UnsafeMutableAudioBufferListPointer(buffers)
-                guard client.processes else {
-                    if client.rate > 0 {
-                        AudioEditing.applyBoundaries(client.boundaries, to: bufferList, frames: received.pointee,
-                                                     start: range.start, rate: client.rate)
-                    }
-                    return
+                let output = UnsafeMutableAudioBufferListPointer(buffers)
+                let produced = client.process(frames: Int(frames), output: output, flags: flags) { count, list in
+                    var pull = AudioTapPull()
+                    var got: CMItemCount = 0
+                    pull.status = MTAudioProcessingTapGetSourceAudio(tap, CMItemCount(count), list.unsafeMutablePointer,
+                                                                     &pull.flags, &pull.timeRange, &got)
+                    pull.frames = pull.status == noErr ? Int(got) : 0
+                    return pull
                 }
-                guard client.processor != nil else { return }
-                if flags.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0 {
-                    client.processor?.reset()
-                }
-                // Non-blocking parameter poll on the real-time audio thread.
-                let latest = client.parameterLock.withLockIfAvailable { state -> ParameterState? in
-                    guard state.version != client.appliedVersion else { return nil }
-                    return state
-                }
-                if let latest = latest ?? nil {
-                    client.appliedVersion = latest.version
-                    client.processor?.update(edits: latest.edits, normalizedGain: latest.gain)
-                }
-                AudioEditing.applyBoundaries(client.boundaries, to: bufferList, frames: received.pointee,
-                                             start: range.start, rate: client.rate)
-                if client.meterOutput {
-                    let now = CACurrentMediaTime()
-                    if let reading = client.processor?.processWithMeter(bufferList, frames: received.pointee, timestamp: now) {
-                        client.meterLock.withLockIfAvailable { state in
-                            if now - state.timestamp >= 0.25 {
-                                state = MeterState()
-                            }
-                            state.leftPeak = max(state.leftPeak, reading.leftPeak)
-                            state.rightPeak = max(state.rightPeak, reading.rightPeak)
-                            state.leftRMS = reading.leftRMS
-                            state.rightRMS = reading.rightRMS
-                            state.clipped = state.clipped || reading.clipped
-                            state.limiting = state.limiting || reading.limiting
-                            state.channelCount = reading.channelCount
-                            state.timestamp = reading.timestamp
-                            state.hasData = true
-                        }
-                    }
-                } else {
-                    client.processor?.process(bufferList, frames: received.pointee)
-                }
+                received.pointee = CMItemCount(produced)
             }
         )
         var tap: MTAudioProcessingTap?
@@ -985,7 +1136,187 @@ private final class AudioPlayerTap: @unchecked Sendable {
         return (tap, client)
     }
 
+    /// A client without an `MTAudioProcessingTap`, driven through `prepare`, `process` and `unprepare`.
+    static func makeClient(edits: AudioEdits, gain: Double, boundaries: AudioEditing.BoundaryPlan,
+                           channelLabels: [AudioChannelLabel]?, channels: Int?, meterOutput: Bool,
+                           stages: AudioProcessorStages?, processes: Bool = true) -> AudioPlayerTap {
+        AudioPlayerTap(edits: edits, gain: gain, boundaries: boundaries, channelLabels: channelLabels,
+                       channels: channels, meterOutput: meterOutput, stages: stages, processes: processes)
+    }
+
     private static func client(for tap: MTAudioProcessingTap) -> AudioPlayerTap {
         Unmanaged<AudioPlayerTap>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    }
+
+    // MARK: Callbacks
+
+    /// Invalidates every prepared value first, so a format that fails validation never reuses an older one.
+    func prepare(maxFrames: Int, format pcm: AudioStreamBasicDescription) {
+        unprepare()
+        var processor: AudioProcessor?
+        if processes, pcm.mSampleRate > 0, pcm.mChannelsPerFrame > 0 {
+            let snapshot = parameterLock.withLock { $0 }
+            appliedVersion = snapshot.version
+            let channels = Int(pcm.mChannelsPerFrame)
+            let stages: AudioProcessorStages? = if let prebuilt = prebuiltStages,
+                prebuilt.sampleRate == pcm.mSampleRate, prebuilt.channels == channels {
+                prebuilt
+            } else if topology != .basic {
+                AudioProcessorStages(topology: topology, sampleRate: pcm.mSampleRate, channels: channels,
+                                     voiceMode: snapshot.edits.voiceMode)
+            } else {
+                nil
+            }
+            // Crossfades can raise peaks with neutral edits, so they keep the limiter engaged.
+            let crossfades = !boundaries.crossfades.isEmpty
+            processor = AudioProcessor(edits: snapshot.edits, rate: pcm.mSampleRate,
+                                       channels: channels, normalizedGain: snapshot.gain,
+                                       applyLimiter: meterOutput || !snapshot.edits.isNeutral
+                                           || topology != .basic || crossfades,
+                                       limitsAlways: crossfades,
+                                       channelLabels: channelLabels, stages: stages)
+        }
+        guard let format = AudioTapFormat(pcm, maxFrames: maxFrames, latency: processor?.latencyFrames ?? 0) else {
+            issueLock.withLock { $0 = "This audio format plays without adjustments." }
+            return
+        }
+        issueLock.withLock { $0 = nil }
+        self.format = format
+        self.processor = processor
+        if let processor {
+            let latency = Double(processor.latencyFrames) / format.rate
+            let engines = AudioCleanupEngines(neuralDenoise: processor.usesNeuralDenoise,
+                                              voiceIsolation: processor.usesVoiceIsolation)
+            latencyLock.withLock { $0 = latency }
+            enginesLock.withLock { $0 = engines }
+        }
+        aligned = false
+    }
+
+    func unprepare() {
+        format = nil
+        processor = nil
+        aligned = false
+        expectedFrame = nil
+        endFrame = nil
+        latencyLock.withLock { $0 = 0 }
+        enginesLock.withLock { $0 = nil }
+    }
+
+    /// Fills `output` with `frames` of the timeline and returns the frame count produced.
+    /// `pull` reads source audio into a buffer list, as `MTAudioProcessingTapGetSourceAudio` does.
+    func process(frames: Int, output: UnsafeMutableAudioBufferListPointer,
+                 flags: UnsafeMutablePointer<MTAudioProcessingTapFlags>,
+                 pull: (Int, UnsafeMutableAudioBufferListPointer) -> AudioTapPull) -> Int {
+        guard let format, format.matches(output), frames <= format.maxFrames else {
+            // Pass the source through untouched.
+            let source = pull(frames, output)
+            flags.pointee = source.flags
+            if self.format != nil {
+                issueLock.withLock { $0 = "The audio slice does not match its prepared format." }
+            }
+            return source.frames
+        }
+        guard processes, processor != nil else {
+            let source = pull(frames, output)
+            flags.pointee = source.flags
+            guard source.status == noErr else { return 0 }
+            AudioEditing.applyBoundaries(boundaries, to: output, frames: source.frames,
+                                         start: source.timeRange.start, rate: format.rate)
+            return source.frames
+        }
+        return render(frames: frames, format: format, output: output, flags: flags, pull: pull)
+    }
+
+    private func render(frames: Int, format: AudioTapFormat, output: UnsafeMutableAudioBufferListPointer,
+                        flags: UnsafeMutablePointer<MTAudioProcessingTapFlags>,
+                        pull: (Int, UnsafeMutableAudioBufferListPointer) -> AudioTapPull) -> Int {
+        // Non-blocking parameter poll on the real-time audio thread.
+        let latest = parameterLock.withLockIfAvailable { state -> ParameterState? in
+            guard state.version != appliedVersion else { return nil }
+            return state
+        }
+        if let latest = latest ?? nil {
+            appliedVersion = latest.version
+            processor?.update(edits: latest.edits, normalizedGain: latest.gain)
+        }
+        let latency = processor?.latencyFrames ?? 0
+        // One pull covers this slice plus the chain's latency beyond it. A second pull in the same
+        // callback would return this slice again, and the next slice starts `frames` later, so the
+        // last `latency` frames of every pull arrive again at the start of the next one.
+        let source = read(frames + latency, at: 0, format: format, pull: pull)
+        guard source.status == noErr else {
+            flags.pointee = source.flags
+            return 0
+        }
+        let startFrame = source.timeRange.start.isNumeric
+            ? AudioExportRenderer.frameIndex(of: source.timeRange.start, rate: format.rate) : nil
+        let restart = !aligned || source.flags & kMTAudioProcessingTapFlag_StartOfStream != 0
+            || (source.frames > 0 && (startFrame == nil || startFrame != expectedFrame))
+        if restart {
+            restarts += 1
+            processor?.reset()
+            aligned = true
+            endFrame = nil
+        }
+        let start = startFrame ?? expectedFrame ?? 0
+        expectedFrame = start + Int64(frames)
+        if source.frames < frames + latency || source.flags & kMTAudioProcessingTapFlag_EndOfStream != 0 {
+            endFrame = min(endFrame ?? .max, start + Int64(source.frames))
+        }
+
+        // After a restart the chain takes the whole pull and its first `latency` outputs, its empty
+        // history, are dropped. Otherwise the first `latency` frames were fed with the previous slice.
+        if restart, latency > 0 {
+            processor?.process(format.region(offset: 0, frames: latency), frames: latency)
+        }
+        let region = format.region(offset: latency, frames: frames)
+        if meterOutput {
+            let now = CACurrentMediaTime()
+            if let reading = processor?.processWithMeter(region, frames: frames, timestamp: now) {
+                publish(reading, now: now)
+            }
+        } else {
+            processor?.process(region, frames: frames)
+        }
+        var produced = frames
+        if let endFrame { produced = Int(max(0, min(Int64(frames), endFrame - start))) }
+        format.deliver(offset: latency, frames: produced, to: output)
+        var outFlags = source.flags & ~kMTAudioProcessingTapFlag_EndOfStream
+        if let endFrame, start + Int64(produced) >= endFrame { outFlags |= kMTAudioProcessingTapFlag_EndOfStream }
+        flags.pointee = outFlags
+        return produced
+    }
+
+    /// Pulls up to `frames` into storage at `offset`, applies the cut fades, and silences anything not supplied.
+    private func read(_ frames: Int, at offset: Int, format: AudioTapFormat,
+                      pull: (Int, UnsafeMutableAudioBufferListPointer) -> AudioTapPull) -> AudioTapPull {
+        var result = pull(frames, format.region(offset: offset, frames: frames))
+
+        if result.status != noErr { result.frames = 0 }
+        result.frames = min(max(0, result.frames), frames)
+        if result.frames > 0 {
+            AudioEditing.applyBoundaries(boundaries, to: format.region(offset: offset, frames: result.frames),
+                                         frames: result.frames, start: result.timeRange.start, rate: format.rate)
+        }
+        format.clear(offset: offset + result.frames, frames: frames - result.frames)
+        return result
+    }
+
+    private func publish(_ reading: AudioMeterReading, now: Double) {
+        meterLock.withLockIfAvailable { state in
+            if now - state.timestamp >= 0.25 {
+                state = MeterState()
+            }
+            state.leftPeak = max(state.leftPeak, reading.leftPeak)
+            state.rightPeak = max(state.rightPeak, reading.rightPeak)
+            state.leftRMS = reading.leftRMS
+            state.rightRMS = reading.rightRMS
+            state.clipped = state.clipped || reading.clipped
+            state.limiting = state.limiting || reading.limiting
+            state.channelCount = reading.channelCount
+            state.timestamp = reading.timestamp
+            state.hasData = true
+        }
     }
 }

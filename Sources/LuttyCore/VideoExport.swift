@@ -81,23 +81,24 @@ struct ExportVideoSource {
         self.transfer = VideoTransfer.of(try await originalTrack.load(.formatDescriptions))
     }
 
-    /// The true-peak ceiling for `track` in `plan`: −2 dBTP for low-rate AAC, otherwise −1 dBTP.
-    static func audioCeilingDB(for track: AVAssetTrack, plan: ProductionExport.Plan) async throws -> Double {
-        guard plan.audioMode != .none, let bitrate = plan.audioBitrate else { return AudioTruePeak.defaultCeilingDB }
-        guard let format = try await track.load(.formatDescriptions).first,
-              let stream = AudioExportConfig.decodedFormat(of: format), stream.mChannelsPerFrame > 0 else {
-            return AudioTruePeak.ceilingDB(aacBitrate: bitrate, channels: plan.audioMode.channelCount ?? 2)
+    /// How each audio track of this source exports under `plan`, keyed by track.
+    func audioPlans(for plan: ProductionExport.Plan, edits: AudioEdits,
+                    truncated: Bool = false) async throws -> [CMPersistentTrackID: AudioTrackPlan] {
+        guard plan.audioMode != .none else { return [:] }
+        var plans: [CMPersistentTrackID: AudioTrackPlan] = [:]
+        for track in audio {
+            plans[track.trackID] = try await AudioTrackPlan.resolve(
+                track: track, bitrate: plan.audioBitrate, requestedChannels: plan.audioMode.channelCount,
+                container: plan.container == "mov" ? "mov" : "mp4", edits: edits,
+                timelineChangesPlayback: timelineChangesPlayback, truncated: truncated)
         }
-        let aac = try AudioExportConfig.validateAndResolveAAC(
-            requestedBitrate: bitrate, requestedChannels: plan.audioMode.channelCount,
-            sourceChannels: Int(stream.mChannelsPerFrame), sourceSampleRate: stream.mSampleRate)
-        return AudioTruePeak.ceilingDB(aacBitrate: aac.bitrate, channels: aac.channels)
+        return plans
     }
 
-    /// The ceiling loudness analysis should use for this source's primary audio track.
-    func audioCeilingDB(for plan: ProductionExport.Plan) async throws -> Double {
-        guard let first = audio.first else { return AudioTruePeak.defaultCeilingDB }
-        return try await Self.audioCeilingDB(for: first, plan: plan)
+    /// The formats loudness analysis measures: each processed track as its export delivers it.
+    func audioDeliveries(for plan: ProductionExport.Plan,
+                         edits: AudioEdits) async throws -> [CMPersistentTrackID: AudioDeliveryFormat] {
+        try await audioPlans(for: plan, edits: edits).compactMapValues(\.processedDelivery)
     }
 
     static func resolvedFrameDuration(minFrameDuration: CMTime, timeScale: CMTimeScale, fps: Double) -> CMTime {
@@ -180,20 +181,22 @@ struct ExportVideoSource {
 
         var sound: [AudioPipe] = []
         if configuration.id != "prototype", plan.audioMode != .none {
+            let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
             for audioTrack in audio {
-                let ceiling = try await Self.audioCeilingDB(for: audioTrack, plan: plan)
-                let gain = try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
-                                                       analysis: loudness, ceilingDB: ceiling)
+                guard var trackPlan = plans[audioTrack.trackID] else { continue }
+                var gain: Double = if let delivery = trackPlan.processedDelivery {
+                    try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
+                                                analysis: loudness, delivery: delivery)
+                } else { 1 }
+                let range = truncated ? CMTimeRange(start: .zero, end: end) : nil
+                // Lower the limiter's ceiling by any overshoot the AAC encoder adds to this audio.
+                (trackPlan, gain) = try await AudioCodecCeiling.calibrate(trackPlan, track: audioTrack, asset: asset,
+                                                                          edits: grade.audio, gain: gain, timeRange: range)
                 // Give each audio track its own AVAssetReader so video and audio never contend
                 // on shared internal reader buffers across composition edit boundaries.
                 let audioReader = try AVAssetReader(asset: asset)
-                if truncated { audioReader.timeRange = CMTimeRange(start: .zero, end: end) }
-                sound.append(try await AudioPipe(track: audioTrack, bitrate: plan.audioBitrate,
-                                                 channels: plan.audioMode.channelCount,
-                                                 container: quickTime ? "mov" : "mp4",
-                                                 edits: grade.audio, gain: gain, ceilingDB: ceiling,
-                                                 timelineChangesPlayback: timelineChangesPlayback,
-                                                 truncated: truncated,
+                if let range { audioReader.timeRange = range }
+                sound.append(try await AudioPipe(track: audioTrack, plan: trackPlan, edits: grade.audio, gain: gain,
                                                  reader: audioReader, writer: writer))
             }
         }
@@ -208,8 +211,11 @@ struct ExportVideoSource {
         let writerBox = UncheckedBox(writer)
         // AVAssetWriter.cancelWriting() can delete a substituted path. Close the pumps on
         // abort and let the writer unwind once any append or finalization call releases it.
+        let pipes = UncheckedBox(sound)
         let pumpState = ExportPumpState(trackCount: 1 + sound.count) {
             videoReader.cancel()
+            // Each pipe stops at its next read and releases its reader and chain on its own queue.
+            for pipe in pipes.value { pipe.cancel() }
             videoBuffer.close()
             for buffer in audioBuffers { buffer.close() }
         }
@@ -293,6 +299,21 @@ struct ExportVideoSource {
             }
         }
         try await finalizing.wait(timeout: stallTimeout, phase: "finalizing")
+        try await verifyAudioCeilings(of: destination, pipes: sound)
+    }
+
+    /// Decodes each written AAC track that ran the audio chain and checks its delivered true-peak ceiling.
+    private func verifyAudioCeilings(of destination: URL, pipes: [AudioPipe]) async throws {
+        guard pipes.contains(where: { $0.plan.delivery.aac != nil && $0.plan.processedDelivery != nil }) else { return }
+        let written = AVURLAsset(url: destination)
+        let tracks = try await written.loadTracks(withMediaType: .audio)
+        for (pipe, track) in zip(pipes, tracks) where pipe.plan.delivery.aac != nil && pipe.plan.processedDelivery != nil {
+            let peak = try await AudioCodecCeiling.decodedTruePeakDB(of: written, track: track)
+            let ceiling = pipe.plan.delivery.ceilingDB
+            guard peak <= ceiling + AudioCodecCeiling.margin else {
+                throw LuttyError.message("Encoded audio peaks at \(peak.formatted(.number.precision(.fractionLength(2)))) dBTP, above its \(ceiling.formatted()) dBTP ceiling.")
+            }
+        }
     }
 
     private func append(_ pixels: CVPixelBuffer?, at time: CMTime, frameIndex: Int, isEightBit: Bool,
@@ -616,196 +637,6 @@ private final class ExportFrames {
             gapIndex += 1
             nextGapTime = gapIndex < gaps.count ? gaps[gapIndex].start : nil
         }
-    }
-}
-
-private final class AudioPipe {
-    let reader: AVAssetReader
-    let output: AVAssetReaderOutput
-    let input: AVAssetWriterInput
-    private let downmixer: AudioDownmixer?
-    /// Runs the audio chain after sample-rate conversion and compensates its latency.
-    private let renderer: AudioExportRenderer?
-    private var started = false
-    private var flushed = false
-
-    init(track: AVAssetTrack, bitrate: Int?, channels requestedChannels: Int? = nil, container: String,
-         edits: AudioEdits, gain: Double, ceilingDB: Double = AudioTruePeak.defaultCeilingDB,
-         timelineChangesPlayback: Bool, truncated: Bool,
-         reader: AVAssetReader, writer: AVAssetWriter) async throws {
-        let formats = try await track.load(.formatDescriptions)
-        guard let format = formats.first, let stream = AudioExportConfig.decodedFormat(of: format),
-              stream.mSampleRate > 0, stream.mChannelsPerFrame > 0 else {
-            throw LuttyError.message("Audio track format is unavailable.")
-        }
-        let sourceChannels = Int(stream.mChannelsPerFrame)
-        let isEnabled = try await track.load(.isEnabled)
-        let languageCode = try await track.load(.languageCode)
-        let extendedLanguageTag = try await track.load(.extendedLanguageTag)
-        let estimatedDataRate = (try? await track.load(.estimatedDataRate)) ?? 0
-
-        let hasBoundaryFades = AudioEditing.hasBoundaryFades(for: track)
-        if AudioExportConfig.canPassthroughAudio(formatID: stream.mFormatID,
-                                                 estimatedBitrate: estimatedDataRate,
-                                                 targetBitrate: bitrate,
-                                                 requestedChannels: requestedChannels,
-                                                 container: container,
-                                                 edits: edits,
-                                                 timelineChangesPlayback: timelineChangesPlayback || hasBoundaryFades,
-                                                 truncated: truncated) {
-            let passOutput = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-            passOutput.alwaysCopiesSampleData = false
-            let passInput = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
-            passInput.marksOutputTrackAsEnabled = isEnabled
-            passInput.languageCode = languageCode
-            passInput.extendedLanguageTag = extendedLanguageTag
-            if reader.canAdd(passOutput), writer.canAdd(passInput) {
-                reader.add(passOutput)
-                writer.add(passInput)
-                self.reader = reader
-                self.output = passOutput
-                self.input = passInput
-                self.downmixer = nil
-                self.renderer = nil
-                return
-            }
-        }
-
-        let linearPCM24: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVLinearPCMBitDepthKey: 24,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ]
-        let floatPCM32: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ]
-
-        var layoutSize = 0
-        let sourceLayoutData: Data? = CMAudioFormatDescriptionGetChannelLayout(format, sizeOut: &layoutSize)
-            .flatMap { layoutSize > 0 ? Data(bytes: $0, count: layoutSize) : nil }
-
-        let targetChannels: Int
-        let targetSampleRate: Double
-        var settings: [String: Any]
-        if let bitrate {
-            let aac = try AudioExportConfig.validateAndResolveAAC(
-                requestedBitrate: bitrate,
-                requestedChannels: requestedChannels,
-                sourceChannels: sourceChannels,
-                sourceSampleRate: stream.mSampleRate
-            )
-            targetChannels = aac.channels
-            targetSampleRate = aac.sampleRate
-            settings = AudioExportConfig.aacOutputSettings(for: aac)
-        } else {
-            targetChannels = requestedChannels ?? sourceChannels
-            targetSampleRate = stream.mSampleRate
-            settings = linearPCM24
-            settings[AVSampleRateKey] = targetSampleRate
-            settings[AVNumberOfChannelsKey] = targetChannels
-        }
-
-        if targetChannels == sourceChannels, let sourceLayoutData {
-            settings[AVChannelLayoutKey] = sourceLayoutData
-        }
-
-        // Downmix multichannel sources (e.g. 5.1 -> stereo/mono) in 32-bit float with
-        // headroom-normalized ITU coefficients so AVAssetReader never clips into 24-bit int.
-        let needsDownmix = targetChannels < sourceChannels
-        // Edits, cuts and gap fades run through the audio chain: the reader converts the sample rate
-        // and applies only the timeline's fades and crossfades, then the renderer applies the edits,
-        // the true-peak limiter and any downmix at the delivered rate.
-        let processes = !edits.isNeutral || timelineChangesPlayback || hasBoundaryFades
-        var decodeSettings: [String: Any]
-        let downmixer: AudioDownmixer?
-        if needsDownmix || processes {
-            decodeSettings = floatPCM32
-            decodeSettings[AVSampleRateKey] = targetSampleRate
-            decodeSettings[AVNumberOfChannelsKey] = sourceChannels
-            if let sourceLayoutData {
-                decodeSettings[AVChannelLayoutKey] = sourceLayoutData
-            }
-            downmixer = needsDownmix
-                ? AudioDownmixer(sourceChannels: sourceChannels, targetChannels: targetChannels,
-                                 channelLayoutData: sourceLayoutData, sampleRate: targetSampleRate)
-                : nil
-        } else {
-            decodeSettings = linearPCM24
-            if bitrate != nil || requestedChannels != nil {
-                decodeSettings[AVSampleRateKey] = targetSampleRate
-                decodeSettings[AVNumberOfChannelsKey] = targetChannels
-            }
-            downmixer = nil
-        }
-
-        let output: AVAssetReaderOutput
-        let renderer: AudioExportRenderer?
-        if processes {
-            let edited = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: decodeSettings)
-            let plan = try await AudioEditing.boundaryPlan(for: track)
-            if let boundaries = try AudioEditing.boundaryParameters(for: track, plan: plan) {
-                let mix = AVMutableAudioMix()
-                mix.inputParameters = [boundaries]
-                edited.audioMix = mix
-            }
-            output = edited
-            renderer = try AudioExportRenderer(
-                edits: edits, gain: gain, sampleRate: targetSampleRate, sourceChannels: sourceChannels,
-                channelLabels: AudioEditing.channelLabels(for: format), ceilingDB: ceilingDB,
-                downmixer: downmixer, layoutData: targetChannels == sourceChannels ? sourceLayoutData : nil)
-        } else {
-            output = AVAssetReaderTrackOutput(track: track, outputSettings: decodeSettings)
-            renderer = nil
-        }
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output), writer.canApply(outputSettings: settings, forMediaType: .audio) else {
-            throw LuttyError.message("Could not set up audio export.")
-        }
-        let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
-        input.marksOutputTrackAsEnabled = isEnabled
-        input.languageCode = languageCode
-        input.extendedLanguageTag = extendedLanguageTag
-        guard writer.canAdd(input) else { throw LuttyError.message("Could not add audio to the export.") }
-        reader.add(output)
-        writer.add(input)
-        self.reader = reader
-        self.output = output
-        self.input = input
-        self.downmixer = downmixer
-        self.renderer = renderer
-    }
-
-    func readNextSample() throws -> CMSampleBuffer? {
-        if !started {
-            guard reader.startReading() else {
-                throw reader.error ?? LuttyError.message("Could not start audio decoding.")
-            }
-            started = true
-        }
-        while let sample = output.copyNextSampleBuffer() {
-            guard sample.numSamples > 0 else { continue }
-            if let renderer {
-                // The chain's latency withholds the first buffers; keep reading until audio emerges.
-                if let processed = try renderer.render(sample) { return processed }
-                continue
-            }
-            if let downmixer {
-                return try downmixer.downmix(sampleBuffer: sample)
-            }
-            return sample
-        }
-        if let error = reader.error { throw error }
-        if let renderer, !flushed {
-            flushed = true
-            return try renderer.finish()
-        }
-        return nil
     }
 }
 
