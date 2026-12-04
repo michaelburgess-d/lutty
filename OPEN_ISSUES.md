@@ -22,3 +22,10 @@
 ## Test concurrency
 
 - Investigate the default-parallel Swift test stall under macOS AVFoundation. The integrated run exceeded both 60 s and 240 s. Samples captured concurrent sample-buffer reads in the Beat Sync and loudness tests. All three passed when isolated and run serially. Keep the explicitly serial command as the reproducible full-suite check. Commands, timings and unfiltered log locations are in [UNIFY-RESUME.md](UNIFY-RESUME.md).
+
+## Final review follow-up
+
+- Exercise clearing and retyping both card titles in a native window, including whitespace and a narrow inspector. Confirm the inline warning wraps and the last valid plan and draft remain usable. Test what happens if the underlying title changes while a field is blank.
+- Drive forward, backward, onto-last and trailing-slot drops with a real drag gesture. Check the hover highlight, cancelled gestures and provisional tiles. The recheck confirmed the ordering code and the visible end slot; the native driver invoked the reorder model directly.
+- Capture the default first poster with an opening title card and after a restyle. Check the Frame/Draft switch itself during playback and listen for the pause. The first-photo preview and pausing from a storyboard click passed in the native window.
+- Simplify the nearly duplicate empty-selection hints and verify the final shipped window against the screenshots in the closeout record.
