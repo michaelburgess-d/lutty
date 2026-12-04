@@ -111,8 +111,22 @@ extension Workspace {
     /// is applied at export time; Batch's Apply section commits edits first, so the preview shows what exports.
     func exportBatch() {
         let sources = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+        // The Batch tutorial's last step waits for every queued job, so it must export its samples once.
+        let guided = tutorials.expected == .batchExport
+        if guided {
+            guard tutorials.run?.isWaiting == false else {
+                status = "Wait for the tutorial export to finish."
+                return
+            }
+            guard tutorials.includesTutorialSamples(sources) else {
+                status = "Select the highlighted samples, then click Export again."
+                tutorials.exportFailed(status)
+                return
+            }
+        }
         enqueueExports(sources, preset: batchTarget, aspect: .keep,
-                       location: [.highDefImage, .highDefVideo].contains(batchTarget), batch: true)
+                       location: [.highDefImage, .highDefVideo].contains(batchTarget), batch: true,
+                       tutorialBatch: guided)
     }
 
     private var reservedExportDestinations: [URL] {
@@ -123,14 +137,14 @@ extension Workspace {
     /// Queues each source with its committed edits. Batch exports use Batch's preset and custom settings.
     func enqueueExports(_ sources: [URL], preset: ExportTarget, aspect: ExportAspect,
                                 location: Bool, batch: Bool, quick: QuickExportConfiguration? = nil,
-                                tutorialSource: URL? = nil) -> Bool {
+                                tutorialSource: URL? = nil, tutorialBatch: Bool = false) -> Bool {
         if let tutorialSource, tutorials.run?.source == tutorialSource, tutorials.run?.pendingExport != nil {
             return false
         }
         // A clip that was never opened takes its camera's log tag as its default input, as the viewer would.
         guard whenCameraTagsKnown(sources, { [weak self] in
             self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
-                                 tutorialSource: tutorialSource)
+                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch)
         }) else { return true }
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
         var pending: [AppExportJob] = []
@@ -167,6 +181,7 @@ extension Workspace {
         guard let firstJob = pending.first else {
             status = skipped.first ?? "Select media to export."
             if let tutorialSource, tutorials.run?.source == tutorialSource { tutorials.exportFailed(status) }
+            if tutorialBatch { tutorials.exportFailed(status) }
             return false
         }
         if !batch && quick == nil {
@@ -178,6 +193,7 @@ extension Workspace {
         if let tutorialSource, let job = pending.first(where: { $0.source == tutorialSource }) {
             tutorials.exportQueued(job)
         }
+        if tutorialBatch { tutorials.exportsQueued(pending) }
         trackQueuedExports(pending)
         scheduleExports()
         if let first = skipped.first {

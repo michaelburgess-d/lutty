@@ -58,6 +58,7 @@ struct UnifyBrowser: View {
         .background {
             if workspace.awaitingCapture { SettingsCaptureProbe(workspace: workspace) }
         }
+        .background { UnifyTutorialSamples(workspace: workspace, unify: unify, tutorials: workspace.tutorials) }
     }
 
     private func toolbar(_ visible: [URL]) -> some View {
@@ -140,6 +141,29 @@ struct UnifyBrowser: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// While a guided tutorial asks for samples in the video, clears the Unify browser filters that would hide them, so
+/// the tray lists every sample to click. The tray is where they are added; this browser has no grid of its own.
+private struct UnifyTutorialSamples: View {
+    let workspace: Workspace
+    let unify: UnifyWorkspace
+    @ObservedObject var tutorials: GuidedTutorials
+
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: tutorials.expected, initial: true) { _, target in reveal(target) }
+    }
+
+    private func reveal(_ target: TutorialTarget?) {
+        guard case .reelAdd = target else { return }
+        let visible = Set(workspace.unifyVisibleMedia)
+        guard tutorials.currentSamples.contains(where: { !visible.contains($0) }) else { return }
+        workspace.showExamples = true
+        unify.browserQuery = ""
+        unify.browserKind = .all
     }
 }
 

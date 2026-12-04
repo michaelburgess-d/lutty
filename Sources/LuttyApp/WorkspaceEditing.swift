@@ -266,6 +266,7 @@ extension Workspace {
             }
             applyGradeChanges(changes, grades: grades, label: "Apply " + recipe.name, scope: .batch)
             status = "Applied \(recipe.name) to \(grades.count) files."
+            if tutorials.includesTutorialSamples(targets) { tutorials.perform(.apply) }
         } catch {
             status = error.localizedDescription
         }
@@ -415,6 +416,12 @@ extension Workspace {
                 if skippedMoments > 0 { message += " Skipped \(skippedMoments) moment operations." }
                 self.automation.endRun(items, message: message)
                 monitor.finish(job, state: failed ? .failed : .completed, detail: message)
+                // Workflows' Apply ▸ Selection finishes the Workflows tutorial; Batch's Apply with a workflow is
+                // the Batch tutorial's Apply step. Each is a no-op unless it is the step the tutorial expects.
+                if purpose == .apply, !failed, self.tutorials.includesTutorialSamples(urls) {
+                    self.tutorials.perform(.apply)
+                    self.tutorials.perform(.runWorkflow)
+                }
             } catch is CancellationError {
                 self.automation.endRun([], message: "Workflow cancelled.")
                 monitor.finish(job, state: .cancelled)

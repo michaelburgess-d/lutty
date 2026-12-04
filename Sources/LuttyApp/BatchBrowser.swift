@@ -145,6 +145,19 @@ struct BatchToolbar: View {
 /// a click previews, command-click or the check toggles the file's place in the selection, shift-click adds a range.
 struct BatchBrowser: View {
     @ObservedObject var workspace: Workspace
+    /// Highlights the tutorial's samples while a `select` step waits for them. The tray is the step's target.
+    @ObservedObject private var tutorials: GuidedTutorials
+
+    init(workspace: Workspace) {
+        _workspace = ObservedObject(wrappedValue: workspace)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
+    /// Whether a tile is one of the samples the current `select` step asks the user to select.
+    private func isGuided(_ url: URL) -> Bool {
+        guard case .select = tutorials.expected else { return false }
+        return tutorials.isTutorialSample(url)
+    }
 
     var body: some View {
         let visible = workspace.visibleMedia
@@ -185,6 +198,10 @@ struct BatchBrowser: View {
                 // No anchor: the grid scrolls only when the current asset is out of view.
                 if let selection, visible.contains(selection) { proxy.scrollTo(selection) }
             }
+            .onChange(of: tutorials.expected, initial: true) { _, _ in
+                // A `select` step brings its first sample into view, as the tray does.
+                if let first = visible.first(where: { isGuided($0) }) { proxy.scrollTo(first) }
+            }
         }
     }
 
@@ -194,8 +211,10 @@ struct BatchBrowser: View {
         let member = workspace.batchSelection.contains(url)
         let current = workspace.selection == url
         let mark = workspace.workflow.mark(for: url)
+        // A tutorial sample the current step asks for carries an accent ring, as Media's guided example does.
+        let guided = isGuided(url)
         let state: [String] = [member ? "Selected" : "Not selected", current ? "Current" : "",
-                               mark == .unmarked ? "" : mark.title, origin]
+                               mark == .unmarked ? "" : mark.title, origin, guided ? "Tutorial sample" : ""]
         let value = state.filter { !$0.isEmpty }.joined(separator: ", ")
         let detail = origin + "\nClick to preview. Command-click or the check selects or deselects it; shift-click adds a range."
         return ZStack(alignment: .topTrailing) {
@@ -212,6 +231,12 @@ struct BatchBrowser: View {
                 }
                 .padding(6)
                 .background { LuttyTheme.optionSurface(selected: member) }
+                .overlay {
+                    if guided {
+                        RoundedRectangle(cornerRadius: 6).strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

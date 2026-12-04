@@ -142,6 +142,25 @@ Open follow-ups:
 - **Tab art.** `TabAutomation.svg` is unused.
 - **Graded Batch tiles.** Decide whether Batch tiles should show each file's committed look.
 
+### Help tutorials for Batch, Workflows and Unify
+
+Three guided tutorials, **Edit Many at Once**, **Record a Workflow** and **Make a Reel**, are on `feature/multi-asset-overhaul`. Their steps were checked by reading the code. The build, the Tutorial and LibrarySelection tests, and the CLI `preview_and_tutorial` scenario pass.
+
+Hands-on checks remain:
+- The tray highlight on the select steps.
+- The inspector scrolling to Record, Save, Apply, Preset and the Memories tile.
+- The pause badge, clickable through the spotlight on Styles.
+- Cancelling by X or Esc while recording.
+- The Unify draft render, save panel and completion card.
+
+Open follow-ups:
+- **Reel not cleared.** Make a Reel adds its samples to whatever reel exists and exports it whole. Ask before starting, or highlight only missing samples. This needs the Unify thread.
+- **Unsaved draft.** If an unsaved Workflows draft with steps is open, the tutorial records into it and saves it. Confirm at start, or keep a separate tutorial draft.
+- **Pausing early.** If recording is paused early from Lutty Tools, or stops on an error, the Warm step still advances but records nothing, and Save stays disabled. Count the style step only while recording on the sample, and have the callout say "Start recording again" when not.
+- **Untitled drafts.** Each Workflows re-run saves another "Untitled Workflow". Name the draft "Tutorial Workflow" and reuse it.
+- **Dimmed Batch grid.** During the select step the grid is dimmed because the target is the tray. Mark the grid as the target on Batch.
+- **Enhance steps unticked.** If every Enhance step is unticked, Apply is disabled with a reason the callout doesn't repeat.
+
 ## v0.3.0 execution record
 
 The release worktree starts at fetched `origin/main` revision `2f27d598`. Use the signed universal app, checksum and installer produced from the verified main commit for v0.3.0.

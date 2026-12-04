@@ -133,7 +133,7 @@ final class Workspace: ObservableObject {
 
     /// The selector strip is shown whenever the library has media, whatever the current tab's filters, so it
     /// keeps its place; a tab whose filters match nothing shows an empty strip.
-    var showsTraySelector: Bool { !media.isEmpty || !visibleMedia.isEmpty }
+    var showsTraySelector: Bool { !media.isEmpty || !trayMedia.isEmpty }
 
     /// The media the shared selector lists on the current tab, in order: the library filter's files everywhere but
     /// Unify, whose browser keeps its own filters.
@@ -180,6 +180,8 @@ final class Workspace: ObservableObject {
         didSet {
             cachedExamples = nil
             refreshMediaCatalog()
+            // Tutorial steps name their samples by base name; they resolve against the bundled examples.
+            tutorials.examples = examples
         }
     }
     @Published var showExamples = true

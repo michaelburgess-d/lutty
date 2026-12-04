@@ -302,7 +302,7 @@ struct AutomationPanel: View {
         if isRecording {
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Pause Recording", systemImage: "pause.fill",
-                                prominent: true, showsTitle: true, action: automation.pause)
+                                prominent: true, showsTitle: true, action: workspace.pauseWorkflowRecording)
                 if automation.recordingUnify {
                     LuttyIconButton(title: "Open Unify", systemImage: Page.unify.icon, showsTitle: true) {
                         workspace.page = .unify
@@ -327,6 +327,7 @@ struct AutomationPanel: View {
                                     + "steps go after the existing ones.",
                                 prominent: true, showsTitle: true) { beginRecording() }
                     .disabled(!canRecordFile)
+                    .tutorialTarget(.record)
                 if !automation.draft.steps.isEmpty {
                     LuttyIconButton(title: "Record at Start", systemImage: "arrow.up.to.line",
                                     detail: reason ?? "Record your edits to the current file as steps before the "
@@ -344,8 +345,9 @@ struct AutomationPanel: View {
         inspectorHeading("Save")
         HStack(spacing: 8) {
             LuttyIconButton(title: "Save", systemImage: "checkmark", detail: "Save this workflow to the library.",
-                            prominent: true, showsTitle: true, action: automation.save)
+                            prominent: true, showsTitle: true, action: workspace.saveWorkflow)
                 .disabled(!automation.canEdit || !automation.unsaved || automation.draft.stepCount == 0)
+                .tutorialTarget(.saveWorkflow)
             if automation.processingSteps || automation.saving { ProgressView().controlSize(.small) }
             Spacer(minLength: 0)
             LuttyIconMenu(title: "Manage Workflow", systemImage: "ellipsis.circle",
@@ -381,6 +383,7 @@ struct AutomationPanel: View {
             runMenu("Apply Workflow", symbol: "checkmark.circle", purpose: .apply,
                     detail: "Apply this workflow’s steps to the current file, the selected files or the Unify reel. "
                         + "Applying to files is one Undo step.")
+                .tutorialTarget(.runWorkflow)
         }
         .disabled(!automation.canEdit || automation.running || automation.draft.stepCount == 0)
         note(runReason ?? runTargets)
@@ -487,7 +490,7 @@ struct AutomationPanel: View {
     }
 
     private func beginRecording(at index: Int? = nil) {
-        if let selected = workspace.selection { automation.begin(on: selected, at: index) }
+        if let selected = workspace.selection { workspace.beginWorkflowRecording(on: selected, at: index) }
     }
 
     private func beginUnifyRecording(at index: Int? = nil) {
@@ -589,16 +592,28 @@ struct AutomationRunReport: View {
 /// The in-window recording indicator. It shows on every tab while recording and pauses it.
 struct AutomationRecordingBadge: View {
     @ObservedObject var automation: AutomationWorkspace
+    @Environment(\.guidedTutorials) private var tutorials
 
     var body: some View {
-        if let asset = automation.recordingAsset {
-            LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill",
-                            detail: "Recording edits to \(asset.lastPathComponent). Click to pause.", prominent: true,
-                            action: automation.pause)
-        } else if automation.recordingUnify {
-            LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill",
-                            detail: "Recording Unify changes. Click to pause.", prominent: true, action: automation.pause)
+        if let detail {
+            LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill", detail: detail,
+                            prominent: true, action: pause)
+                .tutorialTarget(.pause)
         }
+    }
+
+    private var detail: String? {
+        if let asset = automation.recordingAsset {
+            return "Recording edits to \(asset.lastPathComponent). Click to pause."
+        }
+        return automation.recordingUnify ? "Recording Unify changes. Click to pause." : nil
+    }
+
+    /// Pauses as `Workspace.pauseWorkflowRecording()` does. The badge has only the automation workspace, so it
+    /// reports the pause to the tutorial itself.
+    private func pause() {
+        automation.pause()
+        tutorials?.perform(.pause)
     }
 }
 

@@ -381,7 +381,7 @@ def preview_and_tutorial(cli, root):
     def tutorial(*args, **kwargs):
         return cli.call("tutorial", *args, without_workspace=True, **kwargs)
 
-    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo"]
+    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo", "batch", "workflows", "unify"]
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -398,6 +398,20 @@ def preview_and_tutorial(cli, root):
     assert result["nextStep"]["action"] == "play"
     events.write_text(json.dumps(["unknown"]))
     tutorial("verify", "video", events, expected=("E_USAGE", 2))
+    batch = tutorial("show", "batch")
+    assert batch["title"] == "Edit Many at Once" and batch["stepCount"] == 6
+    assert [step["action"] for step in batch["steps"]] == [
+        "tab:batch", "select:2", "apply-kind:Enhance", "apply", "batch-preset:whatsapp-480p", "batch-export",
+    ]
+    assert batch["steps"][1]["samples"] == ["Lavender-Rec709", "Pacific-Arena-Cove-Stereo"]
+    assert batch["steps"][1]["page"] == "batch" and "samples" not in batch["steps"][0]
+    events.write_text(json.dumps([step["action"] for step in batch["steps"]]))
+    result = tutorial("verify", "batch", events)
+    assert result == {"guide": "batch", "complete": True, "completedSteps": 6, "totalSteps": 6, "ignoredEvents": 0}
+    events.write_text(json.dumps(["tab:batch", "apply", "select:2", "batch-export"]))
+    result = tutorial("verify", "batch", events)
+    assert not result["complete"] and result["completedSteps"] == 2 and result["ignoredEvents"] == 2
+    assert result["nextStep"]["action"] == "apply-kind:Enhance"
 
 
 def media_preview_layout(cli, root):
