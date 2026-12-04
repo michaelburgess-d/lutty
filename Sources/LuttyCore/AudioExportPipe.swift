@@ -262,8 +262,13 @@ final class AudioPipe {
 /// - Only once the limiter has been lowered by `maximumCorrectionDB` is the programme gain trimmed.
 ///   The ceiling then wins over the loudness target, by at most `maximumTrimDB`.
 /// - With Normalize Loudness, the decoded file is metered too. Low-rate encoders remove high-frequency
-///   energy that K-weighting counts, so a delivery more than `loudnessTolerance` from its target has its
-///   gain corrected by up to `maximumLoudnessCorrectionDB` and is checked against the ceiling again.
+///   energy that K-weighting counts, so a delivery more than `loudnessTolerance` from its reference has
+///   its gain corrected by up to `maximumLoudnessCorrectionDB` and is checked against the ceiling again.
+///   The reference is the PCM output stage's loudness with the manual trim applied, so the correction
+///   never undoes the trim.
+/// - Every encode that met the ceiling is a verified candidate. When the attempts run out, or no further
+///   correction can help, the verified candidate closest to the loudness reference is used. Only when no
+///   attempt met the ceiling does calibration fail.
 /// The written file is decoded and checked again.
 enum AudioCodecCeiling {
     static let margin = 0.05
@@ -282,54 +287,142 @@ enum AudioCodecCeiling {
     static func calibrate(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange?) async throws -> (plan: AudioTrackPlan, gain: Double) {
         guard plan.delivery.aac != nil, plan.processedDelivery != nil else { return (plan, gain) }
-        var plan = plan
-        var gain = gain
-        var trimDB = 0.0
-        var loudnessCorrectionDB = 0.0
-        // The size of the last limiter step and the decoded peak before it.
-        var last: (stepDB: Double, peakDB: Double)?
-        let target = edits.normalizeLoudness && !edits.silencesTrack ? edits.resolvedLoudnessTarget.lufs : nil
+        let reference = try await loudnessReference(plan, track: track, asset: asset, edits: edits, gain: gain,
+                                                    timeRange: timeRange)
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "lutty-audio-ceiling-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let chosen = try await selectCandidate(delivery: plan.delivery, gain: gain,
+                                               referenceLUFS: reference) { candidate, attempt in
+            let url = directory.appending(path: "\(attempt).m4a")
+            try await encode(candidate.applied(to: plan).plan, track: track, asset: asset, edits: edits,
+                             gain: candidate.gain, timeRange: timeRange, to: url)
+            let encoded = AVURLAsset(url: url)
+            return try await decodedLevels(of: encoded, track: await requireTrack(encoded))
+        }
+        guard let chosen else {
+            throw LuttyError.message("The AAC encoder kept this audio above its \(plan.delivery.ceilingDB.formatted()) dBTP ceiling.")
+        }
+        return chosen.applied(to: plan)
+    }
+
+    /// Measures up to `attempts` candidates with `measure` and returns the chosen verified one, or nil
+    /// when none met the ceiling.
+    static func selectCandidate(
+        delivery: AudioDeliveryFormat, gain: Double, referenceLUFS: Double?,
+        measure: (Candidate, Int) async throws -> (truePeakDB: Double, integratedLUFS: Double?)
+    ) async throws -> Candidate? {
+        var search = Search(delivery: delivery, gain: gain, referenceLUFS: referenceLUFS)
         for attempt in 0..<attempts {
             try Task.checkCancellation()
-            let url = directory.appending(path: "\(attempt).m4a")
-            try await encode(plan, track: track, asset: asset, edits: edits, gain: gain, timeRange: timeRange, to: url)
-            let encoded = AVURLAsset(url: url)
-            let levels = try await decodedLevels(of: encoded, track: await requireTrack(encoded))
-            let peak = levels.truePeakDB
-            let excess = peak - plan.delivery.ceilingDB
-            if excess <= 0 {
-                // Correct the delivered loudness once the ceiling holds, unless the ceiling already cost loudness.
-                guard trimDB == 0, let target, let lufs = levels.integratedLUFS,
-                      abs(target - lufs) > loudnessTolerance else { return (plan, gain) }
-                let wanted = max(-maximumLoudnessCorrectionDB, min(maximumLoudnessCorrectionDB, target - lufs))
-                let change = max(-maximumLoudnessCorrectionDB - loudnessCorrectionDB,
-                                 min(maximumLoudnessCorrectionDB - loudnessCorrectionDB, wanted))
-                guard abs(change) > 0.01 else { return (plan, gain) }
-                loudnessCorrectionDB += change
-                gain *= pow(10, change / 20)
-                last = nil
-                continue
-            }
-            let slope = last.map { ($0.peakDB - peak) / $0.stepDB } ?? 1
-            let step = (excess + margin) / min(1, max(minimumSlope, slope))
-            let room = maximumCorrectionDB - (plan.delivery.ceilingDB - plan.delivery.limiterCeilingDB)
-            if room > 0 {
-                let applied = min(step, room)
-                plan.delivery.limiterCeilingDB -= applied
-                last = (applied, peak)
-            } else {
-                let trim = min(excess + margin, maximumTrimDB - trimDB)
-                guard trim > 0 else { break }
-                trimDB += trim
-                gain *= pow(10, -trim / 20)
-                last = nil
+            let levels = try await measure(search.current, attempt)
+            switch search.record(truePeakDB: levels.truePeakDB, integratedLUFS: levels.integratedLUFS) {
+            case .accept(let chosen): return chosen
+            case .retry: continue
+            case .exhausted: return search.best
             }
         }
-        throw LuttyError.message("The AAC encoder kept this audio above its \(plan.delivery.ceilingDB.formatted()) dBTP ceiling.")
+        return search.best
+    }
+
+    /// The loudness the decoded AAC should match: the PCM output stage's, manual trim included. Nil when
+    /// the track is not normalized. Normalization measured the untrimmed chain at this delivery, so
+    /// without a trim the target is the reference. A trim can move the programme into or out of the
+    /// limiter, so the trimmed PCM is metered over the same full-length analysis; a truncated export,
+    /// whose normalization also used the full length, compares against the target plus the trim.
+    static func loudnessReference(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
+                                  gain: Double, timeRange: CMTimeRange?) async throws -> Double? {
+        guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
+        let target = edits.resolvedLoudnessTarget.lufs
+        guard edits.gainDB != 0 else { return target }
+        guard timeRange == nil else { return target + edits.gainDB }
+        var pcm = plan.delivery
+        pcm.limiterCeilingDB = pcm.ceilingDB
+        return try await AudioEditing.deliveredLoudnessLUFS(of: track, asset: asset, edits: edits, gain: gain,
+                                                            delivery: pcm)
+    }
+
+    /// Settings for one calibration encode.
+    struct Candidate: Equatable {
+        var limiterCeilingDB: Double
+        var gain: Double
+
+        func applied(to plan: AudioTrackPlan) -> (plan: AudioTrackPlan, gain: Double) {
+            var plan = plan
+            plan.delivery.limiterCeilingDB = limiterCeilingDB
+            return (plan, gain)
+        }
+    }
+
+    /// Chooses each next candidate from the previous one's decoded levels and keeps the verified
+    /// candidates: those whose decoded true peak met the ceiling.
+    struct Search {
+        enum Decision: Equatable {
+            /// Use these verified settings.
+            case accept(Candidate)
+            /// Encode `current` next.
+            case retry
+            /// No further step is possible. Use `best` if there is one.
+            case exhausted
+        }
+
+        let ceilingDB: Double
+        let referenceLUFS: Double?
+        private(set) var current: Candidate
+        /// The verified candidate closest to the loudness reference; the earliest wins a tie.
+        private(set) var best: Candidate?
+        private var bestErrorDB = Double.infinity
+        private var trimDB = 0.0
+        private var loudnessCorrectionDB = 0.0
+        /// The size of the last limiter step and the decoded peak before it.
+        private var last: (stepDB: Double, peakDB: Double)?
+
+        init(delivery: AudioDeliveryFormat, gain: Double, referenceLUFS: Double?) {
+            ceilingDB = delivery.ceilingDB
+            self.referenceLUFS = referenceLUFS
+            current = Candidate(limiterCeilingDB: delivery.limiterCeilingDB, gain: gain)
+        }
+
+        /// Records the decoded levels of `current` and decides what happens next.
+        mutating func record(truePeakDB peak: Double, integratedLUFS lufs: Double?) -> Decision {
+            let excess = peak - ceilingDB
+            if excess <= 0 {
+                let error = referenceLUFS.flatMap { reference in lufs.map { reference - $0 } }
+                if abs(error ?? 0) < bestErrorDB {
+                    best = current
+                    bestErrorDB = abs(error ?? 0)
+                }
+                let chosen = best ?? current
+                // Correct the delivered loudness once the ceiling holds, unless the ceiling already cost loudness.
+                guard trimDB == 0, let error, abs(error) > AudioCodecCeiling.loudnessTolerance else {
+                    return .accept(chosen)
+                }
+                let limit = AudioCodecCeiling.maximumLoudnessCorrectionDB
+                let wanted = max(-limit, min(limit, error))
+                let change = max(-limit - loudnessCorrectionDB, min(limit - loudnessCorrectionDB, wanted))
+                guard abs(change) > 0.01 else { return .accept(chosen) }
+                loudnessCorrectionDB += change
+                current.gain *= pow(10, change / 20)
+                last = nil
+                return .retry
+            }
+            let slope = last.map { ($0.peakDB - peak) / $0.stepDB } ?? 1
+            let step = (excess + AudioCodecCeiling.margin) / min(1, max(AudioCodecCeiling.minimumSlope, slope))
+            let room = AudioCodecCeiling.maximumCorrectionDB - (ceilingDB - current.limiterCeilingDB)
+            if room > 0 {
+                let applied = min(step, room)
+                current.limiterCeilingDB -= applied
+                last = (applied, peak)
+            } else {
+                let trim = min(excess + AudioCodecCeiling.margin, AudioCodecCeiling.maximumTrimDB - trimDB)
+                guard trim > 0 else { return .exhausted }
+                trimDB += trim
+                current.gain *= pow(10, -trim / 20)
+                last = nil
+            }
+            return .retry
+        }
     }
 
     /// Encodes the track's processed audio alone, as the export would.

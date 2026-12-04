@@ -734,9 +734,10 @@ public enum AudioEditing {
             return nil
         }
         var layoutSize = 0
-        let layout = CMAudioFormatDescriptionGetChannelLayout(description, sizeOut: &layoutSize)
-        return AudioLoudnessMeter.labels(for: layoutSize > 0 ? layout : nil,
-                                         channelCount: Int(stream.pointee.mChannelsPerFrame))
+        guard let layout = CMAudioFormatDescriptionGetChannelLayout(description, sizeOut: &layoutSize),
+              layoutSize > 0 else { return nil }
+        return AudioChannelLayoutLabels.labels(in: UnsafeRawBufferPointer(start: layout, count: layoutSize),
+                                               channelCount: Int(stream.pointee.mChannelsPerFrame))
     }
 
     /// Builds the Denoise and Voice stages ahead of the tap's prepare callback, so model and unit
@@ -776,6 +777,30 @@ public enum AudioEditing {
         let duration = try await asset.load(.duration)
         return try await measureTrack(track, asset: asset, edits: edits, delivery: resolved, channelLabels: labels,
                                       duration: duration, boundaries: plan, engines: engines).gain
+    }
+
+    /// Integrated loudness of the PCM the delivery's output stage produces for the full edits, the
+    /// manual trim included, with `gain` as the normalization gain and the limiter at the delivery's
+    /// ceiling. Nil when the programme reads below the absolute gate.
+    static func deliveredLoudnessLUFS(of track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, gain: Double,
+                                      delivery: AudioDeliveryFormat,
+                                      engines: AudioProcessor.Engines = .automatic) async throws -> Double? {
+        let plan = try await boundaryPlan(for: track)
+        let labels = channelLabels(for: try await track.load(.formatDescriptions).first)
+        let duration = try await asset.load(.duration)
+        return try await meterDelivered(track, asset: asset, edits: edits, gain: gain, delivery: delivery,
+                                        channelLabels: labels, duration: duration, boundaries: plan, engines: engines)
+    }
+
+    private static func meterDelivered(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits, gain: Double,
+                                       delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
+                                       duration: CMTime, boundaries: BoundaryPlan, engines: AudioProcessor.Engines,
+                                       on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.loudness.delivered"))
+        throws -> Double? {
+        try measurePass(track, asset: asset, edits: edits, normalizedGain: gain, delivery: delivery,
+                        channelLabels: channelLabels,
+                        endFrame: AudioExportRenderer.frameIndex(of: duration, rate: delivery.sampleRate),
+                        boundaries: boundaries, engines: engines)?.integratedLUFS
     }
 
     private static func measureTrack(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,

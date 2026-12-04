@@ -858,12 +858,14 @@ struct AudioProcessor {
         targetVoice = initialVoice
 
         currentMutes = (0..<count).map { index in
-            Self.muteTarget(edits: edits, channel: Self.eqChannel(for: index, left: left, right: right), mono: count == 1)
+            Self.muteTarget(edits: edits, channel: Self.eqChannel(for: index, left: left, right: right, mono: count == 1),
+                            mono: count == 1)
         }
         targetMutes = currentMutes.map { $0 }
 
         self.channels = (0..<count).map { index in
-            ChannelEQState(edits: edits, channel: Self.eqChannel(for: index, left: left, right: right), rate: rate)
+            ChannelEQState(edits: edits, channel: Self.eqChannel(for: index, left: left, right: right, mono: count == 1),
+                           rate: rate)
         }
         sideLowPhase = AudioBiquad(.allPass, frequency: VoiceBandSplitter.lowCutoffHz, sampleRate: rate)
         sideHighPhase = AudioBiquad(.allPass, frequency: VoiceBandSplitter.highCutoffHz, sampleRate: rate)
@@ -899,7 +901,7 @@ struct AudioProcessor {
         targetNoise = newEdits.noiseReduction
         targetVoice = VoiceGains.forMode(stages.hasVoiceIsolation ? .off : newEdits.voiceMode)
         for index in 0..<channelCount {
-            let channel = Self.eqChannel(for: index, left: leftIndex, right: rightIndex)
+            let channel = Self.eqChannel(for: index, left: leftIndex, right: rightIndex, mono: channelCount == 1)
             targetMutes[index] = Self.muteTarget(edits: newEdits, channel: channel, mono: channelCount == 1)
             channels[index].update(edits: newEdits, channel: channel, rate: rate, rampFrames: eqRampFrames)
         }
@@ -1120,7 +1122,10 @@ struct AudioProcessor {
         return abs(next - target) < 1e-7 ? target : next
     }
 
-    private static func eqChannel(for index: Int, left: Int?, right: Int?) -> AudioEdits.EQChannel {
+    /// The EQ settings a channel follows. A mono track follows Left, as the inspector edits it: Left
+    /// inherits every shared band and adds the inspector's own overrides. Mutes treat mono separately.
+    private static func eqChannel(for index: Int, left: Int?, right: Int?, mono: Bool) -> AudioEdits.EQChannel {
+        if mono { return .left }
         if index == left { return .left }
         if index == right { return .right }
         return .both

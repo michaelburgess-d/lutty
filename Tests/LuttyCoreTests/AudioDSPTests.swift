@@ -603,13 +603,21 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     let outLeft = runProcessor(tone, channels: 1, rate: rate, edits: muteLeft)
     #expect((outLeft.map(abs).max() ?? 1) == 0, "Mono source must honour leftMuted")
 
-    // Mono should use shared (.both) EQ rather than stray stereo left-only EQ overrides.
+    // Mono follows Left, as the inspector edits it: a Left override applies exactly as the same shared
+    // setting does, and a Right-only override is ignored.
     var leftOnlyEQ = AudioEdits()
     leftOnlyEQ.setEQGain(12, for: .mid, channel: .left)
-    let outMonoEQ = runProcessor(tone, channels: 1, rate: rate, edits: leftOnlyEQ,
-                                 channelLabels: [kAudioChannelLabel_Left])
-    let peakMonoEQ = outMonoEQ.dropFirst(400).map(abs).max() ?? 0
-    #expect(abs(peakMonoEQ - 0.2) < 0.015, "Mono track should ignore stereo-only leftEQ override")
+    var sharedEQ = AudioEdits()
+    sharedEQ.setEQGain(12, for: .mid, channel: .both)
+    var rightOnlyEQ = AudioEdits()
+    rightOnlyEQ.setEQGain(12, for: .mid, channel: .right)
+    let outMonoEQ = runProcessor(tone, channels: 1, rate: rate, edits: leftOnlyEQ, channelLabels: [kAudioChannelLabel_Mono])
+    let outSharedEQ = runProcessor(tone, channels: 1, rate: rate, edits: sharedEQ)
+    #expect(outMonoEQ == outSharedEQ, "Mono track must apply the inspector's Left EQ")
+    #expect(outMonoEQ != runProcessor(tone, channels: 1, rate: rate, edits: AudioEdits()))
+    let outRightOnly = runProcessor(tone, channels: 1, rate: rate, edits: rightOnlyEQ)
+    let peakRightOnly = outRightOnly.dropFirst(400).map(abs).max() ?? 0
+    #expect(abs(peakRightOnly - 0.2) < 0.015, "Mono track should ignore a Right-only EQ override")
 
     var layout = AudioChannelLayout()
     layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_B

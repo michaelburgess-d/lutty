@@ -96,35 +96,33 @@ import Testing
     }
 
     @Test(.tags(.media), .mediaTest) func surround51DownmixPeakBoundAndCoefficients() async throws {
-        // Direct AudioDownmixer coefficient and worst-case coherent peak checks.
-        let stereoDownmix = AudioDownmixer(sourceChannels: 6, targetChannels: 2)
-        #expect(stereoDownmix.matrix.count == 12)
+        // Coefficients and the worst-case coherent peak, measured through AudioExportRenderer: the
+        // shipping path that applies the downmix matrix to delivered audio.
+        let stereoGains = try deliveredGains(sourceChannels: 6, outputChannels: 2, layout: nil)
         let invSqrt2 = Float(1.0 / sqrt(2.0))
         let expectedScale = Float(1.0 / (1.0 + sqrt(2.0)))
-        // Standard 5.1 order: L(0), R(1), C(2), LFE(3), Ls(4), Rs(5)
-        #expect(abs(stereoDownmix.matrix[0] - expectedScale) < 1e-5)           // L -> L
-        #expect(abs(stereoDownmix.matrix[1]) < 1e-6)                           // R -> L
-        #expect(abs(stereoDownmix.matrix[2] - expectedScale * invSqrt2) < 1e-5) // C -> L
-        #expect(abs(stereoDownmix.matrix[3]) < 1e-6)                           // LFE -> L omitted
-        #expect(abs(stereoDownmix.matrix[4] - expectedScale * invSqrt2) < 1e-5) // Ls -> L
-        #expect(abs(stereoDownmix.matrix[5]) < 1e-6)                           // Rs -> L
-
-        #expect(abs(stereoDownmix.matrix[6]) < 1e-6)                           // L -> R
-        #expect(abs(stereoDownmix.matrix[7] - expectedScale) < 1e-5)           // R -> R
-        #expect(abs(stereoDownmix.matrix[8] - expectedScale * invSqrt2) < 1e-5) // C -> R
-        #expect(abs(stereoDownmix.matrix[9]) < 1e-6)                           // LFE -> R omitted
-        #expect(abs(stereoDownmix.matrix[10]) < 1e-6)                          // Ls -> R
-        #expect(abs(stereoDownmix.matrix[11] - expectedScale * invSqrt2) < 1e-5) // Rs -> R
+        // Standard 5.1 order without a layout: L(0), R(1), C(2), LFE(3), Ls(4), Rs(5). Rows are [left, right].
+        let expected: [[Float]] = [
+            [expectedScale, 0], [0, expectedScale], [expectedScale * invSqrt2, expectedScale * invSqrt2],
+            [0, 0], [expectedScale * invSqrt2, 0], [0, expectedScale * invSqrt2],
+        ]
+        for (channel, row) in expected.enumerated() {
+            for output in 0..<2 {
+                #expect(abs(stereoGains[channel][output] - row[output]) < 1e-4,
+                        "channel \(channel) to output \(output) delivered \(stereoGains[channel][output])")
+            }
+        }
 
         // Worst-case coherent full-scale [1, 1, 1, 1, 1, 1] must never exceed 1.0 in stereo or mono.
-        let leftPeak = (0..<6).reduce(Float(0)) { $0 + abs(stereoDownmix.matrix[$1]) }
-        let rightPeak = (0..<6).reduce(Float(0)) { $0 + abs(stereoDownmix.matrix[6 + $1]) }
-        #expect(leftPeak <= 1.0 + 1e-5)
-        #expect(rightPeak <= 1.0 + 1e-5)
+        let leftPeak = stereoGains.reduce(Float(0)) { $0 + abs($1[0]) }
+        let rightPeak = stereoGains.reduce(Float(0)) { $0 + abs($1[1]) }
+        #expect(leftPeak <= 1.0 + 1e-4)
+        #expect(rightPeak <= 1.0 + 1e-4)
 
-        let monoDownmix = AudioDownmixer(sourceChannels: 6, targetChannels: 1)
-        let monoPeak = (0..<6).reduce(Float(0)) { $0 + abs(monoDownmix.matrix[$1]) }
-        #expect(monoPeak <= 1.0 + 1e-5)
+        let monoGains = try deliveredGains(sourceChannels: 6, outputChannels: 1, layout: nil)
+        let monoPeak = monoGains.reduce(Float(0)) { $0 + abs($1[0]) }
+        #expect(monoPeak <= 1.0 + 1e-4)
+        #expect(abs(monoGains[3][0]) < 1e-6)
 
         // End-to-end 5.1 movie export with coherent -6 dBFS (0.5) on all 5 main channels + LFE.
         // Without headroom normalization this sums to 0.5 * (1 + sqrt(2)) = 1.207 and hard-clips at 1.0.

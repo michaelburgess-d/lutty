@@ -87,42 +87,24 @@ struct AudioLoudnessMeter {
             ?? defaultWeights(for: channelCount)
     }
 
-    static func labels(for layout: UnsafePointer<AudioChannelLayout>?, channelCount: Int) -> [AudioChannelLabel]? {
-        guard let layout else { return nil }
-        let tag = layout.pointee.mChannelLayoutTag
-        if tag == kAudioChannelLayoutTag_UseChannelDescriptions {
-            return channelLabels(layout, channelCount: channelCount)
-        }
-
-        let usesBitmap = tag == kAudioChannelLayoutTag_UseChannelBitmap
-        let property = usesBitmap ? kAudioFormatProperty_ChannelLayoutForBitmap : kAudioFormatProperty_ChannelLayoutForTag
-        var specifier = usesBitmap ? layout.pointee.mChannelBitmap.rawValue : tag
-        let specifierSize = UInt32(MemoryLayout.size(ofValue: specifier))
-        var size: UInt32 = 0
-        guard AudioFormatGetPropertyInfo(property, specifierSize, &specifier, &size) == noErr,
-              size >= MemoryLayout<AudioChannelLayout>.size else { return nil }
-        let expanded = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioChannelLayout>.alignment)
-        defer { expanded.deallocate() }
-        guard AudioFormatGetProperty(property, specifierSize, &specifier, &size, expanded) == noErr else {
-            return nil
-        }
-        return channelLabels(expanded.assumingMemoryBound(to: AudioChannelLayout.self), channelCount: channelCount)
+    /// BS.1770 weights for a serialized layout whose size is known.
+    static func weights(layout: UnsafeRawBufferPointer, channelCount: Int) -> [Double] {
+        AudioChannelLayoutLabels.labels(in: layout, channelCount: channelCount)?.map { weight(for: $0) }
+            ?? defaultWeights(for: channelCount)
     }
 
-    private static func channelLabels(_ layout: UnsafePointer<AudioChannelLayout>, channelCount: Int) -> [AudioChannelLabel]? {
-        // Core Audio preserves the original tag when it expands a layout into descriptions.
-        guard layout.pointee.mNumberChannelDescriptions == channelCount else { return nil }
-        let offset = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
-        let descriptions = UnsafeBufferPointer(
-            start: UnsafeRawPointer(layout).advanced(by: offset).assumingMemoryBound(to: AudioChannelDescription.self),
-            count: channelCount
-        )
-        return descriptions.map(\.mChannelLabel)
+    /// Labels of a layout whose size is unknown: the header's own description count bounds the read.
+    /// Callers that know the layout's size use `AudioChannelLayoutLabels.labels(in:channelCount:)`.
+    static func labels(for layout: UnsafePointer<AudioChannelLayout>?, channelCount: Int) -> [AudioChannelLabel]? {
+        guard let layout else { return nil }
+        let size = AudioChannelLayoutLabels.byteCount(descriptions: Int(layout.pointee.mNumberChannelDescriptions))
+        return AudioChannelLayoutLabels.labels(in: UnsafeRawBufferPointer(start: layout, count: size),
+                                               channelCount: channelCount)
     }
 
     private static func weight(for label: AudioChannelLabel) -> Double {
         switch label {
-        case kAudioChannelLabel_LFEScreen, kAudioChannelLabel_LFE2:
+        case kAudioChannelLabel_LFEScreen, kAudioChannelLabel_LFE2, kAudioChannelLabel_LFE3:
             return 0.0
         case kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround,
              kAudioChannelLabel_LeftSurroundDirect, kAudioChannelLabel_RightSurroundDirect,
@@ -208,5 +190,63 @@ struct AudioLoudnessMeter {
             count += 1
         }
         return count == 0 ? nil : sum / Double(count)
+    }
+}
+
+/// Reads the speaker label of each channel from a serialized `AudioChannelLayout`. Shared by loudness
+/// weighting, the audio chain's channel roles and the downmix matrix, so all three agree.
+///
+/// Every read is checked against the byte count. A layout that carries descriptions is read directly.
+/// A named or bitmap layout is expanded by Core Audio, which keeps the original tag (for example
+/// `AAC_5_1`) while filling the descriptions, so the expanded descriptions are read whatever tag they carry.
+enum AudioChannelLayoutLabels {
+    private static let countOffset = MemoryLayout<AudioChannelLayout>.offset(of: \.mNumberChannelDescriptions)!
+    private static let descriptionsOffset = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
+    private static let descriptionStride = MemoryLayout<AudioChannelDescription>.stride
+    private static let labelOffset = MemoryLayout<AudioChannelDescription>.offset(of: \.mChannelLabel)!
+
+    /// The size of a layout holding `descriptions` channel descriptions, and at least the C struct's size.
+    static func byteCount(descriptions: Int) -> Int {
+        max(MemoryLayout<AudioChannelLayout>.size, descriptionsOffset + max(0, descriptions) * descriptionStride)
+    }
+
+    static func labels(in data: Data?, channelCount: Int) -> [AudioChannelLabel]? {
+        guard let data, !data.isEmpty else { return nil }
+        return data.withUnsafeBytes { labels(in: $0, channelCount: channelCount) }
+    }
+
+    /// One label per channel, or nil when the layout is unreadable or names a different channel count.
+    static func labels(in bytes: UnsafeRawBufferPointer, channelCount: Int) -> [AudioChannelLabel]? {
+        guard channelCount > 0, bytes.count >= descriptionsOffset else { return nil }
+        let tag = bytes.loadUnaligned(as: AudioChannelLayoutTag.self)
+        if tag == kAudioChannelLayoutTag_UseChannelDescriptions {
+            return descriptions(in: bytes, channelCount: channelCount)
+        }
+        let usesBitmap = tag == kAudioChannelLayoutTag_UseChannelBitmap
+        let property = usesBitmap ? kAudioFormatProperty_ChannelLayoutForBitmap : kAudioFormatProperty_ChannelLayoutForTag
+        var specifier: UInt32 = usesBitmap ? bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self) : tag
+        let specifierSize = UInt32(MemoryLayout<UInt32>.size)
+        var size: UInt32 = 0
+        guard AudioFormatGetPropertyInfo(property, specifierSize, &specifier, &size) == noErr,
+              Int(size) >= descriptionsOffset else { return nil }
+        let expanded = UnsafeMutableRawBufferPointer.allocate(byteCount: Int(size),
+                                                              alignment: MemoryLayout<AudioChannelLayout>.alignment)
+        defer { expanded.deallocate() }
+        var written = size
+        guard AudioFormatGetProperty(property, specifierSize, &specifier, &written, expanded.baseAddress!) == noErr else {
+            return nil
+        }
+        let valid = min(Int(written), expanded.count)
+        return descriptions(in: UnsafeRawBufferPointer(rebasing: expanded[0..<valid]), channelCount: channelCount)
+    }
+
+    private static func descriptions(in bytes: UnsafeRawBufferPointer, channelCount: Int) -> [AudioChannelLabel]? {
+        guard bytes.count >= descriptionsOffset,
+              Int(bytes.loadUnaligned(fromByteOffset: countOffset, as: UInt32.self)) == channelCount,
+              bytes.count >= descriptionsOffset + channelCount * descriptionStride else { return nil }
+        return (0..<channelCount).map {
+            bytes.loadUnaligned(fromByteOffset: descriptionsOffset + $0 * descriptionStride + labelOffset,
+                                as: AudioChannelLabel.self)
+        }
     }
 }

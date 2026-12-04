@@ -115,14 +115,16 @@ func referenceToneLUFS(_ audio: DecodedAudio, weights: [Double], frames range: R
     return 10 * log10(sum)
 }
 
-/// A movie with a 64×36 picture and Float32 audio from `sample(frame, channel)`.
+/// A movie with a 64×36 picture and Float32 audio from `sample(frame, channel)`, in `channelLayout`
+/// when given, otherwise in `layoutTag` or a default layout for the channel count.
 func makeAudioClip(in directory: URL, name: String, rate: Double = 48_000, channels: Int = 1,
-                   layoutTag: AudioChannelLayoutTag? = nil, seconds: Double,
-                   sample: (Int, Int) -> Float) async throws -> URL {
+                   layoutTag: AudioChannelLayoutTag? = nil, channelLayout: AVAudioChannelLayout? = nil,
+                   seconds: Double, sample: (Int, Int) -> Float) async throws -> URL {
     let audioURL = directory.appending(path: "\(name).caf")
-    let layout = try #require(AVAudioChannelLayout(layoutTag: layoutTag ?? (channels == 1
+    let tagged = AVAudioChannelLayout(layoutTag: layoutTag ?? (channels == 1
         ? kAudioChannelLayoutTag_Mono : channels == 2 ? kAudioChannelLayoutTag_Stereo
-        : kAudioChannelLayoutTag_DiscreteInOrder | AudioChannelLayoutTag(channels))))
+        : kAudioChannelLayoutTag_DiscreteInOrder | AudioChannelLayoutTag(channels)))
+    let layout = try #require(channelLayout ?? tagged)
     let format = AVAudioFormat(standardFormatWithSampleRate: rate, channelLayout: layout)
     let frames = Int((seconds * rate).rounded())
     let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))

@@ -184,10 +184,7 @@ final class AudioExportRenderer {
         guard let layout = delivery.outputLayout, !layout.isEmpty else {
             return AudioLoudnessMeter.defaultWeights(for: outputChannels)
         }
-        return layout.withUnsafeBytes { bytes in
-            AudioLoudnessMeter.weights(for: bytes.baseAddress?.assumingMemoryBound(to: AudioChannelLayout.self),
-                                       channelCount: outputChannels)
-        }
+        return layout.withUnsafeBytes { AudioLoudnessMeter.weights(layout: $0, channelCount: outputChannels) }
     }
 
     /// Delivered output: interleaved frames in the output layout and the delivered frame index of the first.

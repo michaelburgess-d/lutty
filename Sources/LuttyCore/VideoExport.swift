@@ -777,65 +777,47 @@ enum AudioExportConfig {
     }
 }
 
-/// Headroom-normalized ITU-R BS.775 multichannel downmixer (e.g. 5.1 -> stereo or mono)
-/// guaranteeing worst-case output peak <= 1.0 for coherent full-scale inputs.
-struct AudioDownmixer: @unchecked Sendable {
-    let sourceChannels: Int
-    let targetChannels: Int
-    /// Row-major matrix of `targetChannels * sourceChannels` coefficients.
-    let matrix: [Float]
-    let sampleRate: Double
-    private let outputFormatDescription: CMAudioFormatDescription?
-
-    init(sourceChannels: Int, targetChannels: Int, channelLayoutData: Data? = nil, sampleRate: Double = 48_000) {
-        self.sourceChannels = max(1, sourceChannels)
-        self.targetChannels = max(1, min(2, targetChannels))
-        self.sampleRate = sampleRate
-        self.matrix = Self.buildMatrix(sourceChannels: self.sourceChannels,
-                                       targetChannels: self.targetChannels,
-                                       channelLayoutData: channelLayoutData)
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: sampleRate,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: UInt32(self.targetChannels * MemoryLayout<Float>.size),
-            mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(self.targetChannels * MemoryLayout<Float>.size),
-            mChannelsPerFrame: UInt32(self.targetChannels),
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-        var desc: CMAudioFormatDescription?
-        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
-                                       magicCookieSize: 0, magicCookie: nil, extensions: nil,
-                                       formatDescriptionOut: &desc)
-        self.outputFormatDescription = desc
-    }
-
+/// Headroom-normalized ITU-R BS.775 downmix matrix (for example 5.1 to stereo or mono). The export
+/// renderer applies it after the limiter, and a coherent full-scale input cannot exceed full scale.
+/// Channel roles come from the source layout's labels, read by `AudioChannelLayoutLabels` as the
+/// loudness meter reads them; the positional fallback applies only to a missing or unreadable layout.
+enum AudioDownmixer {
+    /// Row-major `targetChannels × sourceChannels` gains.
     static func buildMatrix(sourceChannels: Int, targetChannels: Int, channelLayoutData: Data? = nil) -> [Float] {
         let labels = channelLabels(sourceChannels: sourceChannels, layoutData: channelLayoutData)
         let invSqrt2 = Float(1.0 / sqrt(2.0))
         var left = [Float](repeating: 0, count: sourceChannels)
         var right = [Float](repeating: 0, count: sourceChannels)
         for index in 0..<sourceChannels {
-            let label = labels[index]
-            switch label {
-            case kAudioChannelLabel_Left:
+            switch labels[index] {
+            case kAudioChannelLabel_Left, kAudioChannelLabel_LeftTotal,
+                 kAudioChannelLabel_HeadphonesLeft, kAudioChannelLabel_BinauralLeft:
                 left[index] = 1
-            case kAudioChannelLabel_Right:
+            case kAudioChannelLabel_Right, kAudioChannelLabel_RightTotal,
+                 kAudioChannelLabel_HeadphonesRight, kAudioChannelLabel_BinauralRight:
                 right[index] = 1
-            case kAudioChannelLabel_Center, kAudioChannelLabel_CenterSurround, kAudioChannelLabel_Mono:
+            case kAudioChannelLabel_Center, kAudioChannelLabel_Mono,
+                 kAudioChannelLabel_CenterSurround, kAudioChannelLabel_CenterSurroundDirect,
+                 kAudioChannelLabel_VerticalHeightCenter, kAudioChannelLabel_TopCenterSurround,
+                 kAudioChannelLabel_TopBackCenter, kAudioChannelLabel_CenterTopRear, kAudioChannelLabel_CenterBottom:
                 left[index] = invSqrt2
                 right[index] = invSqrt2
-            case kAudioChannelLabel_LFEScreen, kAudioChannelLabel_LFE2:
+            case kAudioChannelLabel_LFEScreen, kAudioChannelLabel_LFE2, kAudioChannelLabel_LFE3:
                 break
+            // Side, back, wide, inner-front and height speakers keep their side at −3 dB.
             case kAudioChannelLabel_LeftSurround, kAudioChannelLabel_LeftSurroundDirect,
-                 kAudioChannelLabel_RearSurroundLeft,
-                 kAudioChannelLabel_LeftWide, kAudioChannelLabel_LeftCenter:
+                 kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_LeftSideSurround,
+                 kAudioChannelLabel_LeftBackSurround, kAudioChannelLabel_LeftWide, kAudioChannelLabel_LeftCenter,
+                 kAudioChannelLabel_LeftEdgeOfScreen, kAudioChannelLabel_VerticalHeightLeft,
+                 kAudioChannelLabel_TopBackLeft, kAudioChannelLabel_LeftTopMiddle, kAudioChannelLabel_LeftTopRear,
+                 kAudioChannelLabel_LeftTopSurround, kAudioChannelLabel_LeftBottom:
                 left[index] = invSqrt2
             case kAudioChannelLabel_RightSurround, kAudioChannelLabel_RightSurroundDirect,
-                 kAudioChannelLabel_RearSurroundRight,
-                 kAudioChannelLabel_RightWide, kAudioChannelLabel_RightCenter:
+                 kAudioChannelLabel_RearSurroundRight, kAudioChannelLabel_RightSideSurround,
+                 kAudioChannelLabel_RightBackSurround, kAudioChannelLabel_RightWide, kAudioChannelLabel_RightCenter,
+                 kAudioChannelLabel_RightEdgeOfScreen, kAudioChannelLabel_VerticalHeightRight,
+                 kAudioChannelLabel_TopBackRight, kAudioChannelLabel_RightTopMiddle, kAudioChannelLabel_RightTopRear,
+                 kAudioChannelLabel_RightTopSurround, kAudioChannelLabel_RightBottom:
                 right[index] = invSqrt2
             default:
                 left[index] = 0.5
@@ -860,8 +842,11 @@ struct AudioDownmixer: @unchecked Sendable {
         return left + right
     }
 
-    private static func channelLabels(sourceChannels: Int, layoutData: Data?) -> [AudioChannelLabel] {
-        if let layoutData, let labels = layoutData.withUnsafeBytes({ labels(in: $0, channels: sourceChannels) }) {
+    /// The source's labels, or the positional order when the layout is missing, unreadable or names no
+    /// speaker positions at all (for example `DiscreteInOrder`), as it was before labels were read.
+    static func channelLabels(sourceChannels: Int, layoutData: Data?) -> [AudioChannelLabel] {
+        if let labels = AudioChannelLayoutLabels.labels(in: layoutData, channelCount: sourceChannels),
+           !labels.allSatisfy(isPositionless) {
             return labels
         }
         switch sourceChannels {
@@ -890,116 +875,15 @@ struct AudioDownmixer: @unchecked Sendable {
         }
     }
 
-    private static func labels(in bytes: UnsafeRawBufferPointer, channels: Int) -> [AudioChannelLabel]? {
-        let offset = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions) ?? 12
-        guard bytes.count >= offset else { return nil }
-        let tag = bytes.loadUnaligned(as: AudioChannelLayoutTag.self)
-        if tag == kAudioChannelLayoutTag_UseChannelDescriptions {
-            let count = bytes.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
-            let stride = MemoryLayout<AudioChannelDescription>.stride
-            guard count == channels, bytes.count >= offset + channels * stride else { return nil }
-            return (0..<channels).map {
-                bytes.loadUnaligned(fromByteOffset: offset + $0 * stride, as: AudioChannelLabel.self)
-            }
+    private static func isPositionless(_ label: AudioChannelLabel) -> Bool {
+        switch label {
+        case kAudioChannelLabel_Unknown, kAudioChannelLabel_Unused, kAudioChannelLabel_UseCoordinates,
+             kAudioChannelLabel_Discrete:
+            return true
+        default:
+            // kAudioChannelLabel_Discrete_0 ... Discrete_65535.
+            return label >> 16 == 1
         }
-        let bitmap = tag == kAudioChannelLayoutTag_UseChannelBitmap
-        let property = bitmap ? kAudioFormatProperty_ChannelLayoutForBitmap : kAudioFormatProperty_ChannelLayoutForTag
-        var specifier = bitmap ? bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self) : tag
-        let specifierSize = UInt32(MemoryLayout<UInt32>.size)
-        var size: UInt32 = 0
-        guard AudioFormatGetPropertyInfo(property, specifierSize, &specifier, &size) == noErr, size >= offset else {
-            return nil
-        }
-        var expanded = Data(count: Int(size))
-        let status = expanded.withUnsafeMutableBytes {
-            AudioFormatGetProperty(property, specifierSize, &specifier, &size, $0.baseAddress!)
-        }
-        guard status == noErr else { return nil }
-        return expanded.withUnsafeBytes { raw in
-            guard raw.loadUnaligned(as: AudioChannelLayoutTag.self) == kAudioChannelLayoutTag_UseChannelDescriptions else {
-                return nil
-            }
-            return labels(in: raw, channels: channels)
-        }
-    }
-
-    private func downmixInterleaved(_ src: UnsafePointer<Float>, to dst: UnsafeMutablePointer<Float>, frames: Int) {
-        for frame in 0..<frames {
-            let inOffset = frame * sourceChannels
-            let outOffset = frame * targetChannels
-            for outCh in 0..<targetChannels {
-                let rowOffset = outCh * sourceChannels
-                var sum: Float = 0
-                for inCh in 0..<sourceChannels {
-                    sum += matrix[rowOffset + inCh] * src[inOffset + inCh]
-                }
-                dst[outOffset + outCh] = sum
-            }
-        }
-    }
-
-    func downmix(sampleBuffer: CMSampleBuffer) throws -> CMSampleBuffer {
-        guard let outputFormatDescription else {
-            throw LuttyError.message("Could not create downmixed audio format.")
-        }
-        let frames = sampleBuffer.numSamples
-        guard frames > 0 else { return sampleBuffer }
-        let byteCount = frames * targetChannels * MemoryLayout<Float>.size
-        var blockBuffer: CMBlockBuffer?
-        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteCount,
-            blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
-            offsetToData: 0, dataLength: byteCount, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &blockBuffer
-        )
-        guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else {
-            throw LuttyError.message("Could not allocate downmixed audio buffer.")
-        }
-        var dataPtr: UnsafeMutablePointer<Int8>?
-        var lengthAtOffset = 0
-        guard CMBlockBufferGetDataPointer(blockBuffer, atOffset: 0, lengthAtOffsetOut: &lengthAtOffset,
-                                          totalLengthOut: nil, dataPointerOut: &dataPtr) == kCMBlockBufferNoErr,
-              let dataPtr, lengthAtOffset >= byteCount else {
-            throw LuttyError.message("Could not access downmixed audio buffer.")
-        }
-        let dst = UnsafeMutableRawPointer(dataPtr).assumingMemoryBound(to: Float.self)
-        try sampleBuffer.withAudioBufferList { buffers, _ in
-            guard let first = buffers.first,
-                  let base = first.mData?.assumingMemoryBound(to: Float.self) else {
-                throw LuttyError.message("Decoded audio has no sample data.")
-            }
-            if buffers.count == 1, Int(first.mNumberChannels) == sourceChannels,
-               Int(first.mDataByteSize) >= frames * sourceChannels * MemoryLayout<Float>.size {
-                downmixInterleaved(base, to: dst, frames: frames)
-            } else if buffers.count >= sourceChannels {
-                for frame in 0..<frames {
-                    let outOffset = frame * targetChannels
-                    for outCh in 0..<targetChannels {
-                        let rowOffset = outCh * sourceChannels
-                        var sum: Float = 0
-                        for inCh in 0..<sourceChannels {
-                            if let chPtr = buffers[inCh].mData?.assumingMemoryBound(to: Float.self),
-                               frame < Int(buffers[inCh].mDataByteSize) / MemoryLayout<Float>.size {
-                                sum += matrix[rowOffset + inCh] * chPtr[frame]
-                            }
-                        }
-                        dst[outOffset + outCh] = sum
-                    }
-                }
-            } else {
-                throw LuttyError.message("Decoded audio does not match its channel layout.")
-            }
-        }
-        var outSample: CMSampleBuffer?
-        let sampleStatus = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-            allocator: kCFAllocatorDefault, dataBuffer: blockBuffer,
-            formatDescription: outputFormatDescription, sampleCount: frames,
-            presentationTimeStamp: sampleBuffer.presentationTimeStamp,
-            packetDescriptions: nil, sampleBufferOut: &outSample
-        )
-        guard sampleStatus == noErr, let outSample else {
-            throw LuttyError.message("Could not package downmixed audio samples.")
-        }
-        return outSample
     }
 }
 
