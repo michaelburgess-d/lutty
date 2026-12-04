@@ -38,6 +38,16 @@ enum Page: String, CaseIterable {
         }
     }
 
+    var sectionTitle: String {
+        switch self {
+        case .generation: "AI"
+        case .batch: "Apply"
+        case .workflows: "Remember"
+        case .automation: "Repeat"
+        default: rawValue
+        }
+    }
+
     var icon: String {
         switch self {
         case .media: "photo.on.rectangle.angled"

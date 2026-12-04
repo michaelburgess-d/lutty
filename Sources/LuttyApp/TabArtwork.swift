@@ -47,8 +47,10 @@ struct LuttyPaneMasthead: View {
                     }
                 )) {
                     ForEach(sections, id: \.self) { section in
-                        Text(section == .generation ? "AI" : section.rawValue)
-                            .accessibilityLabel(section.rawValue)
+                        Text(section.sectionTitle)
+                            .help(section.detail)
+                            .accessibilityLabel(section.sectionTitle)
+                            .accessibilityHint(section.detail)
                             .tag(section)
                     }
                 }
