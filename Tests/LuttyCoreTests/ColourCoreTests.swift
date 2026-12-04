@@ -414,14 +414,17 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
         #expect(b.x > a.x)
     }
 
-    // Lightroom Exposure2012 = +1.00 must roll off highlights instead of clipping everything above 0.70.
+    // Lightroom Exposure2012 = +1.00 doubles linear light below the 0.6 knee (preset-spec TV-3) and rolls off
+    // highlights above it instead of clipping everything above 0.70.
     var exposurePlus1 = StyleSliders()
     exposurePlus1.exposure = 1.0
     let eOut = renderRec709(exposurePlus1.apply(to: source), engine: engine)
-    #expect(eOut[4].x > 0.75 && eOut[4].x < 0.88) // 0.70 rolls off softly (previously 0.992)
-    #expect(eOut[5].x > eOut[4].x + 0.03 && eOut[5].x < 0.94) // 0.80 stays distinct below white
-    #expect(eOut[6].x > eOut[5].x + 0.03 && eOut[6].x < 0.98) // 0.90 stays distinct below white
-    #expect(eOut[7].x > eOut[6].x + 0.01 && eOut[7].x < 0.995) // 0.95 stays distinct below white
+    #expect(abs(eOut[3].x - 0.594948) < 0.002) // mid gray 0.18 becomes 0.36 linear
+    #expect(eOut[4].x > 0.88 && eOut[4].x < 0.92) // 0.70 rolls off softly (previously 0.992)
+    #expect(eOut[5].x > eOut[4].x + 0.03 && eOut[5].x < 0.96) // 0.80 stays distinct below white
+    #expect(eOut[6].x > eOut[5].x + 0.02 && eOut[6].x < 0.985) // 0.90 stays distinct below white
+    #expect(eOut[7].x > eOut[6].x + 0.008 && eOut[7].x < 0.995) // 0.95 stays distinct below white
+    #expect(abs(eOut[8].x - 1) < 0.002) // input white lands on display white
 }
 
 // MARK: - video.md #3: Stable CoreMedia709 working color space golden values

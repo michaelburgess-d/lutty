@@ -329,10 +329,8 @@ extension Workspace {
                 unsupportedStyles.removeValue(forKey: url)
                 looks.append(cube)
                 styleFiles[cube.id] = url
-                let name = url.lastPathComponent.lowercased()
-                if name.contains("s-log3") && name.contains("709") {
-                    styleNotice = "This style may normalize S-Log3. To use it as an input transform, choose it under Input Style."
-                }
+                // The neutral-ramp analysis suggests Input Style for log-to-display LUTs and flags ramp problems.
+                if let notice = cube.importNotice { styleNotice = notice }
                 importedLooks.insert(url)
             case .failure(let error):
                 unsupportedStyles[url] = error.localizedDescription

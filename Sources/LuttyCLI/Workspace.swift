@@ -86,6 +86,12 @@ struct Look: Codable {
     var gamut: String? = nil
     var applied: [String]? = nil
     var skipped: [String]? = nil
+    var approximated: [String]? = nil
+    /// Neutral-ramp summary for table LUTs.
+    var analysis: String? = nil
+    /// "input" when the ramp looks like a log-to-display transform, otherwise "creative".
+    var suggestedRole: String? = nil
+    var warnings: [String]? = nil
 }
 
 struct WorkspaceState: Codable {
@@ -300,10 +306,23 @@ struct WorkspaceState: Codable {
                 do {
                     let cube = try Cube(file: url, library: library)
                     guard role != "input" || cube.canBeTechnical else {
-                        throw LuttyError.message("Input styles require a .cube, .clf, or .ctf transform.")
+                        throw LuttyError.message("Input styles require a .cube, .3dl, Hald .png, .clf, or .ctf transform.")
+                    }
+                    var warnings = cube.analysis?.warnings ?? []
+                    if let analysis = cube.analysis {
+                        if role == "input" && !analysis.suggestsInputTransform {
+                            warnings.append("The neutral ramp does not look like a log-to-display transform.")
+                        } else if role != "input" && analysis.suggestsInputTransform {
+                            warnings.append("The neutral ramp looks like a log-to-display transform; "
+                                + "import it with --role input to use it as an input transform.")
+                        }
                     }
                     entry = Look(path: path, title: cube.title, status: cube.status, reason: nil,
-                                 role: role, gamut: gamut, applied: cube.applied, skipped: cube.skipped)
+                                 role: role, gamut: gamut, applied: cube.applied, skipped: cube.skipped,
+                                 approximated: cube.approximated.isEmpty ? nil : cube.approximated,
+                                 analysis: cube.analysis?.summary,
+                                 suggestedRole: cube.analysis == nil ? nil : cube.suggestedRole,
+                                 warnings: warnings.isEmpty ? nil : warnings)
                 } catch {
                     entry = Look(path: path, title: title, status: "unsupported", reason: error.localizedDescription)
                 }

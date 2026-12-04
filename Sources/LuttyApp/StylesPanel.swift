@@ -40,6 +40,11 @@ struct StylesPanel: View {
             if let notice = workspace.styleNotice {
                 Text(notice).font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             }
+            ForEach(workspace.grade.lutWarnings, id: \.self) { warning in
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(LuttyTheme.bodyFont)
+                    .foregroundStyle(.orange)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: StyleTile.libraryWidth, maximum: StyleTile.libraryWidth),
                                         spacing: 7)], alignment: .leading, spacing: 7) {
                 StyleTile(title: "Original", look: nil, workspace: workspace)

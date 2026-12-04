@@ -489,14 +489,17 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         // Neutral grey is untouched.
         #expect(simd_reduce_max(simd_abs(hslOut[2] - patches[2])) < 0.005)
 
-        // 4. Unsupported-only XMP (ColorGrade only + identity curve) is rejected with clear feature name.
-        let colorGradeOnly = writeXMP("""
+        // 4. Unsupported-only XMP (Presence only + identity curve) is rejected with clear feature name.
+        let presenceOnly = writeXMP("""
             <crs:ToneCurvePV2012>
               <rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq>
             </crs:ToneCurvePV2012>
-            """, attributes: #"crs:ProcessVersion="15.4" crs:ColorGradeMidtoneSat="50""#)
-        #expect(throws: LuttyError.self) {
-            _ = try StylePresets.xmp(colorGradeOnly, name: "ColorGradeOnly")
+            """, attributes: #"crs:ProcessVersion="15.4" crs:Clarity2012="+40""#)
+        do {
+            _ = try StylePresets.xmp(presenceOnly, name: "PresenceOnly")
+            Issue.record("A preset containing only Clarity was accepted.")
+        } catch let error as LuttyError {
+            #expect(error.localizedDescription.contains("Presence"))
         }
 
         // 5. Default PP3 (zero sliders, Curve=0;, disabled Lab) is rejected.
@@ -528,7 +531,9 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         let bwPP3Out = renderRow(bwPP3.apply(to: makeRow(patches)))
         #expect(abs(bwPP3Out[0].x - bwPP3Out[0].y) < 0.002 && abs(bwPP3Out[0].y - bwPP3Out[0].z) < 0.002)
         #expect(bwPP3.applied.contains("Black & White"))
-        #expect(simd_reduce_max(simd_abs(bwPP3Out[0] - bwOut[0])) < 0.002)
+        // RawTherapee Desaturation keeps CIELAB L, that is linear Rec.709 luminance.
+        #expect(simd_reduce_max(simd_abs(bwPP3Out[0] - SIMD3(repeating: 0.412172))) < 0.003)
+        #expect(simd_reduce_max(simd_abs(bwPP3Out[2] - patches[2])) < 0.002)
         let bwWithCurves = try StylePresets.pp3("""
         [Black & White]
         Enabled=true
@@ -538,7 +543,7 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         """, name: "Monochrome after RGB curves")
         let bwMid = renderRow(bwWithCurves.apply(to: makeRow([patches[2]])))[0]
         #expect(bwWithCurves.applied == ["Black & White", "RGB Curves"])
-        #expect(simd_reduce_max(simd_abs(bwMid - SIMD3(repeating: 0.56378))) < 0.002)
+        #expect(simd_reduce_max(simd_abs(bwMid - SIMD3(repeating: 0.577741))) < 0.003)
 
 
         do {
@@ -553,10 +558,10 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         }
     }
 
-    // MARK: - Finding #8: Monotone cubic spline, per-channel R/G/B, and PP3 control cage
+    // MARK: - Finding #8: Natural cubic spline, per-channel R/G/B, and PP3 control cage
 
-    @Test func toneCurvesUseMonotoneCubicSplineAndSupportPerChannelRGB() throws {
-        // 1. S-curve smoothness & monotonicity check (Fritsch-Carlson).
+    @Test func toneCurvesUseNaturalCubicSplinesAndSupportPerChannelRGB() throws {
+        // 1. Adobe and RawTherapee type 1 curves are natural cubic splines (preset-spec TV-2).
         let sPoints: [SIMD2<Float>] = [
             SIMD2(0, 0),
             SIMD2(64.0 / 255.0, 38.0 / 255.0),
@@ -564,10 +569,6 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
             SIMD2(1, 1),
         ]
         let samples = try #require(StyleTable.sampleCurve(sPoints, count: 4096))
-        // Strictly non-decreasing everywhere.
-        for i in 0..<(samples.count - 1) {
-            #expect(samples[i + 1] >= samples[i] - 1e-6)
-        }
         // Passes through interior knots.
         let knot1Idx = Int(round((64.0 / 255.0) * 4095.0))
         let knot2Idx = Int(round((191.0 / 255.0) * 4095.0))
@@ -578,13 +579,11 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         let leftSlope = Double(samples[knot1Idx] - samples[knot1Idx - 1]) / dx
         let rightSlope = Double(samples[knot1Idx + 1] - samples[knot1Idx]) / dx
         #expect(abs(leftSlope - rightSlope) < 0.05)
-
-        // Flat middle segment must NOT overshoot (monotonicity guarantee).
-        let flatPoints: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(0.3, 0.5), SIMD2(0.7, 0.5), SIMD2(1, 1)]
-        let flatSamples = try #require(StyleTable.sampleCurve(flatPoints, count: 1024))
-        for i in 310...710 {
-            #expect(abs(flatSamples[i] - 0.5) < 0.0005)
-        }
+        let tv2 = try #require(StyleTable.sampleCurve(
+            ([SIMD2(0, 0), SIMD2(64, 48), SIMD2(192, 208), SIMD2(255, 255)] as [SIMD2<Float>]).map { $0 / 255 },
+            count: 256))
+        #expect(abs(tv2[32] - 0.082306) < 1e-5)
+        #expect(abs(tv2[224] - 0.920777) < 1e-5)
 
         // 2. XMP per-channel R/G/B curves.
         let rgbCurveXMP = writeXMP("""
@@ -607,14 +606,23 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         #expect(abs(mid.y - 128.0 / 255.0) < 0.003)
         #expect(abs(mid.z - 90.0 / 255.0) < 0.003)
 
+        // RawTherapee tone curves run in sRGB gamma: sRGB 0.25 is Rec.709 0.188693, and sRGB 0.15 is 0.088318.
         let pp3Spline = try StylePresets.pp3("[Exposure]\nCurve=1;0;0;0.25;0.15;0.75;0.85;1;1;\n", name: "Spline")
-        let spline = renderRow(pp3Spline.apply(to: makeRow([SIMD3(repeating: 0.25)])))[0]
-        #expect(abs(spline.x - 0.15) < 0.003)
+        let spline = renderRow(pp3Spline.apply(to: makeRow([SIMD3(repeating: 0.188693)])))[0]
+        #expect(abs(spline.x - 0.088318) < 0.003)
 
+        // Type 3 is a control cage: it does not pass through (0.25, 0.15) but reaches 0.2 there
+        // (sRGB 0.2 is Rec.709 0.138109).
         let pp3ControlCage = try StylePresets.pp3(
-            "[Exposure]\nCurve=3;0;0;0.25;0.15;0.75;0.85;1;1;\nContrast=10\n", name: "Control cage")
-        #expect(pp3ControlCage.applied == ["Exposure.Contrast"])
-        #expect(pp3ControlCage.skipped == ["Exposure.Curve (RawTherapee control-cage curve)"])
+            "[Exposure]\nCurve=3;0;0;0.25;0.15;0.75;0.85;1;1;\n", name: "Control cage")
+        #expect(pp3ControlCage.applied == ["Exposure.Curve"])
+        #expect(pp3ControlCage.skipped.isEmpty)
+        let cage = renderRow(pp3ControlCage.apply(to: makeRow([SIMD3(repeating: 0.188693)])))[0]
+        #expect(abs(cage.x - 0.138109) < 0.003)
+        let withContrast = try StylePresets.pp3(
+            "[Exposure]\nCurve=3;0;0;0.25;0.15;0.75;0.85;1;1;\nContrast=10\n", name: "Cage and contrast")
+        #expect(withContrast.applied == ["Exposure.Contrast", "Exposure.Curve"])
+        #expect(withContrast.approximated.contains { $0.hasPrefix("Exposure.Contrast") })
     }
 
     // MARK: - Finding #9: darktable pipeline order, exposure v3, black clamp, lut3d colorspace/formats
@@ -631,7 +639,11 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         // exposure v6: mode=0, black=0, exposure=+1.0
         let expV6 = dtLE(0) + dtLE(Float(0).bitPattern) + dtLE(Float(1).bitPattern)
             + dtLE(Float(50).bitPattern) + dtLE(Float(-4).bitPattern) + dtLE(0)
-        // lut3d: filepath[512] + colorspace=0 (sRGB) + interpolation=0 + ...
+        // lut3d: filepath[512] + colorspace=2 (gamma Rec.709) + interpolation=0 + ...
+        var lut709 = Data("invert.cube".utf8)
+        lut709.append(Data(count: 512 - lut709.count))
+        lut709.append(dtLE(2) + dtLE(0) + dtLE(0))
+        // colorspace=0 (sRGB): the table is indexed with sRGB-encoded values.
         var lutSRGB = Data("invert.cube".utf8)
         lutSRGB.append(Data(count: 512 - lutSRGB.count))
         lutSRGB.append(dtLE(0) + dtLE(0) + dtLE(0))
@@ -639,11 +651,11 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         // 1. Pipeline order: history [exposure, lut3d] == history [lut3d, exposure].
         let styleA = try StylePresets.darktable(
             dtStyle([dtPlugin(num: 0, op: "exposure", version: 6, params: expV6),
-                     dtPlugin(num: 1, op: "lut3d", version: 3, params: lutSRGB)]),
+                     dtPlugin(num: 1, op: "lut3d", version: 3, params: lut709)]),
             name: "OrderA", library: [invertURL]
         )
         let styleB = try StylePresets.darktable(
-            dtStyle([dtPlugin(num: 0, op: "lut3d", version: 3, params: lutSRGB),
+            dtStyle([dtPlugin(num: 0, op: "lut3d", version: 3, params: lut709),
                      dtPlugin(num: 1, op: "exposure", version: 6, params: expV6)]),
             name: "OrderB", library: [invertURL]
         )
@@ -656,6 +668,13 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         let expected = SIMD3<Float>(repeating: 1 - encode709(0.36))
         #expect(simd_reduce_max(simd_abs(outA - expected)) < 0.001)
         #expect(simd_reduce_max(simd_abs(outB - expected)) < 0.001)
+        let styleSRGB = try StylePresets.darktable(
+            dtStyle([dtPlugin(num: 0, op: "exposure", version: 6, params: expV6),
+                     dtPlugin(num: 1, op: "lut3d", version: 3, params: lutSRGB)]),
+            name: "SRGB", library: [invertURL]
+        )
+        let outSRGB = renderRow(styleSRGB.apply(to: orderProbe))[0]
+        #expect(simd_reduce_max(simd_abs(outSRGB - SIMD3(repeating: 0.308219))) < 0.002)
 
         // 2. Exposure v3 has black and exposure before the deflicker fields.
         let expV3 = [Float(0.02).bitPattern, Float(1).bitPattern, 0,
@@ -849,7 +868,9 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         ClutFilename=hald12.png
         """, name: "FilmSim", library: [haldURL])
         #expect(pp3.applied.contains("Film Simulation"))
+        // RawTherapee indexes the CLUT with sRGB-encoded values: R/B swap exactly, and green becomes
+        // sRGB^-1(sqrt(sRGB(0.49))) = 0.702824 in Rec.709.
         let filmOut = renderRow(pp3.apply(to: makeRow([SIMD3(0.25, 0.49, 0.81)])))[0]
-        #expect(simd_reduce_max(simd_abs(filmOut - SIMD3(0.81, 0.70, 0.25))) < 0.006)
+        #expect(simd_reduce_max(simd_abs(filmOut - SIMD3(0.81, 0.702824, 0.25))) < 0.006)
     }
 }

@@ -2,6 +2,7 @@ import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import simd
 
 public enum StockLook: String, CaseIterable, Identifiable, Sendable {
     case natural
@@ -87,18 +88,62 @@ public struct Cube: Identifiable, Sendable {
         }
     }
 
-    public struct Metadata: Sendable, Equatable {
+    /// A signal encoding a LUT declares in its title, comments or CLF descriptors, or that its
+    /// neutral ramp shows. `unknown` means neither says; Lutty does not guess beyond that.
+    public enum Encoding: String, Codable, Sendable, CaseIterable {
+        case unknown
+        case displayRec709 = "display-rec709"
+        case sLog3 = "s-log3"
+        case log
+        case linear
+
+        public var title: String {
+            switch self {
+            case .unknown: "Unknown"
+            case .displayRec709: "Display Rec.709"
+            case .sLog3: "S-Log3"
+            case .log: "Camera log"
+            case .linear: "Scene linear"
+            }
+        }
+    }
+
+    /// What a table does with input beyond its domain's upper edge. Input below the lower
+    /// edge is clamped per channel in both cases, as Resolve, OCIO and darktable do.
+    public enum OutsideDomain: String, Codable, Sendable {
+        /// Clamp per channel to the domain (CLF/CTF, whose Range operators define clamping).
+        case clamp
+        /// Pull the colour back along its ray to the domain edge, so channel ratios and hue are
+        /// kept, then continue the edge slope (never decreasing, at most 15 domain spans).
+        case extrapolate
+    }
+
+    public struct Metadata: Sendable, Equatable, Codable {
         public let comments: [String]
+        /// Input domain of the first stage (the shaper when there is one).
         public let domainMin: SIMD3<Float>
         public let domainMax: SIMD3<Float>
         public let inVideoRange: Bool
         public let outVideoRange: Bool
         public let shaperSize: Int?
         public let cubeSize: Int?
+        /// Input domain of the 3D stage when a shaper precedes it.
+        public internal(set) var cubeDomainMin: SIMD3<Float>?
+        public internal(set) var cubeDomainMax: SIMD3<Float>?
+        /// Output code depth of a `.3dl` table, declared by `Mesh` or inferred from its largest code.
+        public internal(set) var outputBitDepth: Int?
+        public internal(set) var inputEncoding: Encoding
+        public internal(set) var outputEncoding: Encoding
+        public internal(set) var outsideDomain: OutsideDomain
+        public internal(set) var analysis: LUTAnalysis?
 
         public init(comments: [String] = [], domainMin: SIMD3<Float> = .zero, domainMax: SIMD3<Float> = .one,
                     inVideoRange: Bool = false, outVideoRange: Bool = false,
-                    shaperSize: Int? = nil, cubeSize: Int? = nil) {
+                    shaperSize: Int? = nil, cubeSize: Int? = nil,
+                    cubeDomainMin: SIMD3<Float>? = nil, cubeDomainMax: SIMD3<Float>? = nil,
+                    outputBitDepth: Int? = nil, inputEncoding: Encoding = .unknown,
+                    outputEncoding: Encoding = .unknown, outsideDomain: OutsideDomain = .clamp,
+                    analysis: LUTAnalysis? = nil) {
             self.comments = comments
             self.domainMin = domainMin
             self.domainMax = domainMax
@@ -106,6 +151,13 @@ public struct Cube: Identifiable, Sendable {
             self.outVideoRange = outVideoRange
             self.shaperSize = shaperSize
             self.cubeSize = cubeSize
+            self.cubeDomainMin = cubeDomainMin
+            self.cubeDomainMax = cubeDomainMax
+            self.outputBitDepth = outputBitDepth
+            self.inputEncoding = inputEncoding
+            self.outputEncoding = outputEncoding
+            self.outsideDomain = outsideDomain
+            self.analysis = analysis
         }
     }
 
@@ -114,19 +166,25 @@ public struct Cube: Identifiable, Sendable {
         case table(StyleTable)
         case sliders(StyleSliders)
         case darktableExposure(black: Float, scale: Float)
+        /// Runs the steps and mixes the result with their input in display values.
+        case blend([Operation], strength: Float)
     }
 
     public static let supportedExtensions: Set<String> = ["cube", "3dl", "png", "clf", "ctf", "xmp", "pp3", "dtstyle"]
+    static let tableExtensions: Set<String> = ["cube", "3dl", "png", "clf", "ctf"]
 
     public let id = UUID()
     public let title: String
     public let kind: Kind
     public let applied: [String]
     public let skipped: [String]
+    /// Settings that are applied, but with a documented approximation of the original application.
+    public let approximated: [String]
     public let metadata: Metadata?
     public var partial: Bool { kind.partial }
     public var status: String { partial ? "partial" : "ready" }
-    public var canBeTechnical: Bool { kind == .cube || kind == .cube1D || kind == .clf }
+    /// Table LUTs that can replace the built-in log rendering under Input Style.
+    public var canBeTechnical: Bool { isTableLUT }
     var isTableLUT: Bool { kind == .cube || kind == .cube1D || kind == .threeDL || kind == .hald || kind == .clf }
 
     public var stockLook: StockLook? {
@@ -150,35 +208,26 @@ public struct Cube: Identifiable, Sendable {
     /// A darktable or RawTherapee LUT reference can resolve to one of the provided library URLs.
     /// Other paths recorded in a preset are treated as data and never opened.
     public init(file: URL, library: [URL] = []) throws {
+        try self.init(file: file, library: library, cache: .shared)
+    }
+
+    init(file: URL, library: [URL] = [], cache: LUTParseCache?) throws {
         let ext = file.pathExtension.lowercased()
         guard Self.supportedExtensions.contains(ext) else {
             throw LuttyError.message("Unsupported look extension: \(ext.isEmpty ? "(none)" : ext).")
         }
         let name = file.deletingPathExtension().lastPathComponent
         let data = try Self.readLookFile(file)
+        if Self.tableExtensions.contains(ext) {
+            let content = try cache?.content(data, ext: ext) ?? Self.parseContent(data, ext: ext)
+            self.init(parsed: content.resolved(name: name))
+            return
+        }
         switch ext {
-        case "png":
-            let table = try StyleTable.hald(data)
-            self.init(title: name, kind: .hald, operations: [.table(table)],
-                      metadata: Metadata(cubeSize: table.dimension))
         case "xmp":
             self = try StylePresets.xmp(data, name: name)
         case "dtstyle":
             self = try StylePresets.darktable(data, name: name, library: library)
-        case "cube":
-            let parsed = try StyleTable.cube(data: data, name: name)
-            let kind: Kind = parsed.metadata.cubeSize != nil ? .cube : .cube1D
-            self.init(title: parsed.title, kind: kind, operations: parsed.tables.map { .table($0) },
-                      metadata: parsed.metadata)
-        case "3dl":
-            let text = try StyleTable.decodeLenientText(data, format: ext)
-            let tables = try StyleTable.threeDL(text)
-            let shaperSize = tables.count > 1 ? tables.first?.dimension : nil
-            let cubeSize = tables.last?.dimension
-            self.init(title: name, kind: .threeDL, operations: tables.map { .table($0) },
-                      metadata: Metadata(shaperSize: shaperSize, cubeSize: cubeSize))
-        case "clf", "ctf":
-            self = try StyleCLF.cube(data, name: name)
         default:
             let text = try StyleTable.decodeLenientText(data, format: ext)
             self = try StylePresets.pp3(text, name: name, library: library)
@@ -186,20 +235,80 @@ public struct Cube: Identifiable, Sendable {
     }
 
     init(text: String, name: String) throws {
-        let parsed = try StyleTable.cube(text, name: name)
-        let kind: Kind = parsed.metadata.cubeSize != nil ? .cube : .cube1D
-        self.init(title: parsed.title, kind: kind, operations: parsed.tables.map { .table($0) },
+        self.init(parsed: try Self.parseLUT(Data(text.utf8), ext: "cube", name: name))
+    }
+
+    init(parsed: ParsedLUT) {
+        self.init(title: parsed.title, kind: parsed.kind, operations: parsed.tables.map { .table($0) },
                   metadata: parsed.metadata)
     }
 
     init(title: String, kind: Kind, operations: [Operation], applied: [String] = [], skipped: [String] = [],
-         metadata: Metadata? = nil) {
+         approximated: [String] = [], metadata: Metadata? = nil) {
         self.title = title
         self.kind = kind
         self.operations = operations
         self.applied = Array(Set(applied)).sorted()
         self.skipped = Array(Set(skipped)).sorted()
+        self.approximated = Array(Set(approximated)).sorted()
         self.metadata = metadata
+    }
+
+    static func parseLUT(_ data: Data, ext: String, name: String) throws -> ParsedLUT {
+        try parseContent(data, ext: ext).resolved(name: name)
+    }
+
+    /// Parses a table LUT and analyses its neutral ramp. The result depends only on the bytes, which
+    /// is what lets the parse cache key it by their digest; the file name is applied afterwards.
+    static func parseContent(_ data: Data, ext: String) throws -> LUTContent {
+        let title: String?
+        let kind: Kind
+        var tables: [StyleTable]
+        var metadata: Metadata
+        switch ext {
+        case "png":
+            let table = try StyleTable.hald(data)
+            title = nil
+            kind = .hald
+            tables = [table]
+            metadata = Metadata(cubeSize: table.dimension)
+        case "cube":
+            let parsed = try StyleTable.cube(data: data, name: "")
+            title = parsed.title.isEmpty ? nil : parsed.title
+            kind = parsed.metadata.cubeSize != nil ? .cube : .cube1D
+            tables = parsed.tables
+            metadata = parsed.metadata
+        case "3dl":
+            let text = try StyleTable.decodeLenientText(data, format: ext)
+            let parsed = try StyleTable.threeDLTables(text)
+            title = nil
+            kind = .threeDL
+            tables = parsed.tables
+            metadata = Metadata(shaperSize: parsed.tables.count > 1 ? parsed.tables.first?.dimension : nil,
+                                cubeSize: parsed.tables.last?.dimension, outputBitDepth: parsed.bitDepth)
+        case "clf", "ctf":
+            let clf = try StyleCLF.cube(data, name: "")
+            title = clf.title.isEmpty ? nil : clf.title
+            kind = .clf
+            tables = clf.operations.compactMap { operation -> StyleTable? in
+                if case .table(let table) = operation { return table }
+                return nil
+            }
+            metadata = clf.metadata ?? Metadata()
+        default:
+            throw LuttyError.message("Unsupported LUT extension: \(ext).")
+        }
+        // CLF/CTF tables keep their Range clamping; other formats extend their upper edge.
+        let outside: OutsideDomain = kind == .clf ? .clamp : .extrapolate
+        tables = tables.map { table -> StyleTable in
+            var copy = table
+            copy.extrapolates = outside == .extrapolate
+            return copy
+        }
+        metadata.outsideDomain = outside
+        let finalTables = tables
+        metadata.analysis = LUTAnalysis(ramp: { rgb in StyleTable.evaluate(finalTables, rgb) })
+        return LUTContent(fileTitle: title, kind: kind, tables: finalTables, metadata: metadata)
     }
 
     private static func readLookFile(_ file: URL) throws -> Data {
@@ -227,43 +336,153 @@ public struct Cube: Identifiable, Sendable {
     var tableOperations: [Operation] { canBeTechnical ? operations : [] }
     var lutOperations: [Operation] { isTableLUT ? operations : [] }
 
-    func apply(to image: CIImage, strength: Double = 1) -> CIImage {
+    /// The neutral-ramp analysis of a table LUT.
+    public var analysis: LUTAnalysis? { metadata?.analysis }
+
+    /// "input" when the neutral ramp looks like a log-to-display transform, otherwise "creative".
+    public var suggestedRole: String { analysis?.suggestsInputTransform == true ? "input" : "creative" }
+
+    /// A one-line import notice: the Input Style suggestion and any ramp warnings.
+    public var importNotice: String? {
+        guard let analysis else { return nil }
+        if analysis.suggestsInputTransform {
+            let profile = analysis.consistentWithSLog3 ? " (consistent with S-Log3)" : ""
+            return "\(title) looks like a log-to-display transform\(profile). To use it as an input transform, "
+                + "set Input to the camera log profile and choose it under Input Style."
+        }
+        return analysis.warnings.first.map { "\(title): \($0)" }
+    }
+
+    /// Evaluates a table LUT on the CPU, mirroring the GPU kernels. Nil for presets and stock looks.
+    func evaluate(_ rgb: SIMD3<Float>) -> SIMD3<Float>? {
+        guard isTableLUT else { return nil }
+        var tables: [StyleTable] = []
+        for operation in operations {
+            guard case .table(let table) = operation else { return nil }
+            tables.append(table)
+        }
+        return StyleTable.evaluate(tables, rgb)
+    }
+
+    /// The linear gain of a leading darktable exposure with no black offset. darktable runs exposure on
+    /// scene light, so when Lutty develops a log source the engine applies this gain ahead of its rendering.
+    public var sceneExposureGain: Float? {
+        guard kind == .dtstylePartial, case .darktableExposure(let black, let scale) = operations.first,
+              black == 0, scale.isFinite, scale > 0, scale != 1 else { return nil }
+        return scale
+    }
+
+    func apply(to image: CIImage, strength: Double = 1, sceneExposureApplied: Bool = false) -> CIImage {
         if case .stock(let stock) = operations.first { return stock.apply(to: image, strength: strength) }
-        let graded = operations.reduce(image) { image, step in
+        let steps = sceneExposureApplied && sceneExposureGain != nil ? Array(operations.dropFirst()) : operations
+        let graded = Self.run(steps, on: image)
+        guard strength < 1 else { return graded }
+        return StyleKernels.apply(StyleKernels.blend, to: image, arguments: [graded, NSNumber(value: strength)])
+    }
+
+    private static func run(_ steps: [Operation], on image: CIImage) -> CIImage {
+        steps.reduce(image) { image, step in
             switch step {
             case .stock(let stock): stock.apply(to: image, strength: 1)
             case .table(let table): table.apply(to: image)
             case .sliders(let sliders): sliders.apply(to: image)
             case .darktableExposure(let black, let scale):
                 StylePresets.applyDarktableExposure(to: image, black: black, scale: scale)
+            case .blend(let inner, let strength):
+                strength >= 1 ? run(inner, on: image)
+                    : StyleKernels.apply(StyleKernels.blend, to: image,
+                                         arguments: [run(inner, on: image), NSNumber(value: strength)])
             }
         }
-        guard strength < 1 else { return graded }
-        return StyleKernels.apply(StyleKernels.blend, to: image, arguments: [graded, NSNumber(value: strength)])
+    }
+}
+
+extension Cube.Encoding {
+    /// Encodings named in a title, comments or CLF descriptors. Names are hints, not proof:
+    /// they set the declared encoding only, never the ramp classification.
+    static func declared(in texts: [String]) -> (input: Self?, output: Self?) {
+        let text = texts.joined(separator: " ").lowercased()
+            .replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: ".", with: "")
+        func has(_ needles: [String]) -> Bool { needles.contains { text.contains($0) } }
+        var input: Self?
+        if has(["s-log3", "slog3", "s log3", "slog-3", "s-log 3"]) {
+            input = .sLog3
+        } else if has(["logc", "log-c", "log c", "v-log", "vlog", "c-log", "clog", "f-log", "flog", "n-log", "nlog",
+                       "log3g10", "apple log", "bmdfilm", "bmd film"]) {
+            input = .log
+        } else if has(["acescg", "scene linear", "scene-linear", "lin to ", "linear to "]) {
+            input = .linear
+        }
+        let output: Self? = has(["709", "srgb", "to display", "gamma 24", "gamma24"]) ? .displayRec709 : nil
+        return (input, output)
+    }
+}
+
+struct ParsedLUT: Sendable {
+    let title: String
+    let kind: Cube.Kind
+    let tables: [StyleTable]
+    let metadata: Cube.Metadata
+}
+
+/// A parse result that depends only on a file's bytes, which the parse cache stores.
+struct LUTContent: Sendable {
+    /// The title the file declares, or nil to use the file name.
+    let fileTitle: String?
+    let kind: Cube.Kind
+    let tables: [StyleTable]
+    let metadata: Cube.Metadata
+
+    /// Applies the file name: the fallback title and any encoding the names declare.
+    func resolved(name: String) -> ParsedLUT {
+        let title = fileTitle ?? name
+        var metadata = self.metadata
+        let declared = Cube.Encoding.declared(in: [title, name] + metadata.comments)
+        let log = metadata.analysis?.character == .logToDisplay
+        metadata.inputEncoding = declared.input ?? (log ? .log : .unknown)
+        metadata.outputEncoding = declared.output ?? (log ? .displayRec709 : .unknown)
+        return ParsedLUT(title: title, kind: kind, tables: tables, metadata: metadata)
     }
 }
 
 struct StyleTable: Sendable {
     let dimension: Int
     let isCurve: Bool
+    let low: SIMD3<Float>
+    let high: SIMD3<Float>
+    /// Extend beyond the upper domain edge instead of clamping; see `Cube.OutsideDomain`.
+    var extrapolates: Bool
+    /// The RGBA Float32 entries, zero-padded to whole bitmap rows and shared with the bitmap below.
+    let storage: Data
     private let bitmap: CIImage
     private let rowWidth: Int
-    private let low: SIMD3<Float>
-    private let high: SIMD3<Float>
+
+    static func valueCount(dimension: Int, isCurve: Bool) -> Int {
+        isCurve ? dimension * 4 : dimension * dimension * dimension * 4
+    }
 
     init(dimension: Int, isCurve: Bool, values: [Float],
-         low: SIMD3<Float> = .zero, high: SIMD3<Float> = .one) {
+         low: SIMD3<Float> = .zero, high: SIMD3<Float> = .one, extrapolates: Bool = false) {
+        self.init(dimension: dimension, isCurve: isCurve,
+                  storage: values.withUnsafeBufferPointer { Data(buffer: $0) },
+                  low: low, high: high, extrapolates: extrapolates)
+    }
+
+    init(dimension: Int, isCurve: Bool, storage: Data, low: SIMD3<Float>, high: SIMD3<Float>, extrapolates: Bool) {
         self.dimension = dimension
         self.isCurve = isCurve
         self.low = low
         self.high = high
+        self.extrapolates = extrapolates
         let width = isCurve ? min(dimension, 2048) : dimension * Int(ceil(sqrt(Double(dimension))))
         rowWidth = width
-        let height = (values.count / 4 + width - 1) / width
-        var padded = values
-        padded.append(contentsOf: repeatElement(0, count: width * height * 4 - values.count))
-        let data = padded.withUnsafeBufferPointer { Data(buffer: $0) }
-        bitmap = CIImage(bitmapData: data, bytesPerRow: width * 4 * MemoryLayout<Float>.size,
+        let floats = Self.valueCount(dimension: dimension, isCurve: isCurve)
+        let height = (floats / 4 + width - 1) / width
+        let paddedBytes = width * height * 4 * MemoryLayout<Float>.size
+        var padded = storage
+        if padded.count < paddedBytes { padded.append(Data(count: paddedBytes - padded.count)) }
+        self.storage = padded
+        bitmap = CIImage(bitmapData: padded, bytesPerRow: width * 4 * MemoryLayout<Float>.size,
                          size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: nil)
             .oriented(.downMirrored)
     }
@@ -273,8 +492,85 @@ struct StyleTable: Sendable {
         let kernel = isCurve ? Self.curveKernel : Self.cubeKernel
         return kernel.apply(extent: image.extent, roiCallback: { index, rect in index == 0 ? rect : table.extent },
                             arguments: [image, table, NSNumber(value: dimension), NSNumber(value: rowWidth),
-                                        StyleKernels.vector(low), StyleKernels.vector(high)]) ?? image
+                                        StyleKernels.vector(low), StyleKernels.vector(high),
+                                        NSNumber(value: extrapolates ? 1 : 0)]) ?? image
     }
+
+    // MARK: CPU reference (mirrors the kernels below)
+
+    static func evaluate(_ tables: [StyleTable], _ rgb: SIMD3<Float>) -> SIMD3<Float> {
+        tables.reduce(rgb) { $1.evaluate($0) }
+    }
+
+    func entry(_ index: Int) -> SIMD3<Float> {
+        storage.withUnsafeBytes { raw in
+            let offset = index * 4 * MemoryLayout<Float>.size
+            return SIMD3(raw.loadUnaligned(fromByteOffset: offset, as: Float.self),
+                         raw.loadUnaligned(fromByteOffset: offset + 4, as: Float.self),
+                         raw.loadUnaligned(fromByteOffset: offset + 8, as: Float.self))
+        }
+    }
+
+    func evaluate(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
+        let normalized = (rgb - low) / (high - low)
+        let last = Float(dimension - 1)
+        if isCurve {
+            let x = simd_clamp(normalized, .zero, .one) * last
+            var out = SIMD3<Float>()
+            for channel in 0..<3 {
+                let lo = min(x[channel].rounded(.down), last)
+                let hi = min(lo + 1, last)
+                let a = entry(Int(lo))[channel]
+                let b = entry(Int(hi))[channel]
+                out[channel] = a + (b - a) * (x[channel] - lo)
+            }
+            let over = simd_max(normalized - .one, .zero)
+            if extrapolates, over.max() > 0 {
+                let slope = simd_max(.zero, (entry(dimension - 1) - entry(dimension - 2)) * last)
+                out += slope * simd_min(over, SIMD3(repeating: 15))
+            }
+            return out
+        }
+        let over = normalized.max()
+        if extrapolates, over > 1 {
+            let edge = simd_clamp(simd_max(normalized, .zero) / over, .zero, .one)
+            let a = tetrahedral(edge * last)
+            let b = tetrahedral(edge * (last - 1))
+            return a + simd_max(.zero, (a - b) * last) * min(over - 1, 15)
+        }
+        return tetrahedral(simd_clamp(normalized, .zero, .one) * last)
+    }
+
+    private func tetrahedral(_ x: SIMD3<Float>) -> SIMD3<Float> {
+        let size = Float(dimension)
+        let lo = simd_min(SIMD3(x.x.rounded(.down), x.y.rounded(.down), x.z.rounded(.down)),
+                          SIMD3(repeating: size - 2))
+        let d = x - lo
+        let first: SIMD3<Float>, second: SIMD3<Float>, weights: SIMD3<Float>
+        if d.x >= d.y && d.y >= d.z {
+            first = SIMD3(1, 0, 0); second = SIMD3(1, 1, 0); weights = SIMD3(d.x, d.y, d.z)
+        } else if d.x >= d.z && d.z >= d.y {
+            first = SIMD3(1, 0, 0); second = SIMD3(1, 0, 1); weights = SIMD3(d.x, d.z, d.y)
+        } else if d.y >= d.x && d.x >= d.z {
+            first = SIMD3(0, 1, 0); second = SIMD3(1, 1, 0); weights = SIMD3(d.y, d.x, d.z)
+        } else if d.y >= d.z && d.z >= d.x {
+            first = SIMD3(0, 1, 0); second = SIMD3(0, 1, 1); weights = SIMD3(d.y, d.z, d.x)
+        } else if d.z >= d.x && d.x >= d.y {
+            first = SIMD3(0, 0, 1); second = SIMD3(1, 0, 1); weights = SIMD3(d.z, d.x, d.y)
+        } else {
+            first = SIMD3(0, 0, 1); second = SIMD3(0, 1, 1); weights = SIMD3(d.z, d.y, d.x)
+        }
+        func at(_ point: SIMD3<Float>) -> SIMD3<Float> {
+            entry(Int(point.x) + dimension * (Int(point.y) + dimension * Int(point.z)))
+        }
+        let a = at(lo)
+        let b = at(lo + first)
+        let c = at(lo + second)
+        let d111 = at(lo + .one)
+        return a + weights.x * (b - a) + weights.y * (c - b) + weights.z * (d111 - c)
+    }
+
+    // MARK: Kernels
 
     private static let sampling = """
         vec3 entry(sampler table, float i, float width) {
@@ -284,14 +580,23 @@ struct StyleTable: Sendable {
         """
 
     private static let curveKernel = CIKernel(source: sampling + """
-        kernel vec4 curve(sampler sourceImage, sampler table, float size, float width, vec3 low, vec3 high) {
+        kernel vec4 curve(sampler sourceImage, sampler table, float size, float width, vec3 low, vec3 high,
+                          float extrapolate) {
             vec4 p = unpremultiply(sample(sourceImage, samplerCoord(sourceImage)));
-            vec3 x = clamp((p.rgb - low) / (high - low), 0.0, 1.0) * (size - 1.0);
+            vec3 n = (p.rgb - low) / (high - low);
+            vec3 x = clamp(n, 0.0, 1.0) * (size - 1.0);
             vec3 lo = floor(x);
             vec3 hi = min(lo + 1.0, size - 1.0);
             vec3 a = vec3(entry(table, lo.r, width).r, entry(table, lo.g, width).g, entry(table, lo.b, width).b);
             vec3 b = vec3(entry(table, hi.r, width).r, entry(table, hi.g, width).g, entry(table, hi.b, width).b);
-            return premultiply(vec4(mix(a, b, x - lo), p.a));
+            vec3 rgb = mix(a, b, x - lo);
+            vec3 over = max(n - vec3(1.0), vec3(0.0));
+            if (extrapolate > 0.5 && max(over.r, max(over.g, over.b)) > 0.0) {
+                vec3 slope = max(vec3(0.0), (entry(table, size - 1.0, width) - entry(table, size - 2.0, width))
+                                 * (size - 1.0));
+                rgb += slope * min(over, vec3(15.0));
+            }
+            return premultiply(vec4(rgb, p.a));
         }
         """)!
 
@@ -299,10 +604,8 @@ struct StyleTable: Sendable {
         float index3D(vec3 point, float size) {
             return point.r + size * (point.g + size * point.b);
         }
-        kernel vec4 tetrahedral(sampler sourceImage, sampler table, float size, float width, vec3 low, vec3 high) {
-            vec4 p = unpremultiply(sample(sourceImage, samplerCoord(sourceImage)));
-            vec3 x = clamp((p.rgb - low) / (high - low), 0.0, 1.0) * (size - 1.0);
-            vec3 lo = min(floor(x), size - 2.0);
+        vec3 tetrahedral(sampler table, vec3 x, float size, float width) {
+            vec3 lo = min(floor(x), vec3(size - 2.0));
             vec3 d = x - lo;
             vec3 first;
             vec3 second;
@@ -323,8 +626,25 @@ struct StyleTable: Sendable {
             vec3 a = entry(table, index3D(lo, size), width);
             vec3 b = entry(table, index3D(lo + first, size), width);
             vec3 c = entry(table, index3D(lo + second, size), width);
-            vec3 d111 = entry(table, index3D(lo + 1.0, size), width);
-            vec3 rgb = a + weights.x * (b - a) + weights.y * (c - b) + weights.z * (d111 - c);
+            vec3 d111 = entry(table, index3D(lo + vec3(1.0), size), width);
+            return a + weights.x * (b - a) + weights.y * (c - b) + weights.z * (d111 - c);
+        }
+        kernel vec4 cube(sampler sourceImage, sampler table, float size, float width, vec3 low, vec3 high,
+                         float extrapolate) {
+            vec4 p = unpremultiply(sample(sourceImage, samplerCoord(sourceImage)));
+            vec3 n = (p.rgb - low) / (high - low);
+            float over = max(n.r, max(n.g, n.b));
+            vec3 rgb;
+            if (extrapolate > 0.5 && over > 1.0) {
+                // Keep channel ratios: step back along the colour's ray to the domain edge,
+                // then continue the slope of the last cell along that ray.
+                vec3 edge = clamp(max(n, vec3(0.0)) / over, 0.0, 1.0);
+                vec3 a = tetrahedral(table, edge * (size - 1.0), size, width);
+                vec3 b = tetrahedral(table, edge * (size - 2.0), size, width);
+                rgb = a + max(vec3(0.0), (a - b) * (size - 1.0)) * min(over - 1.0, 15.0);
+            } else {
+                rgb = tetrahedral(table, clamp(n, 0.0, 1.0) * (size - 1.0), size, width);
+            }
             return premultiply(vec4(rgb, p.a));
         }
         """)!
@@ -634,9 +954,12 @@ extension StyleTable {
                                      low: inputLow, high: inputHigh))
         }
 
+        let hasShaper = size1D > 0 && size3D > 0
         let metadata = Cube.Metadata(comments: comments, domainMin: reportedLow, domainMax: reportedHigh,
                                      inVideoRange: inVideoRange, outVideoRange: outVideoRange,
-                                     shaperSize: size1D > 0 ? size1D : nil, cubeSize: size3D > 0 ? size3D : nil)
+                                     shaperSize: size1D > 0 ? size1D : nil, cubeSize: size3D > 0 ? size3D : nil,
+                                     cubeDomainMin: hasShaper ? (range3D?.0 ?? .zero) : nil,
+                                     cubeDomainMax: hasShaper ? (range3D?.1 ?? .one) : nil)
         return (title, tables, metadata)
     }
 
@@ -787,6 +1110,11 @@ extension StyleTable {
     }
 
     static func threeDL(_ text: String) throws -> [StyleTable] {
+        try threeDLTables(text).tables
+    }
+
+    /// Parses a `.3dl` and reports its output code depth, declared by `Mesh` or inferred.
+    static func threeDLTables(_ text: String) throws -> (tables: [StyleTable], bitDepth: Int) {
         var expectedSize: Int?
         var explicitMaximum: Int?
         var mesh: [Int] = []
@@ -879,7 +1207,7 @@ extension StyleTable {
             }
         }
         result.append(StyleTable(dimension: size, isCurve: false, values: values))
-        return result
+        return (result, Int(log2(Double(maximum + 1)).rounded()))
     }
 
     static func hald(_ data: Data) throws -> StyleTable {
@@ -906,11 +1234,9 @@ extension StyleTable {
         return StyleTable(dimension: level * level, isCurve: false, values: values)
     }
 
+    /// Adobe and RawTherapee point curves are natural cubic splines (spec 1.4.B, TV-2).
     static func sampleCurve(_ points: [SIMD2<Float>], count: Int = 4096) -> [Float]? {
-        guard (2...1024).contains(points.count), count >= 2,
-              points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && (0...1).contains($0.x) && (0...1).contains($0.y) }),
-              zip(points, points.dropFirst()).allSatisfy({ $0.x < $1.x }) else { return nil }
-        return evaluateMonotoneCubic(points, count: count)
+        PresetMath.naturalSpline(points, count: count)
     }
 
     static func isIdentityCurve(_ samples: [Float]) -> Bool {
@@ -950,95 +1276,5 @@ extension StyleTable {
         }
         guard !identity else { return nil }
         return StyleTable(dimension: count, isCurve: true, values: values)
-    }
-
-    /// Fritsch-Carlson monotone cubic Hermite spline interpolation.
-    private static func evaluateMonotoneCubic(_ points: [SIMD2<Float>], count: Int) -> [Float] {
-        let n = points.count
-        let xs = points.map { Double($0.x) }
-        let ys = points.map { Double($0.y) }
-        var h = [Double](repeating: 0, count: n - 1)
-        var delta = [Double](repeating: 0, count: n - 1)
-        for k in 0..<(n - 1) {
-            h[k] = xs[k + 1] - xs[k]
-            delta[k] = (ys[k + 1] - ys[k]) / h[k]
-        }
-
-        var m = [Double](repeating: 0, count: n)
-        if n == 2 {
-            m[0] = delta[0]
-            m[1] = delta[0]
-        } else {
-            // Weighted harmonic mean for interior tangents (Fritsch-Butland / PCHIP).
-            for k in 1..<(n - 1) {
-                if delta[k - 1] * delta[k] <= 0 {
-                    m[k] = 0
-                } else {
-                    let w1 = 2 * h[k] + h[k - 1]
-                    let w2 = h[k] + 2 * h[k - 1]
-                    m[k] = (w1 + w2) / (w1 / delta[k - 1] + w2 / delta[k])
-                }
-            }
-            // One-sided shape-preserving endpoint tangents.
-            var m0 = ((2 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1])
-            if m0 * delta[0] <= 0 {
-                m0 = 0
-            } else if delta[0] * delta[1] <= 0 && abs(m0) > abs(3 * delta[0]) {
-                m0 = 3 * delta[0]
-            }
-            m[0] = m0
-
-            var mn = ((2 * h[n - 2] + h[n - 3]) * delta[n - 2] - h[n - 2] * delta[n - 3]) / (h[n - 2] + h[n - 3])
-            if mn * delta[n - 2] <= 0 {
-                mn = 0
-            } else if delta[n - 2] * delta[n - 3] <= 0 && abs(mn) > abs(3 * delta[n - 2]) {
-                mn = 3 * delta[n - 2]
-            }
-            m[n - 1] = mn
-
-            // Fritsch-Carlson monotonicity circle check (alpha^2 + beta^2 <= 9).
-            for k in 0..<(n - 1) {
-                if abs(delta[k]) < 1e-12 {
-                    m[k] = 0
-                    m[k + 1] = 0
-                } else {
-                    var a = m[k] / delta[k]
-                    var b = m[k + 1] / delta[k]
-                    if a < 0 { m[k] = 0; a = 0 }
-                    if b < 0 { m[k + 1] = 0; b = 0 }
-                    let r2 = a * a + b * b
-                    if r2 > 9 {
-                        let tau = 3.0 / sqrt(r2)
-                        m[k] = tau * a * delta[k]
-                        m[k + 1] = tau * b * delta[k]
-                    }
-                }
-            }
-        }
-
-        var result = [Float](repeating: 0, count: count)
-        var segment = 0
-        let denom = Double(count - 1)
-        for index in 0..<count {
-            let x = Double(index) / denom
-            let y: Double
-            if x <= xs[0] {
-                y = ys[0]
-            } else if x >= xs[n - 1] {
-                y = ys[n - 1]
-            } else {
-                while segment < n - 2 && x > xs[segment + 1] { segment += 1 }
-                let hk = h[segment]
-                let t = (x - xs[segment]) / hk
-                let oneMinusT = 1 - t
-                let h00 = (1 + 2 * t) * oneMinusT * oneMinusT
-                let h10 = t * oneMinusT * oneMinusT
-                let h01 = t * t * (3 - 2 * t)
-                let h11 = t * t * (t - 1)
-                y = h00 * ys[segment] + h10 * hk * m[segment] + h01 * ys[segment + 1] + h11 * hk * m[segment + 1]
-            }
-            result[index] = Float(min(1, max(0, y)))
-        }
-        return result
     }
 }

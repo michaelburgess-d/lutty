@@ -226,7 +226,7 @@ struct SceneDevelopment {
         gamut = GamutCompression(grade.input)
         decodesLinearLight = grade.input == .cameraRaw
         autoGains = terms?.gains ?? .one
-        pictureGains = grade.picture.sceneGains
+        pictureGains = grade.picture.sceneGains * (grade.sceneLookGain ?? 1)
         black = terms?.black ?? 0
         vibrance = terms?.vibrance ?? 0
         let lowestGain = (autoGains * pictureGains).min()
@@ -630,26 +630,38 @@ enum StyleKernels {
         }
         """
 
+    // primary = (2^EV, contrast slope, 1 + saturation, brightness offset);
+    // ranges = (shadows, highlights, unused, whites) in -1...1; color = (white-balance gains, vibrance).
     static let sliders = CIColorKernel(source: rec709 + pivotContrast + """
         kernel vec4 develop(__sample pixel, vec4 primary, vec4 ranges, vec4 color,
                             float blackPoint, float hueShift) {
             vec4 p = unpremultiply(pixel);
-            vec3 rgb = max(vec3(0.0), linearRGB(p.rgb) - vec3(blackPoint));
-            rgb /= max(0.01, 1.0 - blackPoint);
-            // Positive exposure rolls off highlights smoothly instead of hard-clipping.
-            if (primary.x > 1.0) {
-                rgb = (rgb * primary.x) / (vec3(1.0) + (primary.x - 1.0) * rgb);
-            } else {
-                rgb *= primary.x;
+            // Exposure and black point as lightroom.c and darktable apply them, in linear light:
+            // (C - black) / (2^-EV - black), exact up to the highlight knee.
+            float span = max(0.0001, 1.0 / primary.x - blackPoint);
+            vec3 rgb = max(vec3(0.0), linearRGB(p.rgb) - vec3(blackPoint)) / span;
+            // When the gain lifts input white above 1, values above the knee follow an extended
+            // Reinhard shoulder that is C1 at the knee and lands input white on display white.
+            float whiteIn = (1.0 - blackPoint) / span;
+            if (whiteIn > 1.0) {
+                float knee = 0.6;
+                float w = (whiteIn - knee) / (1.0 - knee);
+                vec3 u = max(rgb - vec3(knee), vec3(0.0)) / (1.0 - knee);
+                vec3 shaped = vec3(knee) + (1.0 - knee) * u * (vec3(1.0) + u / (w * w)) / (vec3(1.0) + u);
+                rgb = mix(rgb, shaped, step(vec3(knee), rgb));
             }
             rgb *= color.rgb;
-            rgb = displayRGB(rgb);
+            // Highlights, Shadows and Whites scale luminance, keeping channel ratios (preset spec 1.3).
             float y = luma(rgb);
-            float shadow = 1.0 - smoothstep(0.02, 0.55, y);
-            float highlight = smoothstep(0.40, 0.96, y);
-            float shift = ranges.x * shadow * 0.18 + ranges.y * highlight * 0.18
-                + ranges.z * (1.0 - smoothstep(0.0, 0.32, y)) * 0.13
-                + ranges.w * smoothstep(0.61, 1.0, y) * 0.13 + primary.w;
+            if (y > 0.0) {
+                float highlight = smoothstep(0.45, 1.0, y);
+                float shadow = 1.0 - smoothstep(0.0, 0.55, y);
+                float white = smoothstep(0.5, 1.0, y);
+                rgb *= exp2(0.8 * ranges.y * highlight * highlight + ranges.x * shadow * shadow
+                            + 0.5 * ranges.w * white);
+            }
+            rgb = displayRGB(rgb);
+            float shift = primary.w;
             float slope = max(0.2, primary.y);
             rgb = vec3(pivotContrast(rgb.r, slope), pivotContrast(rgb.g, slope), pivotContrast(rgb.b, slope)) + shift;
             float sat = saturation(clamp(rgb, 0.0, 1.0));

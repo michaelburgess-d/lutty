@@ -3,31 +3,65 @@ import CoreImage
 import Foundation
 import simd
 
+/// Global preset sliders. Exposure and black follow lightroom.c in linear light,
+/// `(C - black) / (2^-EV - black)`, exactly below a 0.6 linear knee; when the gain lifts input
+/// white above 1, an extended Reinhard shoulder above the knee lands input white on display white
+/// (Lutty has no downstream tone mapper to stand in for darktable's filmic). Highlights, Shadows and Whites are the spec's inferred
+/// luminance-ratio curves in linear light; Contrast is a bounded S-curve in display values.
 struct StyleSliders: Sendable {
     var exposure: Float = 0
     var contrast: Float = 0
     var saturation: Float = 0
     var vibrance: Float = 0
+    /// -1...1: Highlights2012 / 100.
     var highlights: Float = 0
+    /// -1...1: Shadows2012 / 100.
     var shadows: Float = 0
+    /// -1...1: Whites2012 / 100.
     var whites: Float = 0
-    var blacks: Float = 0
     var brightness: Float = 0
+    /// Linear black point; negative values lift black.
     var blackPoint: Float = 0
     var hueShift: Float = 0
     var gains: SIMD3<Float> = .one
 
     var isIdentity: Bool {
         abs(exposure) < 1e-5 && abs(contrast) < 1e-5 && abs(saturation) < 1e-5 && abs(vibrance) < 1e-5
-            && abs(highlights) < 1e-5 && abs(shadows) < 1e-5 && abs(whites) < 1e-5 && abs(blacks) < 1e-5
+            && abs(highlights) < 1e-5 && abs(shadows) < 1e-5 && abs(whites) < 1e-5
             && abs(brightness) < 1e-5 && abs(blackPoint) < 1e-5 && abs(hueShift) < 1e-5
             && simd_reduce_max(simd_abs(gains - .one)) < 1e-5
+    }
+
+    static let highlightKnee: Float = 0.6
+
+    /// CPU reference of the linear stage of the kernel, for tests.
+    func linearStage(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
+        let span = max(0.0001, exp2(-exposure) - blackPoint)
+        var value = simd_max(.zero, PresetMath.linear(rgb) - SIMD3(repeating: blackPoint)) / span
+        let whiteIn = (1 - blackPoint) / span
+        if whiteIn > 1 {
+            let knee = Self.highlightKnee
+            let w = (whiteIn - knee) / (1 - knee)
+            for channel in 0..<3 where value[channel] > knee {
+                let u = (value[channel] - knee) / (1 - knee)
+                value[channel] = knee + (1 - knee) * u * (1 + u / (w * w)) / (1 + u)
+            }
+        }
+        value *= gains
+        let y = dot(value, PresetMath.rec709Luma)
+        if y > 0 {
+            let highlight = PresetMath.smoothstep(0.45, 1, y)
+            let shadow = 1 - PresetMath.smoothstep(0, 0.55, y)
+            let white = PresetMath.smoothstep(0.5, 1, y)
+            value *= exp2(0.8 * highlights * highlight * highlight + shadows * shadow * shadow + 0.5 * whites * white)
+        }
+        return value
     }
 
     func apply(to image: CIImage) -> CIImage {
         let primary = CIVector(x: CGFloat(exp2(exposure)), y: CGFloat(1 + contrast * 0.8),
                                z: CGFloat(1 + saturation), w: CGFloat(brightness))
-        let ranges = CIVector(x: CGFloat(shadows), y: CGFloat(highlights), z: CGFloat(blacks), w: CGFloat(whites))
+        let ranges = CIVector(x: CGFloat(shadows), y: CGFloat(highlights), z: 0, w: CGFloat(whites))
         let color = CIVector(x: CGFloat(gains.x), y: CGFloat(gains.y), z: CGFloat(gains.z), w: CGFloat(vibrance))
         return StyleKernels.apply(StyleKernels.sliders, to: image,
                                   arguments: [primary, ranges, color, NSNumber(value: blackPoint),
@@ -88,6 +122,7 @@ enum StylePresets {
 
         var sliders = StyleSliders()
         var applied: [String] = []
+        var approximated: [String] = []
         var consumed: Set<String> = []
         var skippedGroups: Set<String> = []
 
@@ -114,22 +149,27 @@ enum StylePresets {
             if let v = numeric("Contrast2012"), abs(v) > 1e-4 {
                 sliders.contrast = percentage(v)
                 applied.append("Contrast2012")
+                approximated.append("Contrast2012 (bounded S-curve; Adobe's curve is unpublished)")
             }
             if let v = numeric("Highlights2012"), abs(v) > 1e-4 {
                 sliders.highlights = percentage(v)
                 applied.append("Highlights2012")
+                approximated.append("Highlights2012 (global curve; Adobe's is an undocumented local operator)")
             }
             if let v = numeric("Shadows2012"), abs(v) > 1e-4 {
                 sliders.shadows = percentage(v)
                 applied.append("Shadows2012")
+                approximated.append("Shadows2012 (global curve; Adobe's is an undocumented local operator)")
             }
             if let v = numeric("Whites2012"), abs(v) > 1e-4 {
                 sliders.whites = percentage(v)
                 applied.append("Whites2012")
+                approximated.append("Whites2012 (fixed highlight gain; Adobe's endpoint is image-adaptive)")
             }
             if let v = numeric("Blacks2012"), abs(v) > 1e-4 {
-                sliders.blacks = percentage(v)
+                sliders.blackPoint = lightroomBlack(v)
                 applied.append("Blacks2012")
+                approximated.append("Blacks2012 (darktable's open Lightroom mapping; Adobe's is image-adaptive)")
             }
         } else {
             // PV2003 / PV2010 semantics: Contrast defaults to +25, Brightness to +50, Shadows (black clip) to 5.
@@ -224,6 +264,7 @@ enum StylePresets {
             if hasGrayMixer {
                 colorOperation = .table(bakeGrayMixerTable(weights: grayMixer))
                 applied.append("B&W Mix")
+                approximated.append("B&W Mix (inferred hue weights; Adobe's are unpublished)")
             } else {
                 colorOperation = .sliders(grayscaleSliders)
             }
@@ -239,6 +280,7 @@ enum StylePresets {
             if hasHSL {
                 colorOperation = .table(bakeHSLTable(hue: hslHue, saturation: hslSat, luminance: hslLum))
                 applied.append("HSL")
+                approximated.append("HSL (smooth hue bands; Adobe's band shapes are unpublished)")
             }
         }
 
@@ -261,7 +303,44 @@ enum StylePresets {
         }
 
         let curveKey = isPV2012 ? "ToneCurvePV2012" : "ToneCurve"
-        let masterCurve = parseXMPCurve(curveKey)
+        var masterCurve = parseXMPCurve(curveKey)
+        // A named PV2012 curve stands in when no points are stored (spec 1.3). Legacy RAW
+        // presets default to "Medium Contrast", so the legacy name is treated as a default.
+        if isPV2012, curves[curveKey] == nil,
+           let curveName = fields["ToneCurveName2012"]?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            let named: [SIMD2<Float>]? = switch curveName.lowercased() {
+            case "medium contrast": [SIMD2(0, 0), SIMD2(32, 22), SIMD2(64, 56), SIMD2(128, 128), SIMD2(192, 196),
+                                     SIMD2(255, 255)]
+            case "strong contrast": [SIMD2(0, 0), SIMD2(32, 16), SIMD2(64, 50), SIMD2(128, 128), SIMD2(192, 202),
+                                     SIMD2(255, 255)]
+            default: nil
+            }
+            if let named, let samples = StyleTable.sampleCurve(named.map { $0 / 255 }) {
+                masterCurve = ("ToneCurveName2012 (\(curveName))", samples)
+            }
+        }
+        // The parametric curve runs before the point curve (lightroom.c:2022), exact per spec 1.4.A.
+        let parametricSliders = ["ParametricHighlights", "ParametricLights", "ParametricDarks", "ParametricShadows"]
+        consumed.formUnion(parametricSliders + [
+            "ParametricShadowSplit", "ParametricMidtoneSplit", "ParametricHighlightSplit",
+            "ToneCurveName2012", "ToneCurveName",
+        ])
+        let parametricValues = parametricSliders.map { Double(numeric($0) ?? 0) }
+        if parametricValues.contains(where: { abs($0) > 1e-4 }) {
+            let splits = SIMD3<Double>(Double(numeric("ParametricShadowSplit") ?? 25) / 100,
+                                       Double(numeric("ParametricMidtoneSplit") ?? 50) / 100,
+                                       Double(numeric("ParametricHighlightSplit") ?? 75) / 100)
+            if let parametric = PresetMath.parametricSamples(
+                splits: splits, highlights: parametricValues[0], lights: parametricValues[1],
+                darks: parametricValues[2], shadows: parametricValues[3]) {
+                let composed = masterCurve.map { master in parametric.map { PresetMath.lookup(master.samples, $0) } }
+                    ?? parametric
+                applied.append("Parametric tone curve")
+                masterCurve = (masterCurve?.key ?? "", composed)
+            } else {
+                skippedGroups.insert("Parametric tone curve (invalid splits)")
+            }
+        }
         let redCurve = parseXMPCurve(curveKey + "Red")
         let greenCurve = parseXMPCurve(curveKey + "Green")
         let blueCurve = parseXMPCurve(curveKey + "Blue")
@@ -270,6 +349,53 @@ enum StylePresets {
             "ToneCurveRed", "ToneCurveGreen", "ToneCurveBlue",
         ])
 
+        // Split toning (legacy) and Colour Grading (Lightroom 10+), on display values (spec 1.2 note).
+        let gradingKeys = [
+            "ColorGradeMidtoneHue", "ColorGradeMidtoneSat", "ColorGradeMidtoneLum", "ColorGradeGlobalHue",
+            "ColorGradeGlobalSat", "ColorGradeGlobalLum", "ColorGradeShadowLum", "ColorGradeHighlightLum",
+        ]
+        consumed.formUnion(gradingKeys + [
+            "SplitToningShadowHue", "SplitToningShadowSaturation", "SplitToningHighlightHue",
+            "SplitToningHighlightSaturation", "SplitToningBalance", "ColorGradeBlending", "ColorGradeBalance",
+            "ColorGradeShadowHue", "ColorGradeShadowSat", "ColorGradeHighlightHue", "ColorGradeHighlightSat",
+        ])
+        let shadowHue = numeric("SplitToningShadowHue") ?? numeric("ColorGradeShadowHue") ?? 0
+        let shadowSat = numeric("SplitToningShadowSaturation") ?? numeric("ColorGradeShadowSat") ?? 0
+        let highlightHue = numeric("SplitToningHighlightHue") ?? numeric("ColorGradeHighlightHue") ?? 0
+        let highlightSat = numeric("SplitToningHighlightSaturation") ?? numeric("ColorGradeHighlightSat") ?? 0
+        let toningBalance = bounded(numeric("SplitToningBalance") ?? numeric("ColorGradeBalance") ?? 0, -100, 100)
+        let blending = numeric("ColorGradeBlending")
+        let hasWheelSaturation = shadowSat > 1e-4 || highlightSat > 1e-4
+        // Pre-LR10 presets behave as Blending 100, which is legacy split toning.
+        let usesGrading = gradingKeys.contains { abs(numeric($0) ?? 0) > 1e-4 }
+            || (hasWheelSaturation && blending.map { abs($0 - 100) > 1e-4 } == true)
+        var toningOperation: Cube.Operation?
+        if usesGrading {
+            var grade = PresetMath.ColorGrade()
+            grade.shadows = .init(hue: shadowHue, saturation: shadowSat, luminance: numeric("ColorGradeShadowLum") ?? 0)
+            grade.midtones = .init(hue: numeric("ColorGradeMidtoneHue") ?? 0, saturation: numeric("ColorGradeMidtoneSat") ?? 0,
+                                   luminance: numeric("ColorGradeMidtoneLum") ?? 0)
+            grade.highlights = .init(hue: highlightHue, saturation: highlightSat,
+                                     luminance: numeric("ColorGradeHighlightLum") ?? 0)
+            grade.global = .init(hue: numeric("ColorGradeGlobalHue") ?? 0, saturation: numeric("ColorGradeGlobalSat") ?? 0,
+                                 luminance: numeric("ColorGradeGlobalLum") ?? 0)
+            grade.blending = blending ?? 50
+            grade.balance = toningBalance
+            if !grade.isIdentity {
+                let graded = grade
+                toningOperation = .table(PresetMath.bake3D { graded.apply($0) })
+                applied.append("Color Grading")
+                approximated.append("Color Grading (inferred zone masks; Adobe's equations are unpublished)")
+            }
+        } else if hasWheelSaturation {
+            let toning = PresetMath.SplitToning.lightroom(shadowHue: shadowHue, shadowSaturation: shadowSat,
+                                                          highlightHue: highlightHue, highlightSaturation: highlightSat,
+                                                          balance: toningBalance)
+            toningOperation = .table(PresetMath.bake3D { toning.apply($0) })
+            applied.append("Split Toning")
+            approximated.append("Split Toning (darktable's open Lightroom mapping)")
+        }
+
         var operations: [Cube.Operation] = []
         if !sliders.isIdentity {
             operations.append(.sliders(sliders))
@@ -277,13 +403,14 @@ enum StylePresets {
         if let curveTable = StyleTable.rgbToneCurve(master: masterCurve?.samples, red: redCurve?.samples,
                                                     green: greenCurve?.samples, blue: blueCurve?.samples) {
             operations.append(.table(curveTable))
-            if let k = masterCurve?.key { applied.append(k) }
+            if let k = masterCurve?.key, !k.isEmpty { applied.append(k) }
             if let k = redCurve?.key { applied.append(k) }
             if let k = greenCurve?.key { applied.append(k) }
             if let k = blueCurve?.key { applied.append(k) }
         }
 
         if let colorOperation { operations.append(colorOperation) }
+        if let toningOperation { operations.append(toningOperation) }
 
         // Collect only non-default unsupported keys, grouped by feature.
         for (key, rawValue) in fields where !consumed.contains(key) && !xmpMetadataKeys.contains(key) {
@@ -313,7 +440,7 @@ enum StylePresets {
             throw LuttyError.message("XMP preset has no supported non-default adjustments (unsupported: \(summary)).")
         }
         return Cube(title: name, kind: .xmpPartial, operations: operations,
-                    applied: applied, skipped: Array(skippedGroups))
+                    applied: applied, skipped: Array(skippedGroups), approximated: approximated)
     }
 
     private static func xmpFeatureGroup(for key: String) -> String {
@@ -353,122 +480,250 @@ enum StylePresets {
 
         var applied: [String] = []
         var skipped: Set<String> = []
-        var sliders = StyleSliders()
+        var approximated: [String] = []
         var operations: [Cube.Operation] = []
 
-        let exposureFields = sections["Exposure"] ?? [:]
-        func exposureNumeric(_ names: String...) -> (String, Float)? {
-            for key in names {
-                if let value = exposureFields[key], let number = Float(value), number.isFinite {
-                    return (key, number)
+        func number(_ fields: [String: String], _ key: String) -> Float? {
+            guard let raw = fields[key], let value = Float(raw), value.isFinite else { return nil }
+            return value
+        }
+        func isEnabled(_ fields: [String: String]) -> Bool { fields["Enabled"]?.lowercased() == "true" }
+
+        // RawTherapee pipeline order (spec 2.1): white balance, channel mixer, exposure, tone curves,
+        // saturation, RGB curves, film simulation, black and white, then the Lab stage.
+
+        // 1. [White Balance], relative to RawTherapee's 6504 K default on an already balanced image.
+        var whiteGains = SIMD3<Float>.one
+        if let fields = sections["White Balance"], fields["Enabled"]?.lowercased() != "false" {
+            let setting = (fields["Setting"] ?? "Camera").trimmingCharacters(in: .whitespaces)
+            let lower = setting.lowercased()
+            if lower == "camera" {
+                // As shot: nothing to change on a rendered image.
+            } else if lower.hasPrefix("auto") {
+                skipped.insert("White Balance (\(setting) is image-adaptive)")
+            } else if let temperature = number(fields, "Temperature") {
+                let green = number(fields, "Green") ?? 1
+                let equal = number(fields, "Equal") ?? 1
+                if let gains = PresetMath.rawTherapeeRenderedGains(temperature: Double(temperature),
+                                                                    green: Double(green), equal: Double(equal)) {
+                    if simd_reduce_max(simd_abs(gains - .one)) > 1e-4 {
+                        whiteGains = gains
+                        applied.append("White Balance")
+                        approximated.append("White Balance (relative to 6504 K, in Rec.709 rather than the camera space)")
+                    }
+                } else {
+                    skipped.insert("White Balance (temperature outside 1667-25000 K)")
                 }
-            }
-            return nil
-        }
-
-        let bwFields = sections["Black & White"] ?? [:]
-        let bwEnabled = bwFields["Enabled"]?.lowercased() == "true"
-
-        if let (key, v) = exposureNumeric("Compensation", "ExpComp"), abs(v) > 1e-4 {
-            sliders.exposure = bounded(v, -10, 10)
-            applied.append("Exposure." + key)
-        }
-        if let (key, v) = exposureNumeric("Contrast"), abs(v) > 1e-4 {
-            sliders.contrast = percentage(v)
-            applied.append("Exposure." + key)
-        }
-        if let (key, v) = exposureNumeric("Saturation"), abs(v) > 1e-4 {
-            sliders.saturation = percentage(v)
-            applied.append("Exposure." + key)
-        }
-
-        var bwTable: StyleTable?
-        if bwEnabled {
-            applied.append("Black & White")
-            let method = bwFields["Method"] ?? "Desaturation"
-            let autoMix = bwFields["Auto"]?.lowercased() == "true"
-            if method.lowercased() == "channelmixer", !autoMix,
-               let wr = bwFields["MixerRed"].flatMap(Float.init),
-               let wg = bwFields["MixerGreen"].flatMap(Float.init),
-               let wb = bwFields["MixerBlue"].flatMap(Float.init),
-               wr.isFinite, wg.isFinite, wb.isFinite {
-                let sum = wr + wg + wb
-                if abs(sum) > 1e-4 {
-                    bwTable = bakeChannelMixerGrayscale(weights: SIMD3(wr, wg, wb) / sum)
-                }
-            }
-            if bwTable == nil {
-                if method.lowercased() != "desaturation" {
-                    skipped.insert("Black & White (\(method) mix)")
+                if let bias = number(fields, "TemperatureBias"), abs(bias) > 1e-4 {
+                    skipped.insert("White Balance.TemperatureBias")
                 }
             }
         }
 
-        if !sliders.isIdentity {
-            operations.append(.sliders(sliders))
+        // 2. [Channel Mixer] in linear light, rows in permille (TV-6).
+        var mixer: simd_float3x3?
+        if let fields = sections["Channel Mixer"], isEnabled(fields) {
+            let rows = ["Red", "Green", "Blue"].map { key -> SIMD3<Float>? in
+                let parts = (fields[key] ?? "").split(separator: ";").compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
+                guard parts.count == 3, parts.allSatisfy(\.isFinite) else { return nil }
+                return SIMD3(parts[0], parts[1], parts[2]) / 1000
+            }
+            if let red = rows[0], let green = rows[1], let blue = rows[2] {
+                let matrix = simd_float3x3(rows: [red, green, blue])
+                if !simd_almost_equal_elements(matrix, matrix_identity_float3x3, 1e-5) {
+                    mixer = matrix
+                    applied.append("Channel Mixer")
+                }
+            } else {
+                skipped.insert("Channel Mixer (invalid rows)")
+            }
         }
-        // Exposure curves (Curve, Curve2).
+
+        // 3. [Exposure] compensation with highlight compression (TV-5) and black point, in linear light.
+        let exposure = sections["Exposure"] ?? [:]
+        let compensation = number(exposure, "Compensation") ?? number(exposure, "ExpComp") ?? 0
+        let highlightCompression = max(0, number(exposure, "HighlightCompr") ?? 0)
+        let highlightThreshold = min(100, max(0, number(exposure, "HighlightComprThreshold") ?? 0))
+        let black = (number(exposure, "Black") ?? 0) / 65535
+        if exposure["Auto"]?.lowercased() == "true" {
+            approximated.append("Exposure.Auto (image-adaptive; the stored values are used)")
+        }
+        if abs(compensation) > 1e-4 { applied.append("Exposure.Compensation") }
+        if highlightCompression > 1e-4 { applied.append("Exposure.HighlightCompr") }
+        if abs(black) > 1e-7 {
+            applied.append("Exposure.Black")
+            approximated.append("Exposure.Black (linear black point without the ShadowCompr roll-off)")
+        }
+        let boundedCompensation = bounded(compensation, -5, 12)
+        let boundedBlack = bounded(black, -0.25, 0.5)
+        func exposeLinear(_ value: Float) -> Float {
+            let gained = value * PresetMath.rawTherapeeExposureGain(
+                value, compensation: boundedCompensation,
+                highlightCompression: highlightCompression, threshold: highlightThreshold)
+            if boundedBlack >= 0 { return max(0, (gained - boundedBlack) / (1 - boundedBlack)) }
+            return -boundedBlack + gained * (1 + boundedBlack)
+        }
+        let exposes = abs(compensation) > 1e-4 || abs(black) > 1e-7
+        if let mixer {
+            let combined = mixer * simd_float3x3(diagonal: whiteGains)
+            operations.append(.table(PresetMath.bake3D { rgb in
+                let mixed = combined * PresetMath.linear(rgb)
+                return PresetMath.display(SIMD3(exposeLinear(mixed.x), exposeLinear(mixed.y), exposeLinear(mixed.z)))
+            }))
+        } else if exposes || whiteGains != .one {
+            operations.append(.table(PresetMath.bake1D { x, channel in
+                PresetMath.to709(exposeLinear(PresetMath.from709(x) * whiteGains[channel]))
+            }))
+        }
+
+        // 4. Brightness, Contrast and the two tone curves, in sRGB gamma (curves.cc).
+        var toneCurves: [[Float]] = []
+        if let value = number(exposure, "Brightness"), let curve = PresetMath.rawTherapeeBrightness(Double(value)) {
+            toneCurves.append(curve)
+            applied.append("Exposure.Brightness")
+        }
+        if let value = number(exposure, "Contrast"), let curve = PresetMath.rawTherapeeContrast(Double(value)) {
+            toneCurves.append(curve)
+            applied.append("Exposure.Contrast")
+            approximated.append("Exposure.Contrast (pivot 0.5; RawTherapee pivots on the image mean)")
+        }
         for (key, modeKey) in [("Curve", "CurveMode"), ("Curve2", "CurveMode2")] {
-            guard let value = exposureFields[key] else { continue }
+            guard let value = exposure[key] else { continue }
             switch pp3Curve(value) {
             case .identity:
                 break
-            case .samples(let samples):
-                if let table = StyleTable.rgbToneCurve(master: samples, red: nil, green: nil, blue: nil) {
-                    operations.append(.table(table))
-                    applied.append("Exposure." + key)
-                    if let mode = exposureFields[modeKey], !mode.isEmpty, mode.lowercased() != "standard" {
-                        skipped.insert("Exposure.\(modeKey) (\(mode))")
-                    }
+            case .samples(let samples, let note):
+                toneCurves.append(samples)
+                applied.append("Exposure." + key)
+                if let note { approximated.append("Exposure.\(key) (\(note))") }
+                if let mode = exposure[modeKey], !mode.isEmpty, mode.lowercased() != "standard" {
+                    approximated.append("Exposure.\(modeKey) (\(mode) applied as Standard)")
                 }
             case .unsupported(let reason):
                 skipped.insert("Exposure.\(key) (\(reason))")
             }
         }
+        if !toneCurves.isEmpty {
+            operations.append(.table(PresetMath.bake1D { x, _ in
+                let encoded = toneCurves.reduce(PresetMath.toSRGB(PresetMath.from709(x))) { PresetMath.lookup($1, $0) }
+                return PresetMath.to709(PresetMath.fromSRGB(encoded))
+            }))
+        }
 
-        // [RGB Curves] per-channel R/G/B curves.
-        if let rgbFields = sections["RGB Curves"], rgbFields["Enabled"]?.lowercased() == "true" {
-            func parseChannel(_ key: String) -> [Float]? {
-                guard let raw = rgbFields[key] else { return nil }
+        // 5. [Exposure] Saturation in HSV (TV-6), on linear Rec.709 rather than linear ProPhoto.
+        if let value = number(exposure, "Saturation"), abs(value) > 1e-4 {
+            let amount = bounded(value, -100, 100)
+            operations.append(.table(PresetMath.bake3D { rgb in
+                PresetMath.display(PresetMath.applyHSVSaturation(PresetMath.linear(rgb)) {
+                    PresetMath.rawTherapeeSaturation($0, amount: amount)
+                })
+            }))
+            applied.append("Exposure.Saturation")
+            approximated.append("Exposure.Saturation (HSV of linear Rec.709 rather than ProPhoto)")
+        }
+
+        // 6. [RGB Curves] per channel.
+        if let fields = sections["RGB Curves"], isEnabled(fields) {
+            func channel(_ key: String) -> [Float]? {
+                guard let raw = fields[key] else { return nil }
                 switch pp3Curve(raw) {
                 case .identity: return nil
-                case .samples(let samples): return samples
+                case .samples(let samples, let note):
+                    if let note { approximated.append("RGB Curves.\(key) (\(note))") }
+                    return samples
                 case .unsupported(let reason):
                     skipped.insert("RGB Curves.\(key) (\(reason))")
                     return nil
                 }
             }
-            let r = parseChannel("rcurve")
-            let g = parseChannel("gcurve")
-            let b = parseChannel("bcurve")
+            let r = channel("rcurve")
+            let g = channel("gcurve")
+            let b = channel("bcurve")
             if let table = StyleTable.rgbToneCurve(master: nil, red: r, green: g, blue: b) {
                 operations.append(.table(table))
                 applied.append("RGB Curves")
+                approximated.append("RGB Curves (applied to Rec.709 display values)")
             }
         }
 
-        // [Film Simulation] Hald/cube/3dl reference resolution against library.
-        if let filmFields = sections["Film Simulation"], filmFields["Enabled"]?.lowercased() == "true",
-           let clutName = filmFields["ClutFilename"], !clutName.isEmpty {
+        // 7. [Film Simulation]: the CLUT is indexed with sRGB-encoded values and blended by Strength (spec 2.3.I).
+        if let fields = sections["Film Simulation"], isEnabled(fields), let clutName = fields["ClutFilename"],
+           !clutName.isEmpty {
             if let url = libraryLUT(clutName, in: library),
                let look = try? Cube(file: url), look.isTableLUT {
-                operations.append(contentsOf: look.lutOperations)
-                applied.append("Film Simulation")
+                let strength = bounded(number(fields, "Strength") ?? 100, 0, 100) / 100
+                if strength > 1e-4 {
+                    operations.append(.blend(inSRGB(look.lutOperations), strength: strength))
+                    applied.append("Film Simulation")
+                }
             } else {
                 skipped.insert("Film Simulation (referenced LUT unavailable)")
             }
         }
 
-        if bwEnabled {
-            operations.append(bwTable.map { .table($0) } ?? .sliders(grayscaleSliders))
+        // 8. [Black & White] (spec 2.3.D).
+        let bw = sections["Black & White"] ?? [:]
+        if isEnabled(bw) {
+            applied.append("Black & White")
+            operations.append(.table(rawTherapeeMonochrome(bw, skipped: &skipped, approximated: &approximated)))
+        }
+
+        // 9. [Luminance Curve]: Lab brightness, contrast, chromaticity and L curve (spec 2.3.E).
+        if let fields = sections["Luminance Curve"], fields["Enabled"]?.lowercased() != "false" {
+            var lightness: [[Float]] = []
+            if let value = number(fields, "Brightness"), let curve = PresetMath.rawTherapeeBrightness(Double(value)) {
+                lightness.append(curve)
+                applied.append("Luminance Curve.Brightness")
+            }
+            if let value = number(fields, "Contrast"), let curve = PresetMath.rawTherapeeContrast(Double(value)) {
+                lightness.append(curve)
+                applied.append("Luminance Curve.Contrast")
+                approximated.append("Luminance Curve.Contrast (pivot 0.5; RawTherapee pivots on the image mean)")
+            }
+            if let raw = fields["LCurve"] {
+                switch pp3Curve(raw) {
+                case .identity: break
+                case .samples(let samples, let note):
+                    lightness.append(samples)
+                    applied.append("Luminance Curve.LCurve")
+                    if let note { approximated.append("Luminance Curve.LCurve (\(note))") }
+                case .unsupported(let reason):
+                    skipped.insert("Luminance Curve.LCurve (\(reason))")
+                }
+            }
+            var chroma: Float = 1
+            if let value = number(fields, "Chromaticity"), abs(value) > 1e-4 {
+                chroma = (bounded(value, -100, 100) + 100) / 100
+                applied.append("Luminance Curve.Chromaticity")
+                if let protection = number(fields, "RedAndSkinTonesProtection"), protection > 1e-4, chroma > 1 {
+                    skipped.insert("Luminance Curve.RedAndSkinTonesProtection")
+                }
+            }
+            if !lightness.isEmpty || chroma != 1 {
+                operations.append(.table(PresetMath.bake3D { rgb in
+                    var lab = PresetMath.lab(fromLinear: PresetMath.linear(rgb))
+                    lab.x = 100 * lightness.reduce(min(1, max(0, lab.x / 100))) { PresetMath.lookup($1, $0) }
+                    lab.y *= chroma
+                    lab.z *= chroma
+                    return PresetMath.display(simd_max(.zero, PresetMath.linear(fromLab: lab)))
+                }))
+                approximated.append("Luminance Curve (CIELAB with a D65 white from Rec.709)")
+            }
+            let handled: Set<String> = [
+                "Enabled", "Brightness", "Contrast", "Chromaticity", "LCurve", "RedAndSkinTonesProtection", "LCredsk",
+            ]
+            for (key, value) in fields where !handled.contains(key) && !isDefaultPP3Value(value) {
+                skipped.insert("Luminance Curve." + key)
+            }
         }
 
         // Record non-default unsupported Exposure fields.
         let handledExposure: Set<String> = [
-            "Compensation", "ExpComp", "Contrast", "Saturation",
-            "Curve", "Curve2", "CurveMode", "CurveMode2", "ClampOOG",
+            "Compensation", "ExpComp", "Contrast", "Saturation", "Brightness", "Black", "HighlightCompr",
+            "HighlightComprThreshold", "ShadowCompr", "Auto", "Clip", "Curve", "Curve2", "CurveMode", "CurveMode2",
+            "ClampOOG",
         ]
-        for (key, value) in exposureFields where !handledExposure.contains(key) {
+        for (key, value) in exposure where !handledExposure.contains(key) {
             if isDefaultPP3Value(value) { continue }
             skipped.insert("Exposure." + key)
         }
@@ -476,7 +731,8 @@ enum StylePresets {
         // Record only enabled or non-default unsupported sections.
         let handledSections: Set<String> = [
             "Version", "General", "Common Properties for Transformations", "Output",
-            "Exposure", "Black & White", "RGB Curves", "Film Simulation",
+            "Exposure", "Black & White", "RGB Curves", "Film Simulation", "White Balance", "Channel Mixer",
+            "Luminance Curve",
         ]
         for (sec, secFields) in sections where !handledSections.contains(sec) {
             if let enabled = secFields["Enabled"]?.lowercased() {
@@ -496,31 +752,116 @@ enum StylePresets {
             let summary = skipped.sorted().joined(separator: ", ")
             throw LuttyError.message("PP3 contains no supported non-default adjustments (unsupported: \(summary)).")
         }
-        return Cube(title: name, kind: .pp3Partial, operations: operations, applied: applied, skipped: Array(skipped))
+        return Cube(title: name, kind: .pp3Partial, operations: operations, applied: applied, skipped: Array(skipped),
+                    approximated: approximated)
+    }
+
+    /// RawTherapee Black & White: Desaturation keeps CIELAB L (linear luminance) with zero chroma; the
+    /// channel mixer weighs linear R, G and B (spec 2.3.D).
+    private static func rawTherapeeMonochrome(_ fields: [String: String], skipped: inout Set<String>,
+                                              approximated: inout [String]) -> StyleTable {
+        let presets: [String: SIMD3<Float>] = [
+            "normalcontrast": SIMD3(43, 33, 30), "luminance": SIMD3(30, 59, 11),
+            "orthochromatic": SIMD3(0, 42, 58), "infrared": SIMD3(-40, 200, -17),
+        ]
+        let method = (fields["Method"] ?? "Desaturation").lowercased()
+        let setting = fields["Setting"] ?? "NormalContrast"
+        var weights: SIMD3<Float>?
+        var scale: Float = 1
+        if method == "channelmixer" {
+            if fields["Auto"]?.lowercased() == "true" {
+                skipped.insert("Black & White (Auto mix is image-adaptive)")
+            } else if setting.hasPrefix("RGB-") || setting.hasPrefix("ROYGCBPM-") {
+                if let r = fields["MixerRed"].flatMap(Float.init), let g = fields["MixerGreen"].flatMap(Float.init),
+                   let b = fields["MixerBlue"].flatMap(Float.init), r.isFinite, g.isFinite, b.isFinite {
+                    weights = SIMD3(r, g, b)
+                }
+                if setting.hasPrefix("ROYGCBPM-") {
+                    approximated.append("Black & White (\(setting) secondary colour weights not applied)")
+                }
+            } else if let preset = presets[setting.lowercased()] {
+                weights = preset
+            } else {
+                skipped.insert("Black & White (\(setting) mix)")
+            }
+            if var mix = weights {
+                let sum = mix.x + mix.y + mix.z
+                if abs(sum) > 1e-4 {
+                    scale = setting.hasSuffix("-Abs") ? sum / 100 : 1
+                    mix /= sum
+                    weights = mix
+                } else {
+                    weights = nil
+                }
+            }
+        } else if method != "desaturation" {
+            skipped.insert("Black & White (\(fields["Method"] ?? method) mix)")
+        }
+        if let filter = fields["Filter"], !isDefaultPP3Value(filter) { skipped.insert("Black & White.Filter") }
+        for key in ["GammaRed", "GammaGreen", "GammaBlue", "BeforeCurve", "AfterCurve", "LuminanceCurve"]
+        where !isDefaultPP3Value(fields[key] ?? "") {
+            skipped.insert("Black & White." + key)
+        }
+        let mix = weights ?? PresetMath.rec709Luma
+        return PresetMath.bake3D { rgb in
+            let y = max(0, dot(PresetMath.linear(rgb), mix) * scale)
+            return SIMD3(repeating: PresetMath.to709(y))
+        }
+    }
+
+    /// Wraps table steps that expect sRGB-encoded input.
+    private static func inSRGB(_ steps: [Cube.Operation]) -> [Cube.Operation] {
+        let toSRGB = PresetMath.bake1D { x, _ in PresetMath.toSRGB(PresetMath.from709(x)) }
+        let fromSRGB = PresetMath.bake1D { x, _ in PresetMath.to709(PresetMath.fromSRGB(x)) }
+        return [.table(toSRGB)] + steps + [.table(fromSRGB)]
     }
 
     private enum PP3CurveResult {
         case identity
-        case samples([Float])
+        case samples([Float], note: String?)
         case unsupported(String)
     }
 
+    /// RawTherapee diagonal curves (spec 2.2): 0 linear, 1 natural spline, 2 parametric, 3 control cage.
     private static func pp3Curve(_ value: String) -> PP3CurveResult {
         let tokens = value.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
         let numbers = tokens.compactMap { Float($0) }
         guard tokens.count == numbers.count, numbers.allSatisfy(\.isFinite), let type = numbers.first else {
             return .unsupported("invalid format")
         }
-        if type == 0 { return .identity }
-        if type == 2 { return .unsupported("parametric curve") }
-        if type == 3 { return .unsupported("RawTherapee control-cage curve") }
-        guard type == 1 else { return .unsupported("curve type \(type)") }
-        guard numbers.count >= 5, numbers.count % 2 == 1 else { return .unsupported("invalid points") }
-        let points = stride(from: 1, to: numbers.count, by: 2).map { SIMD2(numbers[$0], numbers[$0 + 1]) }
-        guard let samples = StyleTable.sampleCurve(points) else {
-            return .unsupported("invalid points")
+        switch type {
+        case 0:
+            return .identity
+        case 1, 3:
+            guard numbers.count >= 5, numbers.count % 2 == 1 else { return .unsupported("invalid points") }
+            let points = stride(from: 1, to: numbers.count, by: 2).map { SIMD2(numbers[$0], numbers[$0 + 1]) }
+            let samples = type == 1
+                ? PresetMath.naturalSpline(points)
+                : PresetMath.controlCage(points.map { SIMD2(Double($0.x), Double($0.y)) })
+            guard let samples else { return .unsupported("invalid points") }
+            return PresetMath.isIdentity1D(samples) ? .identity : .samples(samples, note: nil)
+        case 2:
+            guard numbers.count == 8 || numbers.count == 9 else { return .unsupported("invalid parametric curve") }
+            let splits = SIMD3(Double(numbers[1]), Double(numbers[2]), Double(numbers[3]))
+            guard var samples = PresetMath.parametricSamples(
+                splits: splits, highlights: Double(numbers[4]), lights: Double(numbers[5]),
+                darks: Double(numbers[6]), shadows: Double(numbers[7])) else {
+                return numbers[4...7].allSatisfy { abs($0) < 1e-6 } ? .identity : .unsupported("invalid parametric curve")
+            }
+            var note: String?
+            if numbers.count == 9, abs(numbers[8] - 100) > 1e-4 {
+                let strength = bounded(numbers[8], 0, 100) / 100
+                let denom = Float(samples.count - 1)
+                samples = samples.enumerated().map { index, y in
+                    let x = Float(index) / denom
+                    return x + (y - x) * strength
+                }
+                note = "parametric strength applied as a linear mix"
+            }
+            return PresetMath.isIdentity1D(samples) ? .identity : .samples(samples, note: note)
+        default:
+            return .unsupported("curve type \(Int(type))")
         }
-        return StyleTable.isIdentityCurve(samples) ? .identity : .samples(samples)
     }
 
     private static func isDefaultPP3Value(_ value: String) -> Bool {
@@ -539,7 +880,7 @@ enum StylePresets {
             throw LuttyError.message("Invalid darktable style XML.")
         }
         let plugins = style.children.filter { $0.name == "plugin" }
-        let supported: Set<String> = ["exposure", "colorbalancergb", "lut3d"]
+        let supported: Set<String> = ["exposure", "colorbalancergb", "lut3d", "splittoning"]
 
         var enabledPlugins: [(index: Int, module: String, multiPriority: Int, node: StyleXML.Node)] = []
         var skipped: [String] = []
@@ -560,13 +901,14 @@ enum StylePresets {
             throw LuttyError.message("Unsupported darktable modules: \(unsupported.joined(separator: ", ")).")
         }
 
-        // Apply in darktable's pixelpipe order: exposure -> colorbalancergb -> lut3d.
+        // Apply in darktable's pixelpipe order: exposure -> colorbalancergb -> lut3d -> splittoning.
         func pipelineOrder(_ module: String) -> Int {
             switch module {
             case "exposure": 0
             case "colorbalancergb": 1
             case "lut3d": 2
-            default: 3
+            case "splittoning": 3
+            default: 4
             }
         }
         let ordered = enabledPlugins.sorted { lhs, rhs in
@@ -578,6 +920,7 @@ enum StylePresets {
 
         var operations: [Cube.Operation] = []
         var applied: [String] = []
+        var approximated: [String] = []
 
         for entry in ordered {
             let plugin = entry.node
@@ -590,6 +933,9 @@ enum StylePresets {
                     if values.black != 0 || values.scale != 1 {
                         operations.append(.darktableExposure(black: values.black, scale: values.scale))
                         applied.append("exposure")
+                        if values.black != 0 {
+                            approximated.append("exposure (black offset applies to display-linear values, after Lutty's log rendering)")
+                        }
                     }
                 } else {
                     skipped.append("exposure (unsupported parameters or auto exposure)")
@@ -599,10 +945,30 @@ enum StylePresets {
                     if !colorOps.isEmpty {
                         operations.append(contentsOf: colorOps)
                         applied.append("colorbalancergb (global sliders)")
+                        approximated.append("colorbalancergb (global sliders on Rec.709, not darktable's grading space)")
                         skipped.append("colorbalancergb (tonal ranges and reference points)")
                     }
                 } else {
                     skipped.append("colorbalancergb (unsupported parameters)")
+                }
+            case "splittoning":
+                if let params, params.count >= 24, let shadowHue = float(params, 0), let shadowSat = float(params, 1),
+                   let highlightHue = float(params, 2), let highlightSat = float(params, 3),
+                   let balance = float(params, 4), let compress = float(params, 5) {
+                    let toning = PresetMath.SplitToning(
+                        shadowHue: bounded(shadowHue, 0, 1), shadowSaturation: bounded(shadowSat, 0, 1),
+                        highlightHue: bounded(highlightHue, 0, 1), highlightSaturation: bounded(highlightSat, 0, 1),
+                        balance: bounded(balance, 0, 1), compress: bounded(compress, 0, 100))
+                    if !toning.isIdentity {
+                        // darktable runs split toning on its linear pipeline values (splittoning.c).
+                        operations.append(.table(PresetMath.bake3D { rgb in
+                            PresetMath.display(toning.apply(PresetMath.linear(rgb)))
+                        }))
+                        applied.append("splittoning")
+                        approximated.append("splittoning (linear Rec.709 rather than darktable's working space)")
+                    }
+                } else {
+                    skipped.append("splittoning (unsupported parameters)")
                 }
             default:
                 let bytes = params?.prefix(512).prefix { $0 != 0 }
@@ -612,7 +978,8 @@ enum StylePresets {
                     skipped.append("lut3d (requires sRGB or gamma Rec.709)")
                 } else if let path, let url = libraryLUT(path, in: library),
                           let look = try? Cube(file: url), look.isTableLUT {
-                    operations.append(contentsOf: look.lutOperations)
+                    // Colourspace 0 is sRGB: darktable indexes the table with sRGB-encoded values.
+                    operations.append(contentsOf: colorspace == 0 ? inSRGB(look.lutOperations) : look.lutOperations)
                     applied.append("lut3d")
                 } else {
                     skipped.append("lut3d (referenced LUT unavailable)")
@@ -628,7 +995,7 @@ enum StylePresets {
         }
         let title = root.child("info")?.child("name")?.value
         return Cube(title: title.flatMap { $0.isEmpty ? nil : $0 } ?? name, kind: .dtstylePartial,
-                    operations: operations, applied: applied, skipped: skipped)
+                    operations: operations, applied: applied, skipped: skipped, approximated: approximated)
     }
 
     private static func darktableHasActiveBlend(_ encoded: String) -> Bool {
@@ -846,21 +1213,6 @@ enum StylePresets {
         return StyleTable(dimension: dimension, isCurve: false, values: values)
     }
 
-    /// Affine RGB channel mixer baked into an exact 2x2x2 3D LUT.
-    private static func bakeChannelMixerGrayscale(weights: SIMD3<Float>) -> StyleTable {
-        var values: [Float] = []
-        values.reserveCapacity(8 * 4)
-        for bi in 0...1 {
-            for gi in 0...1 {
-                for ri in 0...1 {
-                    let y = min(1, max(0, weights.x * Float(ri) + weights.y * Float(gi) + weights.z * Float(bi)))
-                    values.append(y); values.append(y); values.append(y); values.append(1)
-                }
-            }
-        }
-        return StyleTable(dimension: 2, isCurve: false, values: values)
-    }
-
     private static func bakeLinearOffsetTable(offset: SIMD3<Float>, dimension: Int = 17) -> StyleTable {
         func from709(_ x: Float) -> Float {
             x < 0.081 ? x / 4.5 : pow((x + 0.099) / 1.099, 1.0 / 0.45)
@@ -940,6 +1292,17 @@ enum StylePresets {
     }
 
     private static func percentage(_ value: Float?) -> Float { bounded((value ?? 0) / 100, -1, 1) }
+
+    /// `Blacks2012` to a linear black offset, piecewise linear (darktable `lightroom.c:371-377`).
+    static func lightroomBlack(_ slider: Float) -> Float {
+        let knots: [SIMD2<Float>] = [SIMD2(-100, 0.020), SIMD2(-50, 0.005), SIMD2(0, 0), SIMD2(50, -0.005),
+                                     SIMD2(100, -0.010)]
+        let x = bounded(slider, -100, 100)
+        for (lower, upper) in zip(knots, knots.dropFirst()) where x <= upper.x {
+            return lower.y + (x - lower.x) / (upper.x - lower.x) * (upper.y - lower.y)
+        }
+        return knots[knots.count - 1].y
+    }
 }
 
 private final class StyleXML: NSObject, XMLParserDelegate {

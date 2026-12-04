@@ -239,6 +239,15 @@ public struct Grade: Sendable {
                       width: bounds.width / size.width, height: bounds.height / size.height)
     }
 
+    var lookStrength: Double { strength.isFinite ? min(1, max(0, strength)) : 0 }
+
+    /// Darktable scene exposure runs ahead of both the scene-light bloom and the display rendering.
+    var sceneLookGain: Float? {
+        guard rendersScene, lookStrength > 0, let gain = look?.sceneExposureGain,
+              gain.isFinite, gain > 0 else { return nil }
+        return pow(gain, Float(lookStrength))
+    }
+
     /// Lutty's own rendering develops log sources that have no technical input LUT, and RAW scene light.
     public var rendersScene: Bool {
         input == .cameraRaw || (input.isLog && technicalLook?.canBeTechnical != true)
@@ -359,8 +368,8 @@ public struct GradeEngine: Sendable {
                                                   removeFringing: grade.geometry.removeFringing)
         }
         result = adjustPicture(result, with: picture, includeVignette: false)
-        if let look = grade.look, grade.strength.isFinite, grade.strength > 0 {
-            result = look.apply(to: result, strength: min(1, grade.strength))
+        if let look = grade.look, grade.lookStrength > 0 {
+            result = look.apply(to: result, strength: grade.lookStrength, sceneExposureApplied: grade.sceneLookGain != nil)
         }
         let delivered = grade.cropBounds(in: result.extent)
         let crop = showFullCanvas ? framing.canvas : delivered

@@ -912,10 +912,12 @@ final class Workspace: ObservableObject {
         let source = styleFiles[look.id]?.lastPathComponent ?? title
         if look.partial {
             return [source, "Applied " + look.applied.joined(separator: ", "),
+                    look.approximated.isEmpty ? "" : "Approximated " + look.approximated.joined(separator: ", "),
                     look.skipped.isEmpty ? "" : "Skipped " + look.skipped.joined(separator: ", ")]
                 .filter { !$0.isEmpty }.joined(separator: "\n")
         }
-        return "Imported style · " + source
+        guard let analysis = look.analysis else { return "Imported style · " + source }
+        return (["Imported style · " + source, analysis.summary] + analysis.warnings).joined(separator: "\n")
     }
 
     func refreshAuto() async {
