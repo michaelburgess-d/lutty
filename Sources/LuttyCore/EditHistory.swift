@@ -220,7 +220,7 @@ public struct EditHistory: Sendable {
             }
             var entry = previous.entry
             entry.media = patches.map(\.media)
-            var moved = Transaction(entry: entry, patches: patches, key: nil, time: previous.time)
+            var moved = Transaction(entry: entry, patches: patches, key: nil, gesture: nil, time: previous.time)
             moved.undoOrder = previous.undoOrder
             transactions[index] = moved
         }
