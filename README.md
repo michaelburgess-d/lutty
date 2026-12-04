@@ -71,7 +71,7 @@ Use `frame` with a JPEG or PNG destination to save a graded frame. The direct `e
 
 - **Sony a7 IV ARW** — camera-original, 14-bit compressed, CC0, from [raw.pixls.us](https://raw.pixls.us/). The fetch script downloads and verifies the original against the archive's SHA-256.
 - **S-Log3 / S-Gamut3.Cine moving chart** — a generated CC0 fixture with 10-bit HEVC, neutral patches, color patches, a luminance ramp, and a moving marker. Its encoded channels follow the [Sony technical summary](https://www.sony.jp/ls-camera/knowledge/pdf/TechnicalSummary_for_S-Gamut3Cine_S-Gamut3_S-Log3_V1_00.pdf). It exercises log grading and video transport.
-- **Lavender videos and Sony RX100 V RAW** — three extra CC0 fixtures in the Examples tray. The 10-bit lavender log sample is derived from SDR footage. [Sources and license details](Samples/Extra/README.md)
+- **Additional examples.** The tray includes three CC0 Lavender videos and a CC0 Sony RX100 V RAW still. The 10-bit Lavender log sample is derived from SDR footage. The fifth example adapts Sarah Stierch’s *Pacific Ocean at Arena Cove* under CC BY 4.0 and retains its stereo surf recording. [Sources and license details](Samples/Extra/README.md)
 - **Warm and Cool** — generated CC0 creative 3D LUTs.
 
 Fetch the photographed ColorChecker and camera-original limited-range Sony clip for local verification with `python3 Scripts/fetch-reference-fixtures.py`. The script verifies their checksums in `.build/reference-fixtures`. The Sony clip comes from FFmpeg’s sample server for local testing only. Compare all five references with `LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json Scripts/test.sh media --filter referenceFixturesMatchViewerAndExport`. The manifest includes each source, licence and checksum.
