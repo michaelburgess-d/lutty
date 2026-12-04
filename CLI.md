@@ -64,15 +64,23 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 
 `view layout` reports the lower shelf and gallery positions. Use `view gallery filmstrip|grid` to select a media layout. `ui action preview-single-click` checks pause, and `ui action preview-double-click` checks the Media viewer’s full-screen toggle. Use `view page audio` or `ui screenshot --page audio` to target the Audio workspace.
 
+Picture recipes accept `blackPoint`, `vibrance`, `tint` and `definition` under `picture`. For example, `{"picture":{"blackPoint":0.1,"vibrance":0.2}}` changes those two controls.
+
+Style discovery and import recognise CLF and CTF process lists. Supported nodes include LUT1D, LUT3D, Matrix, Range, Log, Exponent and ASC_CDL, plus Gamma in CTF. Lutty samples the result into a 3D table bounded by the input domain. Cube imports support a 1D shaper followed by a 3D table, per-stage input ranges, domain bounds, and input/output video-range flags. Style import also supports 16-bit 3DL and Hald images up to level 12.
+
 In `edit recipe` JSON, a style layer's `mask` can be `whole`, `brush`, or `inverseBrush`. Inverse Brush starts with the style across the frame and removes it along each stroke. Set `erases: true` on an inverse stroke to restore the style. Each stroke can include an optional `feather` from 0 to 1. A value of 1 adds a soft edge one brush radius wide, and omitted feather keeps the recorded radius and hardness.
 
 Export presets are `instagram-feed`, `instagram-story` (alias `instagram-reel`), `youtube-1080p`, `youtube-4k`, `whatsapp`, `whatsapp-480p`, `high-def-image`, `high-def-video`, and `custom`, plus `prototype`. Plans accept `--aspect keep|set`, `--location include|omit`, and a JSON object via `--settings`. The full preset contract includes codec, dimensions, frame rate, audio, quality, bitrate, aspect, and metadata behavior described in [DESIGN.md](DESIGN.md). `--settings` is intended for overrides such as `{"codec":"hevc-10bit"}` and custom sizing such as `{"codec":"hevc","longEdge":480}`. Outputs use a preset suffix and receive a numeric suffix if a file already exists.
 
 `export formats` reports the available still formats and video container/codec pairs without a workspace. `media info` reports the detected container, tracks, decoder availability, and conversion warnings. Custom still exports accept `format` values `jpeg`, `png`, and `tiff`. PNG preserves alpha and padding. JPEG accepts `quality` and a six-digit RGB `jpegBackground` for transparent pixels. Custom video exports select the container and codec independently, for example `--settings '{"container":"mkv","codec":"h265","longEdge":1920}'`. Use MP4, MOV, or MKV with H.264 or HEVC, or MOV with ProRes. MKV needs local FFmpeg and FFprobe. Set `LUTTY_FFMPEG` and `LUTTY_FFPROBE` to absolute paths to override automatic discovery.
 
+Production preset settings accept `fill` values `color`, `blur`, and `matte`. For a matte, `matteWidth` is a fraction of the shorter output edge from 0 to 0.2 (default 0.04). `matteColor` is a six-digit RGB colour (default white). For example, pass `--settings '{"fill":"matte","matteWidth":0.05,"matteColor":"242424"}'`.
+
+Timeline splits snap to the nearest video sample timestamp. Video plans preserve rational preset frame rates. Check plan warnings for crop trimming to even dimensions and text font substitutions.
+
 MKV playback can create a prepared MOV in the macOS cache directory. MKV export temporarily holds both a native video and the remuxed result on the destination volume.
 
-For a target-size export, pass a byte cap in the production preset settings, for example `--settings '{"targetBytes":100000000,"audioMode":"mono","audioKbps":64}'`. Video settings accept `audioMode` values `automatic`, `stereo`, `mono`, and `none`. Use `audioKbps` to set the AAC rate per audio track. Target-size plans report the source-to-target ratio, estimated video size, planned dimensions and frame rate, and a quality-loss category. Target-size photos use JPEG. Select PNG with a pixel dimension to constrain a lossless image. A completed job reports the measured file size in `metadata.actualBytes`.
+For a target-size export, pass a byte cap in the production preset settings, for example `--settings '{"targetBytes":100000000,"audioMode":"mono","audioKbps":64}'`. Video settings accept `audioMode` values `automatic`, `stereo`, `mono`, and `none`. Use `audioKbps` to set the AAC rate per audio track. If the exact bitrate is unavailable, the encoder uses the highest supported rate within the budget. Passthrough requires neutral audio edits, an unchanged playback timeline, full duration and automatic channel selection. AAC also needs a known source bitrate within the target. Linear PCM can pass through to a MOV master without an AAC target. Target-size plans report the source-to-target ratio, estimated video size, planned dimensions and frame rate, and a quality-loss category. Target-size photos use JPEG. Select PNG with a pixel dimension to constrain a lossless image. A completed job reports the measured file size in `metadata.actualBytes`.
 
 ### Edit and batch examples
 
@@ -133,6 +141,8 @@ Generation commands use `OPENROUTER_API_KEY` by default and share Lutty’s loca
 ```
 
 The request JSON requires `modelID`, `kind` (`image`, `video`, or `svg`) and `prompt`. Optional fields include `provider`, `outputFormat`, `resolution`, `aspectRatio`, `duration` in seconds, `quality`, `generateAudio`, `stripReferenceMetadata`, `outputDirectory`, and `references`. A reference is an object such as `{"file":"reference.png","role":"reference"}`. Use `first_frame` or `last_frame` where the selected video model supports those roles. Relative reference and destination paths resolve beside the request file. If omitted, the destination is `generated/` in the workspace folder or in Lutty’s application data. Reference metadata stripping defaults to enabled.
+
+A video-frame reference records `seconds`, `input`, `rendering`, `technicalLUT`, `exposure` and `warmth`. Older references with only a timestamp use display input, standard rendering, no technical LUT and zero exposure and warmth.
 
 A plan makes no paid generation request. It returns the provider, approved price bound when available, and quote expiry. A submission requires an explicit positive maximum dollar amount and checks both local caps. The returned local job UUID is used for status, waiting, and downloads. `generate status` reads local history without a key. With a key, it can refresh remote state. `--import` adds editable files from a completed download to the specified CLI workspace. SVG jobs can return an editable PNG derivative alongside the original.
 

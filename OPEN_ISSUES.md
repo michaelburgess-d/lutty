@@ -9,7 +9,7 @@ The release worktree starts at fetched `origin/main` revision `2f27d598`. Use th
 | Item | Evidence so far | Verification still required |
 | --- | --- | --- |
 | 1a.2 workspace split | Two staged patches separate the views and eight workspace responsibilities. The first patch passes the baseline applicability check. | Compile, check member access, compare incremental rebuild timings and exercise the app. |
-| 1a.3 RNNoise packaging | The proposed 2,849,789-byte compressed asset has SHA-256 `38d0e081c55abbe17916057a96a7b3e5bd49cc5a968189e52abe3794dbecb0b8`. The source patch applies cleanly. | Independent review, integration, DSP parity and relocated app/CLI checks. |
+| 1a.3 RNNoise packaging | The proposed 2,849,789-byte compressed asset has SHA-256 `38d0e081c55abbe17916057a96a7b3e5bd49cc5a968189e52abe3794dbecb0b8`. The source patch applies cleanly. | Independent arm64 probes matched PCM and VAD over 60 frames. Fix the non-finite fallback, verify signed release packaging, and exercise Intel if available. |
 | 1b test tiers | The 39-file staged patch passes `git apply --check --whitespace=error`. | Integrate with the shared build wrapper, compile and run each tier, and measure elapsed time. |
 
 ## 1. Build and test speed (top priority)
@@ -194,7 +194,7 @@ The README update was checked against PictureAdjustments, AudioEditing, AudioLou
   - The vignette is centred on the delivered frame.
   - Behaviour of Loudness Normalize (−16 LUFS target plus a manual trim), the limiter, and the output meters versus the source waveform.
   - Mono mute behaviour.
-- **CLI.md**
+- **CLI.md** (integrated baseline fields, formats and export behaviour documented)
   - Rational preset frame rates, even-crop trimming and font-substitution warnings in export plans.
   - Nearest-sample splitting.
   - AAC bitrate rounding and passthrough eligibility.
