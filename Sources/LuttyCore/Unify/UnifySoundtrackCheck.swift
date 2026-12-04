@@ -18,19 +18,24 @@ public extension Unify {
         }
         let tracks: [AVAssetTrack]
         let asset: AVURLAsset
-        let duration: Double
+        let duration: CMTime
         do {
             asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
             tracks = try await asset.loadTracks(withMediaType: .audio)
-            duration = try await asset.load(.duration).seconds
+            duration = try await asset.load(.duration)
         } catch {
             try Task.checkCancellation()
             throw LuttyError.message("Could not read the soundtrack \(name).")
         }
         guard !tracks.isEmpty else { throw LuttyError.message("The soundtrack \(name) has no audio.") }
-        guard duration.isFinite, duration > 0 else { throw LuttyError.message("Could not read the soundtrack \(name).") }
+        guard duration.isNumeric, duration > .zero else { throw LuttyError.message("Could not read the soundtrack \(name).") }
         do {
-            _ = try UnifyPCMReader(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2)
+            let range = try await UnifyPCMStream.fullRange(tracks: tracks, fallback: duration)
+            let reader = try UnifyPCMStream(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate,
+                                            channels: 2, timeRange: range)
+            guard let first = try reader.next(), !first.samples.isEmpty else {
+                throw LuttyError.message("The soundtrack contains no decoded audio.")
+            }
         } catch {
             try Task.checkCancellation()
             throw LuttyError.message("Could not decode the audio in the soundtrack \(name).")
