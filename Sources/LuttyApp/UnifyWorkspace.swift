@@ -493,16 +493,10 @@ final class UnifyWorkspace: ObservableObject {
 
     /// The identity, size and modification time of the file at `url`, following symbolic links, or a fixed marker
     /// when it cannot be read. A file replaced or rewritten at the same path gets a new stamp.
-    /// TODO(coordinator): replace with the shared core file-identity fingerprint helper once it lands.
     nonisolated static func fileStamp(_ url: URL) -> Data {
-        var info = stat()
-        guard stat(url.path, &info) == 0 else { return Data("missing".utf8) }
-        let fields: [Int64] = [
-            Int64(info.st_dev), Int64(bitPattern: UInt64(info.st_ino)), Int64(info.st_size),
-            Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec),
-            Int64(info.st_birthtimespec.tv_sec), Int64(info.st_birthtimespec.tv_nsec),
-        ]
-        return fields.withUnsafeBytes { Data($0) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(UnifyFileFingerprint.resolved(url))) ?? Data()
     }
 
     /// Plan again when the saved grades may have changed while the Unify tab is on screen, for example after undo or

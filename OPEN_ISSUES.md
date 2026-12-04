@@ -19,6 +19,8 @@ Audio checkpoint `8b8818b` builds. Its focused 25-test run exposed two failing c
 
 Unify publication checkpoint `24035c7` builds. On the disposable ExFAT volume it wrote a decodable 2.2-second 960×540 H.264 movie with AAC, then incorrectly reported that the file had been replaced. The open descriptor's inode changed at first allocation and remained stable after fsync and close. The source and destination checks need to account for that change. Staging cleanup on that volume also needs a recheck. See `exfat-r2-new.log`, `exfat-r2-unconfirmed-probe.json` and `exfat-r2-identity-probe.txt`.
 
+The four focused Auto Frame checks passed on `ec2eee2`, including both original sharp-border regressions, the head containment suite and the new square-border suite. The shared 37-test run finished in 5.630 seconds. Eight assertions about leftover staging files still failed in Unify publication tests (`geometry-publication-checkpoint.log`). On the seven checkpoint captures the independent UX review found the transport, timeline and filmstrip aligned across all six editing tabs. Generation still needs the global tray. The review also found overlapping filmstrip labels, crop-handle interference and unclear generation controls when disconnected. One-window navigation and the text menus still need interaction evidence.
+
 ## 1. Build and test speed (top priority)
 
 Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.

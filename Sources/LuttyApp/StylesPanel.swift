@@ -9,7 +9,6 @@ struct StylesPanel: View {
     @AppStorage("LuttyStylesShowLayers") private var showLayers = true
     @AppStorage("LuttyStylesShowAdjustments") private var showSource = false
     @AppStorage("LuttyStyleAutoMethod") private var autoMethod = StyleAutoMethod.standard
-    @State private var showAutoNotes = false
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
@@ -168,7 +167,7 @@ struct StylesPanel: View {
     @ViewBuilder
     private var autoNotes: some View {
         if let report = currentReport, !report.notes.isEmpty {
-            DisclosureGroup(isExpanded: $showAutoNotes) {
+            DisclosureGroup {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(report.notes, id: \.control) { note in
                         Text("\(note.control.title) \(Self.format(note)): \(note.reason)")

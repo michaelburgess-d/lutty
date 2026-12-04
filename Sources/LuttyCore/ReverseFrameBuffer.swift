@@ -40,6 +40,13 @@ public actor ReverseFrameBuffer {
 
     public nonisolated var unownedExecutor: UnownedSerialExecutor { readerQueue.asUnownedSerialExecutor() }
 
+    /// Build a reader-owned asset from the same prepared media and edits as the player.
+    public static func open(_ url: URL, timeline: TimelineEdits,
+                            pixelSettings: [String: NSNumber]) async throws -> ReverseFrameBuffer {
+        let asset = try await timeline.asset(from: url)
+        return try await ReverseFrameBuffer(asset: asset, pixelSettings: pixelSettings)
+    }
+
     /// `asset` is the player item's asset, including timeline edits, so frame times are timeline times.
     public init(asset: AVAsset, pixelSettings: [String: NSNumber], window: CMTime = CMTime(value: 1, timescale: 1),
                 byteLimit: Int = defaultByteLimit, frameLimit: Int = defaultFrameLimit) async throws {
