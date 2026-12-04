@@ -744,7 +744,8 @@ extension Unify {
                                         redirected: "Saved as \(alternative.lastPathComponent) because \(reason).")
             }
         }
-        throw LuttyError.message("Could not find a free name beside \(destination.lastPathComponent) after \(reason).")
+        throw UnifyPublicationFailure("Could not find a free name beside \(destination.lastPathComponent) after \(reason)",
+                                      url: destination, code: EEXIST)
     }
 
     /// Put the movie `staged` (identity `movie`) at `url` without ever replacing anything there, and verify

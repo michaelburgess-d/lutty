@@ -171,12 +171,7 @@ struct TextOverlayMenu {
     }
 
     private func apply(_ label: String, _ modify: (inout TextOverlay) -> Void) {
-        guard let index = workspace.grade.textOverlays.firstIndex(where: { $0.id == overlayID }) else { return }
-        var next = workspace.grade
-        modify(&next.textOverlays[index])
-        guard next.textOverlays != workspace.grade.textOverlays else { return }
-        workspace.selectedTextOverlay = overlayID
-        workspace.edit(label, scope: .text, grade: next)
+        workspace.adjustTextOverlay(overlayID, label: label, modify)
     }
 
     // MARK: AppKit rendering for the preview canvas

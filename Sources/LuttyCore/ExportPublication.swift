@@ -14,13 +14,9 @@ package enum ExportPublication {
         guard let file = UnifyObservedFile.regularFile(at: staged), file.identity == expected, file.size > 0 else {
             throw error(ESTALE, at: staged)
         }
-        do {
-            switch try Unify.publishExclusively(staged, movie: expected, to: destination, using: fileSystem) {
-            case let .published(identity, _): return identity
-            case let .failed(code): throw error(code, at: destination)
-            }
-        } catch is UnifyUnconfirmedPublication {
-            throw error(ESTALE, at: destination)
+        switch try Unify.publishExclusively(staged, movie: expected, to: destination, using: fileSystem) {
+        case let .published(identity, _): return identity
+        case let .failed(code): throw error(code, at: destination)
         }
     }
 

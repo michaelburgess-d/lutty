@@ -1149,7 +1149,9 @@ func unifyExclusiveCopyReportsFlushOrCloseFailureEvenWhenCancelled(failClose: Bo
         defer { try? FileManager.default.removeItem(at: stage.directory) }
         let newer = try plant("newer", at: stage.target)
         let script = RenameScript { _, _, _ in EEXIST }
-        let error = try #require(throws: LuttyError.self) { try stage.publish(script) }
+        let error = try #require(throws: UnifyPublicationFailure.self) { try stage.publish(script) }
+        #expect(error.errnoCode == EEXIST)
+        #expect(UnifyInterruption.classify(error, cancelRequested: true) == .failed(error.localizedDescription))
         #expect(error.localizedDescription.contains("Could not find a free name beside Reel.mp4"))
         #expect(script.flags == Array(repeating: exclusiveFlag, count: 8))
         #expect(stage.holds(stage.target, Data("newer".utf8), newer))
@@ -1163,7 +1165,9 @@ func unifyExclusiveCopyReportsFlushOrCloseFailureEvenWhenCancelled(failClose: Bo
         defer { try? FileManager.default.removeItem(at: stage.directory) }
         let newer = try plant("newer", at: stage.target)
         let script = RenameScript { _, _, _ in EACCES }
-        let error = try #require(throws: LuttyError.self) { try stage.publish(script) }
+        let error = try #require(throws: UnifyPublicationFailure.self) { try stage.publish(script) }
+        #expect(error.errnoCode == EACCES)
+        #expect(UnifyInterruption.classify(error, cancelRequested: true) == .failed(error.localizedDescription))
         #expect(error.localizedDescription.contains(String(cString: strerror(EACCES))))
         #expect(script.flags == [exclusiveFlag])
         #expect(stage.holds(stage.target, Data("newer".utf8), newer))

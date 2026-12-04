@@ -29,6 +29,15 @@ extension Workspace {
         edit(resized ? "Resize Text Overlay" : "Move Text Overlay", scope: .text, grade: next)
     }
 
+    func adjustTextOverlay(_ id: UUID, label: String, _ modify: (inout TextOverlay) -> Void) {
+        guard let index = grade.textOverlays.firstIndex(where: { $0.id == id }) else { return }
+        var next = grade
+        modify(&next.textOverlays[index])
+        guard next.textOverlays[index] != grade.textOverlays[index] else { return }
+        selectedTextOverlay = id
+        edit(label, scope: .text, grade: next)
+    }
+
     func deleteTextOverlay(_ id: UUID) {
         guard let index = grade.textOverlays.firstIndex(where: { $0.id == id }) else { return }
         var next = grade
@@ -49,7 +58,7 @@ extension Workspace {
         var reset = Grade()
         reset.input = PreviewMedia.defaultInput(
             for: source,
-            inherited: snapshot.inheritedDefaults?[source.path]?.input.flatMap(InputProfile.init(rawValue:))
+            inherited: inheritedInput(for: source)
         )
         reset.autoMode = .off
         reset.layerStyles = importedLayerStyles

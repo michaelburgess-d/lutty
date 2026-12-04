@@ -71,9 +71,11 @@ struct ExportPublicationTests {
             }
             return result
         })
-        expectPOSIX(ESTALE) {
-            _ = try ExportPublication.publish(source, expected: expected, to: destination, using: substitute)
+        let error = try #require(throws: UnifyUnconfirmedPublication.self) {
+            try ExportPublication.publish(source, expected: expected, to: destination, using: substitute)
         }
+        #expect(ExportJobOutcome.interrupted(by: error, cancelRequested: true, destination: destination)
+            .remaining == destination)
         #expect(try Data(contentsOf: destination) == occupant)
         #expect(try Data(contentsOf: displaced) == bytes)
     }
