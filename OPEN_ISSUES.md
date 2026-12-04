@@ -123,6 +123,8 @@ This pass ran on branch `worktree-expert-pass` and is merged into `main` in `d0c
   - Video colour fill is always black, with no colour choice.
   - Saturation still uses an encoded-RGB luma mix. Moving it to Oklab would match Vibrance.
   - Vibrance has no skin-tone protection.
+  - **Verified on the integrated build.** Generation Tint, all four Unify tone controls, matching-aspect padding, transparent TIFF/PNG matte borders and selectable colour fill have passing regressions. The matte always reserves its border, including on matching frames. The Oklab Saturation and Vibrance changes pass neutral and skin-protection tests. Their colour-ramp luminance regression remains open.
+
 - **Geometry and lens: stopped before it reported.** Its edits are merged because the package builds, but nobody has reviewed them and its tests have not been run since. Changed: `Geometry.swift`, `GeometryTests.swift` (+604), `StyleBrushCanvas.swift`, `CropOverlay.swift`, the geometry section of `PicturePanel.swift`, `Viewer.swift`, and geometry CLI commands in `WorkspaceOperation.swift` and `UIActions.swift`. To do:
   - Review the diff against `2e04959`.
   - Run `GeometryTests`.
@@ -167,10 +169,12 @@ These were planned after the first fixes and deferred when the work was wrapped 
   - darktable scene-referred exposure before display rendering.
 - **Known limits that remain:**
   - Absolute RAW white balance in Lightroom presets is skipped.
-  - RawTherapee HSV Equalizer and control-cage (type 3) curves are unsupported.
+  - RawTherapee HSV Equalizer is unsupported. See the type 3 curve update below.
   - Lightroom HSL and darktable colour balance are approximations.
   - Adobe's Highlights, Shadows, Clarity and Dehaze are undocumented local operators.
   - CLF/CTF is baked to a sampled 3D LUT bounded by its input domain.
+
+**Verified on the integrated build.** The LUT model, neutral-ramp diagnostics, technical 3DL and Hald imports, and binary parse cache passed the focused LUT suite. The Lightroom, RawTherapee and darktable fidelity suites passed, including TV-4, TV-5 and TV-6 cases for the supported operators. Type 3 RawTherapee curves are now supported. Approximated and skipped preset operations are reported separately. A changed LUT already open in the app still needs the live-reload check.
 
 ### Audio
 
@@ -197,6 +201,8 @@ These were planned after the first fixes and deferred when the work was wrapped 
   - Base target-size planning on content complexity (a constant-quality probe).
   - The Picture pass added Lanczos to still and fit paths; check video downscaling separately.
 - **MKV cache.** A single oversized prepared MOV can stay available for the current request and is evicted on the next access to a different entry.
+
+**Verified on the integrated build.** The encoded HLG/PQ reference-white comparison, HLG output round trip, P3 profile and 16-bit PNG, YouTube ten-bit default and high-frame-rate bitrates, and content-complexity ranking and target-size planning passed. Explicit YouTube H.264 delivery also passed with audio and the full timeline. The SDR reference-white anchor and native HDR viewing remain under verification.
 
 ### Preview and viewer
 
