@@ -8,7 +8,7 @@ For stable incremental debug builds on CLT 27.0, prefix the wrappers below with 
 
 The repo builds with Command Line Tools and no Xcode. That needs one workaround: Swift Testing's macro plugin must be passed explicitly.
 
-Every build and test command must pass **exactly the same flags**. Changing the flag set between commands makes SwiftPM recompile the whole package, including the unchanged 15 MB RNNoise C file. That is why `swift build` below also passes the plugin path, even though only tests need it.
+The wrappers pass the same four-job limit and Swift Testing plugin path to builds and tests. Changing compiler flags between commands can force SwiftPM to recompile unchanged targets. RNNoise weights ship as a separate compressed resource.
 
 ```sh
 Scripts/build.sh core

@@ -246,6 +246,8 @@ For a built-in log profile, Auto measures scene light before the rendering, so t
 
 For video, measure up to five frames at evenly spaced points between 10% and 90% of the clip. Use the median of the resulting parameters for the entire clip to prevent changes in brightness or white balance during playback. Preview, scrub, and export use the same parameters. The inspector displays the exposure and white-balance adjustments for the selected mode.
 
+Imported creative, technical and layer styles are checked when Lutty becomes active, a file is selected or Unify plans a reel. Reloading a changed file keeps its style identity for undo, saved grades and recipes. A missing or unreadable replacement keeps the last loaded style and displays a status message.
+
 Stock looks are parametric and run after Auto, in the creative slot. Natural is identity. Rich Contrast is an S-curve with slightly lifted blacks and a warm shadow bias. Vibrant raises mid-tone saturation and leaves a hue window around orange (about 20°–45°) less boosted, so skin does not get the full saturation move. Warm and Cool are white-balance biases of about ±800 K in the grade, not a rewrite of camera white balance. Mono uses Rec.709 luminance weights. One creative occupant at a time: choosing a file look replaces the stock look, and choosing a stock look replaces the file look. Auto stays as it was.
 
 File LUT application is tetrahedral interpolation in float. Strength lerps the LUT output toward the input. Map input values into the cube’s declared domain and clamp at its bounds. Use [0, 1] for a cube with no declared domain.
@@ -362,7 +364,7 @@ No sidecar is written next to camera files in v1. A read-only camera card still 
 | Mixed log and graded clips in one folder | Input profile is per item. Apply-to-filtered copies the profile only when the user includes it. The confirm names the count of items whose profile will change. |
 | RAW color differs from Lightroom | Accepted. The RAW path is `CIRAWFilter` baseline. No camera-matching profile is claimed. |
 | Decode failure | The cell shows the filename and the AVFoundation or ImageIO error. Export skips that item and continues the queue. |
-| Disk full during export | The queue pauses and identifies the failed item. Each job writes to a temporary sibling and publishes its final filename after the encoder finishes successfully. A failed job removes its temporary output and can be retried. |
+| Disk full during export | The queue pauses jobs on the full volume. The encoder writes into private staging, using local temporary space for destination volumes that ignore ownership. If exclusive copying runs out of space after creating the destination, the failed job records the attempted path and a partial file can remain there. A retry selects a free output name. |
 
 ## Interfaces
 
