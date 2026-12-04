@@ -519,6 +519,7 @@ extension Workspace {
                 videoGeometry = geometry
                 videoPixelSettings = pixelSettings
                 sourceIsHighDynamicRange = ViewerSurface.isHighDynamicRange(descriptions)
+                adoptTaggedLogInput(descriptions, for: url)
                 videoFrameRate = rate.isFinite && rate > 0 ? rate : 30
                 sourceSize = geometry.bounds.size
                 sourceDuration = length.isFinite ? max(0, length) : 0
@@ -604,5 +605,22 @@ extension Workspace {
     func retryMatroska() {
         guard let selection, matroskaOpenFailed, MediaFormats.isMatroska(selection) else { return }
         loadVideo(selection, startingAt: TimelineEdits.roundedTime(playhead))
+    }
+
+    /// Records the clip's camera log tag (Apple Log) so `resolvedGrade` defaults to it, and switches the
+    /// opening grade to that input when the clip has no saved grade and no explicit inherited input.
+    /// The opening grade is not an edit, so this adds no undo step, automation record or saved decision;
+    /// once the user changes the input, their choice is saved and wins over the tag.
+    private func adoptTaggedLogInput(_ descriptions: [CMFormatDescription], for url: URL) {
+        let untagged = resolvedGrade(for: url, includingSelection: false).input
+        PreviewMedia.CameraLogTags.shared.record(descriptions, for: url)
+        // Leave a grade the user has already changed while the clip was loading.
+        guard selection == url, decisions[url] == nil, snapshot.edits[url.path] == nil,
+              grade.input == untagged else { return }
+        let opening = resolvedGrade(for: url, includingSelection: false).input
+        guard opening != grade.input else { return }
+        switchingMedia = true
+        defer { switchingMedia = false }
+        grade.input = opening
     }
 }

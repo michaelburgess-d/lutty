@@ -1,8 +1,10 @@
 import AVFoundation
 import CoreImage
+import CoreMedia
 import CoreVideo
 import Foundation
 import Testing
+import simd
 @testable import LuttyCore
 
 // Viewer and export must render the same pixels. These tests render one frame through the viewer
@@ -111,27 +113,234 @@ struct ViewerParityTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let clip = directory.appending(path: "aperture.mov")
         try await Self.writeApertureClip(to: clip)
-
-        let asset = AVURLAsset(url: clip)
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track,
-                                              outputSettings: try await GradeEngine.videoPixelSettings(for: track))
-        reader.add(output)
-        #expect(reader.startReading())
-        defer { reader.cancelReading() }
-        let sample = try #require(output.copyNextSampleBuffer())
-        let pixels = try #require(sample.imageBuffer)
-        #expect(CVImageBufferGetCleanRect(pixels).size == CGSize(width: 60, height: 32),
-                "the decoder dropped the clean aperture; the fixture no longer exercises it")
-
         let engine = GradeEngine()
-        let viewer = VideoFrameGeometry(naturalSize: natural, orientation: transform)
-            .present(pixels, using: engine, input: .display)
+
+        // Decode the source the way the viewer does and check what the decoder delivered.
+        let (natural, transform, pixels) = try await Self.decodedFrame(clip, at: 0.5)
+        #expect(natural == Self.aperture.size)
+        #expect(CVPixelBufferGetWidth(pixels) == Self.encoded.width && CVPixelBufferGetHeight(pixels) == Self.encoded.height)
+        // CoreVideo reports the clean rect with a lower-left origin, like Core Image: the raster rows
+        // 6..<34 of the 36-row buffer are y 2..<30. The aperture is off centre so a flipped axis shows.
+        #expect(CVImageBufferGetCleanRect(pixels) == Self.apertureInImage,
+                "the decoder dropped or moved the clean aperture; the fixture no longer exercises it")
+        // Every corner of the decoded buffer lies outside the aperture and carries the bright border.
+        let decoded = engine.videoFrame(pixels, orientation: .identity, input: .display)
+        let full = Self.pixels(decoded, in: decoded.extent, engine: engine)
+        let width = Self.encoded.width
+        for (index, corner) in [0, width - 1, full.count - width, full.count - 1].enumerated() {
+            #expect(full[corner].y > 0.8, "decoded corner \(index) is \(full[corner]), not the border")
+        }
+
+        // The viewer shows exactly the clean aperture at natural size, the right way up.
+        let geometry = VideoFrameGeometry(naturalSize: natural, orientation: transform)
+        let viewerSource = geometry.present(pixels, using: engine, input: .display)
         let export = try await ExportVideoSource(clip)
-        #expect(viewer.extent == export.bounds)
-        #expect(Self.reddest(viewer, engine: engine) < 0.12, "the viewer shows pixels outside the clean aperture")
+        #expect(viewerSource.extent == export.bounds)
+        #expect(viewerSource.extent == CGRect(origin: .zero, size: Self.aperture.size))
+        let canvas = viewerSource.extent
+        let viewer = ViewerRenderFrame(source: viewerSource, grade: Grade(), time: 0.5, bounds: canvas, zoom: 1, pan: .zero,
+                                       usesLanczos: true, exportPlan: nil).image(using: engine)
+        Self.expectApertureOnly(viewer, label: "viewer", engine: engine)
+
+        // The export recipe renders the same decoded frame to the same pixels.
+        let plan = Self.plan(width: Int(canvas.width), height: Int(canvas.height), normalizedCrop: CropGeometry.full)
+        let rendered = ProductionExport.render(viewerSource, plan: plan, grade: Grade(), engine: engine, opaque: true, time: 0.5)
+        let recipe = Self.maximumDifference(viewer, rendered, in: canvas, engine: engine)
+        #expect(recipe <= 0.002, "viewer and export recipes differ by \(recipe)")
+
+        // A real export writes the aperture only. Its file is decoded and compared with the viewer.
+        // ProRes decodes the source as 4:2:2 and the viewer as 4:2:0, so single pixels at the marker's
+        // colour edges differ by up to about 0.15; the mean stays near 0.002.
+        let output = directory.appending(path: "export.mov")
+        try await ProductionExport.run(source: clip, grade: Grade(), destination: output, preset: "high-def-video",
+                                       aspect: "keep", includeLocation: false, settings: [:])
+        let (exportNatural, exportTransform, exportPixels) = try await Self.decodedFrame(output, at: 0.5)
+        #expect(exportNatural == Self.aperture.size)
+        let exported = VideoFrameGeometry(naturalSize: exportNatural, orientation: exportTransform)
+            .present(exportPixels, using: engine, input: .display)
+        #expect(exported.extent == canvas)
+        Self.expectApertureOnly(exported, label: "export", engine: engine)
+        let mean = Self.meanDifference(viewer, exported, in: canvas, engine: engine)
+        #expect(mean <= 0.01, "viewer and exported file differ by \(mean) on average")
+    }
+
+    // MARK: Display output
+
+    @Test(.fastTest) func edrViewerShowsTheLightAnHLGExportEncodes() {
+        let engine = GradeEngine()
+        let edr = ViewerSurface(depth: .float16, extendedDynamicRange: true)
+        #expect(edr.layerColorSpace.name == CGColorSpace.extendedLinearSRGB)
+        #expect(ViewerSurface(depth: .float16, extendedDynamicRange: false).layerColorSpace.name == CGColorSpace.extendedSRGB)
+        #expect(edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: nil))
+        #expect(!edr.showsHighDynamicRange(sourceIsHDR: false, exportPlan: nil))
+        #expect(!ViewerSurface(depth: .float16, extendedDynamicRange: false).showsHighDynamicRange(sourceIsHDR: true, exportPlan: nil))
+
+        // Working values that an HDR source fills, including a highlight above the knee.
+        for working in [SIMD3<Float>(0.5, 0.4, 0.3), SIMD3<Float>(0.93, 0.9, 0.85), SIMD3<Float>(repeating: 1)] {
+            let output = edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: nil, headroom: 16, viewing: .bt1886)
+            #expect(output.isHighDynamicRange && !output.isClamped)
+            #expect(output.colorSpace === GradeEngine.rec709, "HDR light must reach the layer without colour matching")
+            let shown = Self.value(output.image, engine: engine)
+            // The light HDRTransform.hlgSignal encodes for the same working value, read back from the HLG signal.
+            let signal = HDRToneMapping.hlgSignal(working: working, sourceIsHDR: true)
+            let encoded = HDRMath.multiply(HDRMath.rec2020ToRec709, HDRMath.hlgDisplayNits(signal) / HDRToneMapping.referenceWhiteNits)
+            #expect(simd_reduce_max(simd_abs(shown - encoded)) <= 0.01 * max(1, encoded.max()),
+                    "\(working): viewer \(shown), HLG export \(encoded)")
+        }
+        // Peak white reaches 1000 cd/m² (4.93× SDR white) only when the display has that headroom.
+        let peak = Self.value(edr.output(Self.patch(.one), sourceIsHDR: true, exportPlan: nil, headroom: 16,
+                                         viewing: .standard).image, engine: engine)
+        #expect(abs(peak.x - HDRToneMapping.peakNits / HDRToneMapping.referenceWhiteNits) < 0.03)
+    }
+
+    @Test(.fastTest) func edrViewerClampsToHeadroomAlongTheHueLine() {
+        let engine = GradeEngine()
+        let edr = ViewerSurface(depth: .float16, extendedDynamicRange: true)
+        let working = SIMD3<Float>(1, 0.95, 0.7)
+        let unclamped = Self.value(edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: nil, headroom: 16,
+                                              viewing: .standard).image, engine: engine)
+        #expect(unclamped.max() > 2)
+        let clamped = Self.value(edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: nil, headroom: 2,
+                                            viewing: .standard).image, engine: engine)
+        #expect(abs(clamped.max() - 2) < 0.01)
+        let expected = ViewerHeadroom.clamp(unclamped, to: 2)
+        #expect(simd_reduce_max(simd_abs(clamped - expected)) < 0.01, "\(clamped) vs \(expected)")
+        // Ratios between channels survive, so the hue does not shift as it would with a per-channel clip.
+        #expect(abs(clamped.z / clamped.x - unclamped.z / unclamped.x) < 0.01)
+        // A display without headroom still shows SDR white at 1.0.
+        let sdrScreen = Self.value(edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: nil, headroom: 0.5,
+                                              viewing: .standard).image, engine: engine)
+        #expect(abs(sdrScreen.max() - 1) < 0.01)
+        #expect(ViewerSurface.quantizedHeadroom(3.337) == 3.3 && ViewerSurface.quantizedHeadroom(.nan) == 1)
+    }
+
+    @Test(.fastTest) func sdrDeliveriesAndStillsPreviewAsSDROnAnEDRSurface() throws {
+        let engine = GradeEngine()
+        let edr = ViewerSurface(depth: .float16, extendedDynamicRange: true)
+        let hlg = try Self.videoPlan(["dynamicRange": "hlg"])
+        let sdr = try Self.videoPlan([:])
+        #expect(hlg.dynamicRange == .hlg && sdr.dynamicRange == .sdr)
+        #expect(edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: hlg))
+        #expect(!edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: sdr))
+        // A still taken from an HDR clip is an SDR file.
+        let still = try ProductionExport.Configuration(source: URL(fileURLWithPath: "/synthetic.png"),
+                                                       preset: "high-def-image", settings: [:])
+            .resolve(bounds: CGRect(x: 0, y: 0, width: 64, height: 36), grade: Grade(), aspect: "keep", ext: "tiff")
+        #expect(!edr.showsHighDynamicRange(sourceIsHDR: true, exportPlan: still))
+        // The SDR delivery preview is the working picture matched to the layer and clamped, like the SDR file.
+        let working = SIMD3<Float>(0.6, 0.5, 0.4)
+        let output = edr.output(Self.patch(working), sourceIsHDR: true, exportPlan: sdr, headroom: 16, viewing: .standard)
+        #expect(!output.isHighDynamicRange && output.isClamped)
+        #expect(output.colorSpace.name == CGColorSpace.extendedLinearSRGB)
+        let shown = Self.value(output.image, engine: engine, colorSpace: GradeEngine.rec709)
+        #expect(simd_reduce_max(simd_abs(shown - working)) < 0.002)
+    }
+
+    @Test(.fastTest) func bt1886ViewerMatchesAStillExportAndFollowsTheSetting() throws {
+        let engine = GradeEngine()
+        let surface = ViewerSurface(depth: .float16, extendedDynamicRange: false)
+        let chart = Self.chart()
+        let still = try ProductionExport.Configuration(source: URL(fileURLWithPath: "/synthetic.png"), preset: "custom",
+                                                       settings: ["format": "png", "viewing": "bt1886"])
+            .resolve(bounds: chart.extent, grade: Grade(), aspect: "keep", ext: "png")
+        #expect(still.viewingTransform == .bt1886)
+        let rendered = ProductionExport.renderPreview(chart, plan: still, grade: Grade(), engine: engine)
+        // What the still file holds (before quantizing) and what the viewer shows for its export preview.
+        let file = StillGamutMapping.apply(still.viewingTransform.apply(to: rendered), to: .sRGB)
+        let preview = surface.output(rendered, sourceIsHDR: false, exportPlan: still, headroom: 1, viewing: .standard)
+        let bounds = CGRect(origin: .zero, size: rendered.extent.size)
+        let difference = Self.maximumDifference(preview.image, file, in: bounds, engine: engine)
+        // Half-float working values pass through linear light in the still's gamut mapping.
+        #expect(difference <= 0.003, "BT.1886 still preview and file differ by \(difference)")
+        // Without an export plan the viewer setting chooses; video plans keep the setting too.
+        #expect(ViewingTransform.forViewer(.bt1886, exportPlan: nil) == .bt1886)
+        #expect(ViewingTransform.forViewer(.standard, exportPlan: still) == .bt1886)
+        let video = try Self.videoPlan([:])
+        #expect(ViewingTransform.forViewer(.bt1886, exportPlan: video) == .bt1886)
+        let grey = Self.patch(SIMD3(repeating: 0.5))
+        let standard = Self.value(surface.output(grey, sourceIsHDR: false, exportPlan: nil, headroom: 1, viewing: .standard).image,
+                                  engine: engine)
+        let reference = Self.value(surface.output(grey, sourceIsHDR: false, exportPlan: nil, headroom: 1, viewing: .bt1886).image,
+                                   engine: engine)
+        #expect(reference.x < standard.x - 0.03, "BT.1886 shows mid grey darker than the standard transform")
+
+        let suite = "LuttyViewerParity-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(ViewingTransform.viewerSetting(defaults) == .standard)
+        defaults.set("BT1886", forKey: ViewerSurface.viewingTransformKey)
+        #expect(ViewingTransform.viewerSetting(defaults) == .bt1886)
+        defaults.set("bogus", forKey: ViewerSurface.viewingTransformKey)
+        #expect(ViewingTransform.viewerSetting(defaults) == .standard)
+    }
+
+    @Test(.fastTest) func taggedAppleLogBecomesTheDefaultUnlessAnInputIsInherited() {
+        let clip = URL(fileURLWithPath: "/Volumes/Card/IMG_\(UUID().uuidString).mov")
+        let still = URL(fileURLWithPath: "/Volumes/Card/IMG_0001.heic")
+        // Before the clip has been opened nothing is known, so the name-based default applies.
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .display)
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil, detected: .some(.appleLog)) == .appleLog)
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: .slog3Cine, detected: .some(.appleLog)) == .slog3Cine)
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: .display, detected: .some(.appleLog)) == .display,
+                "an explicit inherited input wins over the camera tag")
+        #expect(PreviewMedia.defaultInput(for: still, inherited: nil, detected: .some(.appleLog)) == .display)
+
+        let tags = PreviewMedia.CameraLogTags.shared
+        #expect(tags.profile(for: clip) == nil)
+        #expect(tags.record(.appleLog, for: clip))
+        #expect(!tags.record(.appleLog, for: clip))
+        #expect(tags.profile(for: clip) == .some(.appleLog))
+        // Once recorded, library defaults (which do not pass `detected`) agree with the viewer.
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .appleLog)
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: .display) == .display)
+        #expect(tags.record(nil, for: clip))
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .display)
+    }
+
+    @Test(.fastTest) func appleLogTagIsReadFromFormatDescriptions() throws {
+        func description(log: String?) throws -> CMFormatDescription {
+            var extensions: [CFString: Any] = [:]
+            if #available(macOS 14.2, *), let log {
+                extensions[kCMFormatDescriptionExtension_LogTransferFunction] = log
+            }
+            var format: CMFormatDescription?
+            let status = CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_AppleProRes422,
+                                                        width: 64, height: 36, extensions: extensions as CFDictionary,
+                                                        formatDescriptionOut: &format)
+            #expect(status == noErr)
+            return try #require(format)
+        }
+        guard #available(macOS 14.2, *) else { return }
+        let tagged = try description(log: kCMFormatDescriptionLogTransferFunction_AppleLog as String)
+        #expect(GradeEngine.detectedLogProfile(in: [tagged]) == .appleLog)
+        #expect(GradeEngine.detectedLogProfile(in: [try description(log: nil)]) == nil)
+        let clip = URL(fileURLWithPath: "/Volumes/Card/IMG_\(UUID().uuidString).mov")
+        #expect(PreviewMedia.CameraLogTags.shared.record([tagged], for: clip) == .appleLog)
+        #expect(PreviewMedia.defaultInput(for: clip, inherited: nil) == .appleLog)
+    }
+
+    /// A `high-def-video` plan for a one-second 64x36 clip.
+    static func videoPlan(_ settings: [String: String]) throws -> ProductionExport.Plan {
+        try ProductionExport.Configuration(source: URL(fileURLWithPath: "/synthetic.mov"), preset: "high-def-video",
+                                           settings: settings)
+            .resolve(bounds: CGRect(x: 0, y: 0, width: 64, height: 36), grade: Grade(), aspect: "keep", ext: "mov",
+                     duration: 1, fps: 30)
+    }
+
+    /// A 4x4 patch of working values.
+    static func patch(_ rgb: SIMD3<Float>) -> CIImage {
+        let color = CIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), colorSpace: GradeEngine.rec709)!
+        return CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+    }
+
+    /// One pixel rendered with `colorSpace` (default: the working space, so no colour matching).
+    static func value(_ image: CIImage, engine: GradeEngine, colorSpace: CGColorSpace = GradeEngine.rec709) -> SIMD3<Float> {
+        var pixel = [Float](repeating: 0, count: 4)
+        pixel.withUnsafeMutableBytes { buffer in
+            engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: 16,
+                                  bounds: CGRect(x: 1, y: 1, width: 1, height: 1), format: .RGBAf, colorSpace: colorSpace)
+        }
+        return SIMD3(pixel[0], pixel[1], pixel[2])
     }
 
     // MARK: Real-camera references (opt-in)
@@ -280,16 +489,71 @@ struct ViewerParityTests {
         pixels(image, in: image.extent, engine: engine).reduce(0) { max($0, $1.x - $1.y) }
     }
 
-    /// A one-second 64x36 clip with a 60x32 clean aperture and a red border outside it.
+    /// The generated clip: a 64x36 encoded picture whose 56x28 clean aperture sits 2 pixels right of
+    /// and below centre (raster x 6..<62, y 6..<34). Outside the aperture is a bright neutral border.
+    /// A neutral border differs from the picture in luma only, so 4:2:0 chroma reconstruction cannot
+    /// smear it across the aperture edge (a saturated border bleeds one pixel of colour into the
+    /// aperture in every decoder). Inside is mid grey with a blue marker in the aperture's top-left
+    /// corner, so a flipped or shifted crop shows.
+    static let encoded = (width: 64, height: 36)
+    static let aperture = CGRect(x: 6, y: 6, width: 56, height: 28)
+    /// The aperture in Core Image coordinates (lower-left origin).
+    static let apertureInImage = CGRect(x: 6, y: 2, width: 56, height: 28)
+    static let marker = 8
+
+    /// Checks a picture of the aperture: nothing of the border on any edge, the marker top left only.
+    static func expectApertureOnly(_ image: CIImage, label: String, engine: GradeEngine) {
+        let values = pixels(image, in: image.extent, engine: engine)
+        let width = Int(image.extent.width)
+        let height = Int(image.extent.height)
+        guard values.count == width * height, width > marker, height > marker else {
+            Issue.record("\(label): unexpected size \(image.extent)")
+            return
+        }
+        // Rendered rows run top-down. Grey renders near 0.43, the border near 0.92.
+        func at(_ x: Int, _ y: Int) -> SIMD4<Float> { values[y * width + x] }
+        var edge: Float = 0
+        for x in 0..<width { for y in [0, height - 1] { edge = max(edge, at(x, y).y) } }
+        for y in 0..<height { for x in [0, width - 1] { edge = max(edge, at(x, y).y) } }
+        #expect(edge < 0.6, "\(label) shows the border outside the clean aperture (\(edge))")
+        let topLeft = at(2, 2)
+        #expect(topLeft.z - topLeft.x > 0.4, "\(label): the marker is not top left (\(topLeft))")
+        for (x, y) in [(width - 3, 2), (2, height - 3), (width - 3, height - 3)] {
+            let corner = at(x, y)
+            #expect(abs(corner.z - corner.x) < 0.05 && abs(corner.y - 0.43) < 0.08,
+                    "\(label): corner (\(x), \(y)) is \(corner), not grey")
+        }
+    }
+
+    /// The natural size, preferred transform and decoded frame at `seconds`, read as the viewer reads it.
+    static func decodedFrame(_ url: URL, at seconds: Double) async throws
+        -> (natural: CGSize, transform: CGAffineTransform, pixels: CVPixelBuffer) {
+        let asset = AVURLAsset(url: url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track,
+                                              outputSettings: try await GradeEngine.videoPixelSettings(for: track))
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: seconds, preferredTimescale: 600), duration: .positiveInfinity)
+        #expect(reader.startReading())
+        defer { reader.cancelReading() }
+        let pixels = try #require(output.copyNextSampleBuffer()?.imageBuffer)
+        return (natural, transform, pixels)
+    }
+
     static func writeApertureClip(to url: URL) async throws {
+        let (width, height) = encoded
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: 64,
-            AVVideoHeightKey: 36,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
             AVVideoCleanApertureKey: [
-                AVVideoCleanApertureWidthKey: 60, AVVideoCleanApertureHeightKey: 32,
-                AVVideoCleanApertureHorizontalOffsetKey: 0, AVVideoCleanApertureVerticalOffsetKey: 0,
+                AVVideoCleanApertureWidthKey: Int(aperture.width), AVVideoCleanApertureHeightKey: Int(aperture.height),
+                // Offsets of the aperture centre from the picture centre, x right and y down.
+                AVVideoCleanApertureHorizontalOffsetKey: Int(aperture.midX) - width / 2,
+                AVVideoCleanApertureVerticalOffsetKey: Int(aperture.midY) - height / 2,
             ],
             AVVideoColorPropertiesKey: [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
@@ -300,8 +564,8 @@ struct ViewerParityTests {
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 64,
-            kCVPixelBufferHeightKey as String: 36,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
         ])
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? LuttyError.message("Writer did not start.") }
@@ -313,18 +577,21 @@ struct ViewerParityTests {
                 try await Task.sleep(for: .milliseconds(2))
             }
             var buffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, 64, 36, kCVPixelFormatType_32BGRA, nil, &buffer)
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
             guard let buffer else { throw LuttyError.message("Could not allocate a frame.") }
             CVPixelBufferLockBaseAddress(buffer, [])
             let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
             let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
-            for y in 0..<36 {
-                for x in 0..<64 {
-                    let inside = x >= 2 && x < 62 && y >= 2 && y < 34
+            for y in 0..<height {
+                for x in 0..<width {
+                    let inside = aperture.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5))
+                    let marked = inside && x < Int(aperture.minX) + marker && y < Int(aperture.minY) + marker
+                    let (red, green, blue): (UInt8, UInt8, UInt8) = !inside ? (235, 235, 235)
+                        : marked ? (40, 60, 200) : (110, 110, 110)
                     let pixel = base.advanced(by: y * rowBytes + x * 4)
-                    pixel[0] = inside ? 128 : 0
-                    pixel[1] = inside ? 128 : 0
-                    pixel[2] = inside ? 128 : 255
+                    pixel[0] = blue
+                    pixel[1] = green
+                    pixel[2] = red
                     pixel[3] = 255
                 }
             }

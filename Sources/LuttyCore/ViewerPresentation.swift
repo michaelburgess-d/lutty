@@ -105,6 +105,108 @@ public struct ViewerSurface: Sendable, Equatable {
     private static let extendedSRGB = CGColorSpace(name: CGColorSpace.extendedSRGB) ?? GradeEngine.sRGB
 }
 
+/// What the viewer hands its drawable: the picture, the colour space Core Image renders it into, and
+/// whether the destination clamps or dithers. `ViewerSurface.output` builds it from the graded
+/// working image, so the app and the parity tests share one recipe.
+public struct ViewerOutput {
+    public let image: CIImage
+    /// `CIRenderDestination.colorSpace`.
+    public let colorSpace: CGColorSpace
+    public let isClamped: Bool
+    public let isDithered: Bool
+    /// True when the image holds extended linear light for an EDR layer.
+    public let isHighDynamicRange: Bool
+}
+
+public extension ViewerSurface {
+    /// `UserDefaults` key for the SDR viewing transform: `standard` (default) or `bt1886`.
+    static let viewingTransformKey = "LuttyViewingTransform"
+
+    /// The `CAMetalLayer` colour space. An EDR layer is extended linear sRGB (Rec.709 primaries), so
+    /// HDR frames are written as linear light with 1.0 at SDR / reference white.
+    var layerColorSpace: CGColorSpace {
+        extendedDynamicRange ? Self.extendedLinearSRGB : colorSpace
+    }
+
+    /// True when the frame should be shown as HDR light: an HLG or PQ source on an EDR surface, unless
+    /// the export preview shows an SDR delivery (or a still), which must look like the SDR file.
+    func showsHighDynamicRange(sourceIsHDR: Bool, exportPlan: ProductionExport.Plan?) -> Bool {
+        guard extendedDynamicRange, sourceIsHDR else { return false }
+        guard let exportPlan else { return true }
+        return MediaFormats.StillFormat(rawValue: exportPlan.codec) == nil && exportPlan.dynamicRange == .hlg
+    }
+
+    /// Prepares the graded working image (`ViewerRenderFrame.image`) for this surface.
+    ///
+    /// - HDR (`showsHighDynamicRange`): the working image becomes linear Rec.709 light with highlights
+    ///   restored by the inverse shoulder, exactly the light an HLG export of the same frame encodes
+    ///   (`HDRTransform.hlgSignal` uses the same expansion). Light above `headroom`, the screen's current
+    ///   `maximumExtendedDynamicRangeColorComponentValue`, is scaled down along its hue line so the
+    ///   panel does not clip channels separately. Core Image renders it with the working colour space
+    ///   as destination, so the values reach the extended-linear layer without further matching.
+    /// - SDR: `viewing` is applied (BT.1886 or the QuickTime-like standard) and Core Image matches the
+    ///   working image to the layer's colour space with clamping, as before.
+    func output(_ display: CIImage, sourceIsHDR: Bool, exportPlan: ProductionExport.Plan?,
+                headroom: CGFloat, viewing: ViewingTransform) -> ViewerOutput {
+        if showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan) {
+            let light = HDRTransform.extendedLinear(display, sourceIsHDR: true)
+            return ViewerOutput(image: ViewerHeadroom.clamp(light, to: headroom), colorSpace: GradeEngine.rec709,
+                                isClamped: false, isDithered: false, isHighDynamicRange: true)
+        }
+        return ViewerOutput(image: ViewingTransform.forViewer(viewing, exportPlan: exportPlan).apply(to: display),
+                            colorSpace: layerColorSpace, isClamped: true, isDithered: isDithered,
+                            isHighDynamicRange: false)
+    }
+
+    /// EDR headroom quantized for render keys, so small brightness changes do not re-render every frame.
+    static func quantizedHeadroom(_ headroom: CGFloat) -> CGFloat {
+        guard headroom.isFinite, headroom > 1 else { return 1 }
+        return (headroom * 20).rounded(.down) / 20
+    }
+
+    private static let extendedLinearSRGB = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) ?? GradeEngine.rec709
+}
+
+public extension ViewingTransform {
+    /// The transform the viewer applies to SDR frames. A still export preview shows the plan's transform,
+    /// because the still bakes it into its pixels. Video files carry plain Rec.709, so their preview and
+    /// the normal viewer use the viewer setting (how a BT.1886 reference monitor would show the file).
+    static func forViewer(_ setting: ViewingTransform, exportPlan: ProductionExport.Plan?) -> ViewingTransform {
+        guard let exportPlan, MediaFormats.StillFormat(rawValue: exportPlan.codec) != nil else { return setting }
+        return exportPlan.viewingTransform
+    }
+
+    /// Reads the viewer setting (`ViewerSurface.viewingTransformKey`); unknown values mean standard.
+    static func viewerSetting(_ defaults: UserDefaults = .standard) -> ViewingTransform {
+        defaults.string(forKey: ViewerSurface.viewingTransformKey).flatMap { ViewingTransform(rawValue: $0.lowercased()) }
+            ?? .standard
+    }
+}
+
+/// Limits extended linear light to the display's EDR headroom without per-channel clipping.
+public enum ViewerHeadroom {
+    public static func clamp(_ light: CIImage, to headroom: CGFloat) -> CIImage {
+        let limit = headroom.isFinite ? max(1, headroom) : 1
+        return kernel.apply(extent: light.extent, arguments: [light, NSNumber(value: Double(limit))]) ?? light
+    }
+
+    /// CPU reference: colours whose largest channel exceeds `headroom` are scaled down to it.
+    static func clamp(_ rgb: SIMD3<Float>, to headroom: Float) -> SIMD3<Float> {
+        let limit = headroom.isFinite ? max(1, headroom) : 1
+        let peak = rgb.max()
+        return peak > limit ? rgb * (limit / peak) : rgb
+    }
+
+    private static let kernel = CIColorKernel(source: """
+        kernel vec4 clampHeadroom(__sample pixel, float limit) {
+            vec4 p = unpremultiply(pixel);
+            float peak = max(p.r, max(p.g, p.b));
+            if (peak > limit) { p.rgb *= limit / peak; }
+            return premultiply(p);
+        }
+        """)!
+}
+
 /// Decides when the viewer should stop magnifying a reduced still preview and render the visible
 /// region from the full-resolution source instead.
 public enum ViewerResolution {

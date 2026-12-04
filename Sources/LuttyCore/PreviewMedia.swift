@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import CoreVideo
 import Foundation
 import ImageIO
@@ -103,10 +104,52 @@ public enum PreviewMedia {
 
     /// Returns the default input profile for a media file when opening or resetting edits.
     /// A still never develops as video log: it stays Display unless it is a Sony RAW whose folder default
-    /// is RAW scene development.
-    public static func defaultInput(for source: URL, inherited: InputProfile?) -> InputProfile {
+    /// is RAW scene development. For video an explicit inherited input wins, then the log profile the
+    /// camera tagged (Apple Log), then the bundled-sample names. `detected` defaults to what
+    /// `CameraLogTags` has recorded for the file, so library grades, exports and resets agree with the
+    /// viewer once the file has been opened.
+    public static func defaultInput(for source: URL, inherited: InputProfile?,
+                                    detected: InputProfile?? = nil) -> InputProfile {
         guard GradeEngine.isVideo(source) else { return inherited?.supported(for: source) ?? .display }
-        return (inherited ?? MediaFiles.input(for: source)).supported(for: source)
+        let tagged: InputProfile? = (detected ?? CameraLogTags.shared.profile(for: source)) ?? nil
+        return (inherited ?? tagged ?? MediaFiles.input(for: source)).supported(for: source)
+    }
+
+    /// Log profiles read from video format descriptions, keyed by file. `defaultInput` is synchronous,
+    /// while reading a track's format descriptions is not, so the viewer records each tag when it
+    /// opens a clip and later defaults reuse it.
+    public final class CameraLogTags: @unchecked Sendable {
+        public static let shared = CameraLogTags()
+
+        private let lock = NSLock()
+        private var profiles: [URL: InputProfile?] = [:]
+
+        public init() {}
+
+        /// The recorded profile: `nil` when the file has not been inspected, `.some(nil)` when it has no tag.
+        public func profile(for source: URL) -> InputProfile?? {
+            lock.withLock { profiles[source.standardizedFileURL] }
+        }
+
+        /// Records the tag and returns true when it differs from what was known.
+        @discardableResult
+        public func record(_ profile: InputProfile?, for source: URL) -> Bool {
+            lock.withLock {
+                let key = source.standardizedFileURL
+                if let known = profiles[key], known == profile { return false }
+                if profiles.count >= 512 { profiles.removeAll(keepingCapacity: true) }
+                profiles[key] = profile
+                return true
+            }
+        }
+
+        /// Records the tag in already loaded format descriptions.
+        @discardableResult
+        public func record(_ descriptions: [CMFormatDescription], for source: URL) -> InputProfile? {
+            let profile = GradeEngine.detectedLogProfile(in: descriptions)
+            record(profile, for: source)
+            return profile
+        }
     }
 
     /// Uses the embedded photo thumbnail when available, or the first displayed video frame.

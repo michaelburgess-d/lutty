@@ -94,6 +94,20 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect(abs(HDRToneMapping.toSDR(1) - 0.8) < 0.0001)
     }
 
+    @Test(.fastTest) func toneMappingKneeComesFromTheReferenceWhiteAndPeakAnchors() {
+        // Both anchors hold at once: BT.2408 reference white at 80% SDR linear, 1000 cd/m² at SDR white.
+        let knee = HDRToneMapping.knee
+        #expect(knee > 0.59 && knee < 0.6)
+        #expect(abs(HDRToneMapping.toSDR(1) - HDRToneMapping.referenceWhiteSDR) < 0.00001)
+        #expect(abs(HDRToneMapping.fromSDR(HDRToneMapping.referenceWhiteSDR) - 1) < 0.0001)
+        // The shoulder leaves the identity with slope 1, so there is no visible kink at the knee.
+        let step: Float = 0.001
+        #expect(abs((HDRToneMapping.toSDR(knee + step) - knee) / step - 1) < 0.01)
+        // 75% HLG (reference white) lands on the 80% SDR level in the working encoding.
+        let white = HDRToneMapping.workingValue(signal: SIMD3(repeating: 0.75), transfer: .hlg)
+        #expect(abs(white.x - pow(0.8, 1 / HDRToneMapping.displayGamma)) < 0.0005)
+    }
+
     @Test(.fastTest) func hdrInputKernelMatchesReferenceAndPlacesHLGAndPQWhiteTogether() {
         let engine = GradeEngine()
         let cases: [(SIMD3<Float>, VideoTransfer)] = [

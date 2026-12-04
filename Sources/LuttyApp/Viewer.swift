@@ -285,6 +285,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let renderVersion = OSAllocatedUnfairLock(initialState: RenderVersion())
     private var sourceChange: AnyCancellable?
     private var redrawRequest: AnyCancellable?
+    private var displaySettingsChange: AnyCancellable?
     private var retryDraw: Task<Void, Never>?
     private var profileLastTrace: UInt64?
     private var profileLastSample: UInt64 = 0
@@ -375,6 +376,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let layerLooks: [UUID?]
         let overlays: [TextOverlay]
         let fullResolution: Bool
+        let viewing: ViewingTransform
+        let highDynamicRange: Bool
+        let headroom: CGFloat
     }
 
     init(workspace: Workspace) {
@@ -390,6 +394,25 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard let self, let view = self.view else { return }
             self.updateDrawing(in: view)
         }
+        // The viewing transform and surface preference are user defaults; moving to another display or
+        // changing its settings can change EDR headroom. Each of these chooses the surface and redraws.
+        let settings = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .map { _ in
+                ViewingTransform.viewerSetting().rawValue + "|"
+                    + (UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey) ?? "")
+            }
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+        let screens = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification))
+            .map { _ in () }
+        displaySettingsChange = settings.merge(with: screens)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                guard let self, let view = self.view else { return }
+                self.updateDrawing(in: view)
+            }
     }
 
     fileprivate func updateDrawing(in view: MTKView) {
@@ -450,7 +473,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         surfaceConfigured = true
         surface = chosen
         view.colorPixelFormat = chosen.depth.metalPixelFormat
-        view.colorspace = chosen.colorSpace
+        // EDR layers take extended linear light; SDR layers keep extended sRGB or sRGB.
+        view.colorspace = chosen.layerColorSpace
         (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = chosen.extendedDynamicRange
         lastRender = nil
     }
@@ -542,6 +566,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             fullResolution = true
         }
         let exportSize = exportPlan.map { CGSize(width: $0.width, height: $0.height) }
+        // HLG and PQ sources show their highlights on an EDR surface, limited to the screen's current
+        // headroom; SDR frames go through the viewer's viewing transform (or a still plan's).
+        let viewing = ViewingTransform.viewerSetting()
+        let sourceIsHDR = workspace.isVideo && workspace.sourceIsHighDynamicRange
+        let highDynamicRange = surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan)
+        let screen = view.window?.screen ?? NSScreen.main
+        let headroom = highDynamicRange
+            ? ViewerSurface.quantizedHeadroom(screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) : 1
         let overlays = grade.textOverlays.filter { $0.isVisible(at: time) }
         grade.textOverlays = overlays
         if let canvasView {
@@ -571,7 +603,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                             picture: grade.picture,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
-                            }, overlays: overlays, fullResolution: fullResolution)
+                            }, overlays: overlays, fullResolution: fullResolution,
+                            viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom)
         lastOverlayTime = time
         lastPan = workspace.pan
         if requestedFrame != key {
@@ -679,10 +712,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let destination = CIRenderDestination(width: Int(bounds.width), height: Int(bounds.height),
                                                       pixelFormat: submission.pixelFormat, commandBuffer: commands,
                                                       mtlTextureProvider: { target.texture() })
-                destination.colorSpace = submission.surface.colorSpace
-                destination.isClamped = submission.surface.isClamped
-                destination.isDithered = submission.surface.isDithered
-                let encoded = (try? engine.context.startTask(toRender: display, from: bounds, to: destination,
+                let output = submission.surface.output(display, sourceIsHDR: sourceIsHDR,
+                                                       exportPlan: frame.exportPlan, headroom: headroom,
+                                                       viewing: viewing)
+                destination.colorSpace = output.colorSpace
+                destination.isClamped = output.isClamped
+                destination.isDithered = output.isDithered
+                let encoded = (try? engine.context.startTask(toRender: output.image, from: bounds, to: destination,
                                                               at: .zero)) != nil
                 if trace != nil { profile?.record("viewer.encode", trace: trace, since: encodeStart, page: page) }
                 guard encoded, let drawable = target.drawable else {

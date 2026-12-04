@@ -14,8 +14,9 @@ import simd
 // - BT.2020 colour outside Rec.709 is projected onto the Rec.709 boundary along its hue line;
 //   colour inside Rec.709 is untouched.
 // - HDR → SDR keeps light below `knee` untouched and rolls the rest into an extended-Reinhard
-//   shoulder that reaches 1.0 exactly at the 1000 cd/m² peak. The shoulder is invertible, so an
-//   HLG export of an HDR source restores the highlights. SDR sources place SDR white at 203 cd/m²
+//   shoulder that passes through 0.8 at reference white (BT.2408) and reaches 1.0 exactly at the
+//   1000 cd/m² peak. The knee (about 0.5965) is derived from those two anchors, so the curve is C1
+//   at the knee. The shoulder is invertible, so an HLG export of an HDR source restores the highlights. SDR sources place SDR white at 203 cd/m²
 //   (75% HLG signal), as BT.2408 recommends.
 
 /// The transfer characteristic of a decoded video source.
@@ -94,7 +95,11 @@ public extension GradeEngine {
     /// The log profile a camera recorded in its format description, if any. Apple Log is tagged by
     /// iPhone 15 Pro and later; Sony S-Log3 is not tagged in the file.
     static func detectedLogProfile(_ track: AVAssetTrack) async throws -> InputProfile? {
-        let descriptions = try await track.load(.formatDescriptions)
+        detectedLogProfile(in: try await track.load(.formatDescriptions))
+    }
+
+    /// The tagged log profile in already loaded format descriptions.
+    static func detectedLogProfile(in descriptions: [CMFormatDescription]) -> InputProfile? {
         guard #available(macOS 14.2, *) else { return nil }
         for format in descriptions {
             let log = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_LogTransferFunction) as? String
@@ -214,13 +219,35 @@ enum HDRMath {
 public enum HDRToneMapping {
     public static let referenceWhiteNits: Float = 203
     public static let peakNits: Float = 1000
-    /// SDR-referred linear light below this level passes through unchanged.
-    public static let knee: Float = 0.6
+    /// SDR linear light for HDR reference white: BT.2408 places 203 cd/m² at 80% of SDR linear light.
+    public static let referenceWhiteSDR: Float = 0.8
+    /// SDR-referred linear light below this level passes through unchanged. Derived so that
+    /// `toSDR(1) == referenceWhiteSDR` and `toSDR(peakNits / referenceWhiteNits) == 1` both hold exactly.
+    public static let knee: Float = solveKnee()
     /// BT.1886 display gamma (zero black) for the working encoding of HDR sources.
     public static let displayGamma: Float = 2.4
 
     /// The shoulder parameter at which the 1000 cd/m² peak reaches SDR 1.0.
     static var whiteT: Float { (peakNits / referenceWhiteNits - knee) / (1 - knee) }
+
+    /// The knee at which reference white (light 1.0) lands on `referenceWhiteSDR`. With the light
+    /// relative to reference white, reference white always sits at shoulder parameter t = 1, where the
+    /// shoulder is (1 + 1/w²) / 2, so `toSDR(1)` rises monotonically with the knee. Bisection in Double.
+    static func solveKnee() -> Float {
+        let peak = Double(peakNits / referenceWhiteNits)
+        let target = Double(referenceWhiteSDR)
+        func referenceWhite(knee k: Double) -> Double {
+            let w = (peak - k) / (1 - k)
+            return k + (1 - k) * (1 + 1 / (w * w)) / 2
+        }
+        var low = 0.0
+        var high = target
+        for _ in 0..<64 {
+            let middle = (low + high) / 2
+            if referenceWhite(knee: middle) > target { high = middle } else { low = middle }
+        }
+        return Float((low + high) / 2)
+    }
 
     /// SDR linear light for HDR light relative to reference white.
     public static func toSDR(_ light: Float) -> Float {
