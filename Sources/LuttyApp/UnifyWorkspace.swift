@@ -99,6 +99,8 @@ final class UnifyWorkspace: ObservableObject {
     private var draftURL: URL?
     private var draftKeys: (keys: [Source], options: UnifyOptions)?
     private var exportTasks: [UUID: Task<Void, Never>] = [:]
+    /// Draft renders by job until they finish, including discarded ones still removing their files.
+    private var draftTasks: [UUID: Task<Void, Never>] = [:]
 
     private static let draftFolder = FileManager.default.temporaryDirectory
         .appending(path: "Lutty Unify Drafts", directoryHint: .isDirectory)
@@ -271,6 +273,8 @@ final class UnifyWorkspace: ObservableObject {
         }
         if reporting { status = .planning }
         var soundtrack: UnifySoundtrack?
+        // Match the CLI: a soundtrack the render cannot mix fails planning, with or without Beat Sync.
+        if let url = snapshot.options.audio.soundtrack { try await Unify.validateSoundtrack(url) }
         if snapshot.options.recipe.beatSync, let url = snapshot.options.audio.soundtrack {
             if let cached = soundtracks[url] {
                 soundtrack = cached
@@ -433,7 +437,10 @@ final class UnifyWorkspace: ObservableObject {
         draftTask = Task { [weak self] in
             guard let self else { return }
             let output = Self.draftFolder.appending(path: UUID().uuidString + ".mp4")
-            defer { if self.draftJob == job { self.draftJob = nil } }
+            defer {
+                if self.draftJob == job { self.draftJob = nil }
+                self.draftTasks[job] = nil
+            }
             do {
                 try FileManager.default.createDirectory(at: Self.draftFolder, withIntermediateDirectories: true)
                 let prepared = try await self.prepare(snapshot, reporting: false)
@@ -461,6 +468,7 @@ final class UnifyWorkspace: ObservableObject {
                 }
             }
         }
+        draftTasks[job] = draftTask
     }
 
     func cancelDraft() {
@@ -506,21 +514,45 @@ final class UnifyWorkspace: ObservableObject {
         panel.nameFieldStringValue = "\(options.style.title.replacingOccurrences(of: " / ", with: "-")) Unify.mp4"
         panel.directoryURL = defaultFolder ?? URL.moviesDirectory
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        export(to: url.pathExtension.lowercased() == "mp4" ? url : url.appendingPathExtension("mp4"))
+        let destination = url.pathExtension.lowercased() == "mp4" ? url : url.appendingPathExtension("mp4")
+        // The save panel's replace confirmation authorizes replacing this exact file, not whatever later takes its name.
+        export(to: destination, authorizing: Self.existingFile(destination))
     }
 
-    /// Render the current storyboard at full size to `destination` as a background job.
-    /// An existing file the user chose to replace stays in place until the new movie is finished.
+    /// The identity of an existing destination, `.none` when there is nothing there, or nil when it cannot be replaced.
+    private static func existingFile(_ url: URL) -> UnifyFileIdentity?? {
+        var info = stat()
+        guard lstat(url.standardizedFileURL.path, &info) == 0 else { return .some(nil) }
+        return UnifyFileIdentity.regularFile(at: url.standardizedFileURL).map { .some($0) }
+    }
+
+    /// Render the current storyboard at full size to `destination` as a background job. A new destination is
+    /// written exclusively. An existing file is replaced only when it is still the file present when the
+    /// user chose it, and it stays in place until the new movie is finished.
     func export(to destination: URL) {
+        export(to: destination, authorizing: Self.existingFile(destination))
+    }
+
+    private func export(to destination: URL, authorizing existing: UnifyFileIdentity??) {
         let target = destination.standardizedFileURL
+        func refuse(_ message: String) {
+            exports.insert(Export(id: UUID(), job: UUID(), destination: target, state: .failed(message)), at: 0)
+            if exports.count > 12 { exports.removeLast(exports.count - 12) }
+        }
         if exports.contains(where: { $0.state.isActive && $0.destination == target }) {
-            let failure = Export(id: UUID(), job: UUID(), destination: target,
-                                 state: .failed("Another Unify export is already writing this file."))
-            exports.insert(failure, at: 0)
-            return
+            return refuse("Another Unify export is already writing this file.")
+        }
+        guard let authorized = existing else {
+            return refuse("\(target.lastPathComponent) is not a regular file and cannot be replaced.")
         }
         let snapshot = snapshot()
         guard !snapshot.sources.isEmpty else { return }
+        let protected = snapshot.sources.map(\.url) + [snapshot.options.audio.soundtrack].compactMap { $0 }
+        if let authorized, protected.contains(where: {
+            $0.standardizedFileURL == target || UnifyFileIdentity.resolved($0) == authorized
+        }) {
+            return refuse("\(target.lastPathComponent) is used by this video and cannot be replaced.")
+        }
         let id = UUID()
         let job = jobs.start("Unify · \(target.lastPathComponent)", kind: .unify, detail: "Preparing") { [weak self] in
             self?.exportTasks[id]?.cancel()
@@ -530,9 +562,7 @@ final class UnifyWorkspace: ObservableObject {
         exportTasks[id] = Task { [weak self] in
             guard let self else { return }
             defer { self.exportTasks[id] = nil }
-            let replacing = FileManager.default.fileExists(atPath: target.path)
-            var names = ExportNames()
-            let output = replacing ? names.allocate(target) : target
+            let outcome: UnifyExportOutcome
             do {
                 let prepared: Prepared
                 if let current = self.prepared, current.keys == snapshot.keys, current.options == snapshot.options {
@@ -542,36 +572,46 @@ final class UnifyWorkspace: ObservableObject {
                 }
                 self.updateExport(id) { $0.state = .rendering }
                 self.jobs.run(job, detail: "Rendering")
-                let result = try await Unify.render(sources: prepared.sources, plan: prepared.plan,
-                                                    options: prepared.options, to: output) { [weak self] fraction in
+                outcome = try await Unify.export(sources: prepared.sources, plan: prepared.plan, options: prepared.options,
+                                                 to: target, authorized: authorized) { [weak self] fraction in
                     await self?.reportExport(id, job: job, fraction: fraction)
                 }
-                try Task.checkCancellation()
-                if replacing {
-                    do {
-                        _ = try FileManager.default.replaceItemAt(target, withItemAt: output)
-                    } catch {
-                        let message = "Saved the video as \(output.lastPathComponent) because \(target.lastPathComponent) could not be replaced."
-                        self.updateExport(id) { $0.state = .failed(message) }
-                        self.jobs.finish(job, state: .failed, detail: message)
-                        return
-                    }
-                }
-                let summary = Self.summary(result)
-                self.updateExport(id) {
-                    $0.state = .completed
-                    $0.fraction = 1
-                    $0.summary = summary
-                }
-                self.jobs.finish(job, detail: summary)
             } catch {
+                // Nothing was published: the core removed its private staging and never touched the destination.
                 let cancelled = error is CancellationError || Task.isCancelled
-                if replacing, output != target { try? FileManager.default.removeItem(at: output) }
                 self.updateExport(id) { $0.state = cancelled ? .cancelled : .failed(error.localizedDescription) }
                 self.jobs.finish(job, state: cancelled ? .cancelled : .failed,
                                  detail: cancelled ? nil : error.localizedDescription)
+                return
             }
+            // Published. A cancellation arriving after this point is too late to undo, so report success.
+            if let redirected = outcome.redirected {
+                self.updateExport(id) { $0.state = .failed(redirected) }
+                self.jobs.finish(job, state: .failed, detail: redirected)
+                return
+            }
+            let summary = Self.summary(outcome.result)
+            self.updateExport(id) {
+                $0.state = .completed
+                $0.fraction = 1
+                $0.summary = summary
+            }
+            self.jobs.finish(job, detail: summary)
         }
+    }
+
+    /// True while an export or draft render is running or still cleaning up.
+    var hasActiveWork: Bool { !exportTasks.isEmpty || !draftTasks.isEmpty }
+
+    /// Cancel every export and draft render and wait until each has removed its partial files.
+    func cancelAllWork() async {
+        for export in exports where export.state.isActive { cancelExport(export.id) }
+        if let draftJob { jobs.cancel(draftJob) }
+        let running = Array(exportTasks.values) + Array(draftTasks.values)
+        for task in running { task.cancel() }
+        for task in running { await task.value }
+        player.replaceCurrentItem(with: nil)
+        if let draftURL { try? FileManager.default.removeItem(at: draftURL) }
     }
 
     func cancelExport(_ id: UUID) {

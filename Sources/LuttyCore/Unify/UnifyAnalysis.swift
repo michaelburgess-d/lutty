@@ -38,6 +38,8 @@ public extension Unify {
     static func prepare(_ sources: [UnifySource], options: UnifyOptions,
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         try options.validate()
+        // The render mixes any soundtrack, Beat Sync or not, so reject one it cannot mix before planning.
+        if let url = options.audio.soundtrack { try await validateSoundtrack(url) }
         let soundtrackURL = options.recipe.beatSync ? options.audio.soundtrack : nil
         let share = soundtrackURL == nil ? 0.99 : 0.85
         let items = try await analyze(sources) { await progress?($0 * share) }

@@ -435,10 +435,13 @@ final class Workspace: ObservableObject {
     let automation = AutomationWorkspace()
     let photos = PhotosWorkspace()
     private(set) lazy var unify: UnifyWorkspace = {
+        unifyLoaded = true
         let model = UnifyWorkspace(jobs: jobs)
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
         return model
     }()
+    /// Set once `unify` exists, so quitting can ask about its work without creating it.
+    private var unifyLoaded = false
     let tutorials = GuidedTutorials()
     @Published private(set) var nativeFullscreen = false
     @Published private(set) var previewMode = PreviewMode.editor
@@ -3688,13 +3691,14 @@ final class Workspace: ObservableObject {
     }
 
     var hasPendingExports: Bool {
-        !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting }
+        !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting } || (unifyLoaded && unify.hasActiveWork)
     }
 
     func cancelAllExports() async {
         let active = Array(exportTasks.values)
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
+        if unifyLoaded { await unify.cancelAllWork() }
         for task in active { await task.value }
     }
 
