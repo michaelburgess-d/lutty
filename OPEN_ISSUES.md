@@ -331,6 +331,8 @@ The first playback/recovery implementation builds in the whole package (19.07 s)
 
 These items require implementation, native evidence and independent UX review before closeout.
 
+**Native capture recheck.** The independent UX reviewer confirmed five fixes on the signed December 4 editor package: the scroller clears filmstrip labels, all eight crop handles are clear of preview buttons, duplicate style names show their origin, Generation has one connection action, and the disconnected mode rows explain how to load models. The common tray aligns on the ten captured clip pages. A few frames of text can truncate more often in the narrower tiles, and Review Cost requires scrolling when a clip is selected. Text selection chrome, Batch video, style thumbnail readiness and connected Generation remain native acceptance checks. The review and crops are in `fable-ux-recheck/REVIEW.md`.
+
 ## 9. Final whole-codebase quality sweeps
 
 Run these sweeps on the integrated release candidate after the preceding implementation work and before merging, pushing and publishing v0.3.0.
