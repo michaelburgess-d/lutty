@@ -211,9 +211,12 @@ extension GradeEngine {
         // Black Point reshapes the toe below encoded middle gray (0.409) and nothing above it.
         // A positive amount deepens: the slope is >= 1 and values under the new black point
         // (0.09 at +1) reach 0. A negative amount lifts black to 0.15 with slope >= 0.26.
+        // A negative channel (a wide-gamut colour in Rec.709 coordinates) moves with black, by
+        // the same offset, so it stays continuous at black and at a zero amount.
         float blackPointToe(float x, float amount) {
             if (x >= 0.409) { return x; }
-            float weight = 1.0 - max(0.0, x) / 0.409;
+            if (x < 0.0) { return x + max(0.0, -0.15 * amount); }
+            float weight = 1.0 - x / 0.409;
             return max(0.0, x - 0.15 * amount * weight * weight);
         }
 
@@ -222,7 +225,9 @@ extension GradeEngine {
         // at constant lightness and hue, with a soft knee at the gamut boundary (StyleKernels.oklab).
         kernel vec4 picture(__sample pixel, vec3 gains, vec4 color, vec4 tone) {
             vec4 p = unpremultiply(pixel);
-            vec3 rgb = max(vec3(0.0), p.rgb);
+            // Negative channels carry wide-gamut colour in Rec.709 coordinates. Gains, tone, contrast and black
+            // point are defined there and keep them; the Oklab chroma steps fit to the gamut themselves.
+            vec3 rgb = p.rgb;
             if (gains.r != 1.0 || gains.g != 1.0 || gains.b != 1.0) {
                 rgb = displayRGB(linearRGB(rgb) * gains);
             }

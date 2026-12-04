@@ -80,7 +80,7 @@ private let grazingHues: [SIMD3<Float>] = [0.025, 0.05, 0.075].flatMap { red in
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func grazingHueRampsKeepHueLightnessOrderAndGamutOnTheGPU() {
     let engine = GradeEngine()
-    var worstParity: Float = 0, worstHue: Float = 0
+    var worstParity: Float = 0, worstHue: Float = 0, worstReferenceHue: Float = 0
     for hue in grazingHues {
         let ramp = (0...128).map { hue * (Float($0) / 128) }
         let source = chromaRow(ramp)
@@ -102,8 +102,12 @@ private let grazingHues: [SIMD3<Float>] = [0.025, 0.05, 0.075].flatMap { red in
                 let reference = ColourReference.picture(input, adjustment)
                 worstParity = max(worstParity, simd_reduce_max(simd_abs(output - reference)))
                 // Chroma moves along the hue line; a faded dip clips by at most 5% of the room to the face.
+                // The GPU output is measured itself, and the CPU reference separately.
                 let toned = ColourReference.oklch(ColourReference.picture(input, tone))
-                if toned.chroma > 0.03 { worstHue = max(worstHue, hueDistance(toned.hue, ColourReference.oklch(reference).hue)) }
+                if toned.chroma > 0.03 {
+                    worstHue = max(worstHue, hueDistance(toned.hue, ColourReference.oklch(output).hue))
+                    worstReferenceHue = max(worstReferenceHue, hueDistance(toned.hue, ColourReference.oklch(reference).hue))
+                }
             }
             // The reported ramp is ordered in linear light as well as in Oklab lightness (it dipped by 0.0006).
             if hue == SIMD3(0.05, 0.1, 1), blackPoint == 1, contrast == -1 {
@@ -114,8 +118,9 @@ private let grazingHues: [SIMD3<Float>] = [0.025, 0.05, 0.075].flatMap { red in
         } } }
     }
     #expect(worstParity < 0.003, "GPU differs from the CPU reference by \(worstParity)")
-    // Measured 0.76 degrees at most on these ramps.
-    #expect(worstHue < 1, "hue moved by \(worstHue) degrees")
+    // The reference measured 0.76 degrees at most on these ramps.
+    #expect(worstReferenceHue < 1, "reference hue moved by \(worstReferenceHue) degrees")
+    #expect(worstHue < 1, "GPU hue moved by \(worstHue) degrees")
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func chromaBoundaryKeepsNeutralsAndOrdinaryColoursOnTheFirstExit() {

@@ -610,7 +610,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         // HLG and PQ sources show their highlights on an EDR surface, limited to the screen's current
         // headroom; SDR frames go through the viewer's viewing transform (or a still plan's).
         let viewing = ViewingTransform.viewerSetting()
+        // The track decides the EDR surface; each frame decides whether it has HDR highlights to restore, as in
+        // an HLG export: an SDR buffer in a mixed track, or an HDR buffer read as camera log, has none.
         let sourceIsHDR = workspace.isVideo && workspace.sourceIsHighDynamicRange
+            && (workspace.lastPixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) }
+                ?? !grade.input.isLog)
         let highDynamicRange = surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan)
         let screen = view.window?.screen ?? NSScreen.main
         let headroom = highDynamicRange

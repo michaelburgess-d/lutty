@@ -45,8 +45,17 @@ public extension GradeEngine {
         return try await videoPixelSettings(for: track, pixelFormat422: pixelFormat422)
     }
 
+    /// True when `videoFrame` takes this buffer through the HLG or PQ input transform, and so its highlights
+    /// went through the invertible shoulder. Output stages restore highlights only for such a frame: the
+    /// decision follows each buffer's own transfer and the selected input, not a track-wide summary, so an SDR
+    /// frame in a mixed track or an HDR-tagged buffer read as camera log keeps SDR white at reference white.
+    static func receivesHDRInputTransform(_ pixels: CVPixelBuffer, input: InputProfile) -> Bool {
+        !input.isLog && VideoTransfer.of(pixels).isHDR
+    }
+
     func videoFrame(_ pixels: CVPixelBuffer, orientation: CGAffineTransform, input: InputProfile) -> CIImage {
         var image: CIImage
+        // Keep this branch in step with `receivesHDRInputTransform`.
         if input.isLog {
             // Decode camera log directly into the working numeric space without display
             // colour matching so log kernels and technical LUTs receive raw signal values.

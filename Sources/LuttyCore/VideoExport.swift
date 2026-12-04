@@ -22,7 +22,8 @@ struct ExportVideoSource {
     let timelineChangesPlayback: Bool
     let gaps: [CMTimeRange]
     let warnings: [String]
-    /// The source's transfer. HDR sources restore their highlights in an HLG delivery.
+    /// The source track's transfer summary. An HLG delivery restores highlights per frame instead, for the
+    /// frames that went through the HDR input transform (`GradeEngine.receivesHDRInputTransform`).
     let transfer: VideoTransfer
 
     /// Keeps the prepared MKV remux in use for this export.
@@ -372,7 +373,9 @@ struct ExportVideoSource {
         switch plan.dynamicRange {
         case .hlg:
             // The kernel writes BT.2020 HLG signal values; rendering with the working space adds no matching.
-            quantized = HDRTransform.hlgSignal(rendered, sourceIsHDR: transfer.isHDR)
+            // Only a frame that received the HDR input shoulder has highlights to restore.
+            let expanded = pixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) } ?? false
+            quantized = HDRTransform.hlgSignal(rendered, sourceIsHDR: expanded)
         case .sdr:
             quantized = isEightBit ? ExportDither.apply8Bit(rendered, in: GradeEngine.rec709, seed: frameIndex) : rendered
         }

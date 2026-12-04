@@ -364,12 +364,20 @@ private let colourGrid: [SIMD3<Float>] = {
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func linearRawLightRendersThroughTheSceneCurve() {
     let engine = GradeEngine()
-    // Linear light encoded in the working space, as a linearly developed RAW arrives, including light above 1.
+    // Colour-managed linear light, as a developed RAW arrives (PreviewMedia keeps it in extended linear sRGB),
+    // including deep shadow and light above 1. The scene kernel must read this light itself.
     let light: [SIMD3<Float>] = [SIMD3(repeating: 0.18), SIMD3(repeating: 0.005), SIMD3(repeating: 1.6),
                                  SIMD3(1.4, 0.9, 0.5), SIMD3(0.09, 0.05, 0.03), SIMD3(0.02, 0.06, 0.12),
-                                 SIMD3(repeating: 0.7)]
-    let encoded = light.map(ColourReference.display)
-    let source = encodedRow(encoded)
+                                 SIMD3(repeating: 0.7), SIMD3(repeating: 0.011)]
+    let values: [Float] = light.flatMap { [$0.x, $0.y, $0.z, 1] }
+    let source = CIImage(bitmapData: values.withUnsafeBufferPointer { Data(buffer: $0) },
+                         bytesPerRow: values.count * 4, size: CGSize(width: light.count, height: 1), format: .RGBAf,
+                         colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!)
+    // The working-space value of that light follows the CoreMedia709 profile (about gamma 1.96), so the camera
+    // BT.709 inverse OETF misreads it: about twice the light at 0.011. The checks below separate the two readings.
+    let working = readRow(source, engine: engine)
+    let misread = working.map(ColourReference.linear)
+    #expect(misread[7].x > light[7].x * 1.6, "working code \(working[7].x) decodes to \(misread[7].x)")
     for (exposure, highlights) in [(0.0, 0.0), (0.7, -1.0), (-1.0, 1.0)] {
         var grade = Grade()
         grade.input = .cameraRaw
@@ -379,20 +387,34 @@ private let colourGrid: [SIMD3<Float>] = {
         let development = SceneDevelopment(grade: grade, auto: nil)
         let gpu = readRow(engine.render(source, with: grade), engine: engine)
         for (index, output) in gpu.enumerated() {
-            #expect(maxDifference(output, development.reference(encoded[index])) < 0.005)
+            #expect(maxDifference(output, development.reference(light[index])) < 0.005, "\(index): \(output)")
         }
+        // The misreading renders the 0.011 shadow visibly brighter than the light it carries.
+        #expect(development.reference(misread[7]).x > development.reference(light[7]).x * 1.2)
         if exposure == 0, highlights == 0 {
+            // Independent of the kernel mirror: the scene rendering of the original linear triples.
+            let rendering = SceneRendering(grade.rendering, sceneWhite: SceneRendering.rawWhite)
+            for (index, output) in gpu.enumerated() {
+                #expect(maxDifference(output, rendering.display(light[index])) < 0.005, "\(index): \(output)")
+            }
             #expect(abs(gpu[0].x - 0.409) < 0.004)
             // The RAW white renders as display white rather than light gray.
             #expect(gpu[2].min() > 0.995)
         }
     }
-    // Normalizing for Auto returns the scene light itself.
+    // Control: S-Log3 code 420 is numerical camera code, and its 18% gray renders to the same 0.409.
+    var log = Grade()
+    log.input = .slog3Cine
+    log.autoMode = .off
+    #expect(abs(readRow(engine.render(encodedRow([SIMD3(repeating: 420.0 / 1023)]), with: log), engine: engine)[0].x
+                - 0.409) < 0.004)
+    // Normalizing for Auto returns the scene light, which Auto reads with its documented working-code decode.
     var grade = Grade()
     grade.input = .cameraRaw
     let normalized = readRow(engine.normalize(source, with: grade), engine: engine)
     for (index, value) in normalized.enumerated() where light[index].max() <= 1 {
-        #expect(maxDifference(ColourReference.linear(value), light[index]) < 0.003)
+        let decoded = ColourReference.linear(value)
+        #expect(maxDifference(decoded, light[index]) < min(0.003, max(0.0005, 0.03 * light[index].max())), "\(index): \(decoded)")
     }
 }
 
@@ -423,7 +445,9 @@ private let colourGrid: [SIMD3<Float>] = {
     // Without the global tone curve the median is darker; probed 0.095 against 0.179 at a 600 px preview.
     #expect(sceneLight.median < boosted.median * 0.8)
     #expect(sceneLight.median > boosted.median * 0.3)
-    // Extended range keeps some headroom (probed peak 1.56), well under twice display white.
+    // Extended range keeps some headroom (probed peak 1.56), well under twice display white. The lower bound
+    // rejects a development clipped at display white.
+    #expect(sceneLight.peak > 1.1, "peak \(sceneLight.peak)")
     #expect(sceneLight.peak < 2)
 
     var grade = Grade()

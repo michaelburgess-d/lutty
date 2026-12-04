@@ -144,12 +144,19 @@ public enum FrameCrop: String, CaseIterable, Identifiable, Sendable {
         return ratio
     }
 
+    /// A custom ratio a saved edit or other outside record carries, when it is one the crop controls accept.
+    public static func validCustomRatio(_ ratio: Double?) -> Double? {
+        guard let ratio, ratio.isFinite, customRatioRange.contains(ratio) else { return nil }
+        return ratio
+    }
+
+    /// Total over every Double: a ratio outside the custom range still formats, without trapping.
     public static func formatRatio(_ ratio: Double) -> String {
         guard ratio.isFinite, ratio > 0 else { return "1:1" }
-        // Prefer small integer ratios when exact within tolerance.
+        // Prefer small integer ratios when exact within tolerance. The numerator bound keeps `Int` in range.
         for denominator in 1...16 {
             let numerator = (ratio * Double(denominator)).rounded()
-            if numerator >= 1, abs(numerator / Double(denominator) - ratio) < 0.002 {
+            if numerator >= 1, numerator <= 100_000, abs(numerator / Double(denominator) - ratio) < 0.002 {
                 return "\(Int(numerator)):\(denominator)"
             }
         }
@@ -159,8 +166,12 @@ public enum FrameCrop: String, CaseIterable, Identifiable, Sendable {
     public func rectangle(in bounds: CGRect, customRatio: Double? = nil) -> CGRect {
         let aspect = self == .custom ? customRatio : ratio
         guard let aspect, aspect.isFinite, aspect > 0 else { return bounds }
-        let width = floor(min(bounds.width, bounds.height * aspect))
-        let height = floor(min(bounds.height, bounds.width / aspect))
+        var width = floor(min(bounds.width, bounds.height * aspect))
+        var height = floor(min(bounds.height, bounds.width / aspect))
+        // A source at least one pixel wide and high keeps a nonempty crop. When the aspect needs less than a
+        // pixel in one dimension, as for a one-pixel strip, that side keeps one pixel and the aspect is approximate.
+        if bounds.width >= 1 { width = max(1, width) }
+        if bounds.height >= 1 { height = max(1, height) }
         return CGRect(x: floor(bounds.midX - width / 2), y: floor(bounds.midY - height / 2),
                       width: width, height: height)
     }
@@ -343,8 +354,11 @@ public struct GradeEngine: Sendable {
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
             guard !frame.isNull, !frame.isEmpty else { return result }
-            return compositeText(over: result.cropped(to: frame), overlays: grade.textOverlays, at: time)
-                .composited(over: result)
+            // Lay the text out on a clear frame and composite it once, so a translucent picture inside the
+            // frame is not composited over itself.
+            let text = compositeText(over: CIImage(color: .clear).cropped(to: frame), overlays: grade.textOverlays,
+                                     at: time)
+            return text.composited(over: result)
         }
         return compositeText(over: result, overlays: grade.textOverlays, at: time)
     }
@@ -430,8 +444,9 @@ public struct GradeEngine: Sendable {
         let maximumY = max(0, (extent.height * fit - size.height) / 2)
         let panX = min(maximumX, max(-maximumX, pan.width))
         let panY = min(maximumY, max(-maximumY, pan.height))
-        let x = (size.width - extent.width * fit) / 2 + panX
-        let y = (size.height - extent.height * fit) / 2 + panY
+        // The scaled extent's corner lands at (x, y), wherever the extent's origin is.
+        let x = (size.width - extent.width * fit) / 2 + panX - extent.minX * fit
+        let y = (size.height - extent.height * fit) / 2 + panY - extent.minY * fit
         return CGAffineTransform(a: fit, b: 0, c: 0, d: fit, tx: x, ty: y)
     }
 

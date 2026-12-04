@@ -1,0 +1,310 @@
+import CoreGraphics
+import CoreImage
+import CoreVideo
+import Foundation
+import Testing
+import simd
+@testable import LuttyCore
+
+// Render boundaries from the independent colour review (CD-01 and CD-03 to CD-08): empty inverse brushes and scene
+// bloom, wide-gamut colour through near-neutral picture controls, the per-frame HDR output decision, text over a
+// translucent crop, restored custom ratios, crops of one-pixel strips and translated viewport extents.
+// CD-02 (RAW scene input) is covered by `linearRawLightRendersThroughTheSceneCurve` in ColourPipelineTests.
+// Fixtures are generated: 64×36 frames, 4×4 patches and single rows.
+
+private func rgba(_ image: CIImage, _ rect: CGRect, engine: GradeEngine,
+                  colorSpace: CGColorSpace = GradeEngine.rec709) -> [SIMD4<Float>] {
+    let width = Int(rect.width), height = Int(rect.height)
+    var output = [SIMD4<Float>](repeating: .zero, count: width * height)
+    engine.context.render(image, toBitmap: &output, rowBytes: width * MemoryLayout<SIMD4<Float>>.stride,
+                          bounds: rect, format: .RGBAf, colorSpace: colorSpace)
+    return output
+}
+
+private func pixel(_ image: CIImage, _ x: CGFloat, _ y: CGFloat, engine: GradeEngine,
+                   colorSpace: CGColorSpace = GradeEngine.rec709) -> SIMD4<Float> {
+    rgba(image, CGRect(x: x, y: y, width: 1, height: 1), engine: engine, colorSpace: colorSpace)[0]
+}
+
+private func rgb(_ value: SIMD4<Float>) -> SIMD3<Float> { SIMD3(value.x, value.y, value.z) }
+
+private func close(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tolerance: Float) -> Bool {
+    simd_reduce_max(simd_abs(a - b)) <= tolerance
+}
+
+private func flat(_ value: SIMD4<Double>, _ rect: CGRect) -> CIImage {
+    CIImage(color: CIColor(red: value.x, green: value.y, blue: value.z, alpha: value.w,
+                           colorSpace: GradeEngine.rec709)!).cropped(to: rect)
+}
+
+// MARK: - CD-01 Empty inverse brush and scene bloom
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func emptyInverseBrushBloomsLikeTheWholeFrameInSceneRendering() {
+    let engine = GradeEngine()
+    let frame = CGRect(x: 0, y: 0, width: 64, height: 36)
+    // A dark S-Log3 scene with a small lamp at scene level 8, three stops under the clip.
+    let dark = Double(HDRMath.slog3Encode(0.02)), lamp = Double(HDRMath.slog3Encode(8))
+    let source = flat(SIMD4(lamp, lamp, lamp, 1), CGRect(x: 16, y: 14, width: 8, height: 8))
+        .composited(over: flat(SIMD4(dark, dark, dark, 1), frame)).cropped(to: frame)
+    var grade = Grade()
+    grade.input = .slog3Cine
+    grade.autoMode = .off
+    #expect(grade.rendersScene)
+    let plain = engine.render(source, with: grade)
+    // Just outside the lamp, and far from it in the opposite corner where an inverse dab goes.
+    let probe = CGPoint(x: 25, y: 18)
+    let far = StyleMaskPoint(x: 0.95, y: 0.9)
+    func probed(_ layer: StyleLayerDecision?) -> SIMD3<Float> {
+        var layered = grade
+        layered.styleLayers = layer.map { [$0] } ?? []
+        return rgb(pixel(engine.render(source, with: layered), probe.x, probe.y, engine: engine))
+    }
+    for texture in [StyleTexture(glow: 1), StyleTexture(halation: 1)] {
+        let id = UUID()
+        let whole = StyleLayerDecision(id: id, styleKey: "natural", texture: texture)
+        var untextured = whole
+        untextured.texture = nil
+        var inverse = whole
+        inverse.mask = .inverseBrush
+        var brush = whole
+        brush.mask = .brush
+        var dabbed = inverse
+        dabbed.strokes = [StyleBrushStroke(points: [far], radius: 0.05, hardness: 1)]
+
+        let wholeValue = probed(whole), baseline = probed(untextured)
+        // The texture really reaches the probe, so the comparisons below can tell bloom from no bloom.
+        #expect(wholeValue.x > baseline.x + 0.01, "\(texture): whole \(wholeValue) baseline \(baseline)")
+        // Inverse with no strokes styles every pixel, so it blooms like the whole frame.
+        let inverseValue = probed(inverse)
+        #expect(close(inverseValue, wholeValue, 0.002), "\(texture): empty inverse \(inverseValue) whole \(wholeValue)")
+        // An ordinary brush with no strokes styles nothing, so the layer is skipped.
+        let brushValue = probed(brush)
+        #expect(close(brushValue, rgb(pixel(plain, probe.x, probe.y, engine: engine)), 0.002),
+                "\(texture): empty brush \(brushValue)")
+        // A first inverse dab far away leaves the probe's bloom as it was.
+        let dabbedValue = probed(dabbed)
+        #expect(close(dabbedValue, wholeValue, 0.002), "\(texture): far dab \(dabbedValue) whole \(wholeValue)")
+    }
+}
+
+// MARK: - CD-03 Wide-gamut colour through near-neutral picture controls
+
+/// A Display P3 red bitmap. Its Rec.709 working value has negative green and blue.
+private func p3Red() -> CIImage {
+    var bytes = [UInt8](repeating: 0, count: 4 * 4 * 4)
+    for pixel in 0..<16 {
+        bytes[pixel * 4] = 255
+        bytes[pixel * 4 + 3] = 255
+    }
+    return CIImage(bitmapData: Data(bytes), bytesPerRow: 16, size: CGSize(width: 4, height: 4),
+                   format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func nearNeutralPictureControlsKeepWideGamutColourInP3Delivery() {
+    let engine = GradeEngine()
+    let red = p3Red()
+    let linearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+    func delivered(_ picture: PictureAdjustments, _ source: CIImage = red) -> SIMD3<Float> {
+        var grade = Grade()
+        grade.autoMode = .off
+        grade.picture = picture
+        let still = StillGamutMapping.apply(engine.render(source, with: grade), to: .displayP3)
+        return rgb(pixel(still, 1, 1, engine: engine, colorSpace: linearP3))
+    }
+    let neutral = delivered(PictureAdjustments())
+    #expect(close(neutral, SIMD3(1, 0, 0), 0.01), "neutral \(neutral)")
+    // Rec.709 red, which a floor on the negative channels would leave, is far from P3 red in P3 delivery.
+    let working = rgb(pixel(red, 1, 1, engine: engine))
+    #expect(working.y < -0.01 && working.z < -0.005, "working \(working)")
+    let controls: [WritableKeyPath<PictureAdjustments, Double>] = [\.contrast, \.blackPoint, \.highlights, \.exposure]
+    for amount in [0.001, -0.001] {
+        for control in controls {
+            var picture = PictureAdjustments()
+            picture[keyPath: control] = amount
+            let value = delivered(picture)
+            #expect(close(value, neutral, 0.01), "\(control) \(amount): \(value) neutral \(neutral)")
+        }
+        // The CPU mirror keeps the same colour.
+        var picture = PictureAdjustments()
+        picture.contrast = amount
+        #expect(close(ColourReference.picture(working, picture), working, 0.002))
+    }
+    // In-gamut gray still follows the control.
+    let gray = flat(SIMD4(0.3, 0.3, 0.3, 1), CGRect(x: 0, y: 0, width: 4, height: 4))
+    var stronger = PictureAdjustments()
+    stronger.contrast = 0.5
+    let grayNeutral = delivered(PictureAdjustments(), gray), grayContrast = delivered(stronger, gray)
+    #expect(grayContrast.x < grayNeutral.x - 0.005, "gray \(grayNeutral) contrast \(grayContrast)")
+    // Black Point stays continuous across black for a negative channel, at either sign.
+    for amount: Float in [-1, -0.25, 0.25, 1] {
+        let below = ColourReference.blackPointToe(-0.0001, amount: amount)
+        let at = ColourReference.blackPointToe(0, amount: amount)
+        #expect(abs(below - at) < 0.0005, "\(amount): \(below) vs \(at)")
+        #expect(ColourReference.blackPointToe(-0.05, amount: amount) <= at)
+    }
+}
+
+// MARK: - CD-04 Per-frame HDR output decision
+
+private func taggedBuffer(white: UInt8, transfer: CFString, primaries: CFString) throws -> CVPixelBuffer {
+    var created: CVPixelBuffer?
+    #expect(CVPixelBufferCreate(nil, 4, 4, kCVPixelFormatType_32BGRA, nil, &created) == kCVReturnSuccess)
+    let pixels = try #require(created)
+    CVPixelBufferLockBaseAddress(pixels, [])
+    let base = try #require(CVPixelBufferGetBaseAddress(pixels)).assumingMemoryBound(to: UInt8.self)
+    for y in 0..<4 {
+        for x in 0..<4 {
+            let pixel = base.advanced(by: y * CVPixelBufferGetBytesPerRow(pixels) + x * 4)
+            (pixel[0], pixel[1], pixel[2], pixel[3]) = (white, white, white, 255)
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixels, [])
+    CVBufferSetAttachment(pixels, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate)
+    CVBufferSetAttachment(pixels, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate)
+    return pixels
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func hlgOutputRestoresHighlightsOnlyForFramesThatReceivedTheHDRShoulder() throws {
+    let engine = GradeEngine()
+    // Two frames of one track described as both SDR and HLG.
+    let sdr = try taggedBuffer(white: 255, transfer: kCVImageBufferTransferFunction_ITU_R_709_2,
+                               primaries: kCVImageBufferColorPrimaries_ITU_R_709_2)
+    let hlg = try taggedBuffer(white: 255, transfer: kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+                               primaries: kCVImageBufferColorPrimaries_ITU_R_2020)
+    func signal(_ pixels: CVPixelBuffer, input: InputProfile, expands: Bool? = nil) -> Float {
+        let working = engine.videoFrame(pixels, orientation: .identity, input: input)
+        let decision = expands ?? GradeEngine.receivesHDRInputTransform(pixels, input: input)
+        return pixel(HDRTransform.hlgSignal(working, sourceIsHDR: decision), 1, 1, engine: engine).x
+    }
+    #expect(!GradeEngine.receivesHDRInputTransform(sdr, input: .display))
+    #expect(GradeEngine.receivesHDRInputTransform(hlg, input: .display))
+    // SDR white stays at reference white (75% HLG); HLG peak returns to the nominal peak.
+    let sdrWhite = signal(sdr, input: .display), hlgPeak = signal(hlg, input: .display)
+    #expect(abs(sdrWhite - 0.75) < 0.01, "SDR white \(sdrWhite)")
+    #expect(abs(hlgPeak - 1) < 0.02, "HLG peak \(hlgPeak)")
+    // The track-wide decision expanded the SDR frame to the 1000 cd/m² peak.
+    #expect(signal(sdr, input: .display, expands: true) > 0.95)
+    // A log reading of an HDR-tagged buffer bypasses the HDR input transform, so its white is not expanded either.
+    #expect(!GradeEngine.receivesHDRInputTransform(hlg, input: .slog3Cine))
+    let logWhite = signal(hlg, input: .slog3Cine)
+    #expect(abs(logWhite - 0.75) < 0.01, "log display white \(logWhite)")
+    #expect(signal(hlg, input: .slog3Cine, expands: true) > 0.95)
+}
+
+// MARK: - CD-05 Text over a translucent picture while the crop is edited
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func textInTheDeliveredFrameCompositesATranslucentPictureOnce() {
+    let engine = GradeEngine()
+    let frame = CGRect(x: 0, y: 0, width: 64, height: 36)
+    let source = flat(SIMD4(0.4, 0.4, 0.4, 0.5), frame)
+    var grade = Grade()
+    grade.autoMode = .off
+    grade.cropRectangle = CGRect(x: 0.125, y: 0.125, width: 0.75, height: 0.75)
+    let baseline = rgba(engine.render(source, with: grade, showFullCanvas: true), frame, engine: engine)
+    var text = TextOverlay(kind: .text)
+    text.content = "M"
+    text.fontScale = 0.45
+    grade.textOverlays = [text]
+    let output = rgba(engine.render(source, with: grade, showFullCanvas: true), frame, engine: engine)
+    #expect(output.count == baseline.count)
+    // The picture stays translucent, so a second composite would show.
+    #expect(abs(baseline[0].w - 0.5) < 0.02, "baseline alpha \(baseline[0].w)")
+    let crop = grade.cropBounds(in: frame)
+    let inner = crop.insetBy(dx: 1, dy: 1), outer = crop.insetBy(dx: -1, dy: -1)
+    var untouchedInside = 0, inside = 0, glyph: (alpha: Float, x: Int)? = nil
+    for y in 0..<36 {
+        for x in 0..<64 {
+            // Bitmap rows start at the top.
+            let point = CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(35 - y) + 0.5)
+            let index = y * 64 + x
+            let same = simd_reduce_max(simd_abs(output[index] - baseline[index])) < 0.002
+            if inner.contains(point) {
+                inside += 1
+                if same { untouchedInside += 1 }
+                if output[index].w > glyph?.alpha ?? 0 { glyph = (output[index].w, x) }
+            } else if !outer.contains(point) {
+                #expect(same, "outside the frame at \(x),\(y): \(output[index]) vs \(baseline[index])")
+            }
+        }
+    }
+    // Most of the frame is away from the glyph and keeps the picture exactly, alpha and premultiplied colour.
+    #expect(untouchedInside * 2 > inside, "\(untouchedInside) of \(inside) pixels in the frame are unchanged")
+    // The glyph is near opaque and sits near the frame's centre.
+    #expect((glyph?.alpha ?? 0) > 0.8, "glyph \(String(describing: glyph))")
+    #expect(abs(CGFloat(glyph?.x ?? 0) + 0.5 - crop.midX) < crop.width / 4, "glyph \(String(describing: glyph))")
+}
+
+// MARK: - CD-06 Restored and formatted custom ratios
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func customRatiosFormatTotallyAndRestoreOnlyInRange() {
+    let extremes: [Double] = [1e20, 1e300, .greatestFiniteMagnitude, 1e-20, .leastNonzeroMagnitude, 6250.5]
+    for ratio in extremes {
+        #expect(!FrameCrop.formatRatio(ratio).isEmpty)
+    }
+    #expect(FrameCrop.formatRatio(4.0 / 5) == "4:5")
+    #expect(FrameCrop.formatRatio(16.0 / 9) == "16:9")
+    #expect(FrameCrop.formatRatio(1.6) == "8:5")
+    #expect(FrameCrop.formatRatio(.nan) == "1:1")
+    let invalid: [Double?] = [nil, .nan, .infinity, 1e20, 0.1, 5.5, -1]
+    for ratio in invalid {
+        #expect(FrameCrop.validCustomRatio(ratio) == nil)
+    }
+    for ratio in [0.2, 1.6, 5.0] {
+        #expect(FrameCrop.validCustomRatio(ratio) == ratio)
+    }
+    // A custom crop whose ratio was dropped keeps the whole picture, as rendering already did.
+    var grade = Grade()
+    grade.crop = .custom
+    grade.customCropRatio = FrameCrop.validCustomRatio(1e20)
+    #expect(grade.cropBounds(in: CGRect(x: 0, y: 0, width: 64, height: 36)) == CGRect(x: 0, y: 0, width: 64, height: 36))
+}
+
+// MARK: - CD-07 Fixed-aspect crops of one-pixel strips
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func fixedAspectCropsOfOnePixelStripsStayNonempty() {
+    let wideStrip = CGRect(x: 10, y: 5, width: 64, height: 1)
+    let tallStrip = CGRect(x: 3, y: 7, width: 1, height: 64)
+    let cases: [(FrameCrop, CGRect)] = [(.portrait, wideStrip), (.wide, tallStrip), (.vertical, wideStrip), (.cinema, tallStrip)]
+    for (crop, bounds) in cases {
+        let rect = crop.rectangle(in: bounds)
+        #expect(rect.width >= 1 && rect.height >= 1, "\(crop) in \(bounds): \(rect)")
+        #expect(bounds.contains(rect), "\(crop) in \(bounds): \(rect)")
+    }
+    #expect(FrameCrop.portrait.rectangle(in: wideStrip) == CGRect(x: 41, y: 5, width: 1, height: 1))
+    #expect(FrameCrop.wide.rectangle(in: tallStrip) == CGRect(x: 3, y: 38, width: 1, height: 1))
+    // Ordinary frames crop as before.
+    #expect(FrameCrop.wide.rectangle(in: CGRect(x: 0, y: 0, width: 1920, height: 1440))
+            == CGRect(x: 0, y: 180, width: 1920, height: 1080))
+    #expect(FrameCrop.portrait.rectangle(in: CGRect(x: 0, y: 0, width: 64, height: 36))
+            == CGRect(x: 18, y: 0, width: 28, height: 36))
+    // The delivered picture of a strip keeps a pixel.
+    let engine = GradeEngine()
+    var grade = Grade()
+    grade.autoMode = .off
+    grade.crop = .portrait
+    let strip = flat(SIMD4(0.5, 0.5, 0.5, 1), wideStrip)
+    #expect(engine.render(strip, with: grade).extent == CGRect(x: 0, y: 0, width: 1, height: 1))
+}
+
+// MARK: - CD-08 Viewport of a translated extent
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func viewportPlacesATranslatedExtentLikeItsZeroOriginCopy() {
+    let engine = GradeEngine()
+    func patch(at origin: CGPoint) -> CIImage {
+        flat(SIMD4(0.9, 0.1, 0.1, 1), CGRect(x: origin.x, y: origin.y, width: 4, height: 4))
+            .composited(over: flat(SIMD4(0.1, 0.1, 0.9, 1), CGRect(x: origin.x + 4, y: origin.y, width: 4, height: 4)))
+    }
+    let translated = patch(at: CGPoint(x: 10, y: 20)), zero = patch(at: .zero)
+    let size = CGSize(width: 8, height: 4)
+    let transform = GradeEngine.viewportTransform(for: translated.extent, in: size, zoom: 1, pan: .zero)
+    #expect(CGPoint(x: 10, y: 20).applying(transform ?? .identity) == .zero)
+    let views: [(Double, CGSize)] = [(1, .zero), (2, CGSize(width: 3, height: 1)), (2, CGSize(width: 50, height: -50))]
+    for (zoom, pan) in views {
+        let bounds = CGRect(origin: .zero, size: size)
+        let moved = rgba(engine.viewport(translated, size: size, zoom: zoom, pan: pan), bounds, engine: engine)
+        let reference = rgba(engine.viewport(zero, size: size, zoom: zoom, pan: pan), bounds, engine: engine)
+        #expect(zip(moved, reference).allSatisfy { simd_reduce_max(simd_abs($0 - $1)) < 0.002 }, "zoom \(zoom) pan \(pan)")
+        // The picture covers the viewport rather than leaving the black background: red plus blue is 1 throughout.
+        #expect(moved.allSatisfy { $0.x + $0.z > 0.8 }, "zoom \(zoom) pan \(pan)")
+    }
+}

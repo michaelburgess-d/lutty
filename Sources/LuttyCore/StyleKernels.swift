@@ -259,11 +259,11 @@ struct SceneDevelopment {
         ]
     }
 
-    /// CPU reference for the scene kernel. `encoded` is the source pixel: S-Log3 codes, or linear light
-    /// encoded in the Rec.709 working space for a developed RAW. `bloom` is linear highlight bloom.
+    /// CPU reference for the scene kernel. `encoded` is the kernel's source pixel: S-Log3 codes, or for a
+    /// developed RAW the numerical linear Rec.709 light that `sceneInput` delivers. `bloom` is linear highlight bloom.
     func reference(_ encoded: SIMD3<Float>, bloom: SIMD3<Float> = .zero) -> SIMD3<Float> {
         let code = decodesLinearLight
-            ? simd_max(.zero, ColourReference.linear(encoded))
+            ? simd_max(.zero, encoded)
             : SIMD3(SonyColor.decode(encoded.x), SonyColor.decode(encoded.y), SonyColor.decode(encoded.z))
         let (red, green, blue) = rows
         var rgb = gamut.apply(SIMD3(dot(red, code), dot(green, code), dot(blue, code)) * autoGains)
@@ -288,21 +288,33 @@ extension GradeEngine {
         if grade.input.isLog, let technicalLook = grade.technicalLook, technicalLook.canBeTechnical {
             return technicalLook.apply(to: image)
         }
-        return StyleKernels.apply(StyleKernels.scene, to: CameraLog.sonyCodeImage(image, input: grade.input),
+        return StyleKernels.apply(StyleKernels.scene, to: sceneInput(image, input: grade.input),
                                   arguments: SceneDevelopment(sceneLightOf: grade.input).arguments(bloom: nil))
     }
+
+    /// The pixel values the scene kernel reads. Camera log arrives as numerical code (Apple Log re-encoded as
+    /// S-Log3 / S-Gamut3). A developed RAW is colour-managed light, whose working-space value follows the
+    /// working profile's own transfer (CoreMedia709, about gamma 1.96) rather than the camera BT.709 OETF, so it
+    /// is converted explicitly to numerical linear Rec.709 light at this boundary.
+    func sceneInput(_ image: CIImage, input: InputProfile) -> CIImage {
+        guard input == .cameraRaw else { return CameraLog.sonyCodeImage(image, input: input) }
+        return image.matchedFromWorkingSpace(to: Self.linearRec709) ?? image
+    }
+
+    /// Extended linear light with Rec.709 primaries and D65 white (the sRGB primaries).
+    static let linearRec709 = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
 
     /// Develops a scene-referred source with Lutty's rendering. `bloom` is linear highlight light added
     /// to the scene before the curve.
     func renderScene(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?, bloom: CIImage? = nil) -> CIImage {
         // Apple Log reaches the kernel re-encoded as S-Log3 / S-Gamut3; other inputs pass through.
-        StyleKernels.apply(StyleKernels.scene, to: CameraLog.sonyCodeImage(image, input: grade.input),
+        StyleKernels.apply(StyleKernels.scene, to: sceneInput(image, input: grade.input),
                            arguments: SceneDevelopment(grade: grade, auto: auto).arguments(bloom: bloom))
     }
 
     /// Scene light after Auto and the Picture exposure, warmth and tint, encoded in the working space.
     func sceneLight(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?) -> CIImage {
-        StyleKernels.apply(StyleKernels.scene, to: CameraLog.sonyCodeImage(image, input: grade.input),
+        StyleKernels.apply(StyleKernels.scene, to: sceneInput(image, input: grade.input),
                            arguments: SceneDevelopment(grade: grade, auto: auto, rendersDisplay: false).arguments(bloom: nil))
     }
 }
@@ -560,12 +572,12 @@ enum StyleKernels {
         // tone holds the curve exponent, its toe, the rendering saturation and the Auto black level.
         // A zero exponent returns scene light, after Auto and Picture gains, for Auto and bloom to measure.
         // curve holds (baseAtWhite, whiteBoost, huePreservation, decode): decode 0 reads S-Log3 codes and 1
-        // reads linear light encoded in the working space (a linearly developed RAW).
+        // reads numerical linear Rec.709 light (a linearly developed RAW, converted by `sceneInput`).
         // shape holds (highlights, shadows, scene white, Auto vibrance). bloom is linear light to add.
         kernel vec4 developScene(__sample pixel, __sample bloom, vec3 r, vec3 g, vec3 b, vec3 autoGains,
                                  vec3 pictureGains, vec4 tone, vec4 curve, vec4 gamut, vec4 shape) {
             vec4 p = unpremultiply(pixel);
-            vec3 code = curve.w > 0.5 ? max(vec3(0.0), linearRGB(p.rgb)) : vec3(slog3(p.r), slog3(p.g), slog3(p.b));
+            vec3 code = curve.w > 0.5 ? max(vec3(0.0), p.rgb) : vec3(slog3(p.r), slog3(p.g), slog3(p.b));
             vec3 rgb = compressGamut(vec3(dot(r, code), dot(g, code), dot(b, code)) * autoGains, gamut);
             if (tone.x <= 0.0) {
                 return premultiply(vec4(displayRGB(rgb * pictureGains), p.a));

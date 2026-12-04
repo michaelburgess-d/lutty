@@ -103,7 +103,8 @@ extension Workspace {
         restored.strength = edit.strength
         restored.crop = FrameCrop(rawValue: edit.crop) ?? .original
         restored.cropRectangle = edit.rectangle
-        restored.customCropRatio = edit.customCropRatio
+        // A saved ratio outside the accepted range restores as unset, the crop controls' own default.
+        restored.customCropRatio = FrameCrop.validCustomRatio(edit.customCropRatio)
         restored.cropVariants = edit.cropVariants ?? [:]
         restored.geometry = edit.geometry ?? PictureGeometry()
         restored.autoMode = AutoMode(rawValue: edit.auto) ?? .folderDefault

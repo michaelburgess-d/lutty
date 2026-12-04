@@ -193,7 +193,8 @@ enum ColourReference {
 
     static func blackPointToe(_ x: Float, amount: Float) -> Float {
         guard x < 0.409 else { return x }
-        let weight = 1 - max(0, x) / 0.409
+        if x < 0 { return x + max(0, -0.15 * amount) }
+        let weight = 1 - x / 0.409
         return max(0, x - 0.15 * amount * weight * weight)
     }
 
@@ -206,7 +207,7 @@ enum ColourReference {
         let vibrance = unit(adjustments.vibrance), highlights = unit(adjustments.highlights)
         let shadows = unit(adjustments.shadows)
         let gains = adjustments.sceneGains
-        var rgb = simd_max(.zero, encoded)
+        var rgb = encoded
         if gains != .one { rgb = display(linear(rgb) * gains) }
         rgb = SIMD3(toneAdjust(rgb.x, highlights: highlights, shadows: shadows, brilliance: brilliance),
                     toneAdjust(rgb.y, highlights: highlights, shadows: shadows, brilliance: brilliance),

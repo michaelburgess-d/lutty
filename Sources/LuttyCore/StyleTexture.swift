@@ -311,7 +311,9 @@ extension GradeEngine {
                 blurs, glow: StyleTexture.sceneIntensity.glow * StyleTexture.unit(texture.glow) * strength,
                 halation: StyleTexture.sceneIntensity.halation * StyleTexture.unit(texture.halation) * strength,
                 bounds: extent) else { continue }
-            if layer.mask.usesBrush {
+            // Same mask decision as the display path (`applyStyleLayers`): an empty inverse brush leaves the
+            // whole frame styled, so it blooms like a whole-frame layer until the first stroke.
+            if layer.mask.usesBrush && !layer.strokes.isEmpty {
                 guard let raster = StyleMaskCache.shared.mask(for: layer, extent: extent) else { continue }
                 let mask = layer.mask == .inverseBrush ? raster.applyingFilter("CIColorInvert") : raster
                 contribution = StyleTexture.scaled(contribution, by: mask)
