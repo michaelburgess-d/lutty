@@ -63,3 +63,16 @@ The verification evidence on the development Mac is under `~/Library/Caches/lutt
 | Mixed-media inspection | The full Night Vibe movie was 1920×1080 at 24 fps with audio. A separate Cinematic export used the bundled Sony flower RAW and Lavender stereo clip, with opening and end cards. FFmpeg decoded its 180 H.264 frames and stereo 48 kHz AAC. Both streams lasted 7.5 seconds. See `lead-nature.log`, `lead/nature-contact.jpg`, and `lead/nature-probe.json`. |
 | Swift tests during integration | 245 passed explicitly serially with concurrent feature edits present (`test-full-serial-1.log`). Apple Swift 6.4 on this machine intermittently fails to discover TestingMacros when building tests. Passing `-Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing` made the test target build. |
 | Default concurrency investigation | Release reference `85d5a35` passed 82 tests in 11.5 s. The integrated default run exceeded 60 s under concurrent build load. Its unfiltered output and a process sample are in `lead-default-60-retry.log` and `lead-default-sample.txt`. The mixed log-clip test passed alone within 8 s. The two runs had different suite sizes and machine load. |
+
+### Integrated checks before independent review
+
+The integrated implementation includes `9b89783` (picture/audio parity) and `90ab5e2` (acceptance and documentation corrections). The CLI tests had three stale expectations present on `069f574`. The Instagram fixtures keep the source's 24 fps, and 8-bit black timeline-gap captures can contain pixel values of 1 from dithering. The corrected assertions pass on both revisions.
+
+| Command | Terminal result |
+| --- | --- |
+| `swift test --scratch-path /tmp/lutty-unify-sol-build --jobs 4 --no-parallel -Xswiftc -load-plugin-library -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib` | Exit 0, 246 tests passed in 346.334 s. See `lead-integrated-serial-plugin.log`. The focused runs passed 47 Unify tests and 25 audio tests. |
+| `bash Scripts/fetch-samples.sh`; `python3 Scripts/test_cli.py --suite full --cli /tmp/lutty-unify-sol-build/debug/lutty-cli` | RAW checksum OK. Exit 0, 109 passed, 0 pending, 0 failed. See `lead-cli-acceptance-2.log`. |
+| `bash Scripts/build-app.sh`; `codesign --verify --deep --strict dist/Lutty.app` | Both exited 0. The first build hit its 500 s deadline during SwiftPM lock contention. The retry completed packaging in `lead-release-app-2.log`. |
+| `dist/lutty-cli --json ui screenshot "$evidence/lead/packaged-unify.png" --app dist/Lutty.app --page unify --file Samples/Extra/Sony-RX100V-Flower.ARW --backend content` | Exit 0. The release window displayed the Unify browser, inspector, style tiles and tab artwork. See `lead-packaged-ui.log`. |
+
+Repeating the mouse-driven app test against the integrated sources produced the finished MP4 and a playing draft, and cancellation again left the destination empty (`lead-app-integrated.log`). The equal-settings Night Vibe movie contained 216 frames and 9 seconds of stereo audio in both clients. The second Beat Sync plan comparison found the same cut frames with a small difference in the raw tempo estimate (120.09837 vs 120.09685 BPM). That reproduction is retained in `lead-integrated-plans.log` for the polish pass.
