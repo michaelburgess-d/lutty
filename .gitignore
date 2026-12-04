@@ -5,3 +5,4 @@ dist/
 /Samples/Media/*.ARW
 /Samples/Media/Lutty Export/
 __pycache__/
+.claude/
