@@ -454,11 +454,13 @@ private actor ProgressLog {
     let output = directory.appending(path: "occupied.mp4")
     let contents = Data("Competing export".utf8)
 
-    await #expect(throws: LuttyError.self) {
+    let collision = try await #require(throws: UnifyPublicationFailure.self) {
         try await Unify.render(sources: sources, plan: project.plan, options: options, to: output) { _ in
             try? contents.write(to: output, options: .withoutOverwriting)
         }
     }
+    #expect(collision.errnoCode == EEXIST && collision.url == output)
+    #expect(UnifyInterruption.classify(collision, cancelRequested: true) == .failed(collision.localizedDescription))
     #expect(try Data(contentsOf: output) == contents)
     #expect(try Set(FileManager.default.contentsOfDirectory(atPath: directory.path)) == ["photo.png", "occupied.mp4"])
 }

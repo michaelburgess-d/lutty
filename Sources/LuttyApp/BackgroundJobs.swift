@@ -51,6 +51,21 @@ final class BackgroundJobs: ObservableObject {
     private var cancellations: [UUID: () -> Void] = [:]
     private let recentLimit = 24
 
+    struct RemainingFile {
+        let message: String
+        let url: URL
+    }
+
+    // Keep failures from the moment quit is requested, even if their history rows are later trimmed.
+    private var quitFiles: [RemainingFile]?
+
+    func beginQuitRequest() { quitFiles = [] }
+
+    func finishQuitRequest() -> [RemainingFile] {
+        defer { quitFiles = nil }
+        return quitFiles ?? []
+    }
+
     var activeCount: Int { entries.count(where: { $0.state.isActive }) }
 
     @discardableResult
@@ -158,7 +173,11 @@ final class BackgroundJobs: ObservableObject {
         action()
     }
 
-    func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil) {
+    func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil, remaining: URL? = nil) {
+        if state == .failed, let detail, let url = remaining?.standardizedFileURL,
+           quitFiles?.contains(where: { $0.url == url }) == false {
+            quitFiles?.append(RemainingFile(message: detail, url: url))
+        }
         guard !state.isActive, let index = entries.firstIndex(where: { $0.id == id && $0.state.isActive }) else { return }
         var updated = entries
         var job = updated.remove(at: index)

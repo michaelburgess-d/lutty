@@ -1138,7 +1138,7 @@ final class UnifyWorkspace: ObservableObject {
                         $0.state = .failed(message)
                         $0.remaining = url.standardizedFileURL
                     }
-                    self.jobs.finish(job, state: .failed, detail: message)
+                    self.jobs.finish(job, state: .failed, detail: message, remaining: url)
                 }
                 return
             }
@@ -1168,28 +1168,14 @@ final class UnifyWorkspace: ObservableObject {
     var hasActiveExportWork: Bool { !exportTasks.isEmpty }
     var hasActiveDraftWork: Bool { !draftTasks.isEmpty }
 
-    /// Something an interrupted export may have left on disk, for the quit prompt.
-    struct Remaining {
-        let message: String
-        let url: URL
-    }
-
-    /// Cancel every export and draft render and wait until each has finished cleaning up its own files.
-    /// Returns what the exports interrupted here may have left for the user to check.
-    @discardableResult
-    func cancelAllWork() async -> [Remaining] {
-        let interrupted = Set(exports.filter(\.state.isActive).map(\.id))
+    /// Cancel every export and draft and await the final job notifications before releasing the drafts.
+    func cancelAllWork() async {
         for export in exports where export.state.isActive { cancelExport(export.id) }
         if let draftJob { jobs.cancel(draftJob) }
         let running = Array(exportTasks.values) + Array(draftTasks.values)
         for task in running { task.cancel() }
         for task in running { await task.value }
         releaseDrafts()
-        return exports.compactMap { export in
-            guard interrupted.contains(export.id), let url = export.remaining,
-                  case let .failed(message) = export.state else { return nil }
-            return Remaining(message: message, url: url)
-        }
     }
 
     func cancelExport(_ id: UUID) {

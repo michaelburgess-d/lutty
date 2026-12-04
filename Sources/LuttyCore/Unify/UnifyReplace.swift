@@ -168,8 +168,8 @@ public struct UnifyPublicationRecovery: LocalizedError, Sendable {
         }
         guard kept else {
             return "\(name) changed while it was being replaced, and Lutty could not confirm the result. "
-                + "Nothing was deleted, but Lutty could not find the item moved away from \(name). It was last "
-                + "moved to movie.mp4 in \(folder.path). Check both before removing anything."
+                + "Lutty could not verify the identity of the item moved away from \(name). Inspect the destination "
+                + "and the recovery location \(folder.path) before removing anything."
         }
         return "\(name) changed while it was being replaced, and Lutty could not confirm the result. "
             + "Nothing was deleted: the item moved away from \(name) is kept as movie.mp4 in "
@@ -514,6 +514,7 @@ final class UnifyStaging {
     private(set) var preserved = false
 
     var movie: URL { folder.appending(path: Self.movieName) }
+    var folderIsOriginal: Bool { UnifyFileIdentity.item(at: folder) == directory.identity }
 
     init(beside destination: URL) throws {
         directory = try UnifyPrivateFolder(beside: destination, prefix: ".lutty-replace-")
@@ -706,7 +707,7 @@ extension Unify {
         let published = UnifyFileIdentity.item(at: destination)
         if displaced == authorized {
             guard published == movie else {
-                throw recovery(staging, destination, displaced: true)
+                throw recovery(staging, destination, displaced: true, expected: authorized)
             }
             staging.moviePublished()
             staging.own(authorized)
@@ -777,10 +778,11 @@ extension Unify {
 
     /// Keep the staging folder and report where it, or what a swap moved into it, was last seen.
     private static func recovery(_ staging: UnifyStaging, _ destination: URL,
-                                 displaced: Bool) -> UnifyPublicationRecovery {
+                                 displaced: Bool, expected: UnifyFileIdentity? = nil) -> UnifyPublicationRecovery {
         let folder = staging.preserve(for: destination)
-        let kept = displaced ? UnifyFileIdentity.item(at: folder.appending(path: UnifyStaging.movieName)) != nil
-            : UnifyFileIdentity.item(at: folder) != nil
+        let kept = staging.folderIsOriginal && (!displaced || expected.map {
+            UnifyFileIdentity.item(at: staging.movie) == $0
+        } == true)
         return UnifyPublicationRecovery(destination: destination, folder: folder, displaced: displaced, kept: kept)
     }
 

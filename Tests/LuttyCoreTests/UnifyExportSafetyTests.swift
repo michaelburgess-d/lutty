@@ -99,10 +99,12 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
 
     // A file that appears at a "new" destination is never overwritten.
-    await #expect(throws: LuttyError.self) {
+    let collision = try await #require(throws: UnifyPublicationFailure.self) {
         try await Unify.export(sources: fixture.sources, plan: fixture.plan, options: fixture.options,
                                to: fixture.target, authorized: nil)
     }
+    #expect(collision.errnoCode == EEXIST && collision.url == fixture.target)
+    #expect(UnifyInterruption.classify(collision, cancelRequested: true) == .failed(collision.localizedDescription))
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
 }
 
@@ -666,6 +668,7 @@ private final class RenameScript: @unchecked Sendable {
     let recovery = try #require(throws: UnifyPublicationRecovery.self) { try stage.publish(script) }
     #expect(script.flags == [swapFlag, swapFlag])
     #expect(stage.holds(stage.target, Data("intruder".utf8), intruder))
+    #expect(!recovery.kept)
     #expect(stage.holds(recovery.folder.appending(path: "movie.mp4"), Data("third".utf8), third))
     #expect(!stage.exists(stage.sibling))
     stage.staging.finish()
@@ -1414,9 +1417,48 @@ func unifyExclusiveCopyReportsFlushOrCloseFailureEvenWhenCancelled(failClose: Bo
     #expect(script.flags == [swapFlag])
     #expect(recovery.displaced && !recovery.kept)
     let description = try #require(recovery.errorDescription)
-    #expect(description.contains("could not find the item moved away from Reel.mp4"))
-    #expect(description.contains("last moved to movie.mp4 in \(recovery.folder.path)"))
+    #expect(description.contains("could not verify the identity of the item moved away from Reel.mp4"))
+    #expect(description.contains("the recovery location \(recovery.folder.path)"))
     #expect(!description.contains("is kept as"))
     #expect(stage.holds(stage.target, movieBytes, stage.movie) && stage.recoveries == [recovery.folder.lastPathComponent])
     #expect(!stage.exists(stage.sibling) && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyRecoveryChecksTheStagingDirectoryIdentity() throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let original = stage.staging.folder
+    let moved = stage.directory.appending(path: "moved")
+    try FileManager.default.moveItem(at: original, to: moved)
+    try FileManager.default.createDirectory(at: original, withIntermediateDirectories: false)
+    let other = try plant("replacement", at: stage.staging.movie)
+    let error = try #require(throws: UnifyPublicationRecovery.self) { try stage.publish(RenameScript()) }
+    #expect(!error.displaced && !error.kept)
+    #expect(error.localizedDescription.contains("was last at"))
+    stage.staging.finish()
+    #expect(stage.holds(stage.staging.movie, Data("replacement".utf8), other))
+    #expect(stage.holds(moved.appending(path: "movie.mp4"), movieBytes, stage.movie))
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized))
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyRecoveryDoesNotIdentifyASubstituteAsTheDisplacedFile() throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let moved = stage.directory.appending(path: "displaced")
+    var substitute: UnifyFileIdentity?
+    let script = RenameScript { index, _, live in
+        guard index == 0 else { return EIO }
+        let code = live()
+        if code == 0 {
+            try? FileManager.default.moveItem(at: stage.staging.movie, to: moved)
+            substitute = try? plant("different", at: stage.staging.movie)
+        }
+        return code
+    }
+    let error = try #require(throws: UnifyPublicationRecovery.self) { try stage.publish(script) }
+    #expect(error.displaced && !error.kept && !error.localizedDescription.contains("is kept as"))
+    stage.staging.finish()
+    #expect(stage.holds(moved, Data("old movie".utf8), stage.authorized))
+    #expect(stage.holds(error.folder.appending(path: "movie.mp4"), Data("different".utf8), substitute))
+    #expect(stage.holds(stage.target, movieBytes, stage.movie))
 }

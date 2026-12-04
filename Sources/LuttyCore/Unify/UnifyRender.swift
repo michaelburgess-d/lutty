@@ -47,7 +47,7 @@ extension Unify {
             throw LuttyError.message("Unify videos are written as .mp4 files.")
         }
         guard !FileManager.default.fileExists(atPath: destination.path) else {
-            throw LuttyError.message("Output already exists at \(destination.path).")
+            throw UnifyPublicationFailure("Output already exists at \(destination.path)", url: destination, code: EEXIST)
         }
         let engine = GradeEngine()
         let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
@@ -81,7 +81,7 @@ extension Unify {
         case let .published(identity, _):
             published = identity
         case .failed(EEXIST):
-            throw LuttyError.message("Output already exists at \(destination.path).")
+            throw UnifyPublicationFailure("Output already exists at \(destination.path)", url: destination, code: EEXIST)
         case let .failed(code):
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: destination.path])
         }

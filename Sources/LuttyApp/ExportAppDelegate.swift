@@ -19,9 +19,10 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let workspace, workspace.hasPendingExports else { return .terminateNow }
         guard !deciding else { return .terminateLater }
+        guard let workspace, workspace.hasPendingExports else { return .terminateNow }
         deciding = true
+        workspace.jobs.beginQuitRequest()
         // Ask the Unify tab only if it exists; reading `workspace.unify` would create it.
         let unify = UnifyWorkspace.loaded
         let draft = unify?.hasActiveDraftWork == true
@@ -43,10 +44,12 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
                 alert.addButton(withTitle: "Cancel Exports and Quit")
             }
             if alert.runModal() == .alertSecondButtonReturn {
-                let remaining = await workspace.cancelAllExports()
+                await workspace.cancelAllExports()
+                let remaining = workspace.jobs.finishQuitRequest()
                 if !remaining.isEmpty { Self.showRemaining(remaining) }
                 sender.reply(toApplicationShouldTerminate: true)
             } else {
+                _ = workspace.jobs.finishQuitRequest()
                 sender.reply(toApplicationShouldTerminate: false)
             }
             deciding = false
@@ -55,7 +58,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Before quitting, say where interrupted exports left something, so the location is not lost.
-    private static func showRemaining(_ remaining: [UnifyWorkspace.Remaining]) {
+    private static func showRemaining(_ remaining: [BackgroundJobs.RemainingFile]) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = remaining.count == 1 ? "Check this file before using it" : "Check these files before using them"

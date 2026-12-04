@@ -296,22 +296,13 @@ extension Workspace {
         !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting } || (unifyLoaded && unify.hasActiveWork)
     }
 
-    /// Cancel every export and wait for each to stop. Returns what interrupted ordinary and Unify exports may
-    /// have left on disk for the user to check. A job that finished publishing first keeps its success.
-    @discardableResult
-    func cancelAllExports() async -> [UnifyWorkspace.Remaining] {
+    /// Wait for every pending export, including its final status update, before replying to a quit request.
+    func cancelAllExports() async {
         let active = Array(exportTasks.values)
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
-        let unifyRemaining = unifyLoaded ? await unify.cancelAllWork() : []
+        if unifyLoaded { await unify.cancelAllWork() }
         for task in active { await task.value }
-        let interrupted = Set(pending)
-        let ordinary = exportJobs.compactMap { job -> UnifyWorkspace.Remaining? in
-            guard interrupted.contains(job.id), job.status == .failed, let url = job.remaining,
-                  let message = job.error else { return nil }
-            return UnifyWorkspace.Remaining(message: message, url: url)
-        }
-        return ordinary + unifyRemaining
     }
 
     private func finishExport(_ id: UUID, _ outcome: ExportJobOutcome) {
@@ -323,7 +314,7 @@ extension Workspace {
             jobs.finish(id)
         case .failed:
             result = .failed
-            jobs.finish(id, state: .failed, detail: outcome.detail)
+            jobs.finish(id, state: .failed, detail: outcome.detail, remaining: outcome.remaining)
         case .cancelled:
             result = .cancelled
             jobs.finish(id, state: .cancelled)
