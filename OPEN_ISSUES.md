@@ -280,3 +280,18 @@ The first playback/recovery implementation builds in the whole package (19.07 s)
 - Exercise replacement on filesystems without atomic swap. The identity-check/rename fallback has a race window. Review the state shown when the destination changes mid-render and a completed movie is redirected to another name, and the wording when only a draft is active at quit.
 - Review redundant input protection and the cost of validating the soundtrack on every plan when addressing cache invalidation.
 - **Completed:** inspected and removed the disposable Beat Sync worktrees `iso` and `iso-old` at `9a9757d`. Their native-rate/FFT and repeatability-test changes are preserved as binary-capable patches in `/Users/michael/repo/lutty-backups/v030-issue-verification/`. Both patches passed reverse application checks against their original trees. Neither tree had untracked or ignored files, and both directories were verified absent after removal.
+
+## 8. Editor workflow and layout requested during the v0.3.0 cycle
+
+| Issue | Acceptance check |
+| --- | --- |
+| Brushing with a style clears preselected styles. | Stack two distinguishable looks, brush with a third and inspect the pixels inside and outside the mask. Existing layers retain their order, strengths and masks through brushing, undo, save and reopen. |
+| Hover previews appear to replace the selected stack. | Audition a tile over an existing stack. Keep the current grade and masked layers visible, avoid doubling a look already in the stack, and restore the exact committed state on pointer exit. Hover creates no history or Automation entry. |
+| The tray beneath the preview changes between tabs. | Use one shared left-hand workspace component for the preview, transport, timeline and media selector. Switching tabs preserves their location, media selection and playhead. Check still, video and empty states, including how tabs with their own working surface fit the shared layout. |
+| Move Picture Controls to Styles and rename them Style Controls. | Leave crop and geometry accessible in Picture. Give the adjustment sliders finer control near neutral while preserving the full range, saved values, reset and numeric precision. Verify small movements and keyboard adjustments. |
+| Add automatic Style Controls. | Provide a default and selectable alternative heuristics for exposure, temperature, brilliance and other supported controls. Test neutral, underexposed, backlit and warm scenes. Show editable results and support undo, Automation and CLI replay. |
+| Move Style Adjustments into context menus. | Right-click a style in the library or a specific row in Style Layers to reach the same adjustment actions for that target. Keep the layer list visible and preserve other layers. |
+| Move Text Adjustments into context menus. | Right-click text directly in the preview or its row in Text Layers to edit the same overlay. Verify target selection with multiple overlays and preserve direct positioning and resizing. |
+| Simplify AI Generation. | Show one prompt box at the top and three clearly grouped icon rows for Video, Image and SVG. Verify switching modes, input retention, references, model selection and cost review without submitting a paid job. |
+
+These items require implementation, native evidence and independent UX review before closeout.
