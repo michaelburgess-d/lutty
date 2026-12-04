@@ -493,7 +493,8 @@ func autoStyleControlsMeasureTheEditedMidpoint() async throws {
     grade.timeline.rippleDelete = true
     #expect(grade.timeline.split(at: 1, sourceDuration: 4) != nil)
     let removed = try #require(grade.timeline.segments(sourceDuration: 4).last)
-    #expect(grade.timeline.delete(segmentID: removed.id, sourceDuration: 4))
+    let deleted = grade.timeline.delete(segmentID: removed.id, sourceDuration: 4)
+    #expect(deleted)
     #expect(abs(grade.timeline.duration(sourceDuration: 4) - 1) < 0.001)
 
     let byDefault = try await engine.estimateStyleControls(source: clip, grade: grade)

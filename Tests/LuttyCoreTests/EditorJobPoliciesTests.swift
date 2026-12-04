@@ -19,15 +19,19 @@ struct EditorJobPoliciesTests {
         autoplay.request(first)
         autoplay.withdraw()
         // The draft finishes after the user left Unify: it is ready but does not play.
-        #expect(!autoplay.consume(first))
+        let afterWithdrawal = autoplay.consume(first)
+        #expect(!afterWithdrawal)
 
         let second = UUID()
         autoplay.request(second)
         // A job replaced by a newer request never plays.
-        #expect(!autoplay.consume(first))
-        #expect(autoplay.consume(second))
+        let replacedRequest = autoplay.consume(first)
+        #expect(!replacedRequest)
+        let currentRequest = autoplay.consume(second)
+        #expect(currentRequest)
         // The intent is used once.
-        #expect(!autoplay.consume(second))
+        let alreadyConsumed = autoplay.consume(second)
+        #expect(!alreadyConsumed)
     }
 
     // MARK: Undo target
@@ -104,14 +108,21 @@ struct EditorJobPoliciesTests {
     @Test func gpuFailuresRedrawOnlyTheLatestFrameABoundedNumberOfTimes() {
         var retries = RenderFailureRetries()
         // A failure of a frame that a newer one replaced does nothing and does not count.
-        #expect(!retries.failed(isLatest: false))
-        for _ in 0..<RenderFailureRetries.limit { #expect(retries.failed(isLatest: true)) }
+        let staleFailure = retries.failed(isLatest: false)
+        #expect(!staleFailure)
+        for _ in 0..<RenderFailureRetries.limit {
+            let shouldRedraw = retries.failed(isLatest: true)
+            #expect(shouldRedraw)
+        }
         // A frame that keeps failing is not polled.
-        #expect(!retries.failed(isLatest: true))
-        #expect(!retries.failed(isLatest: true))
+        let afterLimit = retries.failed(isLatest: true)
+        #expect(!afterLimit)
+        let stillExhausted = retries.failed(isLatest: true)
+        #expect(!stillExhausted)
         // A completed frame or a new request starts afresh.
         retries.completed()
-        #expect(retries.failed(isLatest: true))
+        let afterCompletion = retries.failed(isLatest: true)
+        #expect(afterCompletion)
         retries.requested()
         #expect(retries.failures == 0)
     }

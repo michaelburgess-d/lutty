@@ -177,8 +177,10 @@ func matroskaReadersHoldRemuxThroughDelayedSeeksAndReleaseIt(edited: Bool) async
         let original = prepared.makeAsset(preciseTiming: true)
         if edited {
             var edits = TimelineEdits()
-            let tail = try #require(edits.split(at: 0.75, sourceDuration: 1))
-            try #require(edits.delete(segmentID: tail, sourceDuration: 1))
+            let split = edits.split(at: 0.75, sourceDuration: 1)
+            let tail = try #require(split)
+            let deleted = edits.delete(segmentID: tail, sourceDuration: 1)
+            try #require(deleted)
             let pixelSettings = try await GradeEngine.videoPixelSettings(for: original)
             let composition = try await edits.asset(from: original)
             try #require(composition is AVComposition)
