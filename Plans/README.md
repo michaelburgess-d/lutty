@@ -52,12 +52,12 @@ In-flight names are from the planning queue. Rational time, exact frame-rate pol
 | With all conditional entries at target sizes | 1,200.4 |
 | With all conditional entries at their estimated FP32/FP16 upper budgets | 1,388.4 |
 
-These are planning totals, mixing known unpacked upstream sizes and conversion budgets. Settings and CLI calculate exact transfer, installed and temporary space from the pinned release artifacts. SCNet’s example Core ML archive is 34.5 MB, between the 23 MB and 46 MB budgets. RNNoise contributes roughly 1.4 MB bundled and zero first-use bytes. Apple Speech locale and VideoToolbox super-resolution assets are managed by Apple and have unpublished byte sizes. Sky, plate detection, RIFE and Real-ESRGAN add zero bytes to the initial catalogue.
+These are planning totals, mixing known unpacked upstream sizes and conversion budgets. Settings and CLI calculate exact transfer, installed and temporary space from the pinned release artifacts. SCNet’s example Core ML archive is 34.5 MB, between the 23 MB and 46 MB budgets. The shared RNNoise resource contributes 2.85 MB bundled and zero first-use bytes. Apple Speech locale and VideoToolbox super-resolution assets are managed by Apple and have unpublished byte sizes. Sky, plate detection, RIFE and Real-ESRGAN add zero bytes to the initial catalogue.
 
 ## Owner decisions
 
-- Confirm the intended release toolchain and whether to support builds without an SDK 26 installation. The current checkout targets macOS 14 and Swift 6. Baseline stubs and the SDK-probed release adapters cover both options.
-- Approve the pinned model host and attribution/provenance acceptance for the TransNetV2 repository checkpoint, the SCNet checkpoint trained on MUSDB, and DataComp-XL OpenCLIP’s published deployment guidance. Choose an evaluation of a retrieval-oriented replacement if OpenCLIP is out of scope.
-- Confirm whether to revisit automatic sky and plate detection. The first release has prompted sky selection and manual tracked redaction. Both automatic candidates need stronger documented provenance, platform tests and in-domain validation.
+- v0.3.0 release builds use CLT 27.0, Swift 6.4.0.34.1 and SDK build 26A425, targeting macOS 14. Later SDK adapters must retain runtime availability checks.
+- Use versioned Lutty GitHub release assets and pin each approved model digest in the shipped manifest. v0.3.0 excludes TransNetV2, SCNet, HTDemucs and OpenCLIP checkpoints. Revisit individual models after provenance and deployment review.
+- Keep prompted sky selection and manual tracked redaction in the initial feature plans. Revisit automatic sky and plate models after provenance, platform and accuracy checks.
 - Confirm whether to pursue neural fallback on older Macs for video interpolation or still/video enhancement after explicit RIFE/Real-ESRGAN checkpoint clearance. Current fallbacks are Frame Blend, Preserve Cadence and Lanczos.
 - Review local thresholds for transcript alignment, stem separation, masks and depth, semantic retrieval, and HDR/EDR effects on representative user media before releasing the associated optional engines.

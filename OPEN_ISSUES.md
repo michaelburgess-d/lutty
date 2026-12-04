@@ -84,6 +84,8 @@ The test suite regularly runs far longer than it should, and agents have stalled
 5. **Fix the hang.** Move blocking `AVAssetReader` reads out of async test bodies, and out of production code where it shares the pattern, onto dedicated queues. Then turn parallel runs back on.
 6. **Agent rules.** One shared build folder per worktree; `test.sh fast` while iterating; only the coordinator runs `media` or `all`; at most two or three agents building at once.
 
+Checkpoint CLI verification against the integrated debug binary: `python3 Scripts/test_cli.py --suite full --cli .build/debug/lutty-cli` passed 109 scenarios with zero pending and zero failures (140.12 s). The Sony a7 IV fixture passed its SHA-256 check. Repeat on the release candidate after remaining changes.
+
 ## 2. Expert pass on Auto Frame, geometry and Picture controls
 
 This pass ran on branch `worktree-expert-pass` and is merged into `main` in `d0c77a9`.
@@ -240,7 +242,7 @@ No SCNet, HTDemucs, TransNetV2 or OpenCLIP checkpoint is declared in the baselin
 
 ### Playback, storyboard and controls
 
-The first playback/recovery implementation builds in the whole package (19.07 s). The earlier native captures predate it. New captures, gesture/audio checks and independent UX recheck are pending.
+The first playback/recovery implementation builds in the whole package (19.07 s). The signed arm64 release-configuration checkpoint at 81e314b produced a native content capture with seven populated picker posters (checkpoint-unify.png in the v030-issue-verification backup). Populated storyboard, gesture/audio and VoiceOver checks remain open. The coordinator process lacks macOS Accessibility, event-posting and Screen Recording access.
 
 - Connect the storyboard timeline to draft playback. The time readout and selected tile should follow the player, the play control should reflect playback state, Space should toggle playback on Unify, and reaching the end should return to a useful still.
 - Surface frame extraction errors per item with a retry action. Moving a file after analysis can leave the preview waiting for a frame.
