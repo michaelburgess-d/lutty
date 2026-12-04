@@ -409,6 +409,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let exportMatteColor: String?
         let exportFillColor: String?
         let picture: PictureAdjustments
+        let retouch: [RetouchSpot]
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
         let overlays: [TextOverlay]
@@ -651,6 +652,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             exportFill: exportPlan?.fill, exportMatteWidth: exportPlan?.matteWidth,
                             exportMatteColor: exportPlan?.matteColor, exportFillColor: exportPlan?.fillColor,
                             picture: grade.picture,
+                            retouch: grade.retouch,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, overlays: overlays, fullResolution: fullResolution,

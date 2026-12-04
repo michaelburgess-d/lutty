@@ -24,6 +24,7 @@ extension Workspace {
         audioEngines = nil
         audioPlaybackSession = nil
         audioPlaybackItem = nil
+        retimedCarrier = nil
         audioWaveform = nil
         audioChannelCount = 0
         audioLaneStatus = "Reading audio…"
@@ -31,10 +32,11 @@ extension Workspace {
 
     func loadAudioWaveform(for item: AVPlayerItem) {
         waveformTask?.cancel()
+        let source = retimedCarrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
         waveformTask = Task { [weak self, weak item] in
             guard let self, let item else { return }
             do {
-                let channels = try await AudioEditing.channelCount(for: item.asset)
+                let channels = try await AudioEditing.channelCount(for: source)
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 audioChannelCount = channels
                 if channels == 0 {
@@ -47,7 +49,7 @@ extension Workspace {
                 }.value
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 audioEngines = engines
-                let waveform = try await AudioEditing.waveform(for: item.asset, bins: 360)
+                let waveform = try await AudioEditing.waveform(for: source, bins: 360)
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 audioWaveform = waveform
                 audioLaneStatus = waveform == nil ? "Waveform unavailable" : ""
@@ -59,8 +61,8 @@ extension Workspace {
     }
 
     func updatePlayerMute() {
-        player.isMuted = grade.audio.muted || grade.audio.removed || !(speed > 0 && speed <= 3)
-            || multiPreviewMutesCurrentFile
+        let audibleSpeed = retimedCarrier == nil ? speed > 0 && speed <= 3 : speed == 1
+        player.isMuted = grade.audio.muted || grade.audio.removed || !audibleSpeed || multiPreviewMutesCurrentFile
     }
 
     /// The target an Automatic loudness setting previews: the selected export preset's default.
@@ -73,11 +75,11 @@ extension Workspace {
         audioMixTask?.cancel()
         measuringLoudness = false
         guard let item = player.currentItem else { return }
-        let asset = item.asset
-        let source = AudioEditing.PlaybackSource(asset)
+        let carrier = retimedCarrier
+        let source = carrier?.playbackSource ?? AudioEditing.PlaybackSource(item.asset)
         let edits = grade.audio.resolvingLoudnessTarget(previewLoudnessTarget)
         let cachedAnalysis = edits.normalizeLoudness
-            ? loudnessAnalysis.flatMap { $0.matches(asset, edits: edits) ? $0 : nil }
+            ? loudnessAnalysis.flatMap { $0.matches(source, edits: edits) ? $0 : nil }
             : nil
 
         // RNNoise and Apple Sound Isolation set the chain's latency, so turning one on for the
@@ -97,11 +99,14 @@ extension Workspace {
                     // Attach the tap and the cut fades before starting a potentially long analysis.
                     var initialEdits = edits
                     if needsAnalysis { initialEdits.normalizeLoudness = false }
-                    let built = try await AudioEditing.playbackSession(
-                        for: source, edits: initialEdits, analysis: cachedAnalysis
-                    )
+                    let built = if let carrier {
+                        try await carrier.replacingAudio(edits: initialEdits, analysis: cachedAnalysis,
+                                                         startingAt: queuedSeek?.time ?? activeSeek ?? item.currentTime())
+                    } else {
+                        try await AudioEditing.playbackSession(for: source, edits: initialEdits, analysis: cachedAnalysis)
+                    }
                     guard !Task.isCancelled, player.currentItem === item else { return }
-                    item.audioMix = built?.mix
+                    if carrier == nil || built != nil { item.audioMix = built?.mix }
                     audioPlaybackItem = item
                     audioPlaybackSession = built?.session
                     guard let built else { return }
@@ -124,7 +129,7 @@ extension Workspace {
     }
 
     /// The player prepares the tap shortly after the mix is attached. Report a format it cannot process.
-    private func reportAudioPreviewIssue(of session: AudioEditing.PlaybackSession, item: AVPlayerItem) {
+    func reportAudioPreviewIssue(of session: AudioEditing.PlaybackSession, item: AVPlayerItem) {
         Task { [weak self, weak item] in
             try? await Task.sleep(for: .seconds(1))
             guard let self, let item, player.currentItem === item, audioPlaybackSession === session,
@@ -146,7 +151,7 @@ extension Workspace {
     var canDeleteTimelineSegment: Bool {
         let segments = timelineSegments
         guard let selected = segments.first(where: { $0.id == selectedTimelineSegment }) else { return false }
-        return selected.isGap ? rippleDelete : segments.filter { !$0.isGap }.count > 1
+        return selected.isFreeze || (selected.isGap ? rippleDelete : segments.filter { !$0.isGap && !$0.isFreeze }.count > 1)
     }
 
     var rippleDelete: Bool {
@@ -186,8 +191,12 @@ extension Workspace {
             edit("Split Section", scope: .timeline, grade: next)
             if tutorials.run?.source == selected { tutorials.perform(.split) }
             selectedTimelineSegment = split.id
-            playhead = split.time.seconds
-            queueSeek(to: split.time, precise: true)
+            if cuts.hasRetimeEdits {
+                reloadTimeline(selected, at: split.time)
+            } else {
+                playhead = split.time.seconds
+                queueSeek(to: split.time, precise: true)
+            }
         }
     }
 
@@ -200,7 +209,8 @@ extension Workspace {
         var next = grade
         next.timeline.rippleDelete = rippleDelete
         guard next.timeline.delete(segmentID: id, sourceDuration: sourceDuration) else { return }
-        edit(segment.isGap ? "Close Gap" : "Delete Section", scope: .timeline, grade: next)
+        let label = segment.isFreeze ? "Remove Freeze Frame" : segment.isGap ? "Close Gap" : "Delete Section"
+        edit(label, scope: .timeline, grade: next)
         selectedTimelineSegment = nil
         let currentTime = queuedSeek?.time ?? activeSeek ?? player.currentTime()
         let resumeTime = rippleDelete ? segment.startTime :
@@ -251,25 +261,31 @@ extension Workspace {
         guard let videoOutput else { return stillImage }
         let previousRevision = frameRevision
         let time = videoOutput.itemTime(forHostTime: hostTime ?? CACurrentMediaTime())
-        let itemTime = time.isNumeric ? time : player.currentTime()
+        let playerTime = time.isNumeric ? time : player.currentTime()
         let previousGap = gapFrame
-        let playbackTime = itemTime.isNumeric ? itemTime.seconds : playhead
+        let playbackTime = playerTime.isNumeric ? playerTime.seconds : playhead
         // Buffered reverse play moves the playhead itself while the player stays paused.
         let cursor = playing && !bufferedPlaybackActive ? playbackTime : playhead
-        gapFrame = TimelineSegment.containing(cursor, in: timelineSegments)?.isGap == true
+        let requestedTime = playing && !bufferedPlaybackActive && playerTime.isNumeric ? playerTime
+            : queuedSeek?.time ?? activeSeek ?? TimelineEdits.roundedTime(cursor, scale: 1_000_000_000)
+        let retimedTick = retimedCarrier?.steppedTime(from: requestedTime, by: 0)
+        let itemTime = retimedTick ?? playerTime
+        gapFrame = retimedCarrier?.isPictureGap(at: retimedTick?.seconds ?? cursor)
+            ?? (TimelineSegment.containing(cursor, in: timelineSegments)?.isGap == true)
         if previousGap != gapFrame {
             lastPixels = nil
             frameRevision += 1
         }
         var displayTime = CMTime.invalid
         if gapFrame {
-            lastFrameTime = cursor
+            lastFrameTime = retimedTick?.seconds ?? cursor
         } else if !bufferedPlaybackActive, videoOutput.hasNewPixelBuffer(forItemTime: itemTime),
            let pixels = videoOutput.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) {
             lastPixels = pixels
             frameRevision += 1
-            if displayTime.isNumeric { lastFrameTime = displayTime.seconds }
+            if displayTime.isNumeric { lastFrameTime = retimedTick?.seconds ?? displayTime.seconds }
         }
+        if let retimedTick, lastPixels != nil { lastFrameTime = retimedTick.seconds }
         if (gapFrame || frameRevision != previousRevision), let trace = profileSeekWaitingForFrame {
             profileSeekWaitingForFrame = nil
             profilePreviewRequest = max(trace, profilePreviewRequest ?? 0)
@@ -349,6 +365,11 @@ extension Workspace {
         transportWatch = nil
         bufferedPlaybackActive = false
         guard !scrubbing, !seeking, queuedSeek == nil, let item = player.currentItem else { return }
+        if retimedCarrier != nil, speed < 0 {
+            player.pause()
+            startSeekLoop(rate: speed)
+            return
+        }
         let transport = PlaybackTransport.choose(rate: speed, capabilities: PlaybackTransport.Capabilities(item))
         switch transport {
         case .native(let rate):
@@ -502,7 +523,10 @@ extension Workspace {
     func processSeek() {
         guard !seeking, let target = queuedSeek, let item = player.currentItem else { return }
         queuedSeek = nil
-        activeSeek = target.time
+        let retimedTick = retimedCarrier?.steppedTime(from: target.time, by: 0)
+        let time = retimedTick ?? target.time
+        activeSeek = time
+        if retimedTick != nil, !playing, !scrubbing { playhead = time.seconds }
         requestViewerRedraw()
         let profile = LuttyProfiler.active
         var sampledTrace: UInt64?
@@ -515,8 +539,8 @@ extension Workspace {
             }
         }
         let profileTrace = sampledTrace
-        let tolerance: CMTime = target.precise ? .zero : CMTime(value: 1, timescale: 20)
-        item.seek(to: target.time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] landed in
+        let tolerance: CMTime = retimedTick != nil || target.precise ? .zero : CMTime(value: 1, timescale: 20)
+        item.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] landed in
             if let profileTrace {
                 profile?.record("seek.callback", trace: profileTrace, since: profileTrace,
                                 outcome: landed ? "landed" : "interrupted")
@@ -624,6 +648,15 @@ extension Workspace {
     func step(_ count: Int) {
         let start = stepPosition ?? TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
         stopTransport()
+        if let carrier = retimedCarrier {
+            let probe = stepPosition ?? (start + CMTime(value: 1, timescale: 1_000_000_000))
+            if let sample = carrier.steppedTime(from: probe, by: count) {
+                stepPosition = sample
+                playhead = sample.seconds
+                queueSeek(to: sample, precise: true)
+            }
+            return
+        }
         accumulatedSteps += count
         guard stepTask == nil else { return }
         let revision = navigationRevision

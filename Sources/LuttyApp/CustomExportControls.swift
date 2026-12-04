@@ -101,7 +101,7 @@ struct CustomExportControls: View {
                 LuttyPicker("Container", selection: $settings.videoContainer,
                             choices: MediaFormats.VideoContainer.allCases.map { .init($0, $0.rawValue.uppercased()) })
                 if settings.videoContainer == .mkv {
-                    Text("MKV uses FFmpeg from Settings → Tools.")
+                    Text("MKV uses FFmpeg from Settings → Editing → Media Tools.")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 }
                 if !targetSize {

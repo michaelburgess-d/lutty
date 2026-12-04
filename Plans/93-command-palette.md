@@ -2,11 +2,11 @@
 
 Press `⌘K`, type a few letters, and run any action, open any tab, apply any style or preset, or jump to any setting. The palette makes every feature reachable from one place without knowing which tab it lives in.
 
-The Stage 1 palette uses the existing workspace key router and a window overlay. It searches the action registry and existing media and preset lists. File matching runs off the UI thread after two characters. The headless CLI can inspect rankings and run supported actions through its existing interaction handlers. Control and Settings anchors are Stage 2.
+The Stage 1 palette uses the existing workspace key router and a window overlay. It searches the action registry and existing media and preset lists. File matching runs off the UI thread after two characters. The headless CLI can inspect rankings and run supported actions through its existing interaction handlers. The first Stage 2 slice adds 26 control and Settings destinations, with a shared registry and a temporary app highlight.
 
 ## Why
 
-Lutty has thirteen pages and a growing set of actions, most with no shortcut. The app already has what a palette needs: `ShortcutAction` names every command with a title, a scope and a category, and the CLI's `ui action` runs them by name. The palette is mainly a search field over a list that exists.
+Lutty has a growing set of actions, many without a shortcut. `ShortcutAction` names each command and provides its scope and category. The CLI's `ui action` runs supported actions by name.
 
 `⌘K` is unbound today. Plain `K` stops playback and is unaffected.
 
@@ -51,7 +51,7 @@ Later plans add their own entries without changes to the palette: Find Moments, 
 
 ### Jumping to a control
 
-"Warmth" opens Picture and briefly highlights the Warmth slider. This reuses the anchor mechanism the guided tutorials use (`.tutorialTarget`), which marks about a dozen controls today. Stage 2 extends it to every slider and option.
+"Warmth" opens Style Controls in Styles and briefly highlights the Warmth slider. The first slice covers the 14 Style Controls, Source Auto, My Auto, Auto Frame, Crop Presets, Audio Gain and Normalize Loudness, Media Sort and Group, and four Settings sections. The app reuses the tutorial anchors and leaves the current tutorial step in place. Stage 2 still has other sliders and options to index.
 
 ## Design
 

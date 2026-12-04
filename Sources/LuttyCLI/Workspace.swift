@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import LuttyCore
 
-struct Decision: Codable {
+struct Decision: Codable, Equatable {
     var input: String
     var look: String?
     var strength = 1.0
@@ -18,6 +18,7 @@ struct Decision: Codable {
     var inputLut: String?
     var rendering: String?
     var picture: PictureAdjustments?
+    var retouch: [RetouchSpot]?
     var styleLayers: [StyleLayerDecision]?
     var textOverlays: [TextOverlay]?
     var timeline: TimelineEdits?
@@ -48,6 +49,7 @@ struct Decision: Codable {
         }
         grade.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
         grade.autoBias = autoBias
+        grade.retouch = retouch ?? []
         grade.input = InputProfile(rawValue: input) ?? .display
         grade.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         grade.strength = strength
@@ -114,6 +116,7 @@ struct WorkspaceState: Codable {
     var current: String?
     var looks: [Look] = []
     var decisions: [String: Decision] = [:]
+    var history: WorkspaceHistory?
     var momentsByFile: [String: ClipMoments]?
     var enhanceByFile: [String: EnhanceRecord]?
     var marks: [String: MediaMark]?
@@ -124,7 +127,7 @@ struct WorkspaceState: Codable {
     var pausedExportVolumes: Set<String>?
 
     enum CodingKeys: String, CodingKey {
-        case folder, files, dropped, selected, current, looks, decisions, momentsByFile, filter, view, transport, jobs
+        case folder, files, dropped, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile
     }
 
@@ -165,6 +168,20 @@ struct WorkspaceState: Codable {
         var zoom = 1.0
         var zoomMode: String?
         var pan = [0.0, 0.0]
+
+        private enum CodingKeys: String, CodingKey { case page, previewMode, previewGallery, zoom, zoomMode, pan }
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            page = Self.page(named: try values.decode(String.self, forKey: .page))
+            previewMode = try values.decodeIfPresent(PreviewMode.self, forKey: .previewMode)
+            previewGallery = try values.decodeIfPresent(PreviewGallery.self, forKey: .previewGallery)
+            zoom = try values.decode(Double.self, forKey: .zoom)
+            zoomMode = try values.decodeIfPresent(String.self, forKey: .zoomMode)
+            pan = try values.decode([Double].self, forKey: .pan)
+        }
 
         static let editorPages = WorkspaceSurface.stagePages
         static let pages = WorkspaceSurface.allPages
@@ -279,11 +296,15 @@ struct WorkspaceState: Codable {
     }
 
     mutating func select(_ files: [String], extend: Bool = false) {
-        let previous = current
         if !extend { selected = [] }
         for file in files where !selected.contains(file) { selected.append(file) }
-        current = files.last
-        if current != previous {
+        activate(files.last)
+    }
+
+    /// Change the preview without changing library membership.
+    mutating func activate(_ file: String?) {
+        if current != file {
+            current = file
             view.zoom = 1
             view.zoomMode = "fit"
             view.pan = [0, 0]

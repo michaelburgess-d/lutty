@@ -1,0 +1,85 @@
+/// Destinations shared by the app's control links and headless palette navigation.
+package enum PaletteDestination: String, CaseIterable, Sendable {
+    case exposure, brilliance, contrast, highlights, shadows, blackPoint
+    case saturation, vibrance, warmth, tint, definition, noiseReduction, sharpness, vignette
+    case sourceAuto, personalAuto, cropPresets, autoFrame, audioGain, normalizeLoudness, mediaSort, mediaGroup
+    case keyboardSettings, toolSettings, appearanceSettings, generationSettings
+
+    package var pageName: String {
+        switch self {
+        case .cropPresets, .autoFrame: "picture"
+        case .audioGain, .normalizeLoudness: "audio"
+        case .mediaSort, .mediaGroup: "media"
+        case .keyboardSettings, .toolSettings, .appearanceSettings, .generationSettings: "settings"
+        default: "looks"
+        }
+    }
+
+    package var kind: PaletteEntry.Kind { pageName == "settings" ? .setting : .control }
+    package var entryID: String { "\(kind.rawValue):\(rawValue)" }
+
+    package var title: String {
+        switch self {
+        case .exposure: "Exposure / ISO"
+        case .brilliance: "Brilliance"
+        case .contrast: "Contrast"
+        case .highlights: "Highlights"
+        case .shadows: "Shadows"
+        case .blackPoint: "Black Point"
+        case .saturation: "Saturation"
+        case .vibrance: "Vibrance"
+        case .warmth: "Warmth"
+        case .tint: "Tint"
+        case .definition: "Definition"
+        case .noiseReduction: "Noise Reduction"
+        case .sharpness: "Sharpness"
+        case .vignette: "Vignette"
+        case .sourceAuto: "Source Auto"
+        case .personalAuto: "My Auto"
+        case .cropPresets: "Crop Presets"
+        case .autoFrame: "Auto Frame"
+        case .audioGain: "Audio Gain"
+        case .normalizeLoudness: "Normalize Loudness"
+        case .mediaSort: "Sort Media"
+        case .mediaGroup: "Group Media"
+        case .keyboardSettings: "Keyboard Shortcuts"
+        case .toolSettings: "Editing Settings"
+        case .appearanceSettings: "UI Settings"
+        case .generationSettings: "AI Settings"
+        }
+    }
+
+    package func unavailableReason(hasSelection: Bool, isVideo: Bool) -> String? {
+        switch self {
+        case .mediaSort, .mediaGroup, .keyboardSettings, .toolSettings, .appearanceSettings, .generationSettings:
+            nil
+        case .audioGain, .normalizeLoudness:
+            hasSelection && isVideo ? nil : "Needs a selected video"
+        default:
+            hasSelection ? nil : "Needs selected media"
+        }
+    }
+
+    package func entry(hasSelection: Bool, isVideo: Bool) -> PaletteEntry {
+        let synonyms: [String]
+        switch self {
+        case .warmth, .tint: synonyms = ["white balance", "colour temperature"]
+        case .exposure: synonyms = ["brightness", "stops"]
+        case .personalAuto: synonyms = ["personal auto", "make this my auto"]
+        case .audioGain: synonyms = ["volume", "level"]
+        case .normalizeLoudness: synonyms = ["volume", "lufs"]
+        case .autoFrame: synonyms = ["level", "straighten"]
+        case .keyboardSettings: synonyms = ["shortcuts", "keys"]
+        case .toolSettings: synonyms = ["ffmpeg", "ffprobe", "tools", "my auto", "style preview"]
+        case .appearanceSettings: synonyms = ["appearance", "theme", "tooltips", "layout", "developer mode"]
+        case .generationSettings: synonyms = ["ai generation", "models"]
+        case .mediaSort: synonyms = ["capture date", "order", "duration"]
+        case .mediaGroup: synonyms = ["camera", "day", "event"]
+        default: synonyms = []
+        }
+        let pageKeyword = pageName == "looks" ? "styles" : pageName
+        return PaletteEntry(id: entryID, kind: kind, title: title, keywords: [pageKeyword] + synonyms,
+                            suggestedAction: kind == .setting ? "Open Settings" : "Open Control",
+                            disabledReason: unavailableReason(hasSelection: hasSelection, isVideo: isVideo))
+    }
+}

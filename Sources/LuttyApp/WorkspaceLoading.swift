@@ -259,7 +259,7 @@ extension Workspace {
         return settings.look != nil || settings.styleLayers.contains(where: { $0.enabled && $0.styleKey != nil }) ||
             settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
             !settings.cropVariants.isEmpty || !settings.geometry.isIdentity ||
-            settings.picture != PictureAdjustments() ||
+            settings.picture != PictureAdjustments() || !settings.retouch.isEmpty ||
             !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
     }
 
@@ -747,6 +747,7 @@ extension Workspace {
     func loadVideo(_ url: URL, startingAt: CMTime? = nil) {
         resetAudioPreview()
         previewLoadFailed = false
+        let timeline = grade.timeline
         let profile = LuttyProfiler.active
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "video")
         let preparingMatroska = MediaFormats.isMatroska(url)
@@ -757,9 +758,12 @@ extension Workspace {
             var outcome = "cancelled"
             defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
             do {
+                if preparingMatroska, timeline.hasRetimeEdits {
+                    throw LuttyError.message("Retimed playback does not support MKV input.")
+                }
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
-                let asset = prepared.makeAsset()
+                let asset = prepared.makeAsset(preciseTiming: timeline.hasRetimeEdits)
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                     throw LuttyError.message("This file has no video track.")
                 }
@@ -768,16 +772,35 @@ extension Workspace {
                 let sourceLength = try await asset.load(.duration)
                 let length = sourceLength.seconds
                 let rate = Double(try await track.load(.nominalFrameRate))
-                let timeline = grade.timeline
-                let editedAsset = try await timeline.asset(from: asset)
-                let playbackEnd = if startingAt != nil, timeline.changesPlayback {
-                    try await editedAsset.load(.duration)
+                let carrier = if timeline.hasRetimeEdits {
+                    try await RetimedPlaybackCarrier(original: asset, timeline: timeline)
+                } else { Optional<RetimedPlaybackCarrier>.none }
+                let item: AVPlayerItem
+                let playbackEnd: CMTime
+                var session: AudioEditing.PlaybackSession?
+                if let carrier {
+                    var startupAudio = grade.audio
+                    startupAudio.normalizeLoudness = false
+                    let initialTime = queuedSeek?.time ?? startingAt
+                        ?? TimelineEdits.roundedTime(captureTargetTime ?? 0)
+                    let playback = try await carrier.makePlayerItem(
+                        edits: startupAudio, startingAt: min(max(.zero, initialTime), carrier.duration)
+                    )
+                    item = playback.item
+                    session = playback.audioSession
+                    playbackEnd = carrier.duration
                 } else {
-                    sourceLength
+                    let editedAsset = try await timeline.asset(from: asset)
+                    item = AVPlayerItem(asset: editedAsset)
+                    item.audioTimePitchAlgorithm = .spectral
+                    playbackEnd = if startingAt != nil, timeline.changesPlayback {
+                        try await editedAsset.load(.duration)
+                    } else { sourceLength }
                 }
                 let descriptions = try await track.load(.formatDescriptions)
                 let pixelSettings = GradeEngine.videoPixelSettings(for: descriptions)
                 try Task.checkCancellation()
+                guard selection == url else { return }
                 preparedVideo = prepared
                 orientation = transform
                 let geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
@@ -788,11 +811,10 @@ extension Workspace {
                 videoFrameRate = rate.isFinite && rate > 0 ? rate : 30
                 sourceSize = geometry.bounds.size
                 sourceDurationTime = sourceLength
+                retimedCarrier = carrier
                 sourceDuration = length.isFinite ? max(0, length) : 0
-                duration = grade.timeline.duration(sourceDuration: sourceDuration)
+                duration = carrier?.duration.seconds ?? timeline.duration(sourceDuration: sourceDuration)
                 let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelSettings)
-                let item = AVPlayerItem(asset: editedAsset)
-                item.audioTimePitchAlgorithm = .spectral
                 item.add(output)
                 let pullDelegate = VideoOutputPullDelegate { [weak self] in
                     Task { @MainActor in self?.requestViewerRedraw() }
@@ -809,6 +831,12 @@ extension Workspace {
                         self.requestViewerRedraw()
                     }
                 }
+                if let session {
+                    audioPlaybackSession = session
+                    audioPlaybackItem = item
+                    reportAudioPreviewIssue(of: session, item: item)
+                }
+                updatePlayerMute()
                 player.replaceCurrentItem(with: item)
                 requestViewerRedraw()
                 outcome = "ready"

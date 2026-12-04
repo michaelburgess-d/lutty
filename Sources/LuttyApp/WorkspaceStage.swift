@@ -71,6 +71,9 @@ struct WorkspaceStage: View {
                 emptyStage
             }
             if workspace.cropEditing { CropOverlay(workspace: workspace) }
+            if workspace.retouchEditing, !workspace.cropEditing, workspace.page == .picture, workspace.selection != nil {
+                RetouchCanvas(workspace: workspace)
+            }
             if let mask = workspace.activeBrushMask {
                 GeometryReader { proxy in
                     StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size),

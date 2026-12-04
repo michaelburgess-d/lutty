@@ -259,11 +259,11 @@ struct TimelineRetimeTests {
         }
     }
 
-    @Test func compositionAndFrameCaptureRejectUnqualifiedRetime() async throws {
+    @Test func legacyCompositionAndDirectExportRejectRetime() async throws {
         let first = section(firstID).merging(hold(CMTime(value: 1, timescale: 3))) { _, new in new }
         let edits = try decode([first])
         let url = URL(fileURLWithPath: "/nonexistent/retime-guard.mp4")
-        let expected = "Playback, export, and frame capture do not yet support timeline speed changes or holds."
+        let expected = "This operation does not support timeline speed changes or holds."
         var grade = Grade()
         grade.timeline = edits
         do {
@@ -279,10 +279,11 @@ struct TimelineRetimeTests {
             #expect(error.localizedDescription == expected)
         }
         do {
-            _ = try await GradeEngine().editedVideoFrame(from: url, at: 0, with: grade)
-            Issue.record("Expected frame capture to reject the hold before loading media.")
+            let mkv = url.deletingPathExtension().appendingPathExtension("mkv")
+            _ = try await GradeEngine().editedVideoFrame(from: mkv, at: 0, with: grade)
+            Issue.record("Expected retimed frame capture to reject MKV input before loading media.")
         } catch {
-            #expect(error.localizedDescription == expected)
+            #expect(error.localizedDescription == "Retimed frame capture does not support MKV input.")
         }
     }
 }

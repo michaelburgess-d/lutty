@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import Foundation
 import LuttyCore
 
@@ -11,8 +12,24 @@ struct WorkspaceOperation {
     private var args: [String] { command.arguments }
 
     func run() async throws -> (Any, WorkspaceState?) {
+        if id.hasPrefix("history ") { return try await WorkspaceHistory.run(command, state: state) }
+        if id == "picture show" || (["picture set", "picture reset"].contains(id) && command["dry-run"] != nil) {
+            return try PictureCommands.run(command, state: state)
+        }
+        if id.hasPrefix("picture retouch ") {
+            return try RetouchCommands.run(command, state: state)
+        }
+        if id == "text list" {
+            return try await TextCommands.run(command, state: state)
+        }
+        if id == "style layers list" {
+            return try StyleLayerCommands.run(command, state: state)
+        }
         if id.hasPrefix("media moments ") {
             return try await MomentCommands.run(command, state: state)
+        }
+        if id == "shots split" {
+            return try await ShotCommands.split(command, state: state)
         }
         if id == "media versions" {
             let files = state.files.map { URL(fileURLWithPath: $0) }
@@ -45,6 +62,12 @@ struct WorkspaceOperation {
 
     private mutating func execute() async throws -> (Any, WorkspaceState?) {
         switch id {
+        case "picture set", "picture reset":
+            return try PictureCommands.run(command, state: state)
+        case "text add", "text set", "text remove":
+            return try await TextCommands.run(command, state: state)
+        case "style layers add", "style layers set", "style layers move", "style layers remove":
+            return try StyleLayerCommands.run(command, state: state)
         case "workspace defaults", "workspace recent", "workspace relink", "debug info":
             return try AdditionalCommands.workspace(command, state: &state)
         case "workspace status":
@@ -164,7 +187,7 @@ struct WorkspaceOperation {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(recipe).write(to: output, options: .withoutOverwriting)
             return (["output": output.path, "recipe": try json(recipe)], nil)
-        case "timeline list", "timeline split", "timeline delete", "timeline reset":
+        case "timeline list", "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset":
             return try await editTimeline()
         case "audio show", "audio set", "audio preset", "audio waveform":
             return try await editAudio()
@@ -1140,39 +1163,105 @@ struct WorkspaceOperation {
 
     private mutating func editTimeline() async throws -> (Any, WorkspaceState?) {
         let video = try state.video()
-        let sourceDuration = try await GradeEngine.videoInfo(video).duration
+        if ["timeline speed", "timeline freeze"].contains(id), MediaFormats.isMatroska(video) {
+            throw CLIError.usage("Timeline speed and freeze edits do not support MKV input.")
+        }
+        let frames = try await VideoFrameTimeline.load(from: video)
+        let sourceTime = await frames.durationTime
+        let sourceDuration = sourceTime.seconds
         var decision = state.decision(video.path)
         var timeline = decision.timeline ?? TimelineEdits()
+        let previous = timeline
+        let before = if timeline.hasRetimeEdits {
+            try await frames.retimedSegments(for: timeline)
+        } else {
+            timeline.segments(sourceDuration: sourceTime)
+        }
+        let previousDuration = before.last?.end ?? 0
         var newSection: UUID?
+        var freeze: UUID?
         switch id {
         case "timeline split":
-            let time = try command.number(args[0], in: 0...timeline.duration(sourceDuration: sourceDuration), label: "time")
-            let frames = try await VideoFrameTimeline.load(from: video)
+            let time = try command.number(args[0], in: 0...previousDuration, label: "time")
             guard let split = try await timeline.split(at: time, using: frames) else {
                 throw CLIError.usage("Split inside a playable section.")
             }
             newSection = split.id
+        case "timeline speed":
+            let section = UUID(uuidString: args[0])
+                ?? Int(args[0]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
+            guard let section, let rate = Self.timelineRate(args[1]),
+                  timeline.setSpeed(segmentID: section, rate: rate, sourceDuration: sourceTime) else {
+                throw CLIError.usage("Choose a clip ID or index and a decimal or fraction rate from 0.1× to 16×.")
+            }
+        case "timeline freeze":
+            let time = try command.number(args[0], in: 0...previousDuration, label: "time")
+            let seconds = try command.number(command["duration"] ?? "2", in: 0.001...86_400, label: "hold duration")
+            freeze = try await timeline.insertFreezeFrame(
+                atEditedTime: TimelineEdits.roundedTime(time, scale: 1_000_000_000),
+                duration: TimelineEdits.roundedTime(seconds), sourceDuration: sourceTime, using: frames
+            )
+            guard freeze != nil else { throw CLIError.usage("Choose a playable frame without an existing hold.") }
         case "timeline delete":
             guard let segment = UUID(uuidString: args[0]) else { throw CLIError.usage("Use the section ID from timeline list.") }
-            timeline.rippleDelete = command["keep-gap"] == nil
-            guard timeline.delete(segmentID: segment, sourceDuration: sourceDuration) else {
-                throw CLIError.usage("The section cannot be deleted. Keep at least one playable section.")
+            if !timeline.removeFreezeFrame(segmentID: segment) {
+                timeline.rippleDelete = command["keep-gap"] == nil
+                guard timeline.delete(segmentID: segment, sourceDuration: sourceDuration) else {
+                    throw CLIError.usage("The section cannot be deleted. Keep at least one playable section.")
+                }
             }
         case "timeline reset": timeline.reset()
         default: break
         }
-        let duration = timeline.duration(sourceDuration: sourceDuration)
-        let segments: [[String: Any]] = timeline.segments(sourceDuration: sourceDuration).map {
-            ["id": $0.id.uuidString, "start": $0.start, "end": $0.end, "sourceStart": $0.sourceStart,
-             "sourceEnd": $0.sourceEnd, "isGap": $0.isGap]
+        let resolved = if timeline == previous {
+            before
+        } else if timeline.hasRetimeEdits {
+            try await frames.retimedSegments(for: timeline)
+        } else {
+            timeline.segments(sourceDuration: sourceTime)
         }
-        var result: [String: Any] = ["duration": duration, "sourceDuration": sourceDuration, "segments": segments]
+        if let freeze, !resolved.contains(where: { $0.id == freeze }) {
+            throw CLIError.usage("The hold could not be placed on an original video sample.")
+        }
+        let duration = resolved.last?.end ?? 0
+        let segments: [[String: Any]] = resolved.map { segment in
+            let kind = segment.isGap ? "gap" : segment.isFreeze ? "freeze" : "clip"
+            let rate = segment.isGap || segment.isFreeze ? 0 : segment.rationalRate?.value ?? 1
+            return ["id": segment.id.uuidString, "kind": kind, "rate": rate,
+                    "start": segment.start, "end": segment.end,
+                    "sourceStart": segment.sourceStart, "sourceEnd": segment.sourceEnd, "isGap": segment.isGap]
+        }
+        var result: [String: Any] = ["duration": duration, "sourceDuration": sourceDuration,
+                                     "sourceFps": await frames.fps, "segments": segments]
         if let newSection { result["splitID"] = newSection.uuidString }
-        guard id != "timeline list" else { return (result, nil) }
+        if let freeze { result["freezeID"] = freeze.uuidString }
+        guard id != "timeline list", timeline != previous else { return (result, nil) }
         decision.timeline = timeline
         state.decisions[video.path] = decision
         state.transport.time = min(state.transport.time, duration)
         return (result, state)
+    }
+
+    private static func timelineRate(_ text: String) -> RationalRate? {
+        let fraction = text.split(separator: "/", omittingEmptySubsequences: false)
+        if fraction.count == 2, let numerator = Int32(fraction[0]), let denominator = Int32(fraction[1]) {
+            return RationalRate(numerator: numerator, denominator: denominator)
+        }
+        let decimal = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard decimal.count == 1 || decimal.count == 2 else { return nil }
+        var digits = decimal.count == 2 ? String(decimal[1]) : ""
+        guard digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        while digits.last == "0" { digits.removeLast() }
+        guard digits.count <= 9,
+              let numerator = Int64(decimal[0] + digits) else { return nil }
+        let denominator = (0..<digits.count).reduce(Int64(1)) { value, _ in value * 10 }
+        guard numerator > 0 else { return nil }
+        var a = numerator
+        var b = denominator
+        while b != 0 { (a, b) = (b, a % b) }
+        guard let reducedNumerator = Int32(exactly: numerator / a),
+              let reducedDenominator = Int32(exactly: denominator / a) else { return nil }
+        return RationalRate(numerator: reducedNumerator, denominator: reducedDenominator)
     }
 
     private mutating func transport() async throws -> (Any, WorkspaceState?) {
@@ -1180,9 +1269,17 @@ struct WorkspaceOperation {
         case "transport status":
             var result = try json(state.transport) as! [String: Any]
             if let selected = state.current, GradeEngine.isVideo(URL(fileURLWithPath: selected)) {
-                let info = try await GradeEngine.videoInfo(URL(fileURLWithPath: selected))
-                result["duration"] = state.decision(selected).timeline?.duration(sourceDuration: info.duration) ?? info.duration
-                result["fps"] = info.fps
+                let url = URL(fileURLWithPath: selected)
+                let edits = state.decision(selected).timeline ?? TimelineEdits()
+                if edits.hasRetimeEdits {
+                    let frames = try await VideoFrameTimeline.load(from: url)
+                    result["duration"] = try await frames.retimedSegments(for: edits).last?.end
+                    result["fps"] = await frames.fps
+                } else {
+                    let info = try await GradeEngine.videoInfo(url)
+                    result["duration"] = edits.duration(sourceDuration: info.duration)
+                    result["fps"] = info.fps
+                }
             }
             return (result, nil)
         case "transport speed":
@@ -1208,11 +1305,18 @@ struct WorkspaceOperation {
             let info = try await GradeEngine.videoInfo(file)
             let render = Render()
             let grade = try state.decision(file.path).grade(library: state.styleURLs)
-            let duration = grade.timeline.duration(sourceDuration: info.duration)
+            let frames = grade.timeline.hasRetimeEdits ? try await VideoFrameTimeline.load(from: file) : nil
+            let retimedEnd = try await frames?.retimedSegments(for: grade.timeline).last?.endTime
+            let duration = retimedEnd?.seconds ?? grade.timeline.duration(sourceDuration: info.duration)
             let time: Double
             if id == "transport step" {
                 let steps = try command.integer(args[0], in: -10_000...10_000, label: "frames")
-                if grade.timeline.changesPlayback {
+                if let frames, let retimedEnd {
+                    guard let sample = await frames.retimedTime(from: state.transport.time, by: steps, end: retimedEnd) else {
+                        throw CLIError.failed("E_PLAYBACK", "Could not step on the retimed frame grid.")
+                    }
+                    time = sample.seconds
+                } else if grade.timeline.changesPlayback {
                     time = min(duration, max(0, state.transport.time + Double(steps) / info.fps))
                 } else {
                     let timeline = try await VideoFrameTimeline.load(from: file)

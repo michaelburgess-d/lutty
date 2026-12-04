@@ -152,6 +152,8 @@ Crop:
 - Choosing an export preset whose aspect differs from the current crop asks once: "Set the crop to 4:5?" with Set and Keep. The preset does not silently replace a crop the user already drew.
 - Export rasterizes the crop, then scales it proportionally. Keeping a crop with a different aspect fits it inside the fixed-size preset frame with black padding. The export preview includes the padding.
 
+**Retouch** shares the viewer with crop editing. Opening it applies the crop draft and shows the delivered still. Pointer placement reverses the viewport, crop and picture geometry transforms. Spots use oriented source coordinates measured from the lower left. The marked size is a diameter relative to the long edge. Heal matches the donor ring to the surrounding pixels. Clone copies the donor through the mask. Donors sample the original source. Rendering and Auto use the same repaired input before framing. Moving a donor or adjusting a spot commits one Picture edit and records it for Automation.
+
 Transport, under the viewer:
 
 - Timeline. Click or drag to seek. Moving the pointer over the timeline leaves the frame unchanged.

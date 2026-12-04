@@ -323,6 +323,8 @@ lutty-cli ui action shot-auto
 
 ## Stages
 
+The native hard-cut detector and source-time split transaction are implemented. `shots detect` reads the first video track on the serial media queue and caches candidate timestamps and scores under `shots.heuristic`. `shots split` commits one undoable edit and keeps the speed and hold mapping. Exact source cuts beyond the legacy clock use workflow version 8. Generated fixtures verified hard cuts, NTSC and VFR timestamps, flashes, gradual changes, continuous motion, cache parity and cancellation. The Timeline menu and Shift-B run native detection and display suggested cuts on the edited clock. Accepting one or all records one edit. Labelled footage, timings and remaining physical checks are tracked in [Open issues](../OPEN_ISSUES.md). Dissolve detection, Vision verification and per-shot grades remain open.
+
 1. **Stage 1 — Classical detector and shared analysis:** Implement `ShotDetection.swift`, `HeuristicShotEngine.swift` and the shared cache and Jobs route.
 2. **Stage 2 — Timeline suggestions UI & batch split transaction:** Add `TimelineEdits.applySplits`, `TimelineEditor` `Detect Shots` button, dashed amber markers, `Accept All` / `Dismiss` review pill, and CLI `shots detect` / `shots split`.
 3. **Stage 3 — Per-shot grading core & render/export parity:** Add `ShotGradeOverride`, `AutoAdjustment.Scope.shot`, `GradeEngine.analyze(source:with:range:scope:)`, `Grade.resolvedGrade(at:segmentID:)`, `EditHistory` `.shotGrades` field + conflict rules, `LibrarySnapshot.Edit` persistence, and CLI `shots auto|list|set|reset`.

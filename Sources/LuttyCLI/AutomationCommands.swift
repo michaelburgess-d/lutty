@@ -132,7 +132,8 @@ enum AutomationCommands {
             let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoInfo(source).duration : nil
             let grade = try await prepared.apply(to: originalGrade, source: source, sourceDuration: duration,
                                                  enhanceDeclined: enhanceDeclined)
-            let changed = !workflow.steps.contains(where: { $0.enhance != nil }) ||
+            let needsChangeCheck = workflow.hasRetouchSteps || workflow.steps.contains { $0.enhance != nil }
+            let changed = !needsChangeCheck ||
                 EditHistoryChange(media: source, before: originalGrade, after: grade).inferredScope != nil
             return Result(decision: changed ? try Decision(edited: grade, source: original) : original, gradeChanged: changed,
                           moments: moments, skippedMomentOperations: 0)
@@ -149,7 +150,7 @@ enum AutomationCommands {
         var next = state
         var changed = false
         var sourceRevisions: [String: UnifyFileFingerprint] = [:]
-        let checkRevisions = replay.workflow.hasMomentSteps || replay.workflow.steps.contains { $0.enhance != nil }
+        let checkRevisions = workflow.hasMomentSteps || workflow.hasRetouchSteps || workflow.steps.contains { $0.enhance != nil }
         for file in files {
             do {
                 guard registered.contains(file) else {
@@ -224,6 +225,7 @@ extension Decision {
         geometry = grade.geometry.isIdentity && original.geometry == nil ? nil : (grade.geometry.isIdentity ? nil : grade.geometry.normalized)
         auto = grade.autoMode.rawValue
         autoBias = grade.autoBias
+        retouch = grade.retouch.isEmpty ? nil : grade.retouch
         picture = grade.picture == PictureAdjustments() && original.picture == nil ? nil : grade.picture
         styleLayers = grade.styleLayers.isEmpty && original.styleLayers == nil ? nil : grade.styleLayers
         textOverlays = grade.textOverlays.isEmpty && original.textOverlays == nil ? nil : grade.textOverlays

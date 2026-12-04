@@ -210,11 +210,11 @@ final class AudioPipe {
     let plan: AudioTrackPlan
     private let stream: ProcessedAudioStream
 
-    /// Reader and writer inputs validated together before doing any calibration work.
+    /// A sample source and writer input prepared before calibration.
     struct Setup {
         let input: AVAssetWriterInput
         let plan: AudioTrackPlan
-        let source: AssetReaderAudioSource
+        let source: AudioSampleSource
         let monitor: AudioEditing.BoundaryTapMonitor?
     }
 
@@ -251,16 +251,34 @@ final class AudioPipe {
             output = AVAssetReaderTrackOutput(track: track, outputSettings: decode)
         }
         output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output), writer.canApply(outputSettings: plan.writerSettings, forMediaType: .audio) else {
+        guard reader.canAdd(output) else { throw LuttyError.message("Could not set up audio export.") }
+        let input = try encodingInput(for: plan, writer: writer)
+        reader.add(output)
+        writer.add(input)
+        return Setup(input: input, plan: plan, source: AssetReaderAudioSource(reader: reader, output: output),
+                     monitor: monitor)
+    }
+
+    static func setup(retimed: RetimedAudioExportInput, plan: AudioTrackPlan, writer: AVAssetWriter,
+                      timeRange: CMTimeRange? = nil) throws -> Setup {
+        try retimed.requireFullRange(timeRange)
+        guard let delivery = plan.processedDelivery else {
+            throw LuttyError.message("Retimed audio export requires a processed delivery.")
+        }
+        let source = try retimed.makeSource(delivery: delivery)
+        let input = try encodingInput(for: plan, writer: writer)
+        writer.add(input)
+        return Setup(input: input, plan: plan, source: source, monitor: nil)
+    }
+
+    private static func encodingInput(for plan: AudioTrackPlan, writer: AVAssetWriter) throws -> AVAssetWriterInput {
+        guard writer.canApply(outputSettings: plan.writerSettings, forMediaType: .audio) else {
             throw LuttyError.message("Could not set up audio export.")
         }
         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: plan.writerSettings)
         Self.label(input, plan)
         guard writer.canAdd(input) else { throw LuttyError.message("Could not add audio to the export.") }
-        reader.add(output)
-        writer.add(input)
-        return Setup(input: input, plan: plan, source: AssetReaderAudioSource(reader: reader, output: output),
-                     monitor: monitor)
+        return input
     }
 
     init(_ setup: Setup, edits: AudioEdits, gain: Double, limiterCeilingDB: Double) throws {
@@ -378,6 +396,11 @@ enum AudioCodecCeiling {
     /// Bounds on the measured decoded-loudness response per decibel of gain.
     static let loudnessSlopeRange = 0.5...1.5
 
+    private enum Source: @unchecked Sendable {
+        case track(asset: AVAsset, track: AVAssetTrack, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan)
+        case retimed(RetimedAudioExportInput)
+    }
+
     /// Returns `plan` with its limiter ceiling lowered, and `gain` trimmed if needed, so the encoded
     /// audio meets the delivery's ceiling.
     /// `loudnessShortfallLU` is how far the decoded loudness stays from its reference when that is more
@@ -386,16 +409,33 @@ enum AudioCodecCeiling {
                           gain: Double, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
                           in staging: ExportStaging, stallTimeout: Duration) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
+        try await calibrate(plan, source: .track(asset: asset, track: track, timeRange: timeRange, boundaries: boundaries),
+                            edits: edits, gain: gain, in: staging, stallTimeout: stallTimeout)
+    }
+
+    static func calibrate(_ plan: AudioTrackPlan, retimed: RetimedAudioExportInput, edits: AudioEdits,
+                          gain: Double, timeRange: CMTimeRange? = nil, in staging: ExportStaging,
+                          stallTimeout: Duration) async throws
+        -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
+        try retimed.requireFullRange(timeRange)
+        guard plan.processedDelivery != nil else {
+            throw LuttyError.message("Retimed audio export requires a processed delivery.")
+        }
+        return try await calibrate(plan, source: .retimed(retimed), edits: edits, gain: gain, in: staging,
+                                   stallTimeout: stallTimeout)
+    }
+
+    private static func calibrate(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits, gain: Double,
+                                  in staging: ExportStaging, stallTimeout: Duration) async throws
+        -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         guard plan.verifiesAAC else { return (plan, gain, nil) }
-        let reference = try await loudnessReference(plan, track: track, asset: asset, edits: edits, gain: gain,
-                                                    timeRange: timeRange, boundaries: boundaries,
+        let reference = try await loudnessReference(plan, source: source, edits: edits, gain: gain,
                                                     stallTimeout: stallTimeout)
         var shortfall: Double?
         let chosen = try await selectCandidate(delivery: plan.delivery, gain: gain, referenceLUFS: reference,
                                                loudnessShortfall: { shortfall = $0 }) { candidate, _ in
-            try await measureCandidate(candidate.applied(to: plan).plan, track: track, asset: asset,
-                                       edits: edits, gain: candidate.gain, timeRange: timeRange,
-                                       boundaries: boundaries, in: staging, stallTimeout: stallTimeout)
+            try await measureCandidate(candidate.applied(to: plan).plan, source: source,
+                                       edits: edits, gain: candidate.gain, in: staging, stallTimeout: stallTimeout)
         }
         guard let chosen else {
             throw LuttyError.message("The AAC encoder kept this audio above its \(plan.delivery.ceilingDB.formatted()) dBTP ceiling.")
@@ -436,20 +476,25 @@ enum AudioCodecCeiling {
     /// without a trim the target is the reference. A trim can move the programme into or out of the
     /// limiter, so the trimmed PCM is metered over the same full-length analysis; a truncated export,
     /// whose normalization also used the full length, compares against the target plus the trim.
-    private static func loudnessReference(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
-                                          gain: Double, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
-                                          stallTimeout: Duration) async throws -> Double? {
+    private static func loudnessReference(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits,
+                                          gain: Double, stallTimeout: Duration) async throws -> Double? {
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
         let target = edits.resolvedLoudnessTarget.lufs
         guard edits.gainDB != 0 else { return target }
-        guard timeRange == nil else { return target + edits.gainDB }
+        if case let .track(_, _, timeRange, _) = source, timeRange != nil { return target + edits.gainDB }
         var delivery = plan.delivery
         delivery.limiterCeilingDB = delivery.ceilingDB
         let pcm = delivery
         return try await AudioReadback.run(timeout: stallTimeout, phase: "measuring the AAC loudness reference") { state in
-            return try await AudioEditing.deliveredLoudnessLUFS(
-                of: track, asset: asset, edits: edits, gain: gain, delivery: pcm, boundaries: boundaries,
-                recordProgress: { state.recordProgress() })
+            switch source {
+            case let .track(asset, track, _, boundaries):
+                return try await AudioEditing.deliveredLoudnessLUFS(
+                    of: track, asset: asset, edits: edits, gain: gain, delivery: pcm, boundaries: boundaries,
+                    recordProgress: { state.recordProgress() })
+            case let .retimed(input):
+                return try await AudioEditing.deliveredLoudnessLUFS(
+                    of: input, edits: edits, gain: gain, delivery: pcm, recordProgress: { state.recordProgress() })
+            }
         }
     }
 
@@ -550,18 +595,26 @@ enum AudioCodecCeiling {
     }
 
     /// Encodes one candidate, measures it, and discards it before another candidate can start.
-    private static func measureCandidate(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset,
-                                         edits: AudioEdits, gain: Double, timeRange: CMTimeRange?,
-                                         boundaries: AudioEditing.BoundaryPlan, in staging: ExportStaging,
+    private static func measureCandidate(_ plan: AudioTrackPlan, source: Source, edits: AudioEdits, gain: Double,
+                                         in staging: ExportStaging,
                                          stallTimeout: Duration) async throws -> (truePeakDB: Double, integratedLUFS: Double?) {
         let scratch = try AudioCalibrationScratch(in: staging)
         // AVFoundation objects and the immutable plan cross to this worker as a unit.
         let setup = UncheckedBox {
             let writer = try AVAssetWriter(outputURL: scratch.file, fileType: .m4a)
             writer.directoryForTemporaryFiles = scratch.directory
-            let reader = try AVAssetReader(asset: asset)
-            if let timeRange { reader.timeRange = timeRange }
-            let route = try AudioPipe.setup(track: track, plan: plan, boundaries: boundaries, reader: reader, writer: writer)
+            let route: AudioPipe.Setup
+            let editedEnd: CMTime?
+            switch source {
+            case let .track(asset, track, timeRange, boundaries):
+                let reader = try AVAssetReader(asset: asset)
+                if let timeRange { reader.timeRange = timeRange }
+                route = try AudioPipe.setup(track: track, plan: plan, boundaries: boundaries, reader: reader, writer: writer)
+                editedEnd = nil
+            case let .retimed(input):
+                route = try AudioPipe.setup(retimed: input, plan: plan, writer: writer)
+                editedEnd = input.duration
+            }
             let pipe = try AudioPipe(route, edits: edits, gain: gain, limiterCeilingDB: plan.delivery.limiterCeilingDB)
             guard writer.startWriting() else {
                 throw writer.error ?? LuttyError.message("Could not start audio encoding.")
@@ -578,6 +631,7 @@ enum AudioCodecCeiling {
                 },
                 finish: { completion in
                     pipe.input.markAsFinished()
+                    if let editedEnd { writer.endSession(atSourceTime: editedEnd) }
                     writer.finishWriting(completionHandler: completion)
                 },
                 checkFinished: {

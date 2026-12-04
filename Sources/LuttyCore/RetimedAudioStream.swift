@@ -4,6 +4,39 @@ import Foundation
 /// Creates a fresh decoder for a finite range in the original track's PCM frame grid.
 typealias RetimedAudioReaderFactory = (Range<Int64>) throws -> AudioSampleSource
 
+/// Original-track audio and the full snapped timeline on one delivery's sample grid.
+struct RetimedAudioExportInput: @unchecked Sendable {
+    // The asset and track are read-only snapshots. Each pass owns its decoder and pitch state.
+    private let asset: AVAsset
+    let track: AVAssetTrack
+    let plan: RetimedAudioPlan
+    /// The rational timeline end for the writer. The PCM plan quantizes it to whole sample frames.
+    let duration: CMTime
+
+    init(asset: AVAsset, track: AVAssetTrack, segments: [TimelineSegment],
+         trackRange: CMTimeRange, sampleRate: Double) throws {
+        self.asset = asset
+        self.track = track
+        plan = try RetimedAudioPlan(segments: segments, trackRange: trackRange, sampleRate: sampleRate)
+        duration = segments.last?.endTime ?? .zero
+    }
+
+    func makeSource(delivery: AudioDeliveryFormat) throws -> RetimedAudioSampleSource {
+        try RetimedAudioSampleSource(asset: asset, track: track, plan: plan, delivery: delivery)
+    }
+
+    func makePlaybackFeed(delivery: AudioDeliveryFormat) throws -> RetimedAudioPreviewFeed {
+        try RetimedAudioPreviewFeed(asset: asset, track: track, plan: plan, delivery: delivery,
+                                    sourceSampleRate: delivery.sampleRate)
+    }
+
+    func requireFullRange(_ timeRange: CMTimeRange?) throws {
+        guard timeRange == nil else {
+            throw LuttyError.message("A time range is not supported for retimed audio export.")
+        }
+    }
+}
+
 /// Edited PCM for the export chain. Its format is the delivery's decode format, before channel mapping.
 final class RetimedAudioSampleSource: AudioSampleSource {
     private let cursor: RetimedPCMCursor

@@ -86,7 +86,9 @@ struct MediaPanel: View {
                       choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
         MediaFilterControls(workspace: workspace)
         LuttyPicker("Sort", selection: $workspace.mediaSort, choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
+            .paletteTarget(.mediaSort)
         LuttyPicker("Group", selection: $workspace.mediaGroup, choices: MediaGroup.allCases.map { .init($0, $0.rawValue) })
+            .paletteTarget(.mediaGroup)
         LuttyPicker("Mark", selection: Binding(
             get: { workspace.workflow.mediaMarkFilter },
             set: { workspace.workflow.mediaMarkFilter = $0 }

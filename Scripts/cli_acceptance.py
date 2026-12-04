@@ -47,11 +47,19 @@ def relink(cli, root):
     shutil.copy(PHOTO, original)
     cli.call("media", "add", original)
     cli.call("picture", "crop", "--aspect", "4:5")
+    cli.call("picture", "set", '{"warmth":0.32}')
+    cli.call("history", "undo", "--scope", "styles")
     original.rename(replacement)
     assert cli.call("media", "info")["missing"]
     cli.call("workspace", "relink", original, replacement)
     assert cli.call("grade", "show", "--file", replacement)["crop"] == "4:5"
     assert not cli.call("media", "info", replacement)["missing"]
+    assert cli.call("history", "list")["redo"][0]["files"] == [str(replacement)]
+    cli.call("history", "redo")
+    assert cli.call("picture", "show", "--file", replacement)["picture"]["warmth"] == 0.32
+    cli.call("history", "undo")
+    assert cli.call("picture", "show", "--file", replacement)["picture"]["warmth"] == 0
+    assert cli.call("grade", "show", "--file", replacement)["crop"] == "4:5"
 
 
 def poster(cli, root):
@@ -333,6 +341,174 @@ def edit_picture(cli, root):
     assert job["status"] == "done", job
     [exported] = sampled_colors(job["output"], (0.5, 0.5))
     assert max(abs(actual - expected) for actual, expected in zip(exported, adjusted)) <= 5
+
+    other = root / "second.png"
+    other.write_bytes(source.read_bytes())
+    cli.call("media", "add", other)
+    cli.call("media", "select", source)
+    cli.call("picture", "crop", "--rect", "0.1,0.1,0.8,0.8")
+    existing = cli.call("grade", "show")
+    baseline = digest(cli.workspace)
+    lock = Path(str(cli.workspace) + ".lock")
+    lock.unlink(missing_ok=True)
+    assert cli.call("picture", "show")["picture"] == settings
+    preview = cli.call("picture", "set", dumps({"warmth": 0.55}), "--scope", "all", "--dry-run")
+    assert preview["dryRun"] and len(preview["edits"]) == 2
+    assert all(row["picture"]["warmth"] == 0.55 for row in preview["edits"])
+    assert digest(cli.workspace) == baseline and not lock.exists()
+    cli.call("picture", "set", '{"unrecognised":0.5}', "--scope", "all", expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == baseline
+
+    cli.call("picture", "set", dumps(settings), "--file", other)
+    assert cli.call("picture", "show", "--file", other)["picture"] == settings
+    cli.call("picture", "set", '{"warmth":0.55}')
+    assert cli.call("picture", "show")["picture"] == dict(settings, warmth=0.55)
+    cli.call("picture", "reset")
+    reset = cli.call("grade", "show")
+    assert reset["rectangle"] == existing["rectangle"] and reset["auto"] == existing["auto"]
+    assert all(value == 0 for value in cli.call("picture", "show")["picture"].values())
+
+
+def workspace_history(cli, root):
+    cli.call("workspace", "init")
+    photos = [root / "first.png", root / "second.png"]
+    for file in photos:
+        flat_fixture(file)
+    cli.call("media", "add", *photos)
+    cli.call("media", "select", photos[0])
+    lock = Path(str(cli.workspace) + ".lock")
+    lock.unlink(missing_ok=True)
+    baseline = digest(cli.workspace)
+    assert cli.call("history", "list") == {"undo": [], "redo": []}
+    assert digest(cli.workspace) == baseline and not lock.exists()
+
+    cli.call("picture", "set", '{"warmth":0.25}', "--scope", "all")
+    text = cli.call("text", "add", "--content", "History test")["overlay"]
+    history = cli.call("history", "list")
+    assert [entry["scope"] for entry in history["undo"]] == ["text", "styles"]
+    sequence = history["undo"][1]["sequence"]
+    assert cli.call("history", "undo", "--scope", "styles")["edits"][0]["sequence"] == sequence
+    assert cli.call("text", "list")["overlays"] == [text]
+    for file in photos:
+        assert cli.call("picture", "show", "--file", file)["picture"]["warmth"] == 0
+    cli.call("history", "redo")
+    for file in photos:
+        assert cli.call("picture", "show", "--file", file)["picture"]["warmth"] == 0.25
+
+    edits = cli.call("history", "undo", "--to", sequence)["edits"]
+    assert [entry["scope"] for entry in edits] == ["text", "styles"]
+    assert cli.call("text", "list")["overlays"] == []
+    cli.call("picture", "set", '{"contrast":0.2}')
+    assert cli.call("history", "list")["redo"] == []
+    cli.call("edit", "recipe", '{"picture":{"contrast":0.6}}')
+    baseline = digest(cli.workspace)
+    cli.call("history", "undo", expected=("E_HISTORY", 1))
+    assert digest(cli.workspace) == baseline
+
+    layer = cli.call("style", "layers", "add", "warm")["layer"]
+    spot = cli.call("picture", "retouch", "add", "--x", 0.25, "--y", 0.5, "--radius", 0.035,
+                    "--mode", "clone", "--source-x", 0.75, "--source-y", 0.5)["spot"]
+    cli.call("history", "undo", "--scope", "styles")
+    assert cli.call("style", "layers", "list")["layers"] == []
+    assert cli.call("picture", "retouch", "list")["spots"] == [spot]
+    cli.call("history", "redo")
+    assert cli.call("style", "layers", "list")["layers"] == [layer]
+    cli.call("history", "undo", "--scope", "picture")
+    assert cli.call("picture", "retouch", "list")["spots"] == []
+    cli.call("history", "redo")
+    assert cli.call("picture", "retouch", "list")["spots"] == [spot]
+
+    clip = root / "audio-history.mp4"
+    flat_fixture(clip, video=True)
+    cli.call("media", "add", clip)
+    cli.call("media", "select", clip)
+    original_audio = cli.call("audio", "show")
+    cli.call("audio", "set", '{"gainDB":-4}')
+    changed_audio = cli.call("audio", "show")
+    assert changed_audio["gainDB"] == -4
+    cli.call("history", "undo", "--scope", "audio")
+    assert cli.call("audio", "show") == original_audio
+    cli.call("history", "redo")
+    assert cli.call("audio", "show") == changed_audio
+
+
+def picture_retouch(cli, root):
+    cli.call("workspace", "init")
+    source = root / "blemish.png"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x805030:s=64x64:r=1",
+                    "-vf", "drawbox=x=20:y=30:w=4:h=4:color=black:t=fill",
+                    "-frames:v", "1", "-threads", "1", str(source)], check=True, timeout=15)
+    cli.call("media", "add", source)
+    cli.call("grade", "auto", "off")
+    baseline = digest(cli.workspace)
+    assert cli.call("picture", "retouch", "list")["spots"] == []
+    assert digest(cli.workspace) == baseline
+    before = root / "before.png"
+    cli.call("view", "render", before, "--width", 64, "--height", 64)
+
+    added = cli.call("picture", "retouch", "add", "--x", 22 / 64, "--y", 0.5, "--radius", 0.0625,
+                     "--mode", "clone", "--source-x", 46 / 64, "--source-y", 0.5)
+    spot = added["spot"]
+    assert added["spots"] == [spot] and added["source"] == [46 / 64, 0.5]
+    assert cli.call("picture", "retouch", "list", "--file", source)["spots"] == [spot]
+
+    after = root / "after.png"
+    cli.call("view", "render", after, "--width", 64, "--height", 64)
+    points = [(22 / 64, 0.5), (46 / 64, 0.5), (0.5, 0.2)]
+    blemish, donor, outside = sampled_colors(before, *points)
+    fixed, donor_after, outside_after = sampled_colors(after, *points)
+    assert max(blemish) < max(donor) - 50
+    assert fixed == donor == donor_after and outside == outside_after
+
+    [job] = cli.call("export", "run", root / "out", "--preset", "custom")["jobs"]
+    assert job["status"] == "done", job
+    for pixel, expected in zip(sampled_colors(job["output"], *points), (fixed, donor, outside)):
+        assert max(abs(actual - wanted) for actual, wanted in zip(pixel, expected)) <= 5
+
+    saved = digest(cli.workspace)
+    cli.call("picture", "retouch", "set", spot["id"], "--source-x", 0.99, "--source-y", 0.5,
+             expected=("E_RETOUCH_SOURCE", 1))
+    assert digest(cli.workspace) == saved
+    update = cli.call("picture", "retouch", "set", spot["id"], "--opacity", 0.5)["spot"]
+    assert update["id"] == spot["id"] and update["opacity"] == 0.5
+    assert cli.call("picture", "retouch", "remove", spot["id"])["spots"] == []
+    decision = cli.call("grade", "show")
+    assert "retouch" not in decision
+
+    workflow = root / "Retouch.json"
+    workflow.write_text(dumps({
+        "version": 7, "id": str(uuid4()), "name": "Repair dust",
+        "steps": [{"id": str(uuid4()), "title": "Add Retouch Spot", "dependencyNames": {},
+                   "retouch": {"before": [], "after": [spot]}}],
+    }))
+    base = digest(cli.workspace)
+    [preview] = cli.call("automation", "preview", workflow)["items"]
+    assert preview["compatible"] and preview["decision"]["retouch"] == [spot]
+    assert digest(cli.workspace) == base
+    tiny = root / "tiny.png"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=8x8:r=1",
+                    "-frames:v", "1", "-threads", "1", str(tiny)], check=True, timeout=15)
+    cli.call("media", "add", tiny)
+    cli.call("media", "select", source)
+    saved = digest(cli.workspace)
+    cli.call("automation", "apply", workflow, "--scope", "all", expected=("E_AUTOMATION", 1))
+    assert digest(cli.workspace) == saved
+    cli.call("automation", "apply", workflow)
+    assert cli.call("picture", "retouch", "list")["spots"] == [spot]
+    cli.call("picture", "rotate", "right")
+    rotated = root / "repaired-rotated.png"
+    cli.call("view", "render", rotated, "--width", 64, "--height", 64)
+    assert cli.call("picture", "retouch", "clear")["spots"] == []
+    untreated = root / "untreated-rotated.png"
+    cli.call("view", "render", untreated, "--width", 64, "--height", 64)
+    target = (0.5, 1 - 22 / 64)
+    [restored] = sampled_colors(rotated, target)
+    [unrepaired] = sampled_colors(untreated, target)
+    assert restored == donor and max(unrepaired) < max(restored) - 50, (restored, unrepaired)
+
+    heal = cli.call("picture", "retouch", "add", "--x", 22 / 64, "--y", 0.5, "--radius", 0.0625)
+    assert heal["spot"]["mode"] == "heal"
+    assert cli.call("picture", "retouch", "clear")["spots"] == []
 
 
 def edit_regional_style_layers(cli, root):
@@ -739,7 +915,30 @@ def text_and_titles(cli, root):
         dict(kind="watermark", content="Studio", position=[0.8, 0.12], fontScale=0.12, opacity=1),
     ]
     cli.call("edit", "recipe", dumps({"textOverlays": overlays}))
-    assert len(cli.call("grade", "show")["textOverlays"]) == 3
+    saved = cli.call("grade", "show")["textOverlays"]
+    assert len(saved) == 3
+    baseline = digest(cli.workspace)
+    lock = Path(str(cli.workspace) + ".lock")
+    lock.unlink(missing_ok=True)
+    assert cli.call("text", "list", "--file", clip)["overlays"] == saved
+    assert digest(cli.workspace) == baseline and not lock.exists()
+
+    overlay = cli.call("text", "add", "--preset", "copyright", "--content", "Test credit",
+                       "--x", 0.9, "--y", 0.1, "--start", 0.5, "--end", 1.25)["overlay"]
+    assert overlay["position"] == [0.9, 0.1] and overlay["start"] == 0.5 and overlay["end"] == 1.25
+    overlay_id = overlay["id"]
+    baseline = digest(cli.workspace)
+    cli.call("text", "set", overlay_id, '{"end":0.25}', expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == baseline
+    updated = cli.call("text", "set", overlay_id, '{"opacity":0.25,"end":null}')["overlay"]
+    assert updated["id"] == overlay_id and updated["content"] == "Test credit" and updated["opacity"] == 0.25
+    assert updated.get("end") is None
+    assert cli.call("text", "remove", overlay_id, "--file", clip)["overlays"] == saved
+    cli.call("transport", "seek", 0.5)
+    title = cli.call("text", "add", "--preset", "opening-title")["overlay"]
+    assert title["start"] == 0.5 and 0.5 < title["end"] <= 3.5
+    assert cli.call("text", "remove", title["id"])["overlays"] == saved
+
     [job] = cli.call("export", "run", "--preset", "custom", "--settings", '{"longEdge":320}')["jobs"]
     movie = Path(job["output"])
     assert job["status"] == "done" and movie.parent == root / "export", job
@@ -926,6 +1125,34 @@ def stacked_style_strengths(cli, root):
     # The stronger monochrome mix reduces the difference between the red and green channels.
     assert images[0][0] - images[0][1] < images[2][0] - images[2][1] < images[1][0] - images[1][1]
 
+    before = digest(cli.workspace)
+    lock = Path(str(cli.workspace) + ".lock")
+    lock.unlink(missing_ok=True)
+    existing = cli.call("style", "layers", "list", "--file", still)["layers"]
+    assert digest(cli.workspace) == before and not lock.exists()
+    for layer in existing:
+        cli.call("style", "layers", "remove", layer["id"])
+    first = cli.call("style", "layers", "add", "warm", "--strength", 0.25)["layer"]
+    second = cli.call("style", "layers", "add", "mono", "--strength", 0.7, "--at", 0)["layer"]
+    moved = cli.call("style", "layers", "move", second["id"], 1)["layers"]
+    assert moved == [first, second]
+    direct = root / "direct.png"
+    cli.call("view", "render", direct, "--width", 320, "--height", 180)
+    assert rgb_frame(direct) == images[0]
+
+    baseline = digest(cli.workspace)
+    cli.call("style", "layers", "set", second["id"], '{"strength":1.1}', expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == baseline
+    disabled = cli.call("style", "layers", "set", second["id"], '{"enabled":false}')["layer"]
+    assert disabled["id"] == second["id"] and disabled["strength"] == second["strength"]
+    cli.call("view", "render", root / "disabled.png", "--width", 320, "--height", 180)
+    assert rgb_frame(root / "disabled.png") == images[1]
+    stroke = {"points": [{"x": 0.25, "y": 0.4}], "radius": 0.1, "hardness": 0.8, "erases": False}
+    masked = cli.call("style", "layers", "set", second["id"],
+                      dumps({"mask": "brush", "strokes": [stroke]}))["layer"]
+    assert masked["mask"] == "brush" and masked["strokes"] == [stroke]
+    assert cli.call("style", "layers", "remove", second["id"])["layers"] == [first]
+
 
 def text_preset_tiles(cli, root):
     presets = cli.call("text", "presets", without_workspace=True)
@@ -1087,21 +1314,123 @@ def copy_edits_between_items(cli, root):
     assert digest(cli.workspace) == before
 
 
-def retimed_timeline_guard(cli, root):
-    source = root / "clip.mp4"
-    flat_fixture(source, video=True)
+def native_shot_detection(cli, root):
+    source = root / "hard-cuts.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error",
+        "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=0.6",
+        "-f", "lavfi", "-i", "color=white:s=64x36:r=30:d=0.6",
+        "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=0.6",
+        "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1,select='not(mod(n,2))+not(mod(n,3))+eq(n,53)'",
+        "-fps_mode", "vfr",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)
+    ], check=True, timeout=20)
+    detected = cli.call("shots", "detect", source, "--no-cache", without_workspace=True)
+    assert detected["engine"] == "heuristic"
+    assert [row["kind"] for row in detected["boundaries"]] == ["cut", "cut"]
+    times = [Fraction(row["sourceTimeValue"], row["sourceTimeScale"]) for row in detected["boundaries"]]
+    assert times == [Fraction(3, 5), Fraction(6, 5)]
+    assert not cli.workspace.exists()
     cli.call("workspace", "init")
     cli.call("media", "add", source)
-    cli.call("timeline", "split", 1)
-    store = loads(cli.workspace.read_text())
-    section = store["state"]["decisions"][str(source)]["timeline"]["sections"][0]
-    section.update(rateNumerator=2, rateDenominator=1)
-    cli.workspace.write_text(dumps(store))
+    saved = digest(cli.workspace)
+    assert cli.call("shots", "detect", source) == detected
+    assert cli.call("shots", "detect", source) == detected
+    assert digest(cli.workspace) == saved
+    shifted = {"action": "key", "value": {"key": "b", "shift": True}}
+    suggested = cli.call("ui", "action", "key", "--value", dumps(shifted["value"]))["state"]
+    assert suggested["shortcutAction"] == "detectShots"
+    assert suggested["shotSuggestions"] == [0.6, 1.2] and not suggested["history"]
+    sequence = [shifted, {"action": "accept-shot-splits", "value": None},
+                {"action": "history", "value": {"direction": "undo"}}]
+    preview = cli.call("ui", "action", "sequence", "--value", dumps(sequence))["state"]
+    assert [entry["scope"] for entry in preview["history"]] == ["timeline"]
+    assert not preview["history"][0]["isApplied"] and digest(cli.workspace) == saved
+    assert preview["shotSuggestions"] == suggested["shotSuggestions"]
+
+    cli.call("timeline", "speed", "0", "1/2")
+    applied = cli.call("shots", "split", source, "--from-detect")["splits"]
+    assert [row["sourceTimeSeconds"] for row in applied] == [0.6, 1.2]
+    assert [segment["rate"] for segment in cli.call("timeline", "list")["segments"]] == [0.5] * 3
+    saved = digest(cli.workspace)
+    skips = cli.call("shots", "split", source, "--at", "0,0.6,1.8")["splits"]
+    assert [row["skip"] for row in skips] == ["outsideClip", "existingBoundary", "outsideClip"]
+    assert digest(cli.workspace) == saved
+    cli.call("history", "undo", "--scope", "timeline")
+    assert [segment["rate"] for segment in cli.call("timeline", "list")["segments"]] == [0.5]
+    cli.call("history", "redo")
+    assert len(cli.call("timeline", "list")["segments"]) == 3
+    before_invalid = digest(cli.workspace)
+    cli.call("shots", "split", source, "--at", "0.1,invalid", expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == before_invalid
+
+
+def retimed_timeline(cli, root):
+    source = root / "clip.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=navy:s=64x36:r=30:d=3",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(source)], check=True, timeout=15)
+    cli.call("workspace", "init")
+    cli.call("media", "add", source)
+    clean = digest(cli.workspace)
+    key = cli.call("ui", "action", "key", "--value", dumps({"key": "f", "shift": True}))["state"]
+    assert key["shortcutAction"] == "freezeFrame"
+    assert abs(key["timelineDuration"] - 5) < 0.04
+    assert [entry["label"] for entry in key["history"]] == ["Insert Freeze Frame"]
+    assert digest(cli.workspace) == clean
+    moment = cli.call("media", "moments", "add", 1.3, "--start", 0.7, "--end", 1.8)["moment"]
+    split = cli.call("timeline", "split", 1)
+    first = split["segments"][0]["id"]
+    fast = cli.call("timeline", "speed", 0, "2/1")
+    assert fast["segments"][0]["rate"] == 2 and abs(fast["duration"] - 2.5) < 0.04
+    frozen = cli.call("timeline", "freeze", 0.5, "--duration", 0.5)
+    hold = frozen["freezeID"]
+    timeline = cli.call("timeline", "list")
+    assert abs(timeline["duration"] - 3) < 0.04
+    assert [segment["kind"] for segment in timeline["segments"]] == ["clip", "freeze", "clip"]
+    assert timeline["segments"][1]["id"] == hold
+    assert timeline["segments"][1]["sourceStart"] == timeline["segments"][1]["sourceEnd"] == 1
     before = digest(cli.workspace)
-    assert abs(cli.call("timeline", "list")["duration"] - 2.5) < 0.1
-    refused = cli.call("transport", "play", "--seconds", 0.2, expected=("E_OPERATION", 1))
-    assert "do not yet support timeline speed changes or holds" in refused
+    [projected] = cli.call("media", "moments", "list")["moments"]
+    assert projected["id"] == moment["id"] and projected["sourceTime"] == moment["sourceTime"]
+    assert projected["fragments"] == [{"start": 0.35, "end": 0.5}, {"start": 1, "end": 1.8}]
+    refused = cli.call("media", "moments", "add", 0.8, expected=("E_OPERATION", 1))
+    assert "freeze frame" in refused
+    cli.call("timeline", "speed", hold, "1/2", expected=("E_USAGE", 2))
+    cli.call("timeline", "speed", first, "0.09", expected=("E_USAGE", 2))
+    waveform = cli.call("audio", "waveform", "--bins", 6)
+    assert waveform["channelCount"] == 1 and len(waveform["left"]) == 6
+    assert waveform["left"][0] > 0.03 and waveform["left"][1] < 0.001
+    assert max(waveform["left"][2:]) > 0.03
+    early, late = root / "hold-early.png", root / "hold-late.png"
+    captured = cli.call("export", "frame", early, "--time", 0.61)
+    assert abs(captured["time"] - 0.6) < 1e-6
+    cli.call("export", "frame", late, "--time", 0.9)
+    assert rgb_frame(early) == rgb_frame(late)
+    [detail] = cli.call("export", "plan", root / "out", "--preset", "custom")["details"]
+    assert abs(detail["plan"]["duration"] - 3) < 0.04
     assert digest(cli.workspace) == before
+    playback = cli.call("transport", "play", "--seconds", 0.2)
+    assert len(playback["times"]) > 1 and 0.15 <= playback["position"] <= 0.25
+    cli.call("transport", "seek", 0.5)
+    assert abs(cli.call("transport", "step", 1)["time"] - 16 / 30) < 1e-6
+    cli.call("transport", "seek", 2.9)
+    cli.call("history", "undo", "--scope", "timeline")
+    assert abs(cli.call("transport", "status")["time"] - 2.5) < 0.04
+    cli.call("history", "redo")
+    assert cli.call("timeline", "list")["segments"][1]["id"] == hold
+    cli.call("timeline", "delete", hold)
+    assert all(segment["kind"] != "freeze" for segment in cli.call("timeline", "list")["segments"])
+    gapped = cli.call("timeline", "delete", first, "--keep-gap")
+    assert gapped["segments"][0]["kind"] == "gap" and abs(gapped["segments"][0]["end"] - 0.5) < 1e-6
+    assert abs(gapped["duration"] - 2.5) < 0.04
+    cli.call("history", "undo", "--scope", "timeline")
+    store = loads(cli.workspace.read_text())
+    store["state"]["decisions"][str(source)]["timeline"]["sections"][0]["rateNumerator"] = 3
+    cli.workspace.write_text(dumps(store))
+    stale = digest(cli.workspace)
+    cli.call("history", "undo", "--scope", "timeline", expected=("E_HISTORY", 1))
+    assert digest(cli.workspace) == stale
 
 
 def workflow_frame_capture(cli, root):
@@ -1177,6 +1506,46 @@ def ui_action(cli, root, action, value, expected):
     result = cli.call("ui", "action", action, "--value", dumps(value), without_workspace=True)
     for key, item in expected.items():
         assert result["state"][key] == item
+
+
+def shared_selection_shortcuts(cli, root):
+    cli.call("workspace", "init")
+    cli.call("media", "add", PHOTO, CHART)
+    cli.call("media", "select", PHOTO)
+    cli.call("media", "filter", "--kind", "video")
+    cli.call("view", "page", "picture")
+    profile = root / "shared-selection-shortcuts.json"
+    profile.write_text(dumps({"version": 1, "overrides": {
+        "selectVisible": {"chord": {"key": "g", "modifiers": 4}},
+        "clearSelection": {"chord": {"key": "u", "modifiers": 4}},
+    }}))
+    before = digest(cli.workspace)
+    added = cli.call("ui", "action", "key", "--profile", profile,
+                     "--value", dumps({"key": "g", "control": True}))["state"]
+    assert added["current"] == str(PHOTO)
+    assert set(added["selected"]) == {str(PHOTO), str(CHART)}
+    assert digest(cli.workspace) == before
+
+    stored = loads(cli.workspace.read_text())
+    stored["state"]["view"]["page"] = "workflows"
+    cli.workspace.write_text(dumps(stored))
+    before = digest(cli.workspace)
+    assert cli.call("view", "status")["page"] == "automation"
+    steps = [{"action": "key", "value": {"key": "u", "control": True}},
+             {"action": "key", "value": {"key": "g", "control": True}}]
+    applied = cli.call("ui", "action", "sequence", "--profile", profile, "--value", dumps(steps))["state"]
+    assert applied["page"] == "automation" and applied["selected"] == [str(CHART)]
+    assert applied["current"] == str(PHOTO) and digest(cli.workspace) == before
+
+    cli.call("media", "filter", "--kind", "all")
+    cli.call("view", "page", "media")
+    files = cli.call("media", "list")["items"]
+    arrow = "right" if files[0]["path"] == str(PHOTO) else "left"
+    browsed = cli.call("ui", "action", "key", "--value", dumps({"key": arrow}))["state"]
+    assert browsed["current"] == str(CHART) and browsed["selected"] == [str(PHOTO)]
+    found = cli.call("ui", "action", "palette",
+                     "--value", dumps({"query": CHART.name, "run": 0}))["state"]
+    assert found["current"] == str(CHART) and found["selected"] == [str(PHOTO)]
 
 
 def ui_shortcut_profile(cli, root):
@@ -1470,7 +1839,8 @@ def scenarios():
         *[(f"stock-{name}", lambda c, t, name=name: stock(c, t, name))
           for name in ("rich-contrast", "vibrant", "warm", "cool", "mono")],
         ("live-look-thumbnails", thumbnails), ("free-crop", crop), ("crop-pixel-nudge", nudge), ("creative-crop-ratios", creative_crop_ratios),
-        ("edit-picture", edit_picture), ("edit-regional-style-layers", edit_regional_style_layers),
+        ("edit-picture", edit_picture), ("picture-retouch", picture_retouch), ("workspace-history", workspace_history),
+        ("edit-regional-style-layers", edit_regional_style_layers),
         ("edit-inverse-brush-and-feather", edit_inverse_brush_and_feather),
         ("actual-size-zoom", actual_zoom), ("variable-frame-step", variable_frame_step), ("timeline-cuts", timeline_cuts),
         *[(f"play-{rate}x", lambda c, t, rate=rate: fast_play(c, t, rate))
@@ -1492,7 +1862,8 @@ def scenarios():
         ("workflow-marks-and-reset", workflow_marks_and_reset),
         ("workflow-portable-recipe", workflow_portable_recipe),
         ("copy-edits-between-items", copy_edits_between_items),
-        ("retimed-timeline-guard", retimed_timeline_guard),
+        ("native-shot-detection", native_shot_detection),
+        ("retimed-timeline", retimed_timeline),
         ("workflow-frame-capture", workflow_frame_capture),
         ("workflow-shortcut-profile", workflow_shortcut_profile),
         ("workflow-creative-catalog", workflow_creative_catalog),
@@ -1503,5 +1874,6 @@ def scenarios():
         ("ui-hover-keeps-playhead", lambda c, t: ui_action(c, t, "hover-scrub", 1.5, {"playing": False, "playhead": 0})),
         ("ui-click-drag-scrub", lambda c, t: ui_action(c, t, "scrub", 1.5, {"playing": False, "playhead": 1.5})),
         ("ui-compare-shortcut", lambda c, t: ui_action(c, t, "key", {"key": "grave"}, {"compare": "creative"})),
-        ("ui-shortcut-profile", ui_shortcut_profile), ("ui-edit-gestures", ui_edit_gestures),
+        ("ui-shortcut-profile", ui_shortcut_profile), ("shared-selection-shortcuts", shared_selection_shortcuts),
+        ("ui-edit-gestures", ui_edit_gestures),
     ]

@@ -4,6 +4,8 @@ Mark the interesting parts of a clip as **moments**: a point with a range around
 
 Stage 1 has the source-time model and the CLI commands for listing, adding, adjusting, dismissing and removing manual moments. The workspace stores them beside the grade. The app library uses separate moment records with bookmarks so adding a moment cannot change grade defaults or render fingerprints. The shared journal supports atomic moment edits and can replay both grade and moment changes. The app timeline lane supports manual entry, navigation, bounds changes, dismissal and deletion. Those commits share undo and record ordered version 4 Automation operations. Keyboard, drag and VoiceOver behaviour in the running app still need verification.
 
+Moments project through constant-speed sections and remain stored in source time. Holds interrupt the visible highlights. The app lane and `media moments` use the same sample-aligned sections as playback and export. A point or editable range must stay in playing footage. Version 4 Automation can add and adjust source-time moments on a retimed target.
+
 ## Why
 
 In the reference folder, six clips of 5–19 minutes hold 76 of 114 minutes. Finding the good 20 seconds in a 19-minute clip by scrubbing is the slow part of the job, and it is slow in every editor workflow, not only Unify.

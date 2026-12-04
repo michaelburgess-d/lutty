@@ -392,6 +392,7 @@ public enum ProductionExport {
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
+        try configuration.checkRetimedDelivery(grade.timeline, ext: ext)
         if MediaFormats.isMatroska(source), configuration.isVideo, !grade.timeline.changesPlayback {
             let clip = try await MatroskaMedia.inspect(source, ffprobe: FFmpegTools().ffprobe)
             guard clip.canPrepare, let track = clip.primary,
@@ -408,7 +409,8 @@ public enum ProductionExport {
             return result
         }
         if configuration.isVideo {
-            let video = try await ExportVideoSource(source, timeline: grade.timeline)
+            let video = try await ExportVideoSource(source, timeline: grade.timeline,
+                                                    useNativeRetiming: grade.timeline.hasRetimeEdits)
             let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
             try Task.checkCancellation()
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
@@ -416,6 +418,7 @@ public enum ProductionExport {
                                                     audioTrackCount: grade.audio.removed ? 0 : video.audio.count,
                                                     sourceWarnings: video.warnings, frameDuration: video.frameDuration,
                                                     contentComplexity: complexity)
+            _ = try video.retimedOutputTimeScale(configuration: configuration, plan: result)
             try ExportVideoSource.validateWriter(for: result)
             return result
         }
@@ -444,6 +447,7 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        try configuration.checkRetimedDelivery(grade.timeline, ext: ext)
         switch UnifyPathState.at(destination) {
         case .missing: break
         case .present: throw LuttyError.message("Output already exists at \(destination.path).")
@@ -459,7 +463,8 @@ public enum ProductionExport {
         let grade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
         var warnings: [String] = []
         if configuration.isVideo {
-            let video = try await ExportVideoSource(source, timeline: grade.timeline)
+            let retimed = grade.timeline.hasRetimeEdits
+            let video = try await ExportVideoSource(source, timeline: grade.timeline, useNativeRetiming: retimed)
             let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
             let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
             try Task.checkCancellation()
@@ -472,7 +477,7 @@ public enum ProductionExport {
                                                      audioTrackCount: audioTrackCount, planningBytes: planningBytes,
                                                      sourceWarnings: video.warnings, frameDuration: video.frameDuration,
                                                      contentComplexity: complexity)
-                if plan.audioMode != .none, grade.audio.normalizeLoudness, !grade.audio.silencesTrack {
+                if !retimed, plan.audioMode != .none, grade.audio.normalizeLoudness, !grade.audio.silencesTrack {
                     // Measure in each track's delivered rate, layout and ceiling; a low-rate AAC retry
                     // lowers the ceiling, which changes the normalisation gain.
                     let deliveries = try await video.audioDeliveries(for: plan, edits: grade.audio)
@@ -989,6 +994,16 @@ extension ProductionExport {
                 } else {
                     extensions = ["jpg"]
                 }
+            }
+        }
+
+        func checkRetimedDelivery(_ timeline: TimelineEdits, ext: String) throws {
+            guard isVideo, timeline.hasRetimeEdits else { return }
+            guard !MediaFormats.isMatroska(source), ext != "mkv" else {
+                throw LuttyError.message("Retimed export does not support MKV input or output.")
+            }
+            guard delivery.targetBytes == nil else {
+                throw LuttyError.message("Target-size delivery is unavailable for native retimed export.")
             }
         }
 

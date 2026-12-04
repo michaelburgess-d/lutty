@@ -280,7 +280,7 @@ extension Workspace {
         else { return }
         let usesMoments = workflow.hasMomentSteps
         let usesEnhance = workflow.steps.contains { $0.enhance != nil }
-        let checkSourceRevisions = (usesMoments || usesEnhance) && purpose == .apply
+        let checkSourceRevisions = (usesMoments || usesEnhance || workflow.hasRetouchSteps) && purpose == .apply
         let originals = urls.map {
             ($0, resolvedGrade(for: $0), usesMoments ? clipMoments(for: $0) : ClipMoments(),
              usesEnhance ? enhanceDeclined(for: $0) : [])
@@ -366,7 +366,9 @@ extension Workspace {
                             continue
                         }
                         if next.input == current.input, next.autoMode == current.autoMode,
-                           next.technicalLook?.id == current.technicalLook?.id {
+                           next.technicalLook?.id == current.technicalLook?.id,
+                           next.geometry.rawLensCorrection == current.geometry.rawLensCorrection,
+                           next.retouch == current.retouch {
                             next.autoAdjustment = current.autoAdjustment
                         }
                         grades[url] = next

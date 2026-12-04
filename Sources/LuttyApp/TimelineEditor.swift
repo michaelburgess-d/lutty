@@ -6,6 +6,7 @@ struct TimelineEditor: View {
 
     var body: some View {
         let segments = workspace.timelineSegments
+        let suggestions = workspace.visibleShotSuggestions
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 SplitAtPlayhead(workspace: workspace)
@@ -27,9 +28,20 @@ struct TimelineEditor: View {
                             workspace.selectTimelineSegment(segment)
                         } label: {
                             RoundedRectangle(cornerRadius: 3)
-                                .fill(segment.isGap ? Color.secondary.opacity(0.20) : Color.accentColor.opacity(selected ? 0.85 : 0.36))
+                                .fill(fill(segment, selected: selected))
                                 .overlay {
                                     if selected { RoundedRectangle(cornerRadius: 3).strokeBorder(.white, lineWidth: 1.5) }
+                                }
+                                .overlay {
+                                    if let badge = badge(segment), width >= 30 {
+                                        Text(badge)
+                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.7)
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 3)
+                                            .accessibilityHidden(true)
+                                    }
                                 }
                                 .padding(.trailing, width > 3 ? 1 : 0)
                         }
@@ -41,6 +53,8 @@ struct TimelineEditor: View {
                         .help(sectionLabel(segment))
                     }
                     if workspace.duration > 0 {
+                        ShotSuggestionTicks(workspace: workspace, suggestions: suggestions, scale: scale,
+                                            height: proxy.size.height)
                         TimelineMarker(workspace: workspace, width: proxy.size.width, scale: scale)
                     }
                 }
@@ -48,23 +62,33 @@ struct TimelineEditor: View {
                     if workspace.duration > 0 {
                         EditorClicks(
                             single: { click in
-                                if let segment = TimelineSegment.containing(time(at: click.point.x, width: proxy.size.width), in: segments) {
+                                if let suggestion = ShotSuggestionTicks.hit(click.point.x, in: suggestions, scale: scale) {
+                                    workspace.selectShotSuggestion(suggestion)
+                                } else if let segment = TimelineSegment.containing(time(at: click.point.x, width: proxy.size.width), in: segments) {
                                     workspace.selectTimelineSegment(segment)
                                 }
                             },
                             double: { click in
-                                if let segment = TimelineSegment.containing(time(at: click.point.x, width: proxy.size.width), in: segments) {
+                                if let suggestion = ShotSuggestionTicks.hit(click.point.x, in: suggestions, scale: scale) {
+                                    workspace.selectShotSuggestion(suggestion)
+                                } else if let segment = TimelineSegment.containing(time(at: click.point.x, width: proxy.size.width), in: segments) {
                                     workspace.deleteTimelineSegment(segment.id)
                                 }
                             },
                             secondary: { click in
-                                workspace.splitTimeline(at: time(at: click.point.x, width: proxy.size.width))
+                                if let suggestion = ShotSuggestionTicks.hit(click.point.x, in: suggestions, scale: scale) {
+                                    workspace.selectShotSuggestion(suggestion)
+                                } else {
+                                    workspace.splitTimeline(at: time(at: click.point.x, width: proxy.size.width))
+                                }
                             }
                         )
                         .accessibilityHidden(true)
                     }
                 }
-                .help("Click to select, right-click to cut here, or double-click to delete a section.")
+                .help(suggestions.isEmpty
+                      ? "Click to select, right-click to cut here, or double-click to delete a section."
+                      : "Click an amber tick to review a suggested cut. Accept it from Timeline Sections.")
             }
             .frame(height: 29)
             HStack(spacing: 6) {
@@ -76,6 +100,11 @@ struct TimelineEditor: View {
                             workspace.selectTimelineSegment(segment)
                         }
                     }
+                    Divider()
+                    speedMenu
+                    freezeItems
+                    Divider()
+                    ShotSuggestionMenuItems(workspace: workspace, suggestions: suggestions)
                     Divider()
                     Button("Add Moment at Playhead") { workspace.addMoment(at: workspace.playhead) }
                         .disabled(!workspace.canAddMoment)
@@ -91,6 +120,74 @@ struct TimelineEditor: View {
         .frame(height: PreviewLayout.videoLaneHeight)
     }
 
+    /// Speed applies to the selected section, or to the one under the playhead when nothing is selected.
+    @ViewBuilder private var speedMenu: some View {
+        let target = workspace.speedTarget
+        let current = workspace.speedTargetRate
+        Menu(workspace.selectedTimelineSegment == nil ? "Speed (Section at Playhead)" : "Speed (Selected Section)") {
+            ForEach(Workspace.speedPresets) { preset in
+                Button {
+                    workspace.setTimelineSpeed(preset)
+                } label: {
+                    if current == preset.value {
+                        Label(preset.title, systemImage: "checkmark")
+                    } else {
+                        Text(preset.title)
+                    }
+                }
+                .disabled(target == nil)
+                .accessibilityLabel("Set speed to \(preset.spokenTitle)")
+            }
+            if let reason = workspace.speedUnavailableReason {
+                Divider()
+                Text(reason)
+            }
+        }
+        .help(workspace.speedUnavailableReason
+              ?? "Change the playback speed of this section. Exported with the video; J/K/L only change review speed.")
+        .accessibilityLabel("Segment speed")
+    }
+
+    /// Freeze holds the frame under the playhead, never the selection.
+    @ViewBuilder private var freezeItems: some View {
+        let reason = workspace.freezeUnavailableReason
+        let length = Workspace.holdTitle(Workspace.defaultFreezeSeconds)
+        let key = LuttySettings.shared.shortcuts.bindings(for: .freezeFrame).first.map { " (\($0.display))" } ?? ""
+        Button("Insert \(length) Freeze Frame at Playhead") { workspace.insertFreezeFrame() }
+            .disabled(reason != nil)
+            .help(reason ?? "Freeze the frame at the playhead for \(length)\(key). Audio is silent while it holds.")
+            .accessibilityLabel("Insert freeze frame at playhead, \(length)")
+        Menu("Freeze Frame Length") {
+            ForEach(Workspace.freezeLengths, id: \.self) { seconds in
+                Button("Insert \(Workspace.holdTitle(seconds)) Freeze Frame") {
+                    workspace.insertFreezeFrame(seconds: seconds)
+                }
+                .accessibilityLabel("Insert freeze frame at playhead, \(Workspace.holdTitle(seconds))")
+            }
+        }
+        .disabled(reason != nil)
+        if let reason {
+            Text(reason)
+        }
+        if let freeze = workspace.selectedFreezeFrame {
+            Button("Remove Selected Freeze Frame", action: workspace.removeSelectedFreezeFrame)
+                .accessibilityLabel("Remove freeze frame, \(Workspace.holdTitle(freeze.end - freeze.start))")
+        }
+    }
+
+    private func fill(_ segment: TimelineSegment, selected: Bool) -> Color {
+        if segment.isGap { return Color.secondary.opacity(0.20) }
+        if segment.isFreeze { return Color.cyan.opacity(selected ? 0.75 : 0.32) }
+        let retimed = segment.rationalRate.map { !$0.isUnit } ?? false
+        return Color.accentColor.opacity(selected ? 0.85 : retimed ? 0.52 : 0.36)
+    }
+
+    private func badge(_ segment: TimelineSegment) -> String? {
+        if segment.isFreeze { return "❄ " + Workspace.holdTitle(segment.end - segment.start) }
+        guard !segment.isGap, let rate = segment.rationalRate, !rate.isUnit else { return nil }
+        return Workspace.speedTitle(rate.value)
+    }
+
     private func time(at x: CGFloat, width: CGFloat) -> Double {
         guard width > 0 else { return 0 }
         return min(width, max(0, x)) / width * workspace.duration
@@ -99,7 +196,13 @@ struct TimelineEditor: View {
     private func sectionLabel(_ segment: TimelineSegment) -> String {
         let start = segment.start.formatted(.number.precision(.fractionLength(2)))
         let end = segment.end.formatted(.number.precision(.fractionLength(2)))
-        return "\(segment.isGap ? "Gap" : "Section") \(start)–\(end) s"
+        if segment.isFreeze {
+            let source = segment.sourceStart.formatted(.number.precision(.fractionLength(2)))
+            return "Freeze Frame \(start)–\(end) s, holds \(source) s for \(Workspace.holdTitle(segment.end - segment.start))"
+        }
+        let base = "\(segment.isGap ? "Gap" : "Section") \(start)–\(end) s"
+        guard !segment.isGap, let rate = segment.rationalRate, !rate.isUnit else { return base }
+        return base + ", \(Workspace.speedTitle(rate.value)) (\(Workspace.spokenSpeed(rate.value)))"
     }
 }
 

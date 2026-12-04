@@ -56,6 +56,7 @@ extension Workspace {
         scopes.insert(.browser)
         if selection != nil { scopes.insert(.asset) }
         if cropEditing { scopes.insert(.crop) }
+        if retouchEditing { scopes.insert(.retouch) }
         // Batch shows the shared canvas and tray too, so the transport keys work there as on the editing tabs.
         if isVideo {
             scopes.insert(.video)
@@ -69,6 +70,9 @@ extension Workspace {
     private func handleKey(_ event: NSEvent) -> Bool {
         // While the palette is open it owns the keyboard; no shortcut reaches the workspace (CommandPalette.swift).
         if commandPalette.isPresented, event.type == .keyDown { return handlePaletteKey(event) }
+        if shotMarkerFocused, event.type == .keyDown,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           [36, 51, 76, 117].contains(event.keyCode) { return false }
         if momentMarkerFocused, event.type == .keyDown {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if modifiers.isEmpty, [36, 49, 51, 76, 117].contains(event.keyCode) { return false }
@@ -82,6 +86,7 @@ extension Workspace {
                 return true
             }
         }
+        if handleRetouchEditorKey(event) { return true }
         guard let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) else { return false }
         if match.phase == .suppressedRepeat { return true }
         if match.phase == .released {
@@ -100,6 +105,8 @@ extension Workspace {
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             page == .media && selection != nil
         case .deleteSection: canDeleteTimelineSegment
+        case .freezeFrame: canInsertFreezeFrame
+        case .detectShots: canDetectShots
         case .addMoment: canAddMoment
         case .previousMoment, .nextMoment: hasMomentLane
         case .dismissMoment: hasSelectedMoment
@@ -121,6 +128,9 @@ extension Workspace {
             page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
         // Declined off Media, Styles, Picture and Audio, so E reaches Text and other tabs' controls.
         case .enhance: enhanceUnavailableReason == nil
+        case .retouch: retouchEditing || canRetouch
+        case .nextRetouchSource: selectedRetouchSpotValue != nil
+        case .smallerRetouchBrush, .largerRetouchBrush: canRetouch
         default: true
         }
     }
@@ -188,6 +198,8 @@ extension Workspace {
         case .compareCreative: compareMode = "creative"
         case .compareNormalized: compareMode = "normalized"
         case .split: splitTimeline()
+        case .freezeFrame: insertFreezeFrame()
+        case .detectShots: detectShots()
         case .addMoment: addMoment(at: playhead)
         case .previousMoment: navigateMoment(forward: false)
         case .nextMoment: navigateMoment(forward: true)
@@ -196,6 +208,10 @@ extension Workspace {
         case .rippleDelete: rippleDelete.toggle()
         case .resetCuts: resetTimeline()
         case .crop: if cropEditing { finishCrop() } else { beginCrop() }
+        case .retouch: if retouchEditing { endRetouch(resumeCrop: true) } else { beginRetouch() }
+        case .nextRetouchSource: nextRetouchSource()
+        case .smallerRetouchBrush: stepRetouchSize(by: -1)
+        case .largerRetouchBrush: stepRetouchSize(by: 1)
         case .commitCrop: finishCrop()
         case .cancelCrop: cancelCrop()
         case .cropLeft: nudgeCrop(x: -1, y: 0)
@@ -271,10 +287,11 @@ extension Workspace {
             case .video: "Needs a video"
             case .asset: "Needs selected media on an editing tab"
             case .media: "Only on the Media tab"
-            case .browser: "Not on AI Generation, Workflows, Settings or Help"
+            case .browser: "Needs the library tray"
             case .picture: "Only on the Picture tab"
             case .audio: "Only on the Audio tab"
             case .crop: "Only while editing a crop"
+            case .retouch: "Open Picture › Retouch"
             case .styles: "Only on the Styles tab"
             case .text: "Only on the Text tab"
             case .batch: "Only on the Batch tab"
@@ -293,6 +310,8 @@ extension Workspace {
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
         case .deleteSection: "Needs a section that can be deleted"
+        case .freezeFrame: freezeUnavailableReason
+        case .detectShots: shotDetectionUnavailableReason
         case .addMoment: "Needs the playhead over visible clip footage"
         case .previousMoment, .nextMoment: "Needs a clip with moments"
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown: "Needs a selected style layer"
@@ -304,6 +323,9 @@ extension Workspace {
         case .copyEdits: "Needs selected media on an editing tab"
         case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious: "Needs copied edits and media to paste onto"
         case .enhance: enhanceUnavailableReason ?? "Not available here"
+        case .retouch: retouchUnavailableReason ?? "Open Picture"
+        case .nextRetouchSource: "Select a retouch spot"
+        case .smallerRetouchBrush, .largerRetouchBrush: retouchUnavailableReason ?? "Open Picture › Retouch"
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
     }

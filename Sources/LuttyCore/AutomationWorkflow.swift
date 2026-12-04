@@ -15,11 +15,14 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// The newest workflow format this build reads. Version 2 adds `unify` steps. Version 3 adds the content records
     /// of LUTs that darktable and RawTherapee presets reference. Version 4 adds moment operations.
     /// Version 5 adds saved Personal Auto offset changes. Version 6 adds per-source Enhance requests.
-    public static let currentVersion = 6
+    /// Version 7 adds changes to still-image retouch spots. Version 8 adds timeline speed and hold changes.
+    public static let currentVersion = 8
 
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: \.usesExactTimelineTimes) { return 8 }
+        if steps.contains(where: \.changesRetouch) { return 7 }
         if steps.contains(where: { $0.enhance != nil }) { return 6 }
         if steps.contains(where: \.changesAutoBias) { return 5 }
         if hasMomentSteps { return 4 }
@@ -34,6 +37,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledMomentSteps: Bool
     private let mislabelledAutoBiasChanges: Bool
     private let mislabelledEnhanceSteps: Bool
+    private let mislabelledRetouchChanges: Bool
+    private let mislabelledRetimeChanges: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -47,6 +52,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledMomentSteps = false
         self.mislabelledAutoBiasChanges = false
         self.mislabelledEnhanceSteps = false
+        self.mislabelledRetouchChanges = false
+        self.mislabelledRetimeChanges = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -69,6 +76,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledMomentSteps = false
             mislabelledAutoBiasChanges = false
             mislabelledEnhanceSteps = false
+            mislabelledRetouchChanges = false
+            mislabelledRetimeChanges = false
             return
         }
         if declaredVersion >= 6 {
@@ -94,6 +103,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledMomentSteps = declaredVersion < 4 && steps.contains(where: \.hasMomentOperations)
         mislabelledAutoBiasChanges = declaredVersion < 5 && steps.contains(where: \.changesAutoBias)
         mislabelledEnhanceSteps = declaredVersion < 6 && steps.contains(where: { $0.enhance != nil })
+        mislabelledRetouchChanges = declaredVersion < 7 && steps.contains(where: \.changesRetouch)
+        mislabelledRetimeChanges = declaredVersion < 8 && steps.contains(where: \.usesExactTimelineTimes)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -111,6 +122,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// True when a moment add or range edit may need the full source duration as a CMTime.
     public var requiresExactSourceDuration: Bool { steps.contains(where: \.requiresExactSourceDuration) }
     public var hasMomentSteps: Bool { steps.contains(where: \.hasMomentOperations) }
+    package var hasRetouchSteps: Bool { steps.contains(where: \.changesRetouch) }
     public var momentStepCount: Int { steps.count(where: \.hasMomentOperations) }
     public var gradeStepCount: Int { steps.count(where: \.hasGradeOperations) }
 
@@ -132,6 +144,12 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledEnhanceSteps else {
             throw LuttyError.message("Enhance steps need a version 6 workflow.")
+        }
+        guard !mislabelledRetouchChanges else {
+            throw LuttyError.message("Retouch changes need a version 7 workflow.")
+        }
+        guard !mislabelledRetimeChanges else {
+            throw LuttyError.message("Exact timeline changes need a version 8 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -294,6 +312,19 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                     throw LuttyError.message("Step \(index + 1) (\(step.title)): \(error.localizedDescription)")
                 }
             }
+            if result.grade.timeline.hasRetimeEdits, MediaFormats.isMatroska(source) {
+                throw LuttyError.message("This workflow leaves speed or freeze edits on an MKV clip. Retimed playback and export require native video.")
+            }
+            if result.grade.retouch != original.retouch, !result.grade.retouch.isEmpty {
+                try Task.checkCancellation()
+                let input = result.grade.input.supported(for: source)
+                let image = try engine().openStill(source, lensCorrection: result.grade.geometry.rawLensCorrection,
+                                                   input: input)
+                for spot in result.grade.retouch where !original.retouch.contains(spot) {
+                    try Task.checkCancellation()
+                    try engine().validateRetouchDonor(spot, in: image)
+                }
+            }
             return result
         }
 
@@ -352,6 +383,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public var title: String
 
     private let picture: [String: Double]?
+    private let retouch: RetouchChange?
     private let crop: CropChange?
     private let auto: AutoMode?
     private let autoBias: AutoBiasChange?
@@ -376,7 +408,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, title, picture, crop, auto, autoBias, input, rendering, technical, look, strength
-        case styles, text, timeline, audio, moments, styleAuto, enhance, dependencyNames, lutDependencies
+        case styles, text, timeline, audio, moments, styleAuto, enhance, retouch, dependencyNames, lutDependencies
     }
 
     public init(from decoder: Decoder) throws {
@@ -397,6 +429,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         id = try fields.decode(UUID.self, forKey: .id)
         title = try fields.decode(String.self, forKey: .title)
         picture = try fields.decodeIfPresent([String: Double].self, forKey: .picture)
+        retouch = fields.contains(.retouch) ? try fields.decode(RetouchChange.self, forKey: .retouch) : nil
         crop = try fields.decodeIfPresent(CropChange.self, forKey: .crop)
         auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
         autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
@@ -417,6 +450,32 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     fileprivate var recordsLUTs: Bool { lutDependencies != nil }
     fileprivate var changesAutoBias: Bool { autoBias != nil }
+    fileprivate var changesRetouch: Bool { retouch != nil }
+    fileprivate var usesExactTimelineTimes: Bool { timeline?.usesExactTimes == true }
+
+    private struct RetouchChange: Codable, Sendable {
+        let before: [RetouchSpot]
+        let after: [RetouchSpot]
+
+        func validate() throws {
+            guard before != after else { throw LuttyError.message("A retouch step needs a change.") }
+            for spots in [before, after] {
+                guard spots.count <= RetouchSpot.maximumCount,
+                      Set(spots.map(\.id)).count == spots.count else {
+                    throw LuttyError.message("A retouch step needs at most \(RetouchSpot.maximumCount) distinct spots.")
+                }
+                for spot in spots { try spot.validate() }
+            }
+        }
+
+        func apply(to grade: inout Grade, isVideo: Bool) throws {
+            guard !isVideo else { throw LuttyError.message("Retouch requires a still image.") }
+            guard grade.retouch == before || grade.retouch == after else {
+                throw LuttyError.message("The image has other retouch spots. Start with the recorded spots before replaying this step.")
+            }
+            grade.retouch = after
+        }
+    }
 
     public struct EnhanceRequest: Codable, Sendable {
         public let steps: [EnhanceStep]
@@ -550,6 +609,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         self.styleAuto = styleAuto
         self.moments = moments
         self.enhance = enhance
+        retouch = before.retouch == after.retouch ? nil : RetouchChange(before: before.retouch, after: after.retouch)
         let changedPicture = Self.pictureFields.compactMap { field -> (String, Double)? in
             let value = after.picture[keyPath: field.keyPath]
             return before.picture[keyPath: field.keyPath] == value ? nil : (field.name, value)
@@ -636,7 +696,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var hasGradeOperations: Bool {
         picture != nil || crop != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
-            timeline != nil || audio != nil || styleAuto != nil || enhance != nil
+            timeline != nil || audio != nil || styleAuto != nil || enhance != nil || changesRetouch
     }
 
     private var isEmpty: Bool { !hasGradeOperations && moments == nil }
@@ -693,12 +753,14 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 throw LuttyError.message("The workflow contains invalid audio adjustments.")
             }
         }
+        try retouch?.validate()
         try timeline?.validate()
     }
 
     fileprivate func apply(to grade: inout Grade, styles resolved: [String: ResolvedAutomationStyle],
                            isVideo: Bool, sourceDuration: Double?) throws {
         guard isVideo || !requiresVideo else { throw LuttyError.message("This edit requires a video.") }
+        try retouch?.apply(to: &grade, isVideo: isVideo)
         // RAW scene development applies only to stills; a video keeps its input. Rendering falls back to
         // Display for a still that is not a Sony RAW.
         if let input, let profile = InputProfile(rawValue: input), grade.input != profile,

@@ -84,6 +84,8 @@ struct LuttySettingsPanel: View {
                 LuttySegments(title: "Settings sections", selection: $section,
                               choices: SettingsSection.allCases.map { .init($0, $0.title) },
                               symbol: { $0.icon })
+                    .paletteAnchor(.settings(section))
+                    .paletteScrollContainer(.settingsSections)
                 Text(section.detail)
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
