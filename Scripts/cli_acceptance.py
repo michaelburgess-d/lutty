@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from uuid import uuid4
 
-from test_cli import CHART, COOL, PHOTO, WARM, digest, probe, setup
+from test_cli import CHART, COOL, PHOTO, ROOT, WARM, CLI, digest, probe, setup
 
 PRESETS = {
     "instagram-feed": ("mp4", "h264", (1080, 1350)),
@@ -731,6 +731,94 @@ def batch_file_manifest(cli, root):
     assert saved["textOverlays"][0]["kind"] == "watermark" and saved["textOverlays"][0]["content"] == "Studio"
 
 
+def apple_log_clip(root, path, tagged=True):
+    """A 64x36 ProRes clip, tagged Apple Log like camera footage, from the standalone fixture writer."""
+    tool = root / "make-apple-log-clip"
+    if not tool.exists():
+        subprocess.run(["xcrun", "swiftc", "-parse-as-library", str(ROOT / "Scripts/make-apple-log-clip.swift"),
+                        "-o", str(tool)], check=True, timeout=180, capture_output=True)
+    subprocess.run([str(tool), str(path), "tagged" if tagged else "plain"], check=True, timeout=60,
+                   capture_output=True)
+
+
+def batch_manifest_apple_log(cli, root):
+    # A manifest can name clips that are not in the workspace. A never-opened Apple Log clip must get the input
+    # it gets once added, in a fresh process, for export batch and automation run, dry run and delivered pixels.
+    clips = root / "clips"
+    clips.mkdir()
+    tagged, plain = clips / "IMG_0001.mov", clips / "IMG_0002.mov"
+    apple_log_clip(root, tagged)
+    apple_log_clip(root, plain, tagged=False)
+    manifest = clips / "assets.json"
+    manifest.write_text(dumps([tagged.name, plain.name]))
+    library = root / "workflows.json"
+    lift, display = str(uuid4()), str(uuid4())
+    library.write_text(dumps([
+        {"version": 1, "id": lift, "name": "Lift", "steps": [
+            {"id": str(uuid4()), "title": "Lift exposure", "dependencyNames": {}, "picture": {"exposure": 0.25}}]},
+        {"version": 1, "id": display, "name": "Display", "steps": [
+            {"id": str(uuid4()), "title": "Display input", "dependencyNames": {}, "input": "display"}]},
+    ]))
+
+    def inputs(result):
+        return {Path(job["file"]).name: job["recipe"]["decision"]["input"] for job in result["jobs"]}
+
+    def outputs(result):
+        assert [job["status"] for job in result["jobs"]] == ["done"] * len(result["jobs"]), result["jobs"]
+        return {Path(job["file"]).name: Path(job["output"]) for job in result["jobs"]}
+
+    def max_difference(a, b):
+        first, second = rgb_frame(a), rgb_frame(b)
+        assert len(first) == len(second) == 64 * 36 * 3, (len(first), len(second))
+        return max(abs(x - y) for x, y in zip(first, second))
+
+    # An empty workspace: both clips are known only through the manifest.
+    cli.call("workspace", "init")
+    before = digest(cli.workspace)
+    preset = ("--preset", "high-def-video")
+    dry = cli.call("export", "batch", root / "dry", *preset, "--files-from", manifest, "--dry-run")
+    assert inputs(dry) == {tagged.name: "appleLog", plain.name: "display"}, inputs(dry)
+    assert all("plan" in detail for detail in dry["details"]), dry["details"]
+    saved = ("--saved", "--library", library)
+    run = cli.call("automation", "run", lift, root / "dry", *saved, "--files-from", manifest, "--dry-run")
+    assert inputs(run) == {tagged.name: "appleLog", plain.name: "display"}, inputs(run)
+    assert run["jobs"][0]["recipe"]["decision"]["picture"]["exposure"] == 0.25
+    # An explicit Display input in the workflow wins over the tag.
+    override = cli.call("automation", "run", display, root / "dry", *saved, "--files-from", manifest, "--dry-run")
+    assert inputs(override)[tagged.name] == "display", inputs(override)
+    assert digest(cli.workspace) == before and not (root / "dry").exists()
+
+    manifest_only = outputs(cli.call("export", "batch", root / "manifest", *preset, "--files-from", manifest))
+    shown = outputs(cli.call("automation", "run", display, root / "display", *saved, "--file", tagged))
+    assert cli.call("media", "list")["count"] == 0
+
+    # The same clips added first, in another workspace.
+    added = CLI(cli.binary, root / "added.json")
+    added.call("workspace", "init")
+    added.call("media", "add", tagged, plain)
+    assert added.call("grade", "show", "--file", tagged)["input"] == "appleLog"
+    reference = added.call("export", "batch", root / "dry", *preset, "--scope", "all", "--dry-run")
+    assert inputs(reference) == inputs(dry), (inputs(reference), inputs(dry))
+    added_first = outputs(added.call("export", "batch", root / "added", *preset, "--scope", "all"))
+    for name in (tagged.name, plain.name):
+        assert max_difference(manifest_only[name], added_first[name]) <= 1, name
+    # Display renders the same tagged clip visibly differently, so the comparison above is meaningful.
+    assert max_difference(shown[tagged.name], manifest_only[tagged.name]) > 16
+
+    # A saved Display input in the workspace wins over the tag when the manifest names the clip.
+    added.call("media", "select", tagged)
+    added.call("grade", "input", "display")
+    kept = added.call("export", "batch", root / "dry", *preset, "--files-from", manifest, "--dry-run")
+    assert inputs(kept) == {tagged.name: "display", plain.name: "display"}, inputs(kept)
+    # So does an inherited folder default.
+    inherited = CLI(cli.binary, root / "inherited.json")
+    inherited.call("workspace", "init")
+    inherited.call("workspace", "defaults", "--input", "display")
+    inherited.call("media", "add", tagged)
+    folder = inherited.call("export", "batch", root / "dry", *preset, "--files-from", manifest, "--dry-run")
+    assert inputs(folder)[tagged.name] == "display", inputs(folder)
+
+
 def stacked_style_strengths(cli, root):
     still = root / "red.png"
     flat_fixture(still, "red")
@@ -1224,7 +1312,8 @@ def scenarios():
         *[(f"cache-{action}", lambda c, t, action=action: cache(c, t, action)) for action in ("stats", "clear", "benchmark")],
         ("redacted-debug-info", debug_info),
         ("text-titles-and-watermark", text_and_titles), ("batch-shared-recipe", shared_batch_recipe),
-        ("batch-file-manifest", batch_file_manifest), ("stacked-style-strengths", stacked_style_strengths),
+        ("batch-file-manifest", batch_file_manifest), ("batch-manifest-apple-log", batch_manifest_apple_log),
+        ("stacked-style-strengths", stacked_style_strengths),
         ("text-preset-tiles", text_preset_tiles), ("whatsapp-480p", whatsapp_480p),
         ("workflow-marks-and-reset", workflow_marks_and_reset),
         ("workflow-portable-recipe", workflow_portable_recipe),

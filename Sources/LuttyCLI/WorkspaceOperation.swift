@@ -970,6 +970,14 @@ struct WorkspaceOperation {
         }
         let files = try manifestFiles ??
             state.scope(command["scope"] ?? (batch ? "selection" : "current"))
+        if let manifestFiles {
+            // `run` refreshed the workspace's own tags. A manifest can name clips outside the workspace: read their
+            // camera log tags before any decision is built, so a never-opened Apple Log clip gets the same default
+            // input it would get after being added. Saved decisions and inherited inputs still win.
+            let registered = Set(state.files)
+            let outside = manifestFiles.filter { !registered.contains($0) }
+            if !outside.isEmpty { await CameraTagIngest.prepare(outside, state: state) }
+        }
         let hasRecipe = command["recipe"] != nil || command["recipe-file"] != nil
         let portable = automationRun && command["saved"] == nil ? args.first : command["workflow-file"]
         let saved = automationRun && command["saved"] != nil ? args.first : command["workflow"]

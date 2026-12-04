@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import Foundation
 import Testing
@@ -395,4 +396,95 @@ private func frame(_ scene: [SIMD3<Float>], width: Int = 64, height: Int = 36) -
     // The engine's file entry point measures the same pixels the step does.
     let direct = try await engine.estimateStyleControls(source: dark, grade: start)
     #expect(direct.adjustments.exposure == brightened.picture.exposure)
+}
+
+/// Auto Style Controls develops a RAW for the measured input. Scene RAW (`cameraRaw`) develops linear without the
+/// camera tone curve; the oracle renders an explicit scene development with the neutral measurement grade.
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)),
+      .enabled(if: FileManager.default.fileExists(atPath: styleAutoRAW.path)))
+func autoStyleControlsMeasureTheRAWDevelopmentOfTheInput() async throws {
+    let engine = GradeEngine()
+    func oracle(_ grade: Grade) async throws -> StyleAutoEstimate {
+        let prepared = try await engine.preparedGrade(for: styleAutoRAW,
+                                                      with: GradeEngine.styleControlMeasurementGrade(grade))
+        let still = try engine.openStill(styleAutoRAW, preview: true,
+                                         lensCorrection: prepared.geometry.rawLensCorrection, input: grade.input)
+        return engine.estimateStyleControls(in: engine.render(still, with: prepared, includeText: false))
+    }
+    var scene = Grade()
+    scene.input = .cameraRaw
+    scene.picture.exposure = 1.5
+    let measured = try await engine.estimateStyleControls(source: styleAutoRAW, grade: scene)
+    let expected = try await oracle(scene)
+    #expect(measured == expected)
+    // The camera's tone-mapped development measured under the scene grade is a different picture.
+    var displayDeveloped = GradeEngine.styleControlMeasurementGrade(scene)
+    let prepared = try await engine.preparedGrade(for: styleAutoRAW, with: displayDeveloped)
+    let toneMapped = try engine.openStill(styleAutoRAW, preview: true, lensCorrection: prepared.geometry.rawLensCorrection)
+    let wrong = engine.estimateStyleControls(in: engine.render(toneMapped, with: prepared, includeText: false))
+    #expect(measured.measurement != wrong.measurement)
+    // The ordinary Display input is unchanged.
+    displayDeveloped = Grade()
+    let display = try await engine.estimateStyleControls(source: styleAutoRAW, grade: displayDeveloped)
+    let displayExpected = try await oracle(displayDeveloped)
+    #expect(display == displayExpected)
+}
+
+private let styleAutoRAW = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appending(path: "Samples/Extra/Sony-RX100V-Flower.ARW")
+
+/// Without an edited time, a video is measured at the middle of the edited timeline. A four-second clip cut to its
+/// first second is measured at 0.5 s, not at its last visible frame.
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))
+func autoStyleControlsMeasureTheEditedMidpoint() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyStyleMidpoint-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let engine = GradeEngine()
+    // 40 frames at 10 fps: a well exposed scene until 0.7 s, then the same scene five times darker.
+    let clip = directory.appending(path: "cut.mov")
+    let writer = try AVAssetWriter(outputURL: clip, fileType: .mov)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.proRes422, AVVideoWidthKey: 64, AVVideoHeightKey: 36,
+    ])
+    input.expectsMediaDataInRealTime = false
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 36,
+    ])
+    writer.add(input)
+    #expect(writer.startWriting())
+    writer.startSession(atSourceTime: .zero)
+    let bright = frame(neutralScene)
+    let dark = frame(underexposedScene)
+    for index in 0..<40 {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !input.isReadyForMoreMediaData {
+            guard ContinuousClock.now < deadline else { throw LuttyError.message("Writer stalled.") }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        var created: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 36, kCVPixelFormatType_32BGRA, nil, &created)
+        let buffer = try #require(created)
+        engine.context.render(index < 7 ? bright : dark, to: buffer, bounds: CGRect(x: 0, y: 0, width: 64, height: 36),
+                              colorSpace: GradeEngine.rec709)
+        #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 10)))
+    }
+    input.markAsFinished()
+    await writer.finishWriting()
+    #expect(writer.status == .completed)
+
+    var grade = Grade()
+    grade.timeline.rippleDelete = true
+    #expect(grade.timeline.split(at: 1, sourceDuration: 4) != nil)
+    let removed = try #require(grade.timeline.segments(sourceDuration: 4).last)
+    #expect(grade.timeline.delete(segmentID: removed.id, sourceDuration: 4))
+    #expect(abs(grade.timeline.duration(sourceDuration: 4) - 1) < 0.001)
+
+    let byDefault = try await engine.estimateStyleControls(source: clip, grade: grade)
+    let middle = try await engine.estimateStyleControls(source: clip, grade: grade, editedTime: 0.5)
+    let end = try await engine.estimateStyleControls(source: clip, grade: grade, editedTime: 0.95)
+    #expect(byDefault == middle)
+    #expect(end.adjustments.exposure > middle.adjustments.exposure + 0.5,
+            "middle \(middle.adjustments.exposure), end \(end.adjustments.exposure)")
 }

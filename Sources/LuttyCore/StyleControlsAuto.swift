@@ -500,7 +500,7 @@ public extension GradeEngine {
     }
 
     /// Estimates Style Controls for a still or a video frame. `editedTime` picks the video frame on the edited
-    /// timeline; without it the middle of the clip is used.
+    /// timeline; without it the middle of the edited timeline is used, so cuts and gaps move the default frame.
     func estimateStyleControls(source: URL, grade: Grade, method: StyleAutoMethod = .standard,
                                editedTime: Double? = nil) async throws -> StyleAutoEstimate {
         let measured = Self.styleControlMeasurementGrade(grade)
@@ -510,12 +510,15 @@ public extension GradeEngine {
             if let editedTime, editedTime.isFinite {
                 time = max(0, editedTime)
             } else {
-                time = try await Self.videoInfo(source).duration * 0.5
+                let sourceDuration = try await Self.videoInfo(source).duration
+                time = measured.timeline.duration(sourceDuration: sourceDuration) * 0.5
             }
             image = try await captureVideoFrame(from: source, at: time, with: measured).image
         } else {
             let prepared = try await preparedGrade(for: source, with: measured)
-            let still = try openStill(source, preview: true, lensCorrection: prepared.geometry.rawLensCorrection)
+            // Develop the RAW for the measured input, as the viewer and Auto do: scene RAW develops linear.
+            let still = try openStill(source, preview: true, lensCorrection: prepared.geometry.rawLensCorrection,
+                                      input: prepared.input)
             image = render(still, with: prepared, includeText: false)
         }
         try Task.checkCancellation()

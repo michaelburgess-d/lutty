@@ -63,10 +63,10 @@ public extension GradeEngine {
             let kind = VideoTransfer(transferFunction: transfer)
             if kind.isHDR {
                 // Explicit BT.2100 transforms: HLG (1000 cd/m² system gamma 1.2) or PQ to light relative
-                // to the 203 cd/m² reference white, BT.2020 to Rec.709 with gamut compression, then an
-                // invertible highlight shoulder into the SDR-referred working space.
+                // to the 203 cd/m² reference white, the tagged primaries (BT.2020 when untagged) to Rec.709
+                // with gamut compression, then an invertible highlight shoulder into the SDR-referred working space.
                 image = HDRTransform.working(fromSignal: CIImage(cvPixelBuffer: pixels, options: [.colorSpace: Self.rec709]),
-                                             transfer: kind)
+                                             transfer: kind, primaries: HDRPrimaries(attachment: primaries))
             } else if let transfer, VideoDecode.colorMatchedTransfers.contains(transfer) {
                 // sRGB and linear transfers go through Core Image colour matching.
                 image = CIImage(cvPixelBuffer: pixels)
@@ -92,7 +92,8 @@ public extension GradeEngine {
     private func videoFrame(_ asset: AVURLAsset, at seconds: Double, input: InputProfile,
                             on queue: isolated MediaReaderQueue) async throws -> (image: CIImage, time: Double) {
         let (reader, output, track) = try await videoReader(asset, on: queue)
-        let orientation = try await track.load(.preferredTransform)
+        let (naturalSize, orientation) = try await track.load(.naturalSize, .preferredTransform)
+        let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: orientation)
         if seconds > 0 {
             let time = CMTime(seconds: seconds, preferredTimescale: 60_000)
             reader.timeRange = CMTimeRange(start: time, duration: .positiveInfinity)
@@ -103,7 +104,7 @@ public extension GradeEngine {
             throw reader.error ?? LuttyError.message("Could not decode the first video frame.")
         }
         reader.cancelReading()
-        return (videoFrame(pixels, orientation: orientation, input: input), sample.presentationTimeStamp.seconds)
+        return (geometry.present(pixels, using: self, input: input), sample.presentationTimeStamp.seconds)
     }
 
     static func videoInfo(_ url: URL) async throws -> (duration: Double, fps: Double) {
@@ -135,8 +136,8 @@ public extension GradeEngine {
         let (reader, output, track) = try await videoReader(asset, on: queue)
         let orientation = try await track.load(.preferredTransform)
         let naturalSize = try await track.load(.naturalSize)
-        let orientedBounds = CGRect(origin: .zero, size: naturalSize).applying(orientation)
-        let crop = grade.cropBounds(in: orientedBounds)
+        let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: orientation)
+        let crop = grade.cropBounds(in: geometry.bounds)
         let ratio = min(1, 1920 / crop.width, 1080 / crop.height)
         let width = Int(crop.width * ratio) / 2 * 2
         let height = Int(crop.height * ratio) / 2 * 2
@@ -191,7 +192,7 @@ public extension GradeEngine {
             guard let pool = adaptor.pixelBufferPool,
                   CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
                   let buffer else { throw LuttyError.message("Could not allocate an export frame.") }
-            let image = videoFrame(pixels, orientation: orientation, input: grade.input)
+            let image = geometry.present(pixels, using: self, input: grade.input)
             let result = render(image, with: grade, at: time.seconds)
             // Same Lanczos minification and 8-bit dither as the production video path.
             let scaled = ProductionExport.resample(result, to: CGSize(width: width, height: height))

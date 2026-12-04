@@ -1095,7 +1095,9 @@ extension ProductionExport {
                 bitrate = id == "youtube-4k" ? (dynamicRange == .hlg ? 80_000_000 : 60_000_000)
                     : (dynamicRange == .hlg ? 15_000_000 : 12_000_000)
             }
-            if id == "high-def-video", videoCodec == "hevc-10bit", let outputFPS {
+            if delivery.targetBytes == nil, id == "high-def-video", videoCodec == "hevc-10bit", let outputFPS {
+                // The master-quality rate applies only without a size cap; a target keeps the budget's rate,
+                // which its size estimate and each retry's smaller planning budget are computed from.
                 let bitsPerSecond = (Double(width) * Double(height) * outputFPS * 0.5).rounded()
                 guard (1...Double(Int32.max)).contains(bitsPerSecond) else {
                     throw LuttyError.message("High-def HEVC bitrate is out of range.")

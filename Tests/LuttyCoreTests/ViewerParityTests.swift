@@ -165,6 +165,52 @@ struct ViewerParityTests {
         #expect(mean <= 0.01, "viewer and exported file differ by \(mean) on average")
     }
 
+    @Test(.tags(.media), .mediaTest) func frameReadersCaptureAndReferencesShowOnlyTheCleanAperture() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyFrameAperture-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clip = directory.appending(path: "aperture.mov")
+        try await Self.writeApertureClip(to: clip)
+        let engine = GradeEngine()
+        let canvas = CGRect(origin: .zero, size: Self.aperture.size)
+
+        // The export the readers must agree with, decoded and placed as the viewer places it.
+        let output = directory.appending(path: "export.mov")
+        try await ProductionExport.run(source: clip, grade: Grade(), destination: output, preset: "high-def-video",
+                                       aspect: "keep", includeLocation: false, settings: [:])
+        let (exportNatural, exportTransform, exportPixels) = try await Self.decodedFrame(output, at: 0.5)
+        let exported = VideoFrameGeometry(naturalSize: exportNatural, orientation: exportTransform)
+            .present(exportPixels, using: engine, input: .display)
+        #expect(exported.extent == canvas)
+
+        // Every reader of displayable source pixels: the timeline (scrubbing, edits, capture, references),
+        // the URL frame reader (Style Auto, CLI first frames) and frame capture with its grade.
+        let timeline = try await VideoFrameTimeline.load(from: clip).frame(at: 0.5, input: .display).image
+        let urlFrame = try await engine.videoFrame(from: clip, at: 0.5, input: .display).image
+        let first = try await engine.firstVideoFrame(from: clip, input: .display)
+        let captured = try await engine.captureVideoFrame(from: clip, at: 0.5, with: Grade()).image
+        let reference = try await GenerationMedia.renderedFrame(clip, frame: .init(seconds: 0.5), engine: engine)
+        for (label, image) in [("timeline", timeline), ("URL frame", urlFrame), ("first frame", first),
+                               ("capture", captured), ("Generation reference", reference)] {
+            #expect(image.extent == canvas, "\(label) extent \(image.extent)")
+            Self.expectApertureOnly(image, label: label, engine: engine)
+        }
+        // ProRes decodes as 4:2:2 against the source's 4:2:0, so compare means, as the viewer test does.
+        for (label, image) in [("capture", captured), ("Generation reference", reference)] {
+            let mean = Self.meanDifference(image, exported, in: canvas, engine: engine)
+            #expect(mean <= 0.01, "\(label) and the decoded export differ by \(mean) on average")
+        }
+
+        // The CLI's legacy direct export places the aperture the same way.
+        let direct = directory.appending(path: "direct.mp4")
+        try await engine.exportVideo(from: clip, with: Grade(), to: direct, maximumDuration: 1)
+        let (directNatural, directTransform, directPixels) = try await Self.decodedFrame(direct, at: 0.5)
+        let decodedDirect = VideoFrameGeometry(naturalSize: directNatural, orientation: directTransform)
+            .present(directPixels, using: engine, input: .display)
+        #expect(decodedDirect.extent == canvas)
+        Self.expectApertureOnly(decodedDirect, label: "direct export", engine: engine)
+    }
+
     // MARK: Display output
 
     @Test(.fastTest) func edrViewerShowsTheLightAnHLGExportEncodes() {

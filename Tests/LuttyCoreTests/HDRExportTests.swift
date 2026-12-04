@@ -131,6 +131,67 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect(abs(grey.x - pow(26.1 / 203, 1 / 2.4)) < 0.004)
     }
 
+    @Test(.fastTest) func hdrDecodeConvertsTheTaggedPrimaries() throws {
+        // A PQ patch whose light, relative to reference white, stays below the knee and inside Rec.709 after
+        // conversion, so the working value is the converted light under the 2.4 display gamma alone.
+        let engine = GradeEngine()
+        let level = { (light: Float) -> UInt8 in UInt8((HDRMath.pqSignal(nits: light * 203) * 255).rounded()) }
+        let bytes = (level(0.30), level(0.18), level(0.10))
+        let signal = SIMD3<Float>(Float(bytes.0), Float(bytes.1), Float(bytes.2)) / 255
+        let light = SIMD3(HDRMath.pqNits(signal.x), HDRMath.pqNits(signal.y), HDRMath.pqNits(signal.z)) / 203
+        // Independent reference: CoreGraphics' colour conversion of the same linear light to linear sRGB (Rec.709).
+        func reference(_ space: CFString) throws -> SIMD3<Float> {
+            let source = try #require(CGColorSpace(name: space))
+            let target = try #require(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+            let components: [CGFloat] = [CGFloat(light.x), CGFloat(light.y), CGFloat(light.z), 1]
+            let color = try #require(CGColor(colorSpace: source, components: components)?
+                .converted(to: target, intent: .relativeColorimetric, options: nil)?.components)
+            let linear = SIMD3<Float>(Float(color[0]), Float(color[1]), Float(color[2]))
+            #expect(linear.min() > 0 && linear.max() < HDRToneMapping.knee, "the patch must avoid projection and the shoulder")
+            return SIMD3(pow(linear.x, 1 / 2.4), pow(linear.y, 1 / 2.4), pow(linear.z, 1 / 2.4))
+        }
+        func decoded(primaries: CFString?) throws -> SIMD3<Float> {
+            var created: CVPixelBuffer?
+            #expect(CVPixelBufferCreate(nil, 4, 4, kCVPixelFormatType_32BGRA, nil, &created) == kCVReturnSuccess)
+            let pixels = try #require(created)
+            CVPixelBufferLockBaseAddress(pixels, [])
+            let base = try #require(CVPixelBufferGetBaseAddress(pixels)).assumingMemoryBound(to: UInt8.self)
+            for y in 0..<4 {
+                for x in 0..<4 {
+                    let pixel = base.advanced(by: y * CVPixelBufferGetBytesPerRow(pixels) + x * 4)
+                    (pixel[0], pixel[1], pixel[2], pixel[3]) = (bytes.2, bytes.1, bytes.0, 255)
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixels, [])
+            CVBufferSetAttachment(pixels, kCVImageBufferTransferFunctionKey,
+                                  kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+            if let primaries { CVBufferSetAttachment(pixels, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate) }
+            return workingPixel(engine.videoFrame(pixels, orientation: .identity, input: .display), engine: engine)
+        }
+
+        let p3 = try decoded(primaries: kCVImageBufferColorPrimaries_P3_D65)
+        let p3Reference = try reference(CGColorSpace.extendedLinearDisplayP3)
+        #expect(close(p3, p3Reference, 0.004), "P3 PQ decodes to \(p3), reference \(p3Reference)")
+        let rec2020Reference = try reference(CGColorSpace.extendedLinearITUR_2020)
+        let rec2020Cases: [(String, CFString?)] = [("BT.2020", kCVImageBufferColorPrimaries_ITU_R_2020), ("untagged", nil)]
+        for (label, primaries) in rec2020Cases {
+            let value = try decoded(primaries: primaries)
+            #expect(close(value, rec2020Reference, 0.004), "\(label) PQ decodes to \(value)")
+        }
+        // The two readings differ by far more than the tolerance, so reading P3 as BT.2020 would fail above.
+        #expect(abs(p3Reference.x - rec2020Reference.x) > 0.03)
+        // The CPU reference uses the same primaries.
+        let cpu = HDRToneMapping.workingValue(signal: signal, transfer: .pq,
+                                              primaries: HDRPrimaries(attachment: kCVImageBufferColorPrimaries_P3_D65 as String))
+        #expect(close(cpu, p3Reference, 0.002))
+        #expect(HDRPrimaries(attachment: nil) == .rec2020)
+        #expect(HDRPrimaries(attachment: kCVImageBufferColorPrimaries_ITU_R_709_2 as String) == .rec709)
+        // Rec.709 primaries convert to themselves.
+        let identity = HDRPrimaries.rec709.toRec709
+        #expect(close(identity.0, SIMD3(1, 0, 0), 0.0001) && close(identity.1, SIMD3(0, 1, 0), 0.0001)
+                && close(identity.2, SIMD3(0, 0, 1), 0.0001))
+    }
+
     @Test(.fastTest) func hlgOutputMatchesReferenceAndRoundTripsHDRSignal() {
         let engine = GradeEngine()
         // SDR white sits at reference white (75% HLG); SDR grey at the 38% HLG grey.
@@ -293,6 +354,54 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect(budget.videoCodec == "hevc-10bit")
         #expect(try plan("instagram-feed").dynamicRange == .sdr)
         #expect(throws: (any Error).self) { try plan("instagram-feed", ["dynamicRange": "hlg"]) }
+    }
+
+    @Test(.fastTest) func highDefHLGTargetKeepsTheBudgetBitrateOnEveryAttempt() throws {
+        // Target-size planning measures the source file, so plan against a small real file.
+        let directory = try scratchDirectory("LuttyHLGTarget")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appending(path: "source.mov")
+        try Data(count: 4_000_000).write(to: source)
+        let bounds = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let duration = 10.0
+        func plan(_ settings: [String: String], planningBytes: Int64? = nil) throws -> ProductionExport.Plan {
+            let configuration = try ProductionExport.Configuration(source: source, preset: "high-def-video",
+                                                                    settings: settings)
+            return try configuration.resolve(bounds: bounds, grade: Grade(), aspect: "keep", ext: "mov",
+                                             duration: duration, fps: 30, planningBytes: planningBytes)
+        }
+        func videoBytes(_ plan: ProductionExport.Plan) throws -> Int64 {
+            let rate = try #require(plan.videoBitrate)
+            return Int64((Double(rate) * duration / 8).rounded(.up))
+        }
+
+        // The uncapped master keeps half a bit per pixel per frame.
+        let master = try plan(["dynamicRange": "hlg", "codec": "hevc-10bit"])
+        #expect(master.codec == "hevc-10bit" && master.dynamicRange == .hlg)
+        #expect(master.videoBitrate == 13_824_000 && master.estimatedBytes == nil && master.targetBytes == nil)
+
+        // A 2.5 MB cap selects HEVC 10-bit and keeps the budget's rate at unchanged dimensions.
+        let target: Int64 = 2_500_000
+        let capped = try plan(["dynamicRange": "hlg", "targetBytes": String(target)])
+        #expect(capped.codec == "hevc-10bit" && capped.dynamicRange == .hlg)
+        #expect(capped.width == 1280 && capped.height == 720 && capped.targetBytes == target)
+        let cappedRate = try #require(capped.videoBitrate)
+        #expect(cappedRate < 2_000_000, "Capped HLG requested \(cappedRate) bps")
+        // The estimate is the requested rate plus container and safety overhead, within the target.
+        let estimate = try #require(capped.estimatedBytes)
+        let cappedVideoBytes = try videoBytes(capped)
+        #expect(cappedVideoBytes <= estimate && estimate <= target)
+        #expect(estimate - cappedVideoBytes <= 2048 + target * 3 / 100 + 1)
+
+        // A retry's smaller planning budget lowers the requested rate and its estimate together.
+        let planning = Int64(Double(target) * 0.84)
+        let retry = try plan(["dynamicRange": "hlg", "targetBytes": String(target)], planningBytes: planning)
+        let retryRate = try #require(retry.videoBitrate)
+        let retryEstimate = try #require(retry.estimatedBytes)
+        #expect(retryRate < cappedRate && retryEstimate < estimate && retryEstimate <= planning)
+        let retryVideoBytes = try videoBytes(retry)
+        #expect(retryVideoBytes <= retryEstimate)
+        #expect(retryEstimate - retryVideoBytes <= 2048 + planning * 3 / 100 + 1)
     }
 
     @Test(.fastTest) func stillColourSpaceBitDepthAndViewingSettings() throws {

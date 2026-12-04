@@ -10,7 +10,8 @@ public actor VideoFrameTimeline {
     private let track: AVAssetTrack
     private let range: CMTimeRange
     private let edits: [CMTimeMapping]
-    private let preferredTransform: CGAffineTransform
+    /// Clean aperture, orientation and natural size, placed as export and the viewer place them.
+    private let geometry: VideoFrameGeometry
     private let pixelSettings: [String: NSNumber]
     private let readerQueue = DispatchSerialQueue(label: "lutty.reader.video.timeline", qos: .userInitiated)
 
@@ -32,11 +33,13 @@ public actor VideoFrameTimeline {
             throw LuttyError.message("Video duration is unavailable.")
         }
         let pixelSettings = try await GradeEngine.videoPixelSettings(for: track)
+        let naturalSize = try await track.load(.naturalSize)
+        let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: transform)
         self.asset = asset
         self.track = track
         self.range = range
         self.edits = segments.filter { !$0.isEmpty }.map(\.timeMapping)
-        self.preferredTransform = transform
+        self.geometry = geometry
         self.pixelSettings = pixelSettings
         self.duration = duration
         self.fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
@@ -150,7 +153,7 @@ public actor VideoFrameTimeline {
             throw reader.error ?? LuttyError.message("Could not decode the requested frame.")
         }
         try Task.checkCancellation()
-        let image = Self.engine.videoFrame(pixels, orientation: preferredTransform, input: input)
+        let image = geometry.present(pixels, using: Self.engine, input: input)
         return VideoPreviewFrame(image: PreviewMedia.scaled(image, longEdge: longEdge),
                                  time: sample.presentationTimeStamp.seconds)
     }

@@ -267,12 +267,13 @@ public enum HDRToneMapping {
         return knee + (1 - knee) * t
     }
 
-    /// Working Rec.709 values for an HLG or PQ signal in BT.2020 (CPU reference of the input kernel).
-    static func workingValue(signal: SIMD3<Float>, transfer: VideoTransfer) -> SIMD3<Float> {
+    /// Working Rec.709 values for an HLG or PQ signal in `primaries` (CPU reference of the input kernel).
+    static func workingValue(signal: SIMD3<Float>, transfer: VideoTransfer,
+                             primaries: HDRPrimaries = .rec2020) -> SIMD3<Float> {
         let nits: SIMD3<Float> = transfer == .pq
             ? SIMD3(HDRMath.pqNits(signal.x), HDRMath.pqNits(signal.y), HDRMath.pqNits(signal.z))
             : HDRMath.hlgDisplayNits(simd_clamp(signal, .zero, SIMD3(repeating: 1.1)))
-        var rgb = GamutProjection.apply(HDRMath.multiply(HDRMath.rec2020ToRec709, nits / referenceWhiteNits))
+        var rgb = GamutProjection.apply(HDRMath.multiply(primaries.toRec709, nits / referenceWhiteNits))
         let peak = rgb.max()
         if peak > knee { rgb *= toSDR(peak) / peak }
         let encoded = simd_max(rgb, .zero)
@@ -293,6 +294,78 @@ public enum HDRToneMapping {
         let peak = light.max()
         if sourceIsHDR, peak > knee { light *= fromSDR(min(1, peak)) / peak }
         return light
+    }
+}
+
+/// The RGB primaries of an HLG or PQ signal. BT.2100 specifies BT.2020, and an untagged or unrecognised
+/// HDR signal is read as BT.2020. A file can tag other primaries, for example Display P3 for PQ mastered on
+/// a P3 display, and each is converted to Rec.709 with its own matrix rather than as BT.2020.
+public enum HDRPrimaries: Sendable, Equatable, CaseIterable {
+    case rec2020
+    case displayP3
+    /// DCI-P3 primaries with the DCI white point, adapted to D65 (Bradford).
+    case dciP3
+    case rec709
+    case ebu3213
+    case smpteC
+
+    /// The primaries a CoreVideo or CoreMedia colour-primaries attachment names.
+    public init(attachment: String?) {
+        let tagged: [(CFString, HDRPrimaries)] = [
+            (kCVImageBufferColorPrimaries_P3_D65, .displayP3), (kCVImageBufferColorPrimaries_DCI_P3, .dciP3),
+            (kCVImageBufferColorPrimaries_ITU_R_709_2, .rec709), (kCVImageBufferColorPrimaries_EBU_3213, .ebu3213),
+            (kCVImageBufferColorPrimaries_SMPTE_C, .smpteC),
+        ]
+        self = tagged.first { attachment == ($0.0 as String) }?.1 ?? .rec2020
+    }
+
+    /// Linear-light rows from these primaries to Rec.709, both relative to D65.
+    var toRec709: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) {
+        switch self {
+        case .rec2020: HDRMath.rec2020ToRec709
+        case .displayP3: Self.matrices.displayP3
+        case .dciP3: Self.matrices.dciP3
+        case .rec709: Self.matrices.rec709
+        case .ebu3213: Self.matrices.ebu3213
+        case .smpteC: Self.matrices.smpteC
+        }
+    }
+
+    private typealias Rows = (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)
+    private static let d65 = SIMD2<Double>(0.3127, 0.3290)
+    private static let matrices: (displayP3: Rows, dciP3: Rows, rec709: Rows, ebu3213: Rows, smpteC: Rows) = {
+        let rec709 = [SIMD2(0.640, 0.330), SIMD2(0.300, 0.600), SIMD2(0.150, 0.060)]
+        let p3 = [SIMD2(0.680, 0.320), SIMD2(0.265, 0.690), SIMD2(0.150, 0.060)]
+        let toXYZ709 = rgbToXYZ(rec709, white: d65)
+        func rows(_ primaries: [SIMD2<Double>], white: SIMD2<Double> = d65) -> Rows {
+            let matrix = toXYZ709.inverse * bradford(from: white, to: d65) * rgbToXYZ(primaries, white: white)
+            // simd matrices are column-major: row i is (columns.0[i], columns.1[i], columns.2[i]).
+            func row(_ index: Int) -> SIMD3<Float> {
+                SIMD3(Float(matrix.columns.0[index]), Float(matrix.columns.1[index]), Float(matrix.columns.2[index]))
+            }
+            return (row(0), row(1), row(2))
+        }
+        return (rows(p3), rows(p3, white: SIMD2(0.314, 0.351)), rows(rec709),
+                rows([SIMD2(0.640, 0.330), SIMD2(0.290, 0.600), SIMD2(0.150, 0.060)]),
+                rows([SIMD2(0.630, 0.340), SIMD2(0.310, 0.595), SIMD2(0.155, 0.070)]))
+    }()
+
+    private static func xyz(_ xy: SIMD2<Double>) -> SIMD3<Double> {
+        SIMD3(xy.x / xy.y, 1, (1 - xy.x - xy.y) / xy.y)
+    }
+
+    private static func rgbToXYZ(_ primaries: [SIMD2<Double>], white: SIMD2<Double>) -> simd_double3x3 {
+        let columns = simd_double3x3(xyz(primaries[0]), xyz(primaries[1]), xyz(primaries[2]))
+        let scale = columns.inverse * xyz(white)
+        return simd_double3x3(columns.columns.0 * scale.x, columns.columns.1 * scale.y, columns.columns.2 * scale.z)
+    }
+
+    private static func bradford(from source: SIMD2<Double>, to target: SIMD2<Double>) -> simd_double3x3 {
+        guard source != target else { return matrix_identity_double3x3 }
+        let cone = simd_double3x3(rows: [SIMD3(0.8951, 0.2664, -0.1614), SIMD3(-0.7502, 1.7135, 0.0367),
+                                         SIMD3(0.0389, -0.0685, 1.0296)])
+        let gain = (cone * xyz(target)) / (cone * xyz(source))
+        return cone.inverse * simd_double3x3(diagonal: gain) * cone
     }
 }
 
@@ -321,10 +394,12 @@ enum GamutProjection {
 
 /// Core Image stages for HDR input, HLG output and the extended-range viewer interface.
 public enum HDRTransform {
-    /// Maps decoded HLG or PQ R'G'B' (BT.2020, normalized signal) into the Rec.709 working space.
-    static func working(fromSignal image: CIImage, transfer: VideoTransfer) -> CIImage {
+    /// Maps decoded HLG or PQ R'G'B' (normalized signal in `primaries`, BT.2020 unless the source tags
+    /// other primaries) into the Rec.709 working space.
+    static func working(fromSignal image: CIImage, transfer: VideoTransfer,
+                        primaries: HDRPrimaries = .rec2020) -> CIImage {
         guard transfer.isHDR else { return image }
-        let m = HDRMath.rec2020ToRec709
+        let m = primaries.toRec709
         return HDRKernels.input.apply(extent: image.extent, arguments: [
             image, NSNumber(value: transfer == .pq ? 1 : 0),
             vector(m.0), vector(m.1), vector(m.2), toneVector,
