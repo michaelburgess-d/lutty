@@ -193,13 +193,10 @@ enum GenerationCommands {
             await CameraTagIngest.prepare([path], state: state)
             let decision = state?.decision(path)
             // Without --input, the frame uses the workspace input or the default the app opens the clip with.
-            let input: InputProfile
-            switch command["input"] ?? decision?.input ?? PreviewMedia.defaultInput(for: file, inherited: nil).rawValue {
-            case "display": input = .display
-            case "slog3-cine", "slog3Cine": input = .slog3Cine
-            case "slog3-gamut3", "slog3Gamut3": input = .slog3Gamut3
-            case "apple-log", "appleLog": input = .appleLog
-            default: throw CLIError.usage("Use --input display, slog3-cine, slog3-gamut3, or apple-log.")
+            let inputName = command["input"] ?? decision?.input ?? PreviewMedia.defaultInput(for: file, inherited: nil).rawValue
+            guard let input = InputProfile(cliName: inputName), InputProfile.videoProfiles.contains(input) else {
+                let choices = InputProfile.videoProfiles.map(\.cliName).joined(separator: ", ")
+                throw CLIError.usage("Enter a video input profile (\(choices)).")
             }
             let matchesWorkspaceInput = decision.flatMap { InputProfile(rawValue: $0.input) } == input
             let rendering: LogRendering = matchesWorkspaceInput

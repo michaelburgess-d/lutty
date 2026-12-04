@@ -22,10 +22,12 @@ extension Workspace {
         snapshot = loaded
         recentFolders = loaded.recentFolders.map { URL(fileURLWithPath: $0) }
         let moves = await Task.detached(priority: .utility) {
-            loaded.edits.keys.sorted().compactMap { path -> (String, URL?)? in
+            let momentPaths = loaded.momentsByFile.map { Array($0.keys) } ?? []
+            let paths = Set(loaded.edits.keys).union(momentPaths)
+            return paths.sorted().compactMap { path -> (String, URL?)? in
                 guard !FileManager.default.fileExists(atPath: path) else { return nil }
                 var stale = false
-                if let bookmark = loaded.edits[path]?.bookmark,
+                if let bookmark = loaded.edits[path]?.bookmark ?? loaded.momentsByFile?[path]?.bookmark,
                    let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
                                       relativeTo: nil, bookmarkDataIsStale: &stale),
                    FileManager.default.fileExists(atPath: url.path) {
@@ -77,6 +79,12 @@ extension Workspace {
             existing.layerStyles = importedLayerStyles
             return existing
         }
+        return folderDefaultGrade(for: file)
+    }
+
+    /// The grade a file starts with before any edit: its folder's input and Auto defaults. Enhance on Open compares
+    /// against this to tell an untouched file from one that was edited during the session.
+    func folderDefaultGrade(for file: URL) -> Grade {
         let defaults = snapshot.inheritedDefaults?[file.path] ?? currentFolder.flatMap { snapshot.defaults[$0.path] }
         var result = Grade()
         result.layerStyles = importedLayerStyles
@@ -108,6 +116,7 @@ extension Workspace {
         restored.cropVariants = edit.cropVariants ?? [:]
         restored.geometry = edit.geometry ?? PictureGeometry()
         restored.autoMode = AutoMode(rawValue: edit.auto) ?? .folderDefault
+        restored.autoBias = edit.autoBias
         restored.picture = edit.picture ?? PictureAdjustments()
         restored.styleLayers = edit.styleLayers ?? []
         restored.textOverlays = edit.textOverlays ?? []
@@ -131,8 +140,52 @@ extension Workspace {
 
     func saveDecision(_ decision: Grade, for file: URL) {
         guard saveEnabled else { return }
-        let bookmark = snapshot.edits[file.path]?.bookmark ?? (try? file.bookmarkData(options: .minimalBookmark))
-        snapshot.edits[file.path] = libraryEdit(decision, bookmark: bookmark)
+        let previous = snapshot.edits[file.path]
+        let bookmark = previous?.bookmark ?? (try? file.bookmarkData(options: .minimalBookmark))
+        var edit = libraryEdit(decision, bookmark: bookmark)
+        edit.moments = previous?.moments
+        snapshot.edits[file.path] = edit
+    }
+
+    func clipMoments(for file: URL) -> ClipMoments {
+        snapshot.momentsByFile?[file.path]?.moments ?? snapshot.edits[file.path]?.moments ?? ClipMoments()
+    }
+
+    func saveMoments(_ moments: ClipMoments, for file: URL) {
+        var records = snapshot.momentsByFile ?? [:]
+        if moments.moments.isEmpty {
+            records[file.path] = nil
+        } else {
+            let bookmark = records[file.path]?.bookmark ?? snapshot.edits[file.path]?.bookmark
+                ?? (saveEnabled ? try? file.bookmarkData(options: .minimalBookmark) : nil)
+            records[file.path] = .init(moments: moments, bookmark: bookmark)
+        }
+        snapshot.momentsByFile = records.isEmpty ? nil : records
+        snapshot.edits[file.path]?.moments = nil
+        if selection == file, let id = selectedMomentID,
+           !moments.moments.contains(where: { $0.id == id && $0.state != .dismissed }) {
+            selectedMomentID = nil
+        }
+    }
+
+    /// A file's saved Enhance preferences. A dictionary read with no disk access, so views may call it per render.
+    func enhanceRecord(for file: URL) -> EnhanceRecord? {
+        snapshot.enhanceByFile?[file.standardizedFileURL.path]
+    }
+
+    /// Declines or allows Enhance steps for a file. This is a preference, never an edit: Undo leaves it alone.
+    /// It is kept in memory when the library cannot be saved, and written with the normal library schedule.
+    func saveEnhanceDeclined(_ steps: Set<EnhanceStep>, to disabled: Bool, for file: URL) {
+        let key = file.standardizedFileURL.path
+        var records = snapshot.enhanceByFile ?? [:]
+        var record = records[key] ?? EnhanceRecord()
+        let previous = record
+        record.setDeclined(steps, to: disabled)
+        guard record != previous else { return }
+        records[key] = record.isEmpty ? nil : record
+        snapshot.enhanceByFile = records.isEmpty ? nil : records
+        enhancePreferenceRevision += 1
+        scheduleLibraryWrite()
     }
 
     /// Each file's grade as the editor would use it now, with a fingerprint that changes when its edits change, when
@@ -177,7 +230,7 @@ extension Workspace {
             rectangle: decision.cropRectangle, customCropRatio: decision.customCropRatio,
             cropVariants: decision.cropVariants.isEmpty ? nil : decision.cropVariants,
             geometry: decision.geometry.isIdentity ? nil : decision.geometry.normalized,
-            auto: decision.autoMode.rawValue, picture: decision.picture,
+            auto: decision.autoMode.rawValue, autoBias: decision.autoBias, picture: decision.picture,
             styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
             audio: decision.audio.isNeutral ? nil : decision.audio,
             rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue)
@@ -238,7 +291,11 @@ extension Workspace {
 
     func saveFolderDefaults() {
         guard let currentFolder else { return }
-        snapshot.defaults[currentFolder.path] = .init(input: grade.input.rawValue, auto: grade.autoMode.rawValue)
+        // Update in place so the folder's Enhance on Open setting survives.
+        var settings = snapshot.defaults[currentFolder.path] ?? .init()
+        settings.input = grade.input.rawValue
+        settings.auto = grade.autoMode.rawValue
+        snapshot.defaults[currentFolder.path] = settings
         scheduleLibraryWrite()
         status = saveEnabled ? "Saved input and Auto defaults for new media." : "Set defaults for this session."
     }
@@ -270,6 +327,12 @@ extension Workspace {
         let hasDifferentDefaults = targetDefaults != nil && targetDefaults != LibrarySnapshot.FolderSettings() &&
             sourceDefaults != targetDefaults
         guard !snapshot.edits.keys.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL == replacement }),
+              snapshot.momentsByFile?.keys.contains(where: {
+                  URL(fileURLWithPath: $0).standardizedFileURL == replacement
+              }) != true,
+              snapshot.enhanceByFile?.keys.contains(where: {
+                  URL(fileURLWithPath: $0).standardizedFileURL == replacement
+              }) != true,
               !decisions.keys.contains(where: { $0.standardizedFileURL == replacement }),
               !editHistory.entries.contains(where: { $0.media.contains(replacement) }),
               workflow.mark(for: replacement) == .unmarked,
@@ -292,12 +355,22 @@ extension Workspace {
             edit.bookmark = (try? replacement.bookmarkData(options: .minimalBookmark)) ?? edit.bookmark
             snapshot.edits[replacement.path] = edit
         }
+        if var record = snapshot.momentsByFile?.removeValue(forKey: missing.path) {
+            record.bookmark = (try? replacement.bookmarkData(options: .minimalBookmark)) ?? record.bookmark
+            snapshot.momentsByFile?[replacement.path] = record
+        }
         if let decision = decisions.removeValue(forKey: missing.standardizedFileURL) {
             decisions[replacement] = decision
         }
         if let inherited = snapshot.inheritedDefaults?.removeValue(forKey: missing.path) {
             snapshot.inheritedDefaults?[replacement.path] = inherited
         }
+        // Enhance preferences follow the file. `relinkProblem` rejects a destination that already has its own.
+        if let record = snapshot.enhanceByFile?.removeValue(forKey: missing.standardizedFileURL.path) {
+            snapshot.enhanceByFile?[replacement.standardizedFileURL.path] = record
+            enhancePreferenceRevision += 1
+        }
+        enhanceReceipts[missing.standardizedFileURL] = nil
         let mark = workflow.mark(for: missing)
         if mark != .unmarked {
             var pending = snapshot.pendingMarkRelinks ?? []

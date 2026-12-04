@@ -1,23 +1,41 @@
+import CoreMedia
 import Foundation
+
+private struct AutomationCodingKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+}
 
 public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public static let fileSizeLimit = 8 * 1024 * 1024
     public static let stepLimit = 1_000
     /// The newest workflow format this build reads. Version 2 adds `unify` steps. Version 3 adds the content records
-    /// of LUTs that darktable and RawTherapee presets reference. Version 1 files are unchanged.
-    public static let currentVersion = 3
+    /// of LUTs that darktable and RawTherapee presets reference. Version 4 adds moment operations.
+    /// Version 5 adds saved Personal Auto offset changes. Version 6 adds per-source Enhance requests.
+    public static let currentVersion = 6
 
     public let id: UUID
-    /// The oldest format that holds this workflow: 1 without Unify steps or preset LUT records, so older builds still
-    /// read it, 2 with Unify steps, and 3 when a step records the LUTs a preset baked in.
-    public var version: Int { steps.contains(where: \.recordsLUTs) ? 3 : (unify.isEmpty ? 1 : 2) }
+    /// The oldest format that holds this workflow.
+    public var version: Int {
+        if steps.contains(where: { $0.enhance != nil }) { return 6 }
+        if steps.contains(where: \.changesAutoBias) { return 5 }
+        if hasMomentSteps { return 4 }
+        if steps.contains(where: \.recordsLUTs) { return 3 }
+        return unify.isEmpty ? 1 : 2
+    }
     /// The version the file declared. A newer one is refused by `validate()`.
     private let declaredVersion: Int
     /// True when a file declared a version before 3 yet holds preset LUT records. Steps recorded later, into a
     /// workflow loaded from an older file, raise the version written instead.
     private let mislabelledLUTRecords: Bool
+    private let mislabelledMomentSteps: Bool
+    private let mislabelledAutoBiasChanges: Bool
+    private let mislabelledEnhanceSteps: Bool
     public var name: String
-    /// Edits replayed on each file's grade.
+    /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
     /// Changes replayed on a Unify reel, after the grade steps (see AutomationUnify.swift).
     public var unify: [AutomationUnifyStep]
@@ -26,6 +44,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.id = id
         self.declaredVersion = Self.currentVersion
         self.mislabelledLUTRecords = false
+        self.mislabelledMomentSteps = false
+        self.mislabelledAutoBiasChanges = false
+        self.mislabelledEnhanceSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -45,11 +66,34 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             steps = []
             unify = []
             mislabelledLUTRecords = false
+            mislabelledMomentSteps = false
+            mislabelledAutoBiasChanges = false
+            mislabelledEnhanceSteps = false
             return
+        }
+        if declaredVersion >= 6 {
+            let raw = try decoder.container(keyedBy: AutomationCodingKey.self)
+            if let unknown = raw.allKeys.first(where: { CodingKeys(rawValue: $0.stringValue) == nil }) {
+                throw DecodingError.dataCorrupted(.init(codingPath: raw.codingPath + [unknown],
+                                                        debugDescription: "Unknown workflow field \(unknown.stringValue)."))
+            }
+        }
+        if declaredVersion >= 4 {
+            var rawSteps = try container.nestedUnkeyedContainer(forKey: .steps)
+            while !rawSteps.isAtEnd {
+                let raw = try rawSteps.nestedContainer(keyedBy: AutomationCodingKey.self)
+                if let unknown = raw.allKeys.first(where: { AutomationStep.CodingKeys(rawValue: $0.stringValue) == nil }) {
+                    throw DecodingError.dataCorrupted(.init(codingPath: raw.codingPath + [unknown],
+                                                            debugDescription: "Unknown workflow step field \(unknown.stringValue)."))
+                }
+            }
         }
         steps = try container.decode([AutomationStep].self, forKey: .steps)
         unify = try container.decodeIfPresent([AutomationUnifyStep].self, forKey: .unify) ?? []
         mislabelledLUTRecords = declaredVersion < 3 && steps.contains(where: \.recordsLUTs)
+        mislabelledMomentSteps = declaredVersion < 4 && steps.contains(where: \.hasMomentOperations)
+        mislabelledAutoBiasChanges = declaredVersion < 5 && steps.contains(where: \.changesAutoBias)
+        mislabelledEnhanceSteps = declaredVersion < 6 && steps.contains(where: { $0.enhance != nil })
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -64,6 +108,11 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
 
     public var requiresVideo: Bool { steps.contains(where: \.requiresVideo) }
     public var requiresSourceDuration: Bool { steps.contains(where: \.requiresSourceDuration) }
+    /// True when a moment add or range edit may need the full source duration as a CMTime.
+    public var requiresExactSourceDuration: Bool { steps.contains(where: \.requiresExactSourceDuration) }
+    public var hasMomentSteps: Bool { steps.contains(where: \.hasMomentOperations) }
+    public var momentStepCount: Int { steps.count(where: \.hasMomentOperations) }
+    public var gradeStepCount: Int { steps.count(where: \.hasGradeOperations) }
 
     public func validate() throws {
         guard (1...Self.currentVersion).contains(declaredVersion) else {
@@ -74,6 +123,15 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledLUTRecords else {
             throw LuttyError.message("Preset LUT records need a version 3 workflow.")
+        }
+        guard !mislabelledMomentSteps else {
+            throw LuttyError.message("Moment operations need a version 4 workflow.")
+        }
+        guard !mislabelledAutoBiasChanges else {
+            throw LuttyError.message("Personal Auto offset changes need a version 5 workflow.")
+        }
+        guard !mislabelledEnhanceSteps else {
+            throw LuttyError.message("Enhance steps need a version 6 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -108,11 +166,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         return workflow
     }
 
-    public func prepared(availableStyles: [String: Cube]) throws -> Prepared {
-        try prepared(stylePaths: Array(availableStyles.keys)) { availableStyles[$0] }
+    public func prepared(availableStyles: [String: Cube],
+                         enhanceAnalyzers: Enhance.Analyzers? = nil) throws -> Prepared {
+        try prepared(stylePaths: Array(availableStyles.keys), enhanceAnalyzers: enhanceAnalyzers) { availableStyles[$0] }
     }
 
-    public func prepared(stylePaths: [String], loadStyle: (String) throws -> Cube?) throws -> Prepared {
+    public func prepared(stylePaths: [String], enhanceAnalyzers: Enhance.Analyzers? = nil,
+                         loadStyle: (String) throws -> Cube?) throws -> Prepared {
         try validate()
         let required = Set(steps.flatMap { $0.styleDependencies })
         let recorded = try recordedLUTs()
@@ -147,7 +207,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 throw LuttyError.message("Import the missing workflow styles: \(titles(missing)).")
             }
         }
-        return Prepared(steps: steps, styles: resolved)
+        return Prepared(steps: steps, styles: resolved, enhanceAnalyzers: enhanceAnalyzers)
     }
 
     /// The LUT content each recorded preset baked in, by preset fingerprint, across all steps.
@@ -167,26 +227,95 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public struct Prepared: Sendable {
         fileprivate let steps: [AutomationStep]
         fileprivate let styles: [String: ResolvedAutomationStyle]
+        fileprivate let enhanceAnalyzers: Enhance.Analyzers?
 
-        public func apply(to original: Grade, source: URL, sourceDuration: Double? = nil) async throws -> Grade {
-            var grade = original
-            for step in steps {
+        public var requiresVideo: Bool { steps.contains(where: \.requiresVideo) }
+        public var requiresSourceDuration: Bool { steps.contains(where: \.requiresSourceDuration) }
+        public var requiresExactSourceDuration: Bool { steps.contains(where: \.requiresExactSourceDuration) }
+        public var hasMomentSteps: Bool { steps.contains(where: \.hasMomentOperations) }
+
+        public typealias ReplayResult = (grade: Grade, moments: ClipMoments, skippedMomentOperations: Int)
+
+        /// Replay on one source using that target's Enhance opt-outs.
+        public func apply(to original: Grade, source: URL, sourceDuration: Double? = nil,
+                          enhanceDeclined: Set<EnhanceStep> = []) async throws -> Grade {
+            try requireGradeOnly()
+            return try await apply(to: original, moments: ClipMoments(), source: source,
+                                   sourceDuration: sourceDuration, exactSourceDuration: nil,
+                                   enhanceDeclined: enhanceDeclined).grade
+        }
+
+        /// Replay grade and moment edits in order using that target's Enhance opt-outs.
+        public func apply(to original: Grade, moments: ClipMoments, source: URL,
+                          sourceDuration: CMTime? = nil, enhanceDeclined: Set<EnhanceStep> = []) async throws -> ReplayResult {
+            try await apply(to: original, moments: moments, source: source,
+                            sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration,
+                            enhanceDeclined: enhanceDeclined)
+        }
+
+        private func apply(to original: Grade, moments: ClipMoments, source: URL, sourceDuration: Double?,
+                           exactSourceDuration: CMTime?, enhanceDeclined: Set<EnhanceStep>) async throws -> ReplayResult {
+            var result: ReplayResult = (original, moments, 0)
+            let isVideo = GradeEngine.isVideo(source)
+            var sharedEngine: GradeEngine?
+            func engine() -> GradeEngine {
+                if let sharedEngine { return sharedEngine }
+                let created = GradeEngine()
+                sharedEngine = created
+                return created
+            }
+            for (index, step) in steps.enumerated() {
                 try Task.checkCancellation()
-                try step.apply(to: &grade, styles: styles, isVideo: GradeEngine.isVideo(source), sourceDuration: sourceDuration)
-                if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
-                    grade = try await GradeEngine().autoFramed(grade, source: source, mode: mode)
-                }
-                if let request = step.styleAutoRequest {
-                    let estimate = try await GradeEngine().estimateStyleControls(source: source, grade: grade,
-                                                                                 method: request.method)
-                    grade.picture = estimate.applying(to: grade.picture, controls: request.controls)
+                do {
+                    if let request = step.enhance {
+                        let options = Enhance.Options(steps: request.steps, declined: enhanceDeclined,
+                                                      automaticLoudnessTarget: request.automaticLoudnessTarget ?? .podcast)
+                        let analyzed = try await Enhance.run(result.grade, source: source, options: options,
+                                                            analyzers: enhanceAnalyzers ?? .live(engine: engine()))
+                        result.grade = analyzed.after
+                        continue
+                    }
+                    try step.apply(to: &result.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
+                    if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
+                        result.grade = try await engine().autoFramed(result.grade, source: source, mode: mode)
+                    }
+                    if let request = step.styleAutoRequest {
+                        let estimate = try await engine().estimateStyleControls(source: source, grade: result.grade,
+                                                                             method: request.method)
+                        result.grade.picture = estimate.applying(to: result.grade.picture, controls: request.controls)
+                    }
+                    let skipped = try step.moments?.apply(to: &result.moments, timeline: result.grade.timeline,
+                                                          sourceDuration: exactSourceDuration)
+                    result.skippedMomentOperations += skipped ?? 0
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    guard hasMomentSteps else { throw error }
+                    throw LuttyError.message("Step \(index + 1) (\(step.title)): \(error.localizedDescription)")
                 }
             }
-            return grade
+            return result
         }
 
         public func apply(to original: Grade, isVideo: Bool, sourceDuration: Double? = nil) throws -> Grade {
-            var grade = original
+            try requireGradeOnly()
+            return try apply(to: original, moments: ClipMoments(), isVideo: isVideo,
+                             sourceDuration: sourceDuration, exactSourceDuration: nil).grade
+        }
+
+        public func apply(to original: Grade, moments: ClipMoments, isVideo: Bool,
+                          sourceDuration: CMTime? = nil) throws -> ReplayResult {
+            try apply(to: original, moments: moments, isVideo: isVideo,
+                      sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration)
+        }
+
+        private func apply(to original: Grade, moments: ClipMoments, isVideo: Bool, sourceDuration: Double?,
+                           exactSourceDuration: CMTime?) throws -> ReplayResult {
+            if steps.contains(where: { $0.enhance != nil }) {
+                try Task.checkCancellation()
+                throw LuttyError.message("Enhance requires source media.")
+            }
+            var result: ReplayResult = (original, moments, 0)
             for (index, step) in steps.enumerated() {
                 try Task.checkCancellation()
                 do {
@@ -196,14 +325,24 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                     guard step.styleAutoRequest == nil else {
                         throw LuttyError.message("Auto Style Controls requires source media.")
                     }
-                    try step.apply(to: &grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
+                    try step.apply(to: &result.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
+                    let skipped = try step.moments?.apply(to: &result.moments, timeline: result.grade.timeline,
+                                                          sourceDuration: exactSourceDuration)
+                    result.skippedMomentOperations += skipped ?? 0
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
                     throw LuttyError.message("Step \(index + 1) (\(step.title)): \(error.localizedDescription)")
                 }
             }
-            return grade
+            return result
+        }
+
+        private func requireGradeOnly() throws {
+            guard !hasMomentSteps else {
+                try Task.checkCancellation()
+                throw LuttyError.message("This workflow contains moment operations. Replay it with the clip's moments.")
+            }
         }
     }
 }
@@ -215,6 +354,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let picture: [String: Double]?
     private let crop: CropChange?
     private let auto: AutoMode?
+    private let autoBias: AutoBiasChange?
     private let input: String?
     private let rendering: LogRendering?
     private let technical: StyleChange?
@@ -224,14 +364,97 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let text: AutomationStackChange<TextOverlay>?
     private let timeline: TimelineEdits.AutomationChange?
     private let audio: AudioEdits.Change?
+    fileprivate let moments: MomentAutomation?
     /// Estimates Style Controls again on each target, instead of copying the recorded numbers.
     private let styleAuto: StyleAutoRequest?
+    /// The analyses to run against the target during replay.
+    public let enhance: EnhanceRequest?
     fileprivate let dependencyNames: [String: String]
     /// For a recorded preset fingerprint, the LUTs the preset names, with the fingerprint of the content it baked in
     /// or `Cube.unavailableLUT` (version 3). Absent in steps recorded by earlier builds.
     fileprivate let lutDependencies: [String: [String: String]]?
 
+    fileprivate enum CodingKeys: String, CodingKey {
+        case id, title, picture, crop, auto, autoBias, input, rendering, technical, look, strength
+        case styles, text, timeline, audio, moments, styleAuto, enhance, dependencyNames, lutDependencies
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        if fields.contains(.enhance) {
+            let raw = try decoder.container(keyedBy: AutomationCodingKey.self)
+            let allowed: Set<CodingKeys> = [.id, .title, .dependencyNames, .enhance]
+            if let extra = raw.allKeys.first(where: { key in
+                CodingKeys(rawValue: key.stringValue).map(allowed.contains) != true
+            }) {
+                throw DecodingError.dataCorrupted(.init(codingPath: raw.codingPath + [extra],
+                                                        debugDescription: "Enhance cannot include other edit fields."))
+            }
+            enhance = try fields.decode(EnhanceRequest.self, forKey: .enhance)
+        } else {
+            enhance = nil
+        }
+        id = try fields.decode(UUID.self, forKey: .id)
+        title = try fields.decode(String.self, forKey: .title)
+        picture = try fields.decodeIfPresent([String: Double].self, forKey: .picture)
+        crop = try fields.decodeIfPresent(CropChange.self, forKey: .crop)
+        auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
+        autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
+        input = try fields.decodeIfPresent(String.self, forKey: .input)
+        rendering = try fields.decodeIfPresent(LogRendering.self, forKey: .rendering)
+        technical = try fields.decodeIfPresent(StyleChange.self, forKey: .technical)
+        look = try fields.decodeIfPresent(StyleChange.self, forKey: .look)
+        strength = try fields.decodeIfPresent(Double.self, forKey: .strength)
+        styles = try fields.decodeIfPresent(AutomationStackChange<StyleLayerDecision>.self, forKey: .styles)
+        text = try fields.decodeIfPresent(AutomationStackChange<TextOverlay>.self, forKey: .text)
+        timeline = try fields.decodeIfPresent(TimelineEdits.AutomationChange.self, forKey: .timeline)
+        audio = try fields.decodeIfPresent(AudioEdits.Change.self, forKey: .audio)
+        moments = fields.contains(.moments) ? try fields.decode(MomentAutomation.self, forKey: .moments) : nil
+        styleAuto = try fields.decodeIfPresent(StyleAutoRequest.self, forKey: .styleAuto)
+        dependencyNames = try fields.decode([String: String].self, forKey: .dependencyNames)
+        lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
+    }
+
     fileprivate var recordsLUTs: Bool { lutDependencies != nil }
+    fileprivate var changesAutoBias: Bool { autoBias != nil }
+
+    public struct EnhanceRequest: Codable, Sendable {
+        public let steps: [EnhanceStep]
+        /// Fallback for a target whose loudness is set to Automatic. Absent means Podcast.
+        public let automaticLoudnessTarget: AudioEdits.LoudnessTarget?
+
+        private enum CodingKeys: String, CodingKey {
+            case steps, automaticLoudnessTarget
+        }
+
+        fileprivate init(steps: [EnhanceStep], automaticLoudnessTarget: AudioEdits.LoudnessTarget?) {
+            let selected = Set(steps)
+            self.steps = EnhanceStep.allCases.filter(selected.contains)
+            self.automaticLoudnessTarget = automaticLoudnessTarget
+        }
+
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.container(keyedBy: AutomationCodingKey.self)
+            if let unknown = raw.allKeys.first(where: { CodingKeys(rawValue: $0.stringValue) == nil }) {
+                throw DecodingError.dataCorrupted(.init(codingPath: raw.codingPath + [unknown],
+                                                        debugDescription: "Unknown Enhance field \(unknown.stringValue)."))
+            }
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            steps = try fields.decode([EnhanceStep].self, forKey: .steps)
+            automaticLoudnessTarget = fields.contains(.automaticLoudnessTarget)
+                ? try fields.decode(AudioEdits.LoudnessTarget.self, forKey: .automaticLoudnessTarget) : nil
+        }
+    }
+
+    /// Records the analyses to run on each replay target.
+    public static func enhanceStep(id: UUID = UUID(), title: String = "Enhance", steps: [EnhanceStep],
+                                   automaticLoudnessTarget: AudioEdits.LoudnessTarget? = nil) throws -> Self {
+        let request = EnhanceRequest(steps: steps, automaticLoudnessTarget: automaticLoudnessTarget)
+        let step = try Self(id: id, before: Grade(), after: Grade(), title: title, availableStyles: [:],
+                            resetCuts: false, autoFrameMode: nil, enhance: request)
+        try step.validate()
+        return step
+    }
 
     private struct StyleAutoRequest: Codable, Sendable {
         let method: StyleAutoMethod
@@ -281,16 +504,27 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     public var requiresVideo: Bool {
-        timeline != nil || audio != nil || input.flatMap(InputProfile.init(rawValue:))?.isLog == true ||
+        timeline != nil || audio != nil || hasMomentOperations ||
+            input.flatMap(InputProfile.init(rawValue:))?.requiresVideo == true ||
             text?.upserts.contains { $0.start != nil || $0.end != nil } == true
     }
 
-    public var requiresSourceDuration: Bool { timeline?.requiresSourceDuration == true }
+    public var requiresSourceDuration: Bool { timeline?.requiresSourceDuration == true || requiresExactSourceDuration }
+    public var requiresExactSourceDuration: Bool { moments?.requiresSourceDuration == true }
+    public var hasMomentOperations: Bool { moments != nil }
 
     public static func capture(id: UUID = UUID(), before: Grade, after: Grade, title: String,
                                availableStyles: [String: Cube] = [:], resetCuts: Bool = false) throws -> Self? {
+        try capture(id: id, before: before, after: after, title: title, availableStyles: availableStyles,
+                    resetCuts: resetCuts, moments: nil)
+    }
+
+    public static func capture(id: UUID = UUID(), before: Grade, after: Grade, title: String,
+                               availableStyles: [String: Cube] = [:], resetCuts: Bool = false,
+                               moments: (before: ClipMoments, after: ClipMoments)?) throws -> Self? {
         let step = try Self(id: id, before: before, after: after, title: title, availableStyles: availableStyles,
-                            resetCuts: resetCuts, autoFrameMode: nil)
+                            resetCuts: resetCuts, autoFrameMode: nil,
+                            moments: moments.flatMap { MomentAutomation.capture(before: $0.before, after: $0.after) })
         guard !step.isEmpty else { return nil }
         try step.validate()
         return step
@@ -309,10 +543,13 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     private init(id: UUID, before: Grade, after: Grade, title: String, availableStyles: [String: Cube],
-                 resetCuts: Bool, autoFrameMode: String?, styleAuto: StyleAutoRequest? = nil) throws {
+                 resetCuts: Bool, autoFrameMode: String?, styleAuto: StyleAutoRequest? = nil,
+                 moments: MomentAutomation? = nil, enhance: EnhanceRequest? = nil) throws {
         self.id = id
         self.title = title
         self.styleAuto = styleAuto
+        self.moments = moments
+        self.enhance = enhance
         let changedPicture = Self.pictureFields.compactMap { field -> (String, Double)? in
             let value = after.picture[keyPath: field.keyPath]
             return before.picture[keyPath: field.keyPath] == value ? nil : (field.name, value)
@@ -333,6 +570,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                              geometry: reframed ? after.geometry.normalized : nil, autoFrameMode: nil)
         }
         auto = before.autoMode == after.autoMode ? nil : after.autoMode
+        autoBias = before.autoBias == after.autoBias ? nil : AutoBiasChange(value: after.autoBias)
         input = before.input == after.input ? nil : after.input.rawValue
         rendering = before.rendering == after.rendering ? nil : after.rendering
         text = try .capture(before: before.textOverlays, after: after.textOverlays, fields: Self.textFields)
@@ -395,11 +633,13 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             .compactMap { $0 }.filter { StockLook(rawValue: $0) == nil }
     }
 
-    private var isEmpty: Bool {
-        picture == nil && crop == nil && auto == nil && input == nil && rendering == nil && technical == nil &&
-            look == nil && strength == nil && styles == nil && text == nil && timeline == nil && audio == nil &&
-            styleAuto == nil
+    fileprivate var hasGradeOperations: Bool {
+        picture != nil || crop != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
+            technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
+            timeline != nil || audio != nil || styleAuto != nil || enhance != nil
     }
+
+    private var isEmpty: Bool { !hasGradeOperations && moments == nil }
 
     fileprivate func validate() throws {
         guard !isEmpty, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.utf8.count <= 512,
@@ -424,6 +664,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
         if let styleAuto, styleAuto.controls.isEmpty || Set(styleAuto.controls).count != styleAuto.controls.count {
             throw LuttyError.message("The workflow contains an invalid Auto Style Controls step.")
+        }
+        if let enhance, enhance.steps.isEmpty || Set(enhance.steps).count != enhance.steps.count {
+            throw LuttyError.message("An Enhance step needs at least one distinct analysis.")
         }
         if let picture {
             let valid = picture.allSatisfy { key, value in
@@ -475,6 +718,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             grade.autoMode = auto
             grade.autoAdjustment = nil
         }
+        if let autoBias { grade.autoBias = autoBias.value }
         if let look {
             grade.look = try resolve(look, styles: resolved, into: &grade)
             if grade.look == nil { grade.strength = 1 }
@@ -565,6 +809,30 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             .init("background", \.background), .init("position", \.position), .init("alignment", \.alignment),
             .init("opacity", \.opacity), .init("start", \.start), .init("end", \.end),
         ]
+    }
+}
+
+/// Shared by workflows and recipes. An omitted field keeps the target offset, null clears it,
+/// and a sparse slider object replaces it.
+struct AutoBiasChange: Encodable, Sendable {
+    let value: AutoBias?
+
+    init(value: AutoBias?) {
+        self.value = value
+    }
+
+    init?<Key: CodingKey>(from fields: KeyedDecodingContainer<Key>, forKey key: Key) throws {
+        guard fields.contains(key) else { return nil }
+        value = try fields.decodeIfPresent(AutoBias.self, forKey: key)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if let value {
+            try container.encode(value)
+        } else {
+            try container.encodeNil()
+        }
     }
 }
 

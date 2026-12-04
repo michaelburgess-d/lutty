@@ -166,3 +166,66 @@ struct RecipeControls: View {
         }
     }
 }
+
+/// Paste Edits Special: a tick for each copied group, with what it would replace on the targets. Crop, Audio and
+/// Text start unticked, as in a plain paste.
+struct PasteSpecialSheet: View {
+    @ObservedObject var workspace: Workspace
+    let request: EditClipboard.SpecialRequest
+    @StateObject private var form: FormState
+
+    private final class FormState: ObservableObject {
+        @Published var selected: Set<RecipeGroup>
+
+        init(selected: Set<RecipeGroup>) {
+            self.selected = selected
+        }
+    }
+
+    init(workspace: Workspace, request: EditClipboard.SpecialRequest) {
+        self.workspace = workspace
+        self.request = request
+        _form = StateObject(wrappedValue: FormState(selected: request.selected))
+    }
+
+    var body: some View {
+        let count = request.targets.count
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Paste Edits Special").font(LuttyTheme.sectionFont)
+            Text("Paste \(request.sourceTitle.map { "the edits of " + $0 } ?? "the copied edits") onto \(count) " +
+                 "item\(count == 1 ? "" : "s"). Cuts, moments and retouch spots are never pasted.")
+                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(request.offered, id: \.self) { group in
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(group.title, isOn: Binding(get: { form.selected.contains(group) }, set: { isOn in
+                        if isOn { form.selected.insert(group) } else { form.selected.remove(group) }
+                    }))
+                    .accessibilityHint(EditClipboard.detail(group, request: request))
+                    Text(EditClipboard.detail(group, request: request))
+                        .accessibilityHidden(true)
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 20)
+                }
+                .disabled(group == .audio && request.stills == count)
+            }
+            HStack {
+                LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) {
+                    EditClipboard.shared.special = nil
+                }
+                .keyboardShortcut(.cancelAction)
+                Spacer()
+                LuttyIconButton(title: "Paste", systemImage: "doc.on.clipboard", prominent: true, showsTitle: true) {
+                    workspace.completePasteSpecial(request, groups: form.selected)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(form.selected.intersection(request.offered).isEmpty)
+            }
+        }
+        .luttyFormControls()
+        .padding(16)
+        .frame(width: 380)
+        .background(LuttyTheme.inspector)
+    }
+}

@@ -6,6 +6,7 @@ lutty_testing_plugins="$lutty_clt/usr/lib/swift/host/plugins/testing"
 lutty_swift_flags=(--jobs 4 -Xswiftc -plugin-path -Xswiftc "$lutty_testing_plugins")
 lutty_release_compiler='swiftlang-6.4.0.34.1 clang-2100.3.34.1'
 lutty_release_sdk_build=26A425
+lutty_release_build_args=(-c release --arch arm64)
 
 lutty_lock_build() {
     # Keep the lock outside .build so SwiftPM clean cannot unlink a held lock.
@@ -69,7 +70,7 @@ lutty_swift() (
 )
 
 lutty_pin_release_toolchain() {
-    # Pin the CLT compiler and SDK that produce the validated universal build.
+    # Pin the CLT compiler and SDK that produce the release builds.
     export DEVELOPER_DIR="$lutty_clt"
     unset TOOLCHAINS SDKROOT MACOSX_DEPLOYMENT_TARGET SWIFT_EXEC SWIFT_EXEC_MANIFEST CC CXX
     unset SWIFT_DRIVER_SWIFT_FRONTEND_EXEC SWIFTPM_CUSTOM_BIN_DIR SWIFTPM_SDKROOT_MACOSX

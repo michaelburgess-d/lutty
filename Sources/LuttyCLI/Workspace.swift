@@ -13,12 +13,15 @@ struct Decision: Codable {
     var cropVariants: [String: [Double]]?
     var geometry: PictureGeometry?
     var auto = "default"
+    var autoBias: AutoBias?
+    var autoBiasBaseline: PictureAdjustments?
     var inputLut: String?
     var rendering: String?
     var picture: PictureAdjustments?
     var styleLayers: [StyleLayerDecision]?
     var textOverlays: [TextOverlay]?
     var timeline: TimelineEdits?
+    var moments: ClipMoments?
     var audio: AudioEdits?
 
     /// The default decision for an unedited file. A video takes its camera log tag (Apple Log) once
@@ -44,6 +47,7 @@ struct Decision: Codable {
             grade.layerStyles[inputLut] = style
         }
         grade.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
+        grade.autoBias = autoBias
         grade.input = InputProfile(rawValue: input) ?? .display
         grade.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         grade.strength = strength
@@ -110,6 +114,8 @@ struct WorkspaceState: Codable {
     var current: String?
     var looks: [Look] = []
     var decisions: [String: Decision] = [:]
+    var momentsByFile: [String: ClipMoments]?
+    var enhanceByFile: [String: EnhanceRecord]?
     var marks: [String: MediaMark]?
     var filter = Filter()
     var view = ViewState()
@@ -118,8 +124,8 @@ struct WorkspaceState: Codable {
     var pausedExportVolumes: Set<String>?
 
     enum CodingKeys: String, CodingKey {
-        case folder, files, dropped, selected, current, looks, decisions, filter, view, transport, jobs
-        case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags
+        case folder, files, dropped, selected, current, looks, decisions, momentsByFile, filter, view, transport, jobs
+        case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile
     }
 
     struct Filter: Codable {
@@ -128,11 +134,11 @@ struct WorkspaceState: Codable {
         var sort = "name"
         var mark: MediaMark?
 
-        mutating func update(_ command: Invocation) throws {
+        mutating func update(_ command: Invocation, includeSort: Bool = true) throws {
             if let value = command["kind"] {
                 kind = try command.choice(value, from: ["all", "still", "video"], label: "kind")
             }
-            if let value = command["sort"] {
+            if includeSort, let value = command["sort"] {
                 sort = try command.choice(value, from: ["name", "modified"], label: "sort")
             }
             if let value = command["search"] { search = value }
@@ -204,6 +210,25 @@ struct WorkspaceState: Codable {
     }
 
     func decision(_ file: String) -> Decision { decisions[file] ?? AdditionalCommands.defaultDecision(file, state: self) }
+
+    func moments(for file: String) -> ClipMoments {
+        momentsByFile?[file] ?? decisions[file]?.moments ?? ClipMoments()
+    }
+
+    mutating func setMoments(_ moments: ClipMoments, for file: String) {
+        var updated = momentsByFile ?? [:]
+        updated[file] = moments.moments.isEmpty ? nil : moments
+        momentsByFile = updated.isEmpty ? nil : updated
+        decisions[file]?.moments = nil
+    }
+
+    func enhanceRecord(for file: String) -> EnhanceRecord { enhanceByFile?[file] ?? EnhanceRecord() }
+
+    mutating func setEnhanceRecord(_ record: EnhanceRecord, for file: String) {
+        var records = enhanceByFile ?? [:]
+        records[file] = record.isEmpty ? nil : record
+        enhanceByFile = records.isEmpty ? nil : records
+    }
 
     func mark(for file: String) -> MediaMark { marks?[file] ?? .unmarked }
 
@@ -398,10 +423,14 @@ struct WorkspaceLock {
     }
 
     func load() throws -> WorkspaceState {
+        try Self.loadSnapshot(at: url)
+    }
+
+    static func loadSnapshot(at url: URL) throws -> WorkspaceState {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw CLIError.failed("E_WORKSPACE", "Initialize the workspace first.")
         }
-        return try Self.decodeSnapshot(Data(contentsOf: url))
+        return try decodeSnapshot(Data(contentsOf: url))
     }
 
     static func decodeSnapshot(_ data: Data) throws -> WorkspaceState {

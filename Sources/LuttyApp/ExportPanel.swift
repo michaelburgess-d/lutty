@@ -358,7 +358,7 @@ struct ExportPanel: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up", prominent: true,
-                                showsTitle: true, action: export)
+                                showsTitle: true, action: { workspace.export() })
                     .disabled(!canExport || tutorials.run?.pendingExport != nil)
                     .tutorialTarget(.export, enabled: canExport)
                 if workspace.workflow.lastExport != nil {
@@ -378,30 +378,7 @@ struct ExportPanel: View {
     }
 
     private var canExport: Bool {
-        guard workspace.selection != nil else { return false }
-        guard workspace.deliveryBudget.enabled else { return true }
-        return workspace.deliveryBudget.targetBytes != nil &&
-            !(workspace.exportTarget == .custom && !workspace.isVideo &&
-              workspace.customExport.imageFormat == .png && workspace.exportScope == .current)
-    }
-
-    private func export() {
-        guard tutorials.expected == .export else {
-            workspace.export()
-            return
-        }
-        guard let source = tutorials.run?.source, workspace.selection == source,
-              workspace.exportScope == .current else {
-            tutorials.exportFailed("Choose Current Media under Media scope to export the sample.")
-            return
-        }
-        let previousJobs = Set(workspace.exportJobs.map(\.id))
-        workspace.export()
-        if let job = workspace.exportJobs.first(where: { $0.source == source && !previousJobs.contains($0.id) }) {
-            tutorials.exportQueued(job)
-        } else {
-            tutorials.exportFailed(workspace.status)
-        }
+        workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope) == nil
     }
 
     private func exportJobRow(_ job: AppExportJob) -> some View {

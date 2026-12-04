@@ -42,6 +42,11 @@ enum WorkspaceInteraction {
         }
     }
 
+    struct PaletteRequest: Decodable {
+        let query: String
+        let run: Int
+    }
+
     struct StyleClick: Decodable {
         let style: String
         let clicks: Int
@@ -73,6 +78,7 @@ enum WorkspaceInteraction {
 
     case drop([String])
     case key(Key)
+    case palette(PaletteRequest)
     case hoverLook(String)
     case hoverScrub
     case scrub(Double)
@@ -125,6 +131,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let styleLayers: [StyleLayerDecision]
     let overlayCount: Int
     let timelineDuration: Double?
+    let moments: [Moment]?
+    let selectedMomentID: UUID?
     let history: [UIActionEdits.HistoryEntry]
     let previewMode: PreviewMode
     let previewGallery: PreviewGallery
@@ -147,6 +155,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var geometryDraft: PictureGeometry?
     private var draftFile: String?
     private var shortcutAction: ShortcutAction?
+    private var selectedMoment: (file: String, id: UUID)?
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
     /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
@@ -157,9 +166,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         self.shortcuts = shortcuts
     }
 
+    private var selectedMomentID: UUID? {
+        guard let selectedMoment, selectedMoment.file == state.current,
+              edits.moments(for: URL(fileURLWithPath: selectedMoment.file), in: state).moments.contains(where: {
+                  $0.id == selectedMoment.id && $0.state != .dismissed
+              }) else { return nil }
+        return selectedMoment.id
+    }
+
     var snapshot: WorkspaceInteractionSnapshot {
         let source = state.current.map { URL(fileURLWithPath: $0) }
         let original = state.current.map(state.decision)
+        let moments = source.map { edits.moments(for: $0, in: state).moments } ?? []
         let grade = source.flatMap(edits.editedGrade)
         let layers = grade?.styleLayers ?? original?.styleLayers ?? []
         let legacy = grade.map { $0.look != nil ? original?.look : nil } ?? original?.look
@@ -173,7 +191,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             cropGeometry: geometryDraft,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
-            timelineDuration: source.flatMap { edits.duration(for: $0, in: state) }, history: edits.entries,
+            timelineDuration: source.flatMap { edits.duration(for: $0, in: state) },
+            moments: moments.isEmpty ? nil : moments, selectedMomentID: selectedMomentID, history: edits.entries,
             previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.previewGallery ?? .filmstrip,
             cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
             unify: state.view.page == "unify" || reel.isChanged ? reel.snapshot : nil
@@ -188,6 +207,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try state.add(paths, drop: true)
         case .key(let key):
             try await handleKey(key)
+        case .palette(let request):
+            try await runPaletteResult(request)
         case .hoverLook(let name):
             try hoverLook(name)
         case .hoverScrub:
@@ -284,11 +305,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         }
         let scopes = shortcutScopes
         let matched = event.chords.compactMap { chord in
-            shortcuts.matching(chord, in: scopes) {
-                event.editingText != true || (chord.modifiers.contains(.command) && $0.worksWhileTyping)
+            shortcuts.matching(chord, in: scopes) { action in
+                if action == .enhance, enhanceUnavailableReason != nil { return false }
+                return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
             }
         }.first
         guard let matched, event.isRepeat != true || matched.repeats else { return }
+        try await runShortcut(matched, event: event)
+    }
+
+    private mutating func runShortcut(_ matched: ShortcutAction, event: WorkspaceInteraction.Key? = nil) async throws {
         shortcutAction = matched
         if let page = shortcutPages[matched] {
             state.view.navigate(to: page)
@@ -310,14 +336,36 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .clearSelection: state.selected = []
         case .playPause: state.transport.playing.toggle()
         case .stop: state.transport.playing = false
+        case .split:
+            if let cut = try await edits.cut(at: state.transport.time, in: state) { state.transport.time = cut }
+        case .addMoment:
+            if let file = state.current {
+                let id = try await edits.addMoment(at: state.transport.time, in: state)
+                selectedMoment = (file, id)
+            }
+        case .previousMoment, .nextMoment:
+            if let file = state.current,
+               let target = try await edits.navigationMoment(from: state.transport.time, forward: matched == .nextMoment, in: state) {
+                selectedMoment = (file, target.id)
+                state.transport.time = target.time
+                state.transport.playing = false
+            }
+        case .dismissMoment:
+            if let id = selectedMomentID {
+                try edits.dismissMoment(id, in: state)
+            }
         case .compareCreative, .compareNormalized:
             compare = matched == .compareCreative ? "creative" : "normalized"
-            compareKey = event.chords.last?.key
-            comparePhysicalCode = event.physicalCode
+            compareKey = event?.chords.last?.key
+            comparePhysicalCode = event?.physicalCode
         case .markPick, .markReject, .clearMark:
             if let current = state.current {
                 let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
                 state.setMark(mark, files: [current])
+            }
+        case .enhance:
+            if state.current != nil {
+                try await edits.enhance(in: state, keepingCropDraft: draftFile == state.current)
             }
         case .autoFrame:
             // As in the app, the suggestion goes into the crop draft: Return applies it and Escape discards it.
@@ -371,6 +419,100 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         }
     }
 
+    func paletteResults(_ query: String, limit: Int) -> [PaletteEntry] {
+        let actions = PaletteIndex.shortcutEntries(profile: shortcuts, disabledReason: shortcutUnavailableInPalette)
+        let tabs = shortcutPages.map { action, page in
+            PaletteEntry(id: "tab:\(page)", kind: .tab, title: String(action.title.dropFirst("Go to ".count)),
+                         shortcutText: shortcuts.bindings(for: action).first?.display,
+                         suggestedAction: "Open", shortcutAction: action)
+        } + [PaletteEntry(id: "tab:help", kind: .tab, title: "Help", suggestedAction: "Open")]
+        let needsSelection = state.current == nil ? "Select media first" : nil
+        let stock = StockLook.allCases.map { style in
+            PaletteEntry(id: "style:\(style.rawValue)", kind: .style, title: style.title,
+                         suggestedAction: "Apply", disabledReason: needsSelection)
+        }
+        let imported = state.looks.map { look in
+            let ready = ["ready", "partial"].contains(look.status) && look.role != "input"
+            return PaletteEntry(id: "style:\(look.path)", kind: .style, title: look.title, suggestedAction: "Apply",
+                                disabledReason: ready ? needsSelection : (look.reason ?? "This creative style is unavailable"))
+        }
+        let media = state.files.map { path in
+            PaletteEntry(id: "media:\(path)", kind: .media, title: URL(fileURLWithPath: path).lastPathComponent,
+                         suggestedAction: "Select")
+        }
+        let folders = (state.recentFolders ?? []).map { path in
+            PaletteEntry(id: "recentFolder:\(path)", kind: .recentFolder, title: URL(fileURLWithPath: path).lastPathComponent,
+                         suggestedAction: "Open")
+        }
+        let presets = Preset.all.map { preset in
+            PaletteEntry(id: "exportPreset:\(preset.id)", kind: .exportPreset, title: preset.title, suggestedAction: "Export",
+                         disabledReason: "Use export run with a destination")
+        }
+        let text = TextPreset.allCases.map { preset in
+            PaletteEntry(id: "textPreset:\(preset.rawValue)", kind: .textPreset, title: preset.title, suggestedAction: "Add",
+                         disabledReason: "Available in the app")
+        }
+        return PaletteIndex(entries: actions + tabs + stock + imported + media + folders + presets + text)
+            .search(query, limit: limit)
+    }
+
+    private var enhanceUnavailableReason: String? {
+        guard state.current != nil else { return "Select media first" }
+        guard ["media", "looks", "picture", "audio"].contains(state.view.page) else {
+            return "Open Media, Styles, Picture or Audio"
+        }
+        return nil
+    }
+
+    private func shortcutUnavailableInPalette(_ action: ShortcutAction) -> String? {
+        if shortcutPages[action] != nil { return nil }
+        if action.holds { return "Hold the shortcut to compare" }
+        guard shortcutScopes.contains(action.scope) else {
+            return action.scope == .video ? "Select a video in an editing tab" : "Open the relevant tab or select its target"
+        }
+        switch action {
+        case .enhance:
+            return enhanceUnavailableReason
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
+             .markPick, .markReject, .clearMark, .autoFrame, .resetEdits,
+             .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
+            return state.current == nil ? "Select media first" : nil
+        case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop, .undo, .redo, .addMoment, .dismissMoment:
+            return nil
+        case .previousMoment, .nextMoment:
+            guard let current = state.current, edits.moments(for: URL(fileURLWithPath: current), in: state)
+                .moments.contains(where: { $0.state != .dismissed }) else { return "Needs a clip with moments" }
+            return nil
+        default:
+            return "Available in the app"
+        }
+    }
+
+    private mutating func runPaletteResult(_ request: WorkspaceInteraction.PaletteRequest) async throws {
+        let results = paletteResults(request.query, limit: request.run + 1)
+        guard results.indices.contains(request.run) else { throw CLIError.failed("E_UI", "Palette result is out of range.") }
+        let entry = results[request.run]
+        if let reason = entry.disabledReason { throw CLIError.failed("E_UI", reason) }
+        shortcutAction = nil
+        if let action = entry.shortcutAction {
+            try await runShortcut(action)
+            return
+        }
+
+        let target = String(entry.id.dropFirst(entry.kind.rawValue.count + 1))
+        switch entry.kind {
+        case .tab: state.view.navigate(to: target)
+        case .style:
+            previewLook = nil
+            committedStyle = try edits.style(target, clicks: 1, in: state)
+        case .media: state.select([try state.item(target)])
+        case .recentFolder:
+            previewLook = nil
+            try state.open(target, recursive: false)
+        default: throw CLIError.failed("E_UI", "That palette result cannot run in a headless session.")
+        }
+    }
+
     private var compareKey: String?
     private var comparePhysicalCode: UInt16?
 
@@ -410,6 +552,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             scopes.insert(.asset)
         }
         if cropDraft != nil { scopes.insert(.crop) }
+        if selectedMomentID != nil { scopes.insert(.momentSelection) }
         return scopes
     }
 
@@ -438,6 +581,19 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 }
 
 extension AdditionalCommands {
+    static func paletteSearch(_ command: Invocation, state: WorkspaceState) throws -> [[String: Any]] {
+        let limit = try command.integer(command["limit"] ?? "20", in: 0...500, label: "result limit")
+        let results = HeadlessWorkspaceInteraction(state: state, shortcuts: ShortcutProfile())
+            .paletteResults(command.arguments[0], limit: limit)
+        return results.map { entry in
+            var item: [String: Any] = ["id": entry.id, "kind": entry.kind.rawValue, "title": entry.title,
+                                       "action": entry.suggestedAction, "enabled": entry.isEnabled]
+            if let reason = entry.disabledReason { item["disabledReason"] = reason }
+            if let shortcut = entry.shortcutText { item["shortcut"] = shortcut }
+            return item
+        }
+    }
+
     static func uiAction(_ command: Invocation, state: WorkspaceState? = nil) async throws -> [String: Any] {
         let interaction = try uiInteraction(command)
         let samples: URL?
@@ -493,6 +649,12 @@ extension AdditionalCommands {
                 throw CLIError.usage("Provide a valid logical key or physical key code.")
             }
             return .key(key)
+        case "palette":
+            guard let request = try? decoder.decode(WorkspaceInteraction.PaletteRequest.self, from: data),
+                  (0..<500).contains(request.run) else {
+                throw CLIError.usage("Provide a query and a zero-based result index between 0 and 499.")
+            }
+            return .palette(request)
         case "hover-look":
             guard let name = try? decoder.decode(String.self, from: data), !name.isEmpty else {
                 throw CLIError.usage("Hover look needs a JSON string containing a look name or path.")

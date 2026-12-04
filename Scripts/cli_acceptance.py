@@ -1,6 +1,7 @@
 """Acceptance scenarios for the complete design. Pending commands exit 3 until implemented."""
 
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from json import dumps, loads
 from math import cos, tau
@@ -62,6 +63,95 @@ def poster(cli, root):
         assert max(info["width"], info["height"]) == 160
 
 
+def capture_metadata_info(cli, root):
+    clip = root / "camera.mov"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=12",
+        "-frames:v", "6", "-c:v", "libx264",
+        "-metadata", "creation_time=2026-01-23T23:59:59-08:30", str(clip),
+    ], check=True, timeout=15)
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip)
+    info = cli.call("media", "info", clip)
+    assert info["captured"].startswith("2026-01-24T08:29:59"), info
+    # FFmpeg writes the absolute time in the movie header.
+    assert "utcOffset" not in info, info
+    assert info["captureTimeAssumesLocalZone"] is False, info
+    assert (info["width"], info["height"], info["orientation"]) == (64, 36, "landscape"), info
+    assert info["audioTracks"] == [] and info["bytes"] == clip.stat().st_size, info
+    assert info["format"]["container"] == "mov", info
+    assert info["flags"] == ["too-short"] and info["mark"] == "unmarked", info
+
+
+def bundled_model_inventory(cli, root):
+    not_found = ("E_MODEL_NOT_FOUND", 1)
+    result = cli.call("models", "list", "--status", "bundled", without_workspace=True)
+    [rnnoise] = result["models"]
+    assert rnnoise["id"] == "rnnoise" and rnnoise["available"], rnnoise
+    cli.call("models", "verify", "rnnoise", without_workspace=True)
+    cli.call("models", "verify", "missing-model", expected=not_found, without_workspace=True)
+
+    standalone = root / "lutty-cli"
+    shutil.copy2(cli.binary, standalone)
+    CLI(standalone, root / "unused.json").call(
+        "models", "verify", "rnnoise", expected=("E_MODEL_MISSING", 1), without_workspace=True,
+    )
+
+
+def capture_metadata_order(cli, root):
+    clips = [root / "z-early.mov", root / "a-late.mov"]
+    for clip, timestamp, frames in zip(clips, ["2026-01-01T12:00:00Z", "2026-01-03T12:00:00Z"], [6, 12]):
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=12",
+            "-frames:v", str(frames), "-c:v", "libx264", "-metadata", f"creation_time={timestamp}", str(clip),
+        ], check=True, timeout=15)
+    still = root / "undated.png"
+    flat_fixture(still)
+    cli.call("workspace", "init")
+    cli.call("media", "add", *clips, still)
+    receipt = cli.call("media", "list", "--sort", "captured", "--group", "day")
+    assert [item["name"] for item in receipt["items"]] == [clip.name for clip in clips] + [still.name], receipt
+    assert [group["count"] for group in receipt["groups"]] == [1, 1, 1], receipt
+    assert receipt["groups"][-1]["title"] == "Undated", receipt
+    duration_order = cli.call("media", "list", "--sort", "duration")
+    assert [item["name"] for item in duration_order["items"]] == [clips[1].name, clips[0].name, still.name]
+    longer = cli.call("media", "list", "--orientation", "landscape", "--min-seconds", 0.75, "--group", "day")
+    assert [item["name"] for item in longer["items"]] == [clips[1].name], longer
+    assert len(longer["groups"]) == 1 and longer["groups"][0]["count"] == 1, longer
+    assert cli.call("media", "list", "--has-audio")["count"] == 0
+    flagged = cli.call("media", "list", "--flag", "too-short", "--group", "day")
+    assert [item["name"] for item in flagged["items"]] == [clips[0].name], flagged
+    assert len(flagged["groups"]) == 1 and flagged["groups"][0]["count"] == 1, flagged
+    assert cli.call("media", "info", clips[1])["flags"] == []
+    assert cli.call("media", "info", still)["flags"] == []
+    assert cli.call("media", "list", "--flag", "too-short", "--min-seconds", 1)["count"] == 0
+    cli.call("media", "list", "--flag", "unknown", expected=("E_USAGE", 2))
+    cli.call("media", "list", "--min-seconds", 2, "--max-seconds", 1, expected=("E_USAGE", 2))
+    default_order = cli.call("media", "list")
+    assert [item["name"] for item in default_order["items"]] == [clips[1].name, still.name, clips[0].name]
+
+
+def shared_capture_analysis_cache(cli, root):
+    files = [root / "first.png", root / "second.png"]
+    for file in files:
+        flat_fixture(file)
+    workspaces = [CLI(cli.binary, root / f"catalog-{index}.json") for index in range(2)]
+    for workspace in workspaces:
+        workspace.call("workspace", "init")
+        workspace.call("media", "add", *files)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(lambda workspace: workspace.call("media", "list", "--sort", "captured"), workspaces)
+    assert first["items"] == second["items"], (first, second)
+    scope = ("--feature", "media.metadata")
+    status = cli.call("analysis", "status", *scope, without_workspace=True)
+    assert status["enabled"] and status["stats"]["entries"] == len(files), status
+    cleared = cli.call("analysis", "clear", *scope, without_workspace=True)
+    assert cleared["removed"] == len(files), cleared
+    assert cli.call("analysis", "status", without_workspace=True)["stats"]["entries"] == 0
+    disabled = cli.call("analysis", "status", without_workspace=True, env_overrides={"LUTTY_ANALYSIS_CACHE_DIR": "off"})
+    assert disabled == {"enabled": False}, disabled
+
+
 def style(cli, root, extension, content, expected, binary=False):
     setup(cli)
     path = root / ("fixture." + extension)
@@ -101,6 +191,35 @@ def technical_lut(cli, root):
 def gamut3(cli, root):
     setup(cli)
     assert cli.call("grade", "input", "slog3-gamut3")["input"] == "slog3Gamut3"
+
+
+def explicit_hdr_input(cli, root, profile):
+    clip = root / "reference-white.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0xbfbfbf:s=64x36:r=12",
+        "-frames:v", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", str(clip),
+    ], check=True, timeout=15)
+    still = root / "still.png"
+    flat_fixture(still)
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip, still)
+    cli.call("media", "select", clip)
+    assert cli.call("grade", "input", profile)["input"] == profile
+    assert cli.call("grade", "show", "--file", clip)["input"] == profile
+    usage = ("E_USAGE", 2)
+    cli.call("grade", "input", profile, "--rendering", "neutral", expected=usage)
+    cli.call("grade", "input", profile, "--lut", WARM, expected=usage)
+    cli.call("media", "select", still)
+    cli.call("grade", "input", profile, expected=usage)
+
+    display = root / "display.png"
+    hdr = root / f"{profile}.png"
+    cli.call("frame", clip, display, "--input", "display", without_workspace=True)
+    cli.call("frame", clip, hdr, "--input", profile, without_workspace=True)
+    [display_rgb] = sampled_colors(display, (0.5, 0.5))
+    [hdr_rgb] = sampled_colors(hdr, (0.5, 0.5))
+    assert min(hdr_rgb) > max(display_rgb) + 12, (display_rgb, hdr_rgb)
 
 
 def auto(cli, root, mode):
@@ -906,6 +1025,85 @@ def workflow_portable_recipe(cli, root):
     assert grade["picture"]["exposure"] == 1.25
 
 
+def copy_edits_between_items(cli, root):
+    source, target, still = (root / name for name in ("source.mp4", "target.mp4", "still.png"))
+    flat_fixture(source, video=True)
+    shutil.copyfile(source, target)
+    flat_fixture(still)
+    cli.call("workspace", "init")
+    cli.call("media", "add", source, target, still)
+    cli.call("media", "select", source)
+    cli.call("grade", "auto", "off")
+    cli.call("picture", "crop", "--aspect", "1:1")
+    paint = {"points": [{"x": 0.25, "y": 0.25}], "radius": 0.3, "hardness": 1, "erases": False}
+    cli.call("edit", "recipe", dumps({
+        "picture": {"exposure": 0.75},
+        "styleLayers": [{"styleKey": "mono", "mask": "brush", "strokes": [paint]}],
+        "textOverlays": [{"kind": "watermark", "content": "Studio"}],
+        "audio": {"gainDB": 3},
+    }))
+    cli.call("timeline", "split", 1)
+    source_before = cli.call("grade", "show", "--file", source)
+    cli.call("media", "select", target)
+    cli.call("timeline", "split", 2)
+    target_timeline = cli.call("timeline", "list")
+    before = digest(cli.workspace)
+    snapshot = root / "preview.json"
+    shutil.copyfile(cli.workspace, snapshot)
+    preview_cli = type(cli)(cli.binary, snapshot)
+
+    groups = "audio,text,crop"
+    previews = preview_cli.call("edit", "copy-from", source, "--scope", "all", "--groups", groups, "--dry-run")
+    assert previews["source"] == str(source) and previews["dryRun"]
+    assert digest(snapshot) == digest(cli.workspace) == before
+    assert not (root / "preview.json.lock").exists()
+    by_file = {Path(item["file"]): item for item in previews["items"]}
+    assert set(by_file[still]["applied"]) == {"crop", "text"} and by_file[still]["skipped"] == ["audio"]
+    assert set(by_file[target]["applied"]) == {"crop", "audio", "text"}
+    assert not by_file[source]["applied"]
+
+    copied = cli.call("edit", "copy-from", source)
+    assert set(copied["items"][0]["applied"]) == {"styles", "picture", "auto"}
+    target_grade = cli.call("grade", "show", "--file", target)
+    assert target_grade["picture"]["exposure"] == 0.75 and target_grade["auto"] == "off"
+    [layer] = target_grade["styleLayers"]
+    assert layer["styleKey"] == "mono" and layer.get("mask", "whole") == "whole" and not layer.get("strokes")
+    assert target_grade["crop"] == "original" and not target_grade.get("textOverlays")
+
+    applied = cli.call("edit", "copy-from", source, "--scope", "all", "--groups", groups)
+    assert applied["items"] == previews["items"] and not applied["dryRun"]
+    still_grade = cli.call("grade", "show", "--file", still)
+    target_grade = cli.call("grade", "show", "--file", target)
+    for grade in (still_grade, target_grade):
+        assert grade["crop"] == "1:1" and grade["textOverlays"][0]["content"] == "Studio"
+    assert target_grade["audio"]["gainDB"] == 3
+    assert not still_grade.get("audio")
+    assert cli.call("timeline", "list") == target_timeline
+    assert cli.call("grade", "show", "--file", source) == source_before
+
+    before = digest(cli.workspace)
+    [audio_from_still] = cli.call("edit", "copy-from", still, "--groups", "audio")["items"]
+    assert audio_from_still["applied"] == [] and audio_from_still["skipped"] == ["audio"]
+    assert digest(cli.workspace) == before
+
+
+def retimed_timeline_guard(cli, root):
+    source = root / "clip.mp4"
+    flat_fixture(source, video=True)
+    cli.call("workspace", "init")
+    cli.call("media", "add", source)
+    cli.call("timeline", "split", 1)
+    store = loads(cli.workspace.read_text())
+    section = store["state"]["decisions"][str(source)]["timeline"]["sections"][0]
+    section.update(rateNumerator=2, rateDenominator=1)
+    cli.workspace.write_text(dumps(store))
+    before = digest(cli.workspace)
+    assert abs(cli.call("timeline", "list")["duration"] - 2.5) < 0.1
+    refused = cli.call("transport", "play", "--seconds", 0.2, expected=("E_OPERATION", 1))
+    assert "do not yet support timeline speed changes or holds" in refused
+    assert digest(cli.workspace) == before
+
+
 def workflow_frame_capture(cli, root):
     clip = root / "two-scenes.mp4"
     subprocess.run([
@@ -1247,7 +1445,10 @@ def scenarios():
     return [
         ("automation-workflow", automation_workflow), ("automation-library-and-run", automation_library_and_run),
         ("folder-recents", recent), ("folder-defaults", defaults), ("missing-file-relink", relink),
-        ("embedded-poster-and-video-poster", poster),
+        ("embedded-poster-and-video-poster", poster), ("capture-metadata-info", capture_metadata_info),
+        ("capture-metadata-order", capture_metadata_order),
+        ("shared-capture-analysis-cache", shared_capture_analysis_cache),
+        ("bundled-model-inventory", bundled_model_inventory),
         ("one-dimensional-cube", lambda c, t: style(c, t, "cube", "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", "ready")),
         ("three-dl", lambda c, t: style(c, t, "3dl", "0 1023\n" +
             "".join(f"{r} {g} {b}\n" for r in (0, 4095) for g in (0, 4095) for b in (0, 4095)), "ready")),
@@ -1261,7 +1462,10 @@ def scenarios():
             "<plugin><operation>exposure</operation><enabled>1</enabled><modversion>6</modversion>"
             "<op_params>00000000000000000000803f000000000000000000000000</op_params>"
             "</plugin></style></darktable_style>", "partial")),
-        ("technical-lut", technical_lut), ("sony-gamut3", gamut3), ("auto-analysis", auto_analysis),
+        ("technical-lut", technical_lut), ("sony-gamut3", gamut3),
+        *((f"explicit-{profile}-input", lambda c, t, profile=profile: explicit_hdr_input(c, t, profile))
+          for profile in ("hlg", "pq")),
+        ("auto-analysis", auto_analysis),
         *[(f"auto-{mode}", lambda c, t, mode=mode: auto(c, t, mode)) for mode in ("default", "auto", "color", "tone")],
         *[(f"stock-{name}", lambda c, t, name=name: stock(c, t, name))
           for name in ("rich-contrast", "vibrant", "warm", "cool", "mono")],
@@ -1287,6 +1491,8 @@ def scenarios():
         ("text-preset-tiles", text_preset_tiles), ("whatsapp-480p", whatsapp_480p),
         ("workflow-marks-and-reset", workflow_marks_and_reset),
         ("workflow-portable-recipe", workflow_portable_recipe),
+        ("copy-edits-between-items", copy_edits_between_items),
+        ("retimed-timeline-guard", retimed_timeline_guard),
         ("workflow-frame-capture", workflow_frame_capture),
         ("workflow-shortcut-profile", workflow_shortcut_profile),
         ("workflow-creative-catalog", workflow_creative_catalog),

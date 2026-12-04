@@ -25,11 +25,11 @@ Lutty already has two distinct places for time: the **Transport bar** (`Transpor
 3. The user clicks the middle segment on `TimelineEditor.swift` to select it, then clicks the **Speed** icon (`gauge.with.needle`, or right-clicks the segment › **Speed…**).
 4. The anchored **Segment Speed** popover opens above the segment. The user clicks the **0.5×** preset pill (or drags the speed slider).
    - Immediately, the middle segment doubles in width on the timeline (from `2.0 s` to `4.0 s`), displays a `0.5×` badge, the total clip duration updates in `TransportView.swift`, the stereo waveform in `AudioTimeline.swift` stretches to match, and any text overlays or captions anchored inside or after that segment remap cleanly in the same undoable transaction.
-   - **Pitch preservation** defaults to **On** (`AVAudioTimePitchAlgorithm.spectral`), so voices and ambience stay natural at 0.5×.
+   - **Pitch preservation** defaults to **On** using offline time-pitch rendering to keep voices and ambience at their source pitch.
    - **Slow-Motion Frames** defaults to **Automatic** (`Frame Blend` during live playback, `Optical Flow` via `VTFrameRateConversionConfiguration` on export, or `Native 1:1` when conformed).
 5. The user scrubs to the peak moment at `0:03.5` and clicks **Freeze Frame** (`⇧F`). Lutty splits the segment at that exact source frame and inserts a `2.0 s` freeze segment (`❄ 2.0s` pill, silent audio with automatic 8 ms fade-out/fade-in on the adjacent audio edges so there is no click). Clicking the freeze pill lets the user change its duration (`0.1–60 s`).
 6. The user presses Space to review. Both video and pitch-preserved stereo audio play smoothly across `1× → 0.5× → 2.0s Freeze → 0.5× → 1×`.
-7. The user exports via **Export**. `VideoExport.swift` encodes the retimed timeline with optical-flow slow-motion frames, frozen hold frames, synchronized text overlays, and `.spectral` pitch-preserved audio.
+7. The user exports via **Export**. `VideoExport.swift` encodes the retimed timeline with optical-flow slow-motion frames, frozen hold frames, synchronized text overlays, and pitch-preserved audio.
 
 ### Secondary workflows
 
@@ -142,8 +142,8 @@ Use plan 00’s SDK flags and plan 40’s capability adapter. AVFoundation and A
 
 | Capability | Apple API / Component | Source URL | Licence | Min macOS | Fallback |
 |---|---|---|---|---|---|
-| **Constant-speed composition & audio pitch preservation** | `AVMutableCompositionTrack.scaleTimeRange(_:toDuration:)`, `AVAssetReaderAudioMixOutput.audioTimePitchAlgorithm` (`.spectral`, `.varispeed`) | [scaleTimeRange](https://developer.apple.com/documentation/avfoundation/avmutablecompositiontrack/scaletimerange(_:toduration:)) · [AVAudioTimePitchAlgorithm](https://developer.apple.com/documentation/avfoundation/avaudiotimepitchalgorithm) | System framework (AVFoundation) | **macOS 14.0+** (`1/32×–32×` supported rate range) | Built-in; always available |
-| **Speed-ramp continuous audio time-stretch** | `AVAudioEngine` offline manual rendering (`enableManualRenderingMode(.offline, ...)`) + `AVAudioUnitTimePitch` (`rate`: `1/32...32`, `overlap`: `8.0–16.0`) | [AVAudioUnitTimePitch](https://developer.apple.com/documentation/avfaudio/avaudiounittimepitch) · [enableManualRenderingMode](https://developer.apple.com/documentation/avfaudio/avaudioengine/enablemanualrenderingmode(_:format:maximumframecount:)) | System framework (AVFAudio) | **macOS 14.0+** (API since 10.10 / 10.13) | Piecewise-constant `.spectral` micro-segments (50 ms) if manual rendering fails |
+| **Constant-speed picture and audio** | Rational picture scheduling and an isolated offline `AVAudioUnitTimePitch` graph per audible run | [AVAudioUnitTimePitch](https://developer.apple.com/documentation/avfaudio/avaudiounittimepitch) · [Offline manual rendering](https://developer.apple.com/documentation/avfaudio/avaudioengine/enablemanualrenderingmode(_:format:maximumframecount:)) | System frameworks (AVFoundation and AVFAudio) | **macOS 14.0+** API target | Qualify the shared preview and export path before enabling retimes |
+| **Speed-ramp continuous audio time-stretch** | `AVAudioEngine` offline manual rendering (`enableManualRenderingMode(.offline, ...)`) + `AVAudioUnitTimePitch` (`rate`: `1/32...32`, `overlap`: `8.0–16.0`) | [AVAudioUnitTimePitch](https://developer.apple.com/documentation/avfaudio/avaudiounittimepitch) · [enableManualRenderingMode](https://developer.apple.com/documentation/avfaudio/avaudioengine/enablemanualrenderingmode(_:format:maximumframecount:)) | System framework (AVFAudio) | **macOS 14.0+** (API since 10.10 / 10.13) | Qualify a bounded offline fallback before exposing ramp audio |
 | **Slow-motion optical flow** | `VTFrameRateConversionConfiguration` / `VTLowLatencyFrameInterpolationConfiguration` (shared from `Plans/40-frame-processing.md`) | [VTFrameRateConversionConfiguration](https://developer.apple.com/documentation/videotoolbox/vtframerateconversionconfiguration) | System framework (VideoToolbox) | **macOS 15.4+** (low-latency **macOS 26.0+**) | Core Image `Frame Blend` |
 | **Slow-motion frame blending** | Linear-light Core Image blend kernel (custom 5-line `CIColorKernel` blending `frameA` and `frameB` in linear Rec.709 light) | Built-in Core Image / Metal | System framework | **macOS 14.0+** | None needed (always available, < 0.5 ms/frame @ 4K) |
 
@@ -187,8 +187,9 @@ public struct SpeedRamp: Codable, Equatable, Sendable {
 ```
 
 - **Section representation:**
-  - Regular playable sections store `rate: RationalRate` (exact `numerator / denominator`, e.g., `1/2`, `2/1`, `30000/120000`, so high-fps conform has zero floating-point drift!), `ramp: SpeedRamp?`, `audioMode: SegmentAudioSpeedMode`, and `slowMotionMethod: SlowMotionMethod`.
-  - Freeze frames are first-class sections (`disposition = .freeze`, `freezeSourceTime: CMTime`, `freezeDuration: CMTime`), inserted by splitting at `freezeSourceTime` and placing the freeze section between the left and right playable sections. Because freeze sections hold a single source timestamp (`sourceStart == sourceEnd == freezeSourceTime`), they have zero source span and positive edited span `freezeDuration`, keeping all later source cut coordinates completely untouched!
+  - Regular playable sections store optional rate numerator and denominator fields, interpreted as a `RationalRate`. The default 1× omits both fields. Ramps, audio mode and slow-motion method use optional fields with compatible defaults as their render paths land.
+  - Store a freeze as a leading hold on a playable section at the freeze source time. Split the section first if needed. The hold stores an optional duration value and timescale plus a stable ID. The resolved mapping exposes a distinct freeze segment with zero source span and positive edited span. The stored section retains its existing disposition and unique source start, so sections keyed by source start remain distinguishable during Automation.
+  - Older releases ignore these optional fields and play the existing cuts at 1×. Saving in an older release drops the retime fields. The library continues to decode.
 - **Exact bidirectional time mapping:**
   - `TimelineSegment` gains `kind: Kind` (`.clip`, `.freeze`, `.gap`), `rate: Double`, `rationalRate: RationalRate?`, `ramp: SpeedRamp?`, `audioMode: SegmentAudioSpeedMode`, `slowMotionMethod: SlowMotionMethod`, `isConformed: Bool`, and `sourceTime(atEditedOffset:) -> (time: CMTime, instantaneousRate: Double)`.
   - For ordinary constant speed $r$: $\Delta t_{\text{edited}} = \Delta t_{\text{source}} / r$ (computed in rational `CMTime` using `CMTimeMultiplyByRatio` when `ramp == nil`).
@@ -227,19 +228,19 @@ When a timeline speed edit, freeze insertion, or conform transforms `oldTimeline
     - **Gap:** emits `(nil, T_k)` (black frame).
     - **Freeze:** caches the decoded `CVPixelBuffer` at `freezeSourceTime` once and re-emits it for every $T_k$ in the freeze span (zero redundant decode!).
     - **Conformed 1:1 slow-mo:** pops the next sequential decoded source frame directly (1:1 mapping, zero interpolation).
-    - **Fast-forward (`rate > 1`):** advances reader to the frame nearest `sourceTime` (or feeds adjacent frames into `VTMotionBlur` if motion blur from `Plans/40-frame-processing.md` is enabled).
+    - **Fast-forward (`rate > 1`):** emits the latest source sample at or before `sourceTime`. Compare on original-track timestamps so composition timestamp rounding cannot choose the previous frame at an exact boundary. Qualify the 7× off-grid join against preview. When motion blur from `Plans/40-frame-processing.md` is enabled, feed adjacent frames into `VTMotionBlur`.
     - **Slow-motion (`0 < rate < 1`, non-conformed):** holds `(prevFrame, nextFrame)` bracketing `sourceTime` with exact phase $\phi = (t_{\text{src}} - t_{\text{prev}}) / (t_{\text{next}} - t_{\text{prev}}) \in [0, 1]$:
-      - `.nearest`: emits `prevFrame` (or `nextFrame` if $\phi \ge 0.5$).
+      - `.nearest`: holds `prevFrame` until the next source sample begins, using the same sample choice as preview.
       - `.blend`: blends `prevFrame` and `nextFrame` by $\phi$ in linear light via Core Image.
       - `.opticalFlow` / `.automatic`: passes `(prevFrame, nextFrame, [Float(phi)])` to `Plans/40-frame-processing.md`'s `VTFrameRateConversionConfiguration` when eligible, otherwise uses the resolved Frame Blend path, resetting at segment/cut/freeze boundaries!
   - Note on interaction with `Plans/41-stabilisation.md`: `RetimedFrameScheduler` passes exact `sourceTime` (`CMTime`) into `GradeEngine.render`, so stabilisation interpolates the smooth camera trajectory smoothly across slow-motion intermediate frames!
 
-#### 2. Audio path (`AudioEditing.swift` & `VideoExport.swift`)
-- **Constant-speed segments (`keepPitch` / `varispeed`):**
-  - `TimelineEdits.asset(from:)` builds audio `AVCompositionTrackSegment`s scaled to `targetDuration` (inserting empty/silent segments for `.freeze`, `.gap`, and `.mute` segments).
-  - Preview: `AVPlayerItem.audioTimePitchAlgorithm` is set to `.spectral` (for `.keepPitch`) or `.varispeed` (if any segment uses `.varispeed`; if a clip mixes `.keepPitch` and `.varispeed` segments, assign separate composition audio tracks per algorithm or render mixed segments through the offline audio processor).
-  - Export (`VideoExport.swift` `AudioPipe`): **Crucial fix** — whenever `timeline.hasSpeedEdits`, `AudioPipe` MUST always use `AVAssetReaderAudioMixOutput` (never `AVAssetReaderTrackOutput`) and explicitly set `edited.audioTimePitchAlgorithm = .spectral` (or `.varispeed`), then apply `AudioEditing.inputParameters` (which also runs existing `AudioEditing.boundaryFades` 8 ms equal-power ramps at every speed change and freeze edge, followed by EQ/denoise/limiter!).
-  - Update `AudioEditing.boundaryFades(for:)` to also detect **rate discontinuities** between adjacent `AVCompositionTrackSegment`s (`abs(prevRate - nextRate) > 0.01`), guaranteeing click-free transitions even between two contiguous source segments that have different speeds!
+#### 2. Audio path (`AudioEditing.swift` & `AudioExportPipe.swift`)
+- **Constant-speed segments:**
+  - Round every absolute edited boundary to the output sample grid. Start and end each source run on that grid using its exact timeline mapping and the original track's time range. Merge adjacent source-contiguous runs at the same rate.
+  - Render each audible run from its own bounded original-track reader through `AVAudioSourceNode`, `AVAudioUnitTimePitch` and the engine’s direct output node. The output count comes from the edited run length. Place track leads, gaps and holds as silence outside the pitch unit.
+  - Both export and the preview ring consume the same interleaved PCM before volume, EQ, dynamics and delivery processing. The preview carrier provides edited timing for the audio tap. Qualify the carrier and supply silence when the ring has yet to fill a retimed slice.
+  - Check transient position as well as duration and pitch. Compare reads after a seek with a sequential render. At a converted sample rate, align decoder pre-roll to the phase established at the original run start. Measure isolated run edges and qualify overlapping fades at rate changes before enabling edits.
 - **Speed-ramp segments (variable rate within a segment):**
   - Implement `RampAudioRenderer` (`Sources/LuttyCore/SpeedRampAudio.swift`) using `AVAudioEngine` in offline manual rendering mode (`enableManualRenderingMode(.offline, format: float48kStereo, maximumFrameCount: 512)`) driving an `AVAudioPlayerNode` → `AVAudioUnitTimePitch` (with `overlap = 16.0` for both preview and export; `pitch = 0` for `.keepPitch` or linked pitch shift $1200 \log_2(\text{rate})$ cents for `.varispeed`).
   - Steps every 512 output frames, updating `timePitch.rate = Float(instantaneousRate)` smoothly along the ramp curve, writes a temporary PCM buffer/CAF cached in `AnalysisCache` (`Plans/00-ml-foundation.md`) for preview, and streams directly into `AudioPipe` during export—ensuring matching ramp audio using the same DSP settings and absolute source positions. Check a stereo transient across a rate change after latency compensation, with loudness measurement (`AudioEditing.measureLoudness`) and waveform bins (`AudioEditing.waveform`) operating on the retimed audio!
@@ -262,10 +263,10 @@ When a timeline speed edit, freeze insertion, or conform transforms `oldTimeline
 - `Sources/LuttyCore/VideoExport.swift` & `Sources/LuttyCore/ProductionExport.swift`:
   - Integrate `RetimedFrameScheduler` (wiring linear-light frame blending and `Plans/40-frame-processing.md`'s optical-flow interpolator for slow motion).
   - Honor `timeline.conformedFrameRate` in `ExportVideoSource` and `ProductionExport.Configuration.resolve`.
-  - Always route `AudioPipe` through `AVAssetReaderAudioMixOutput` with explicit `audioTimePitchAlgorithm` when `timeline.hasSpeedEdits`, and splice `RampAudioRenderer` PCM buffers for ramp segments.
+  - Feed retimed constant-speed PCM through the shared sample source and its exact edited frame positions. Ramp audio follows after the constant-speed path passes parity.
 - `Sources/LuttyCore/AudioEditing.swift`:
-  - Detect rate discontinuities in `boundaryFades(for:)` so adjacent speed-changed segments get 8 ms equal-power cross-ramps.
-  - Update `waveform(for:bins:)` and `measureLoudness(for:edits:)` to read through the retimed audio composition (including ramp audio buffers).
+  - Share the retimed audio plan across the preview feed, waveform, loudness analysis and export. Apply fades and verified rate-change crossfades on the edited sample grid.
+  - Keep the existing reader and AAC passthrough path for unretimed clips.
 - `Sources/LuttyCore/EditHistory.swift`, `Sources/LuttyCore/AutomationWorkflow.swift`, `Sources/LuttyCore/Shortcuts.swift`, `Sources/LuttyCore/TutorialGuide.swift`:
   - Descriptive timeline history labels, atomic timeline + overlay transactions, `AutomationChange` speed/freeze/ramp serialization, shortcuts (`insertFreezeFrame`, `openSegmentSpeed`, `resetSegmentSpeed`), and `speed` tutorial.
 - `Sources/LuttyApp/TimelineEditor.swift`, `Sources/LuttyApp/TransportView.swift`, `Sources/LuttyApp/AudioTimeline.swift`, `Sources/LuttyApp/BatchPanel.swift`, `Sources/LuttyApp/LuttyApp.swift`, `Sources/LuttyApp/LibraryStore.swift`:
@@ -376,8 +377,8 @@ lutty-cli --workspace "$session" timeline ramp SEGMENT_ID \
 
 ## Stages
 
-1. **Stage 1 — `SpeedChanges.swift` & `TimelineEdits` rational speed/freeze/ramp model:** Implement `RationalRate`, `SpeedRamp` (monotone Hermite + integration/inversion), freeze sections, conform ratio, `TimelineRetimingMap`, and comprehensive pure-math unit tests.
-2. **Stage 2 — Constant-speed & freeze composition + pitch-preserved export:** Update `TimelineEdits.asset(from:)`, `AudioEditing.boundaryFades` (rate discontinuities), `VideoExport.swift` `AudioPipe` (`AVAssetReaderAudioMixOutput` + `.spectral`/`.varispeed`), and `RetimedFrameScheduler` (nearest + linear-light `.blend` + freeze hold + 1:1 conform). Verify 440 Hz FFT pitch test and 120→30 fps conform test.
+1. **Stage 1 — Rational retiming model:** The shared segment map stores constant rates and leading holds with legacy-compatible optional keys. Exact boundary, malformed optional data and legacy replay tests cover the map. Rendering and frame stepping guard the new state until Stage 2. Add ramps and conform once the constant-rate picture, audio and Automation contracts agree.
+2. **Stage 2 — Constant-speed and freeze rendering:** Build an exact sample plan, isolated offline time pitch and shared PCM adapters for preview and export. Qualify source boundaries, seeks, transient timing, fades and channel layouts before lifting the playback guard. Qualify picture scheduling on the same map, including the exact output grid, freeze holds and preview/export frame parity.
 3. **Stage 3 — Optical-flow slow motion integration:** Connect `RetimedFrameScheduler`'s `.opticalFlow` / `.automatic` path to `Plans/40-frame-processing.md`'s `VTFrameRateConversionConfiguration` with the Frame Blend fallback, verifying cut/freeze discontinuity resets.
 4. **Stage 4 — Continuous speed-ramp audio (`SpeedRampAudio.swift`):** Implement `RampAudioRenderer` with `AVAudioEngine` offline manual rendering + `AVAudioUnitTimePitch`, `AnalysisCache` caching, and waveform/loudness integration.
 5. **Stage 5 — App UI (`SegmentSpeedPopover.swift`, `TimelineEditor.swift`, `BatchPanel.swift`):** Add segment badges, Speed popover, Freeze button, contextual High-FPS Conform chip, ramp curve editor, atomic overlay retiming, `EditHistory`, `AutomationWorkflow`, and `Shortcuts`.
@@ -387,7 +388,7 @@ lutty-cli --workspace "$session" timeline ramp SEGMENT_ID \
 
 ## Risks and open questions
 
-- **Mixed pitch algorithms in one `AVPlayerItem`:** `AVPlayerItem.audioTimePitchAlgorithm` is item-wide, whereas a user could theoretically set segment 1 to `Keep Pitch` (`.spectral`) and segment 2 to `Varispeed` (`.varispeed`). Mitigation: if all non-muted segments agree (99% of clips), set the single algorithm directly; if a clip mixes both, route `.varispeed` segments through `RampAudioRenderer` (cached PCM) so preview and export still match seamlessly.
-- **Audio pitch quality at extreme slow-mo (`0.1×–0.2×`):** Apple's `.spectral` algorithm supports down to `1/32×`, but below `0.25×` spectral smearing ("phasiness") becomes audible. Mitigation: auto-switch `audioMode` to `.mute` when a user drags below `0.25×` or above `4×`, while still allowing manual override back to `Keep Pitch` or `Varispeed`.
+- **Mixed pitch modes:** Assign the requested pitch behaviour per run. Keep the preview carrier on the edited sample clock and use the PCM adapter for audible frames.
+- **Audio pitch quality at extreme slow-mo (`0.1×–0.2×`):** Qualify speech and musical transients at the limits of the supported rate range. Mitigation: auto-switch `audioMode` to `.mute` when a user drags below `0.25×` or above `4×`, while still allowing manual override back to `Keep Pitch` or `Varispeed`.
 - **Variable frame rate (VFR) high-fps footage:** Some phones record nominal 120 fps clips with occasional dropped/VFR intervals. During 1:1 conform, emit frames strictly in decoded presentation order at uniform `1 / targetFPS` steps (matching industry NLE "Interpret Footage" conform behavior) while flagging any dropped-frame telemetry in `media info` warnings.
 - **Future video transitions (cross-dissolve, fade):** Reserving explicit transition handle clamping in Stage 1 ensures that when clip transitions are added later, a 0.5 s cross-dissolve into a `0.5×` segment consumes `0.25 s` of source media rather than `0.5 s`, avoiding frozen tail frames inside transitions.

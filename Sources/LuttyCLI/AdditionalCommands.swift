@@ -5,6 +5,7 @@ enum AdditionalCommands {
     struct Defaults: Codable {
         var input: String?
         var auto: String?
+        var enhance: Bool?
     }
 
     static func workspace(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
@@ -34,7 +35,8 @@ enum AdditionalCommands {
 
     static func recordMedia(_ files: [String], in state: inout WorkspaceState) {
         guard !files.isEmpty else { return }
-        let defaults = state.folderDefaults?[state.folder ?? ""] ?? Defaults()
+        var defaults = state.folderDefaults?[state.folder ?? ""] ?? Defaults()
+        defaults.enhance = nil
         if state.inheritedDefaults == nil { state.inheritedDefaults = [:] }
         for file in files where state.inheritedDefaults?[file] == nil {
             state.inheritedDefaults?[file] = defaults
@@ -63,6 +65,10 @@ enum AdditionalCommands {
         if let mode = command["auto"] {
             defaults.auto = try command.choice(mode, from: ["off", "default", "auto", "color", "tone"], label: "Auto mode")
         }
+        if let enhance = command["enhance"] {
+            guard state.folder != nil else { throw CLIError.usage("Open a folder to set Enhance on open.") }
+            defaults.enhance = try command.choice(enhance, from: ["on", "off"], label: "Enhance on open") == "on" ? true : nil
+        }
         let result = try json(defaults)
         guard !command.options.isEmpty else { return (result, nil) }
         recordMedia(state.files, in: &state)
@@ -82,7 +88,8 @@ enum AdditionalCommands {
         }
         let result = ["old": old, "new": new]
         guard old != new else { return (result, nil) }
-        guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil else {
+        guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil,
+              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil else {
             throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
         }
 
@@ -94,6 +101,8 @@ enum AdditionalCommands {
         if state.inheritedDefaults == nil { state.inheritedDefaults = [:] }
         state.inheritedDefaults?[new] = defaults
         if let decision = state.decisions.removeValue(forKey: old) { state.decisions[new] = decision }
+        if let moments = state.momentsByFile?.removeValue(forKey: old) { state.momentsByFile?[new] = moments }
+        if let record = state.enhanceByFile?.removeValue(forKey: old) { state.enhanceByFile?[new] = record }
         if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
         state.files = state.files.map { $0 == old ? new : $0 }
         state.dropped = state.dropped.map { $0 == old ? new : $0 }

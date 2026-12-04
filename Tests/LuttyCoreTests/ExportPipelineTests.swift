@@ -9,6 +9,19 @@ import Testing
     @Test(.tags(.media), .mediaTest) func aacPlanAndEncodeAgreement() async throws {
         let directory = try pipelineScratch()
         defer { try? FileManager.default.removeItem(at: directory) }
+        let toneDuration = 0.8
+
+        func checkDecodedTone(_ url: URL, expectedChannels: Int) async throws {
+            let decoded = try await decodeAudio(url)
+            try #require(decoded.rate > 0)
+            #expect(decoded.channels == expectedChannels)
+            // Allow for codec priming and padding while checking both ends of the tone.
+            let edgeDuration = 0.1
+            let edgeSamples = Int(decoded.rate * edgeDuration) * decoded.channels
+            #expect(abs(Double(decoded.frames) / decoded.rate - toneDuration) < edgeDuration)
+            #expect(decoded.samples.prefix(edgeSamples).contains { abs($0) > 0.01 })
+            #expect(decoded.samples.suffix(edgeSamples).contains { abs($0) > 0.01 })
+        }
 
         // Every advertised bitrate for stereo, mono, and automatic must be accepted by AudioExportConfig.
         for mode in [DeliveryBudget.Audio.automatic, .stereo, .mono] {
@@ -21,7 +34,7 @@ import Testing
 
         // Stereo 48 kHz LPCM movie for testing low-bitrate HE-AAC and validation agreement.
         let stereo48 = try await makeToneMovie(in: directory, name: "stereo48.mov",
-                                               sampleRate: 48_000, channels: 2, duration: 2.0)
+                                               sampleRate: 48_000, channels: 2, duration: toneDuration)
 
         // Invalid bitrates must be rejected at planning time before encode starts.
         for badSettings: [String: String] in [
@@ -60,11 +73,12 @@ import Testing
             #expect(Int(asbd.mChannelsPerFrame) == expectedChannels)
             #expect(asbd.mSampleRate == 48_000)
             #expect(asbd.mFormatID == (expectHEAAC ? kAudioFormatMPEG4AAC_HE : kAudioFormatMPEG4AAC))
+            try await checkDecodedTone(out, expectedChannels: expectedChannels)
         }
 
         // 44.1 kHz source preserves 44.1 kHz sample rate when re-encoded to AAC.
         let stereo44 = try await makeToneMovie(in: directory, name: "stereo44.mov",
-                                               sampleRate: 44_100, channels: 2, duration: 2.0)
+                                               sampleRate: 44_100, channels: 2, duration: toneDuration)
         let out44 = directory.appending(path: "reencode44.mp4")
         try await ProductionExport.run(source: stereo44, grade: Grade(), destination: out44,
                                        preset: "custom", aspect: "keep", includeLocation: false,
@@ -74,6 +88,7 @@ import Testing
         let desc44 = try #require(try await track44.load(.formatDescriptions).first)
         let asbd44 = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(desc44)?.pointee)
         #expect(asbd44.mSampleRate == 44_100)
+        try await checkDecodedTone(out44, expectedChannels: 2)
 
         // Untouched AAC packets are copied verbatim even with a higher preset bitrate.
         let aacSource = directory.appending(path: "source96k.mp4")
@@ -93,6 +108,7 @@ import Testing
         #expect(!originalPackets.isEmpty)
         let packetsAreUnchanged = outputPackets == originalPackets
         #expect(packetsAreUnchanged)
+        try await checkDecodedTone(passthroughOut, expectedChannels: 2)
     }
 
     @Test(.tags(.media), .mediaTest) func surround51DownmixPeakBoundAndCoefficients() async throws {

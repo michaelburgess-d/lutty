@@ -146,30 +146,56 @@ private func p3Red() -> CIImage {
 
 // MARK: - CD-04 Per-frame HDR output decision
 
-private func taggedBuffer(white: UInt8, transfer: CFString, primaries: CFString) throws -> CVPixelBuffer {
+private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFString?) throws -> CVPixelBuffer {
     var created: CVPixelBuffer?
     #expect(CVPixelBufferCreate(nil, 4, 4, kCVPixelFormatType_32BGRA, nil, &created) == kCVReturnSuccess)
     let pixels = try #require(created)
+    if let transfer { CVBufferSetAttachment(pixels, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate) }
+    if let primaries { CVBufferSetAttachment(pixels, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate) }
     CVPixelBufferLockBaseAddress(pixels, [])
+    defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
     let base = try #require(CVPixelBufferGetBaseAddress(pixels)).assumingMemoryBound(to: UInt8.self)
+    let rowBytes = CVPixelBufferGetBytesPerRow(pixels)
     for y in 0..<4 {
         for x in 0..<4 {
-            let pixel = base.advanced(by: y * CVPixelBufferGetBytesPerRow(pixels) + x * 4)
-            (pixel[0], pixel[1], pixel[2], pixel[3]) = (white, white, white, 255)
+            let pixel = base.advanced(by: y * rowBytes + x * 4)
+            (pixel[0], pixel[1], pixel[2], pixel[3]) = (rgb.z, rgb.y, rgb.x, 255)
         }
     }
-    CVPixelBufferUnlockBaseAddress(pixels, [])
-    CVBufferSetAttachment(pixels, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate)
-    CVBufferSetAttachment(pixels, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate)
     return pixels
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func explicitHLGOverridesTransferAndKeepsTaggedPrimaries() throws {
+    let engine = GradeEngine()
+    let code = SIMD3<UInt8>(175, 125, 100)
+    let rec709 = kCVImageBufferColorPrimaries_ITU_R_709_2
+    let mistagged = try taggedBuffer(rgb: code, transfer: kCVImageBufferTransferFunction_ITU_R_709_2, primaries: rec709)
+    let taggedHLG = try taggedBuffer(rgb: code, transfer: kCVImageBufferTransferFunction_ITU_R_2100_HLG, primaries: rec709)
+    let taggedPQ = try taggedBuffer(rgb: code, transfer: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, primaries: rec709)
+    let untagged = try taggedBuffer(rgb: code, transfer: nil, primaries: nil)
+    func working(_ pixels: CVPixelBuffer, input: InputProfile) -> SIMD3<Float> {
+        let image = engine.videoFrame(pixels, orientation: .identity, input: input)
+        return rgb(pixel(image, 1, 1, engine: engine))
+    }
+
+    let signal = SIMD3(Float(code.x), Float(code.y), Float(code.z)) / 255
+    let decoded = working(mistagged, input: .hlg)
+    #expect(close(working(mistagged, input: .display), signal, 0.003))
+    #expect(!close(decoded, signal, 0.03))
+    #expect(close(decoded, HDRToneMapping.workingValue(signal: signal, transfer: .hlg, primaries: .rec709), 0.003))
+    #expect(close(working(taggedHLG, input: .display), decoded, 0.003))
+    #expect(close(working(taggedHLG, input: .hlg), decoded, 0.003))
+    #expect(close(working(taggedPQ, input: .hlg), decoded, 0.003))
+    #expect(close(working(untagged, input: .hlg), HDRToneMapping.workingValue(signal: signal, transfer: .hlg), 0.003))
+    #expect(VideoTransfer.of(mistagged) == .sdr)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func hlgOutputRestoresHighlightsOnlyForFramesThatReceivedTheHDRShoulder() throws {
     let engine = GradeEngine()
     // Two frames of one track described as both SDR and HLG.
-    let sdr = try taggedBuffer(white: 255, transfer: kCVImageBufferTransferFunction_ITU_R_709_2,
+    let sdr = try taggedBuffer(rgb: SIMD3(repeating: 255), transfer: kCVImageBufferTransferFunction_ITU_R_709_2,
                                primaries: kCVImageBufferColorPrimaries_ITU_R_709_2)
-    let hlg = try taggedBuffer(white: 255, transfer: kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+    let hlg = try taggedBuffer(rgb: SIMD3(repeating: 255), transfer: kCVImageBufferTransferFunction_ITU_R_2100_HLG,
                                primaries: kCVImageBufferColorPrimaries_ITU_R_2020)
     func signal(_ pixels: CVPixelBuffer, input: InputProfile, expands: Bool? = nil) -> Float {
         let working = engine.videoFrame(pixels, orientation: .identity, input: input)
@@ -182,6 +208,10 @@ private func taggedBuffer(white: UInt8, transfer: CFString, primaries: CFString)
     let sdrWhite = signal(sdr, input: .display), hlgPeak = signal(hlg, input: .display)
     #expect(abs(sdrWhite - 0.75) < 0.01, "SDR white \(sdrWhite)")
     #expect(abs(hlgPeak - 1) < 0.02, "HLG peak \(hlgPeak)")
+    #expect(GradeEngine.receivesHDRInputTransform(sdr, input: .hlg))
+    let forcedPeak = signal(sdr, input: .hlg)
+    #expect(abs(forcedPeak - hlgPeak) < 0.02, "Forced HLG peak \(forcedPeak)")
+    #expect(abs(signal(sdr, input: .hlg, expands: false) - 0.75) < 0.01)
     // The track-wide decision expanded the SDR frame to the 1000 cd/m² peak.
     #expect(signal(sdr, input: .display, expands: true) > 0.95)
     // A log reading of an HDR-tagged buffer bypasses the HDR input transform, so its white is not expanded either.

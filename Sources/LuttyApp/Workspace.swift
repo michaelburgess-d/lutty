@@ -30,6 +30,8 @@ final class Workspace: ObservableObject {
     /// Set once `unify` exists, so quitting can ask about its work without creating it.
     var unifyLoaded = false
     let tutorials = GuidedTutorials()
+    /// The ⌘K palette's search, results and local usage counts (CommandPalette.swift).
+    let commandPalette = CommandPaletteModel()
     @Published private(set) var nativeFullscreen = false
     @Published var previewMode = PreviewMode.editor
     @Published var previewGallery = UserDefaults.standard.string(forKey: "LuttyPreviewGallery")
@@ -120,7 +122,7 @@ final class Workspace: ObservableObject {
     func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
         LuttyCore.PreviewLayout(in: size, transport: trayTransport, mode: previewMode,
                                 hasFilmstrip: showsTraySelector, hasPhotoStyles: hasPhotoStyles,
-                                mediaGallery: previewGallery)
+                                mediaGallery: previewGallery, hasMoments: hasMomentLane)
     }
 
     /// What the shared tray's transport controls on the current tab.
@@ -164,14 +166,32 @@ final class Workspace: ObservableObject {
                                tint: grade.picture.tint)
         page = .generation
     }
-    @Published var selection: URL?
-    @Published var media: [URL] = [] { didSet { invalidateMediaLists() } }
-    @Published var examples: [URL] = [] { didSet { cachedExamples = nil } }
+    @Published var selection: URL? {
+        // Enhance: a run for the previous file is cancelled and never lands (WorkspaceEnhance.swift).
+        didSet { if oldValue != selection { enhanceSelectionChanged() } }
+    }
+    @Published var media: [URL] = [] {
+        didSet {
+            invalidateMediaLists()
+            refreshMediaCatalog(retryFailed: true)
+        }
+    }
+    @Published var examples: [URL] = [] {
+        didSet {
+            cachedExamples = nil
+            refreshMediaCatalog()
+        }
+    }
     @Published var showExamples = true
     @Published var mediaSelection: Set<URL> = []
     @Published var mediaSearch = "" { didSet { invalidateMediaLists() } }
     @Published var mediaKind = MediaKind.all { didSet { invalidateMediaLists() } }
-    @Published var mediaSort = MediaSort.name { didSet { invalidateMediaLists() } }
+    @Published var mediaSort = MediaSort.name { didSet { mediaOrderChanged(oldValue != mediaSort) } }
+    @Published var mediaGroup = MediaGroup.none { didSet { mediaOrderChanged(oldValue != mediaGroup) } }
+    /// Metadata filters, applied before sorting and grouping. Session-only, like search.
+    @Published var mediaFilter = MediaFilterState() { didSet { mediaOrderChanged(oldValue != mediaFilter) } }
+    /// Capture metadata for the catalog-backed sorts, groups and filters, loaded only while one is chosen.
+    let mediaCatalog = MediaCatalog()
     @Published var includeSubfolders = false
     @Published var styleSearch = ""
     @Published var searchFocusRequest = 0
@@ -189,16 +209,23 @@ final class Workspace: ObservableObject {
     var folderScanRequest = 0
     var requestedFolder: URL?
     var mediaDates: [URL: Date] = [:]
+    @Published var mediaInfoRevision = 0
     var pendingPosters: Set<URL> = []
     var selectionAnchor: URL?
     private var cachedMedia: [URL]?
     private var cachedMarkedMedia: (revision: Int, urls: [URL])?
     private var cachedExamples: [URL]?
 
-    private func invalidateMediaLists() {
+    func invalidateMediaLists() {
         cachedMedia = nil
         cachedMarkedMedia = nil
         cachedExamples = nil
+    }
+
+    private func mediaOrderChanged(_ changed: Bool) {
+        guard changed else { return }
+        invalidateMediaLists()
+        refreshMediaCatalog()
     }
 
     var visibleMedia: [URL] {
@@ -223,6 +250,8 @@ final class Workspace: ObservableObject {
             return (mediaKind == .all || mediaKind == kind) &&
                 (mediaSearch.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(mediaSearch))
         }
+        // Name and Modified without a group or metadata filter keep the immediate scan-based order.
+        if mediaCatalogNeeded { return catalogOrdered(filtered) }
         return filtered.sorted { left, right in
             if mediaSort == .modified {
                 let a = mediaDates[left] ?? .distantPast
@@ -283,7 +312,9 @@ final class Workspace: ObservableObject {
         }
         automation.sliderEditing(editing)
     }
-    @Published var selectedTextOverlay: UUID?
+    @Published var selectedTextOverlay: UUID? {
+        didSet { if selectedTextOverlay != nil { selectedMomentID = nil } }
+    }
     @Published var styleBrush = StyleBrushSettings()
     /// True while Auto Style Controls measures the picture.
     @Published var styleAutoRunning = false
@@ -292,6 +323,7 @@ final class Workspace: ObservableObject {
     var styleAutoTask: Task<Void, Never>?
     /// Set while Auto Style Controls commits, so a recording stores the method and controls, not the numbers.
     var recordedStyleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)?
+    var recordedEnhance: EnhanceRecording?
 
     var activeBrushMask: StyleMaskMode? {
         guard page == .looks, styleBrush.enabled, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
@@ -378,6 +410,16 @@ final class Workspace: ObservableObject {
         autoResults = autoResults.filter { key, _ in key.technical.map { !ids.contains($0) } ?? true }
         if let technical = loadedAutoKey?.technical, ids.contains(technical) { loadedAutoKey = nil }
     }
+    // Personal Auto (WorkspacePersonalAuto.swift). Rendering uses only the grade's stored `autoBias`.
+    /// The Picture values each item's nudge is measured from, for this session.
+    var personalAutoBaselines: [URL: PersonalAutoBaseline] = [:]
+    /// The selected item's resolved My Auto preference, read off the main thread.
+    @Published var personalAutoPreference: PersonalAutoPreference?
+    @Published var personalAutoReview: PersonalAutoReview?
+    @Published var personalAutoNotice: String?
+    /// Increment for each edit request and each preference refresh, so a read that finishes late is dropped.
+    var personalAutoRequest = 0
+    var personalAutoPreferenceRequest = 0
     @Published var compareMode: String?
     var applyingCreativeStyles: Bool {
         grade.look != nil || grade.styleLayers.contains { $0.enabled && $0.styleKey != nil }
@@ -544,6 +586,7 @@ final class Workspace: ObservableObject {
     }
 
     @Published var status = "Open a folder or drop files to start."
+    @Published private(set) var clearingAnalysisCache = false
     @Published var previewLoadFailed = false
     @Published var matroskaOpenFailed = false
     @Published var exporting = false
@@ -564,7 +607,11 @@ final class Workspace: ObservableObject {
     @Published var exportFillColor = "000000"
     @Published var exportDirectory: URL?
     @Published var deliveryBudget = DeliveryBudget()
-    @Published var batchSelection: Set<URL> = []
+    @Published var batchSelection: Set<URL> = [] {
+        didSet {
+            if oldValue != batchSelection, batchEnhance.running { batchEnhanceMembershipChanged() }
+        }
+    }
     /// The last file added to or removed from the Batch selection; shift-click in the media selector extends from it.
     var batchSelectionAnchor: URL?
     @Published var batchTarget = ExportTarget.custom
@@ -582,11 +629,12 @@ final class Workspace: ObservableObject {
     @Published var exportJobs: [AppExportJob] = []
     var exportTasks: [UUID: Task<Void, Never>] = [:]
     /// A batch whose recipe runs Auto Frame, while it is analysed and before its exports are queued.
-    var exportPreparation: (id: UUID, task: Task<Void, Never>)?
+    @Published var exportPreparation: (id: UUID, task: Task<Void, Never>)?
     var pausedExportVolumes: Set<String> = []
     var activeExportStorage: [UUID: ExportFailure.Storage] = [:]
     var exportSpaceRetries: [UUID: Set<String>] = [:]
     @Published var duration = 0.0
+    var sourceDurationTime = CMTime.zero
     @Published var sourceDuration = 0.0 {
         didSet { refreshTimelineSegments() }
     }
@@ -602,7 +650,11 @@ final class Workspace: ObservableObject {
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
     weak var audioPlaybackItem: AVPlayerItem?
 
-    @Published var selectedTimelineSegment: UUID?
+    @Published var selectedTimelineSegment: UUID? {
+        didSet { if selectedTimelineSegment != nil { selectedMomentID = nil } }
+    }
+    @Published var selectedMomentID: UUID?
+    var momentMarkerFocused = false
     var gapFrame = false
     var showingTimelineGap: Bool { gapFrame }
 
@@ -669,7 +721,8 @@ final class Workspace: ObservableObject {
                 oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
                 oldValue.geometry != grade.geometry ||
-                oldValue.autoMode != grade.autoMode || oldValue.picture != grade.picture ||
+                oldValue.autoMode != grade.autoMode || oldValue.autoBias != grade.autoBias ||
+                oldValue.picture != grade.picture ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio {
                 if !switchingMedia, !applyingEditHistory, let selection {
@@ -685,7 +738,10 @@ final class Workspace: ObservableObject {
                                            holdsOpen: gesture != nil,
                                            resetCuts: editIntent?.resetCuts ?? false,
                                            autoFrameMode: editIntent == nil ? nil : recordedAutoFrameMode,
-                                           styleAuto: editIntent == nil ? nil : recordedStyleAuto)
+                                           styleAuto: editIntent == nil ? nil : recordedStyleAuto,
+                                           enhance: editIntent == nil ? nil : recordedEnhance)
+                        // Turning framing or loudness on by hand allows that Enhance step again. Undo never does.
+                        enhanceDirectEditCommitted(from: oldValue, to: grade, asset: selection)
                     }
                 }
                 updateSavedDecision()
@@ -855,6 +911,37 @@ final class Workspace: ObservableObject {
     var stillLensCorrection: Bool?
     @Published var autoFraming = false
 
+    // MARK: Enhance storage (WorkspaceEnhance.swift)
+    /// Session-only results per file, read by the Enhance bar's chips. Never saved. Saved Frame and Audio opt-outs
+    /// live in `snapshot.enhanceByFile`; this revision redraws the bar when one changes without an edit.
+    @Published var enhanceReceipts: [URL: EnhanceReceipt] = [:]
+    @Published var enhancePreferenceRevision = 0
+    /// A failure or "nothing to change" note, shown in the bar only for the file it belongs to.
+    @Published var enhanceNotice: (asset: URL, text: String)?
+    /// The file a run is analysing, from the press until its result lands or is dropped.
+    @Published var enhancingAsset: URL?
+    /// True once a run has taken over 500 ms, so quick runs never flash a spinner.
+    @Published var enhanceSpinner = false
+    var enhanceTask: Task<Void, Never>?
+    var enhanceSpinnerTask: Task<Void, Never>?
+    /// Bumped by every run and cancel, so a superseded result can tell it belongs to nobody.
+    var enhanceRequest = 0
+    /// Batch Enhance (WorkspaceBatchEnhance.swift): progress and the last run's summary, then its run and request.
+    @Published var batchEnhance = BatchEnhanceState()
+    var batchEnhanceTask: Task<Void, Never>?
+    var batchEnhanceRequest = 0
+    /// Enhance on Open (WorkspaceFolderEnhance.swift): the open folder's setting, its one serial run and request,
+    /// the run's Jobs row, a re-check for files added mid-run, the pause while other work runs, and per-session
+    /// analysis failures by path and revision.
+    @Published var folderEnhanceEnabled = false
+    var folderEnhanceTask: Task<Void, Never>?
+    var folderEnhanceRequest = 0
+    var folderEnhanceJob: UUID?
+    var folderEnhanceRecheck = false
+    var folderEnhanceWaiter: CheckedContinuation<Void, Never>?
+    var folderEnhanceWatch: AnyCancellable?
+    var folderEnhanceFailures: [String: UnifyFileFingerprint] = [:]
+
     private func labelEdit(from original: Grade) -> (label: String, scope: EditScope) {
         if original.timeline != grade.timeline { return ("Edit Timeline", .timeline) }
         if original.audio != grade.audio { return ("Adjust Audio", .audio) }
@@ -980,6 +1067,31 @@ final class Workspace: ObservableObject {
         Task { [styleThumbnails] in await styleThumbnails.reset(to: generation) }
         do { _ = try PreviewCache().clear(); status = "Preview cache cleared." }
         catch { status = error.localizedDescription }
+    }
+
+    /// Removes reusable analysis records on a background task.
+    func clearAnalysisCache() {
+        guard !clearingAnalysisCache else { return }
+        clearingAnalysisCache = true
+        status = "Emptying analysis cache…"
+        Task { [weak self] in
+            let outcome = await Task.detached(priority: .utility) { () -> Result<Int, any Error>? in
+                guard let cache = AnalysisCache.shared else { return nil }
+                return Result { try cache.clear() }
+            }.value
+            guard let self else { return }
+            self.clearingAnalysisCache = false
+            switch outcome {
+            case nil:
+                self.status = "The analysis cache is disabled."
+            case .success(let removed):
+                self.status = removed == 0
+                    ? "Analysis cache is already empty."
+                    : "Analysis cache emptied (\(removed) \(removed == 1 ? "entry" : "entries") removed)."
+            case .failure(let error):
+                self.status = "Couldn’t empty the analysis cache: \(error.localizedDescription)"
+            }
+        }
     }
 
     func copyDebugInfo() {

@@ -7,10 +7,6 @@ if ! command -v rsvg-convert >/dev/null; then
     exit 1
 fi
 
-build_args=(-c release)
-if [[ ${LUTTY_UNIVERSAL:-0} == 1 ]]; then
-    build_args+=(--arch arm64 --arch x86_64)
-fi
 version=${LUTTY_VERSION:-0.1.0}
 build_number=${LUTTY_BUILD_NUMBER:-2}
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then
@@ -22,14 +18,13 @@ bundle="$output_dir/Lutty.app"
 
 lutty_pin_release_toolchain
 lutty_lock_build
-binaries=$(lutty_swift build "${build_args[@]}" --show-bin-path)
+binaries=$(lutty_swift build "${lutty_release_build_args[@]}" --show-bin-path)
 
 model_bundle="$binaries/Lutty_CRNNoise.bundle"
 
 release_cache_entry() {
     local commit=${LUTTY_RELEASE_COMMIT:-}
     local changes
-    [[ ${LUTTY_UNIVERSAL:-0} == 1 ]] || return 1
     [[ -n $commit && $commit == "$(git rev-parse HEAD)" ]] || return 1
     # The package builds from its manifest and Sources, with no external
     # dependencies. Any local input makes SwiftPM responsible for reuse.
@@ -37,7 +32,7 @@ release_cache_entry() {
         -- 'Package*.swift' Package.resolved Sources) || return 1
     [[ -z $changes && -x $binaries/Lutty && -x $binaries/lutty-cli ]] || return 1
     printf '%s\n' "$commit" "$lutty_release_compiler" "$lutty_release_sdk_build" \
-        "${build_args[@]}" "${lutty_swift_flags[@]}"
+        "${lutty_release_build_args[@]}" "${lutty_swift_flags[@]}"
     /usr/bin/shasum -a 256 "$binaries/Lutty" "$binaries/lutty-cli" \
         "$model_bundle/Contents/Resources/rnnoise-model.lzfse" "$model_bundle/Contents/Resources/COPYING"
 }
@@ -47,13 +42,20 @@ release_cache_entry() {
 # products directly. Keep the record in .build so SwiftPM clean removes it.
 cache_record=.build/lutty-release-products
 cache_entry=$(release_cache_entry) || cache_entry=
-if [[ -n $cache_entry && -f $cache_record && $cache_entry == "$(<"$cache_record")" ]]; then
-    printf '%s\n' 'Reusing Lutty and lutty-cli release binaries.' >&2
-else
-    lutty_swift build "${build_args[@]}"
-    if cache_entry=$(release_cache_entry); then
-        printf '%s\n' "$cache_entry" >"$cache_record"
+if [[ -z $cache_entry || ! -f $cache_record || $cache_entry != "$(<"$cache_record")" ]]; then
+    lutty_swift build "${lutty_release_build_args[@]}"
+    cache_entry=
+fi
+for executable in Lutty lutty-cli; do
+    if [[ $(/usr/bin/lipo -archs "$binaries/$executable") != arm64 ]]; then
+        printf 'Expected an arm64-only executable at %s\n' "$binaries/$executable" >&2
+        exit 1
     fi
+done
+if [[ -n $cache_entry ]]; then
+    printf '%s\n' 'Reusing Lutty and lutty-cli release binaries.' >&2
+elif cache_entry=$(release_cache_entry); then
+    printf '%s\n' "$cache_entry" >"$cache_record"
 fi
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$binaries/Lutty" "$bundle/Contents/MacOS/Lutty"

@@ -8,11 +8,12 @@ usage() {
 Usage: $0 [debug|release] [--clean] [--profile]
 
 Time the first build and two unchanged repeats for each debug target, or for
-the universal release graph. --clean runs swift package clean before each
-target and clears existing debug and release artifacts. --profile requires
-debug --clean and replays type-checking with timing diagnostics after each
-target's timed builds. LUTTY_NATIVE_DEBUG=1 selects the native backend for
-debug timings without --profile. Logs and timings go under dist/build-bench.
+the arm64 SwiftPM release graph (release-arm64 in the logs). --clean runs
+swift package clean before each target and clears existing debug and release
+artifacts. --profile requires debug --clean and replays type-checking with
+timing diagnostics after each target's timed builds. LUTTY_NATIVE_DEBUG=1
+selects the native backend for debug timings without --profile. Logs and
+timings go under dist/build-bench.
 EOF
 }
 
@@ -116,7 +117,7 @@ benchmark() {
 }
 
 if [[ $mode == release ]]; then
-    benchmark universal -c release --arch arm64 --arch x86_64
+    benchmark release-arm64 "${lutty_release_build_args[@]}"
 else
     for target in LuttyCore LuttyApp LuttyCLI LuttyCoreTests; do
         benchmark "$target" --target "$target"

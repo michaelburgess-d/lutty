@@ -167,8 +167,8 @@ extension Grade {
                 warnings.append("The Input Style and “\(look.title)” both look like log-to-display transforms, "
                     + "so the log conversion is applied twice.")
             } else {
-                warnings.append("“\(look.title)” looks like a log-to-display transform, but the input is display "
-                    + "Rec.709. For log footage, set Input to the camera log profile and use it as the Input Style.")
+                warnings.append("“\(look.title)” looks like a log-to-display transform. For log footage, set Input "
+                    + "to the camera log profile and choose this LUT as the Input Style.")
             }
         }
         return warnings

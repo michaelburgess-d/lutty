@@ -4,7 +4,7 @@ Lutty is a native macOS editor for styling stills and video. The SwiftUI app and
 
 ## Install on macOS
 
-Lutty runs on Apple silicon and Intel Macs with macOS 14 or later. Quit Lutty before updating.
+Lutty requires Apple silicon and macOS 14 or later for releases after v0.3.0. Intel Macs can use the tagged install command in the v0.3.0 release notes. Quit Lutty before updating. [v0.3.0 release notes](https://github.com/michaelburgess-d/lutty/releases/tag/v0.3.0)
 
 ```sh
 (installer=$(mktemp -t lutty-install) && trap 'rm -f "$installer"' EXIT && curl -fsSL https://github.com/michaelburgess-d/lutty/releases/latest/download/install.sh -o "$installer" && sudo /bin/bash "$installer")
@@ -14,18 +14,28 @@ The installer verifies the release archive's SHA-256 checksum, signs Lutty ad ho
 
 ## Build from source
 
-Requires macOS 14 or later and a Swift 6 toolchain. Release builds use Command Line Tools 27.0, Apple Swift 6.4.0.34.1 and macOS SDK build 26A425. For development, run `Scripts/build.sh core` or `Scripts/build.sh all`, and use `Scripts/test.sh fast` for the default test tier. The test wrapper accepts debug test-runner arguments and keeps build settings fixed. The package script uses `rsvg-convert` from librsvg to build the icon and empty-viewer artwork. The app uses an ad hoc signature for local use.
+Requires macOS 14 or later and a Swift 6 toolchain. Release builds target arm64 and use Command Line Tools 27.0, Apple Swift 6.4.0.34.1 and macOS SDK build 26A425. For development, run `Scripts/build.sh core` or `Scripts/build.sh all`, and use `Scripts/test.sh fast` for the default test tier. The test wrapper accepts debug test-runner arguments and keeps build settings fixed. The package script uses `rsvg-convert` from librsvg to build the icon and empty-viewer artwork. The app uses an ad hoc signature for local use.
 
 ```sh
 ./Scripts/build-app.sh
 open dist/Lutty.app
 ```
 
-Maintainers can publish from a clean commit already pushed to GitHub with `./release.sh vMAJOR.MINOR.PATCH`. The script requires an authenticated `gh` CLI and publishes the universal app ZIP, its checksum, and the installer.
+Maintainers can publish from a clean commit already pushed to GitHub with `./release.sh vMAJOR.MINOR.PATCH`. The script requires an authenticated `gh` CLI and publishes the arm64 app ZIP, its checksum, and the installer.
 
 Lutty starts in **Media**, where you can open a folder, add individual files with ⇧⌘I, or pick an example. The right rail has eight tabs, in this order: Media, Styles, Picture, Audio, Text, Unify, Batch and Export. Click **AI** in the **Media | AI** title to generate media. On the Batch tab, the **Batch | Workflows | Repeat** title switches between its three pages: **Batch** selects and exports many files, **Workflows** opens saved workflows, and **Repeat** records and runs automations. **Unify** makes a reel and **Export** exports the current file; each has its own rail tab and a plain title. Import styles in **Styles**, or drop media and styles into the window. Styles include built-in looks, LUTs, and the supported subset of Lightroom, RawTherapee, and darktable presets. The style tiles apply each look to a shared sample scene so you can compare their color and contrast. Hover to preview that style on your own media after the delay in Settings → Tools. Use the grave accent key to compare. **Auto** analyzes each still or samples the clip once. For an S-Log3 clip, **Rendering** under Style Adjustments sets the base contrast before any style: Neutral, Standard, or Punchy. Picture exposure, warmth and tint act on the scene light of a log clip, so lowering exposure brings back recorded highlights.
 
-Clips tagged Apple Log use that input for preview, export and Unify, including clips first used in a batch. Saved edits and explicit folder input settings take priority. Choose **View → SDR Viewing** for standard or BT.1886 display.
+Clips tagged Apple Log use that input for preview, export and Unify, including clips first used in a batch. Saved edits and explicit folder input settings take priority. Choose **HLG / Rec.2020** or **PQ / Rec.2020** in Styles to correct an HDR clip’s transfer interpretation. Choose **View → SDR Viewing** for standard or BT.1886 display.
+
+In **Media**, sort by capture date, duration or size, or group the folder grid by day, event, camera or orientation. Filter by orientation, length, audio, HDR or stored location. Use a group header to select its items, collapse the group or add it to Batch. Video tiles show the clip’s duration when it is available. Open **Info** to see the selected file’s capture time, dimensions and other available details.
+
+Media lists reuse capture metadata, including any stored coordinates, from a local analysis cache. Clear the stored records from **Lutty Tools → Empty Analysis Cache**.
+
+Press ⇧⌘C to copy the current item's edits, then ⇧⌘V to paste Styles, Picture and Auto onto selected items. Use ⌥⇧⌘V for **Paste Edits Special**, where you can include Crop, Audio or Text and Watermarks. Press ⌘D to apply the most recently edited item's settings to the selection. The Edit menu and media tile menus offer the same actions. Pasting onto several items takes one undo.
+
+Press ⌘K outside a text field to open the command palette. Search for actions, tabs, styles, recipes, presets, media or recent folders. Use the arrow keys to move, Return to run, and ⌘Return to run and keep searching. An export preset queues the current item using the configured destination. The palette shows why unavailable actions are disabled. Change its shortcut in Settings → Keyboard.
+
+Press **M** over visible footage to add a moment at the playhead. Use **⌥,** and **⌥.** to jump between moments. Drag the handles on a continuous range to resize it, or use its menu to dismiss or delete it. Moments are stored in source time so the timeline can show the parts that remain after cuts. Moment edits support Undo and Automation.
 
 Choose **Import from Photos** in Media or Batch to add photos and clips from the system picker. Lutty copies the selected representations into its local library. Use **Save to Photos** on a compatible completed export to add a new asset to Apple Photos.
 
@@ -36,6 +46,10 @@ Open **AI Generation** with ⌘7 or click **AI** in the Media title. Choose Vide
 For connections made before Lutty recorded the credential source, select **From gopass** again or select **Use Saved Keychain Key** for a manually saved key.
 
 The transport, timeline and media selector share one tray across all 13 workspace pages. Batch shows a filterable thumbnail grid and a preview of the current asset on the left, with workflow and export controls in the right inspector. Click a thumbnail to preview it, use its check badge or Command-click to toggle membership, or Shift-click for a range. Batch still exports selected items hidden by a filter. Workflows shows saved workflows and their steps on the left, with actions in the inspector. Repeat shows draft steps and run results on the left, with recording, saving and running controls in the inspector. In Unify, click tiles to add or remove storyboard sources. Clip playback continues between the other tabs. Click or drag the compact playhead to scrub. The speed slider snaps to 0.1×, 0.33×, 1×, 1.5×, 2×, and 3×. Use J/K/L for reverse, pause, and forward playback, Shift-J/L for faster stepped playback, and comma or period to step a frame.
+
+Press **E** or click **Enhance** in Media, Styles, Picture or Audio to run the automatic corrections you have enabled for photos or clips. One Undo reverses the run. Use the result chips to switch an applied correction off or jump to its controls. Colour Off is saved with the edit. Frame and Audio chip opt-outs are saved per file. **Enhance Batch** runs the enabled steps on every Batch member together. In Media, **Enhance on Open** opts the folder in. Lutty runs eligible steps on unedited files once per source revision. The background job can be cancelled before it applies its edits.
+
+In **Styles → Source & Recipes**, **Make This My Auto** saves how you adjusted Picture after turning on Source Auto. Lutty matches the offset by input profile and media kind. Use **+ mine** to remove the item's copy or **Update to Current My Auto** to replace it. **Settings → Tools → My Auto** manages strength, removal, and JSON import and export.
 
 Opening **Picture** enters crop editing. Choose an aspect tile, then drag a corner, an edge, or the crop itself. Press Return to apply or Escape to discard. Use 1 to fit, 2 for actual size, and 0 to toggle.
 

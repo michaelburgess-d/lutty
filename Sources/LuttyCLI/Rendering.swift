@@ -160,6 +160,7 @@ enum Playback {
 
     private static func playEdited(_ source: URL, from start: Double, rate: Double, seconds: Double,
                                    edits: TimelineEdits) async throws -> Result {
+        try edits.requireUnretimedPlayback()
         let info = try await GradeEngine.videoInfo(source)
         let duration = edits.duration(sourceDuration: info.duration)
         let origin = min(duration, max(0, start))

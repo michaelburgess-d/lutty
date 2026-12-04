@@ -1,0 +1,5 @@
+module CRNNoise {
+    header "rnnoise.h"
+    header "lutty_rnnoise_resource.h"
+    export *
+}

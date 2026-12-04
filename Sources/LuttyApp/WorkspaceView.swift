@@ -11,9 +11,22 @@ import UniformTypeIdentifiers
 struct WorkspaceView: View {
     @ObservedObject var workspace: Workspace
     @StateObject private var navigation = Navigation()
+    @ObservedObject private var clipboard = EditClipboard.shared
 
     @MainActor private final class Navigation: ObservableObject {
         @Published var settingsSection = SettingsSection.keyboard
+        @Published var windowNumber: Int?
+    }
+
+    private var pasteSpecialRequest: Binding<EditClipboard.SpecialRequest?> {
+        Binding {
+            guard let request = clipboard.special, request.windowNumber == navigation.windowNumber else { return nil }
+            return request
+        } set: { request in
+            if request == nil, clipboard.special?.windowNumber == navigation.windowNumber {
+                clipboard.special = nil
+            }
+        }
     }
 
     var body: some View {
@@ -67,11 +80,17 @@ struct WorkspaceView: View {
         .overlayPreferenceValue(TutorialTargetPreference.self) { targets in
             TutorialCoach(workspace: workspace, anchors: targets)
         }
+        .overlay { CommandPaletteOverlay(workspace: workspace, palette: workspace.commandPalette) }
         .environmentObject(workspace)
         .environment(\.guidedTutorials, workspace.tutorials)
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
-        .background(PreviewWindowProbe(workspace: workspace))
+        .background(PreviewWindowProbe(workspace: workspace) { window in
+            navigation.windowNumber = window.windowNumber
+        })
         .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
+        .sheet(item: pasteSpecialRequest) { request in
+            PasteSpecialSheet(workspace: workspace, request: request)
+        }
     }
 
     /// Every tab has the same left-hand column: its own content on top and one shared tray at the bottom. The tray

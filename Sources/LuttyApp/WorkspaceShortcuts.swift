@@ -59,11 +59,20 @@ extension Workspace {
             if selectedTimelineSegment != nil && page != .text { scopes.insert(.timelineSelection) }
         }
         if page == .text && selectedTextOverlay != nil { scopes.insert(.overlaySelection) }
+        if hasSelectedMoment { scopes.insert(.momentSelection) }
         return scopes
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
-        if event.type == .keyDown, event.keyCode == 53 {
+        // While the palette is open it owns the keyboard; no shortcut reaches the workspace (CommandPalette.swift).
+        if commandPalette.isPresented, event.type == .keyDown { return handlePaletteKey(event) }
+        if momentMarkerFocused, event.type == .keyDown {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if modifiers.isEmpty, [36, 49, 51, 76, 117].contains(event.keyCode) { return false }
+            if (modifiers == .option || modifiers == .shift), [123, 124].contains(event.keyCode) { return false }
+        }
+        if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
+           event.window?.isSheet != true, event.window?.attachedSheet == nil {
             if previewFullscreen { leavePreviewFullscreen(); return true }
             if tutorials.expected != nil, NSApp.modalWindow == nil {
                 cancelCrop()
@@ -89,6 +98,9 @@ extension Workspace {
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             page == .media && selection != nil
         case .deleteSection: canDeleteTimelineSegment
+        case .addMoment: canAddMoment
+        case .previousMoment, .nextMoment: hasMomentLane
+        case .dismissMoment: hasSelectedMoment
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
             grade.styleLayers.contains { $0.id == selectedStyleLayer }
         case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
@@ -101,6 +113,12 @@ extension Workspace {
         case .revealOutput: exportJobs.contains { $0.status == .done }
         case .addGenerationReference: selection.map(GradeEngine.isStill) == true
         case .reviewGeneration: generation.canReview
+        // Declined keys fall through to the focused control and the standard Edit menu.
+        case .copyEdits: page.hasEditTargets && selection != nil
+        case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
+            page.hasEditTargets && !editPasteTargets.isEmpty && !EditClipboard.shared.applying
+        // Declined off Media, Styles, Picture and Audio, so E reaches Text and other tabs' controls.
+        case .enhance: enhanceUnavailableReason == nil
         default: true
         }
     }
@@ -159,6 +177,10 @@ extension Workspace {
         case .compareCreative: compareMode = "creative"
         case .compareNormalized: compareMode = "normalized"
         case .split: splitTimeline()
+        case .addMoment: addMoment(at: playhead)
+        case .previousMoment: navigateMoment(forward: false)
+        case .nextMoment: navigateMoment(forward: true)
+        case .dismissMoment: if let id = selectedMomentID { dismissMoment(id) }
         case .deleteSection: deleteTimelineSegment()
         case .rippleDelete: rippleDelete.toggle()
         case .resetCuts: resetTimeline()
@@ -209,7 +231,74 @@ extension Workspace {
         case .redo: performHistory(.redo)
         case .showHistory: openHistory()
         case .resetEdits: resetCurrentEdits()
+        case .copyEdits: copyEdits()
+        case .pasteEdits: pasteEdits()
+        case .pasteEditsSpecial: pasteEditsSpecial()
+        case .sameAsPrevious: applyPreviousEdits()
+        case .commandPalette: openCommandPalette()
+        case .enhance: enhanceCurrent()
         }
+    }
+
+    /// Why the palette cannot run an action now, using the same scopes and checks as its shortcut. Nil means it can.
+    func paletteUnavailableReason(_ action: ShortcutAction) -> String? {
+        // Compare shows the other version only while a key is held; a palette row has no release to end it.
+        if action.holds {
+            let keys = LuttySettings.shared.shortcuts.bindings(for: action).map(\.display)
+            return keys.isEmpty ? "Works only while a key is held. Assign one in Settings ▸ Keyboard."
+                : "Hold \(keys.joined(separator: " or ")) to compare; it ends when you let go."
+        }
+        if action == .commandPalette { return "Open now" }
+        let scopes = shortcutScopes
+        guard action.scope == .global || scopes.contains(action.scope) else {
+            if page == .unify, action.scope == .video { return "Needs a planned reel" }
+            return switch action.scope {
+            case .video: "Needs a video"
+            case .asset: "Needs selected media on an editing tab"
+            case .media: "Only on the Media tab"
+            case .browser: "Only on Media, Batch or Unify"
+            case .picture: "Only on the Picture tab"
+            case .audio: "Only on the Audio tab"
+            case .crop: "Only while editing a crop"
+            case .styles: "Only on the Styles tab"
+            case .text: "Only on the Text tab"
+            case .batch: "Only on the Batch tab"
+            case .export: "Only on the Export tab"
+            case .timelineSelection: "Needs a selected section on the timeline"
+            case .overlaySelection: "Needs a selected text overlay on the Text tab"
+            case .momentSelection: "Needs a selected moment"
+            case .generation: "Only on AI Generation"
+            case .global: nil
+            }
+        }
+        guard !canPerformShortcut(action) else { return nil }
+        if page == .unify, action.scope == .video { return "On Unify only Play or Pause works" }
+        return switch action {
+        case .focusSearch: "Only on Media, Styles, Batch or Unify"
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
+            "Needs selected media on the Media tab"
+        case .deleteSection: "Needs a section that can be deleted"
+        case .addMoment: "Needs the playhead over visible clip footage"
+        case .previousMoment, .nextMoment: "Needs a clip with moments"
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown: "Needs a selected style layer"
+        case .undo: "Nothing to undo"
+        case .redo: "Nothing to redo"
+        case .revealOutput: "No finished export yet"
+        case .addGenerationReference: "Needs a selected photo"
+        case .reviewGeneration: "Nothing to review yet"
+        case .copyEdits: "Needs selected media on an editing tab"
+        case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious: "Needs copied edits and media to paste onto"
+        case .enhance: enhanceUnavailableReason ?? "Not available here"
+        default: selection == nil ? "Needs selected media" : "Not available here"
+        }
+    }
+
+    /// Runs an action from the palette through its shortcut's handler, checking availability again first.
+    @discardableResult
+    func performPaletteAction(_ action: ShortcutAction) -> String? {
+        if let reason = paletteUnavailableReason(action) { return reason }
+        performShortcut(action)
+        return nil
     }
 
     private func navigateMedia(by direction: Int, extending: Bool) {

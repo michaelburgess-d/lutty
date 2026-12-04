@@ -17,22 +17,33 @@ public struct EditHistoryChange: Sendable {
     public let media: URL
     public let before: Grade
     public let after: Grade
+    public let beforeMoments: ClipMoments
+    public let afterMoments: ClipMoments
 
-    public init(media: URL, before: Grade, after: Grade) {
+    public init(media: URL, before: Grade, after: Grade,
+                beforeMoments: ClipMoments = ClipMoments(), afterMoments: ClipMoments = ClipMoments()) {
         self.media = media
         self.before = before
         self.after = after
+        self.beforeMoments = beforeMoments
+        self.afterMoments = afterMoments
     }
 
-    /// Describes a direct grade edit. Compound commands supply their own scope and label.
+    /// Describes a direct edit. Compound commands can supply their own scope and label.
     public var inferredScope: EditScope? {
-        let scopes = Set(changedFields.map(\.scope))
+        var scopes = Set(changedFields.map(\.scope))
+        if beforeMoments != afterMoments { scopes.insert(.timeline) }
         guard !scopes.isEmpty else { return nil }
         return scopes.count == 1 ? scopes.first : .media
     }
 
     public var inferredLabel: String {
         let fields = changedFields
+        if beforeMoments != afterMoments {
+            if fields.isEmpty { return "Edit Moments" }
+            return fields == [.timeline] ? "Edit Timeline" : "Edit Media"
+        }
+        if fields == [.auto, .autoBias] { return "Change Auto" }
         guard fields.count == 1, let field = fields.first else { return "Edit Media" }
         switch field {
         case .input:
@@ -44,6 +55,7 @@ public struct EditHistoryChange: Sendable {
                 before.unresolvedTechnicalStyle == after.unresolvedTechnicalStyle
             return onlyRendering ? "Change Log Rendering" : "Change Input Profile"
         case .auto: return "Change Auto"
+        case .autoBias: return "Change Personal Auto"
         case .picture: return "Adjust Style Controls"
         case .crop:
             let old = before.geometry.normalized, new = after.geometry.normalized
@@ -105,7 +117,10 @@ public struct EditHistoryAvailability: Sendable {
 
 public struct EditHistoryApplication: Sendable {
     public let entries: [EditHistoryEntry]
+    /// Updated grades for clips whose patches changed grade fields.
     public let grades: [URL: Grade]
+    /// Complete committed moments for each affected clip. An empty value clears its moments.
+    public let moments: [URL: ClipMoments]
 }
 
 /// One in-memory journal for global and selective undo. Patches contain only committed edit values.
@@ -171,9 +186,18 @@ public struct EditHistory: Sendable {
         indices(for: direction, scope: scope).map { transactions[$0].entry }
     }
 
-    /// Validate a whole operation before advancing either the journal or the caller's grades.
+    /// Apply an operation using grade access only.
     public mutating func perform(
         _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil, current: (URL) -> Grade?
+    ) -> EditHistoryApplication? {
+        perform(direction, scope: scope, through: through, current: current, currentMoments: { _ in nil })
+    }
+
+    /// Validate the whole operation before advancing the journal.
+    /// Return an empty `ClipMoments` for a clip with no committed moments, or `nil` when its moments are unavailable.
+    public mutating func perform(
+        _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil,
+        current: (URL) -> Grade?, currentMoments: (URL) -> ClipMoments?
     ) -> EditHistoryApplication? {
         let candidates = indices(for: direction, scope: scope)
         let selected: [Int]
@@ -186,14 +210,23 @@ public struct EditHistory: Sendable {
         }
 
         var grades: [URL: Grade] = [:]
+        var moments: [URL: ClipMoments] = [:]
         // Global undo walks newest first. Conflicting entries must have been undone in that
         // order, so reversing undo order also replays their dependencies first.
         for index in selected {
             if scope != nil, blocker(for: index, direction: direction) != nil { return nil }
             for patch in transactions[index].patches {
-                guard var grade = grades[patch.media] ?? current(patch.media),
-                      patch.apply(direction, to: &grade) else { return nil }
-                grades[patch.media] = grade
+                if !patch.deltas.isEmpty {
+                    guard var grade = grades[patch.media] ?? current(patch.media),
+                          patch.apply(direction, to: &grade) else { return nil }
+                    grades[patch.media] = grade
+                }
+                if let delta = patch.moments {
+                    let expected = direction == .undo ? delta.after : delta.before
+                    guard let value = moments[patch.media] ?? currentMoments(patch.media),
+                          value == expected else { return nil }
+                    moments[patch.media] = direction == .undo ? delta.before : delta.after
+                }
             }
         }
 
@@ -207,7 +240,7 @@ public struct EditHistory: Sendable {
                 transactions[index].undoOrder = nil
             }
         }
-        return EditHistoryApplication(entries: selected.map { transactions[$0].entry }, grades: grades)
+        return EditHistoryApplication(entries: selected.map { transactions[$0].entry }, grades: grades, moments: moments)
     }
 
     /// Retarget an asset's journal entries after the caller has checked for decision collisions.
@@ -216,7 +249,7 @@ public struct EditHistory: Sendable {
         for index in transactions.indices where transactions[index].entry.media.contains(old) {
             let previous = transactions[index]
             let patches = previous.patches.map { patch in
-                patch.media == old ? MediaPatch(media: replacement, deltas: patch.deltas) : patch
+                patch.media == old ? MediaPatch(media: replacement, deltas: patch.deltas, moments: patch.moments) : patch
             }
             var entry = previous.entry
             entry.media = patches.map(\.media)
@@ -265,7 +298,18 @@ public struct EditHistory: Sendable {
                     merged.append(FieldDelta(field: first.field, before: first.before, after: second.after))
                 }
             }
-            if !merged.isEmpty { result.append(MediaPatch(media: a.media, deltas: merged)) }
+            let moments: MomentsDelta?
+            switch (a.moments, b.moments) {
+            case (nil, nil):
+                moments = nil
+            case let (first?, second?) where first.after == second.before:
+                moments = first.before == second.after ? nil : MomentsDelta(before: first.before, after: second.after)
+            default:
+                return nil
+            }
+            if !merged.isEmpty || moments != nil {
+                result.append(MediaPatch(media: a.media, deltas: merged, moments: moments))
+            }
         }
         return result
     }
@@ -299,10 +343,12 @@ private struct Transaction: Sendable {
 private struct MediaPatch: Sendable {
     let media: URL
     let deltas: [FieldDelta]
+    let moments: MomentsDelta?
 
-    init(media: URL, deltas: [FieldDelta]) {
+    init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?) {
         self.media = media
         self.deltas = deltas
+        self.moments = moments
     }
 
     init?(_ change: EditHistoryChange) {
@@ -311,12 +357,15 @@ private struct MediaPatch: Sendable {
             let after = field.value(in: change.after)
             return before == after ? nil : FieldDelta(field: field, before: before, after: after)
         }
-        guard !deltas.isEmpty else { return nil }
-        self.init(media: change.media, deltas: deltas)
+        let moments = change.beforeMoments == change.afterMoments ? nil :
+            MomentsDelta(before: change.beforeMoments, after: change.afterMoments)
+        guard !deltas.isEmpty || moments != nil else { return nil }
+        self.init(media: change.media, deltas: deltas, moments: moments)
     }
 
     func conflicts(with other: Self) -> Bool {
         guard media == other.media else { return false }
+        if moments != nil, other.moments != nil { return true }
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
@@ -337,6 +386,11 @@ private struct MediaPatch: Sendable {
     }
 }
 
+private struct MomentsDelta: Sendable {
+    let before: ClipMoments
+    let after: ClipMoments
+}
+
 private struct FieldDelta: Sendable {
     let field: Field
     let before: Value
@@ -349,12 +403,12 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, styles, picture, crop, text, timeline, audio
+    case input, auto, autoBias, styles, picture, crop, text, timeline, audio
 
     var scope: EditScope {
         switch self {
         // Style Controls (the tone and colour sliders) live on the Styles tab; crop and geometry stay on Picture.
-        case .input, .auto, .styles, .picture: .styles
+        case .input, .auto, .autoBias, .styles, .picture: .styles
         case .crop: .picture
         case .text: .text
         case .timeline: .timeline
@@ -366,6 +420,7 @@ private enum Field: CaseIterable, Sendable {
         switch self {
         case .input: return .input(grade.input, grade.rendering, grade.technicalLook, grade.unresolvedTechnicalStyle)
         case .auto: return .auto(grade.autoMode)
+        case .autoBias: return .autoBias(grade.autoBias)
         case .styles: return .styles(grade.look, grade.unresolvedCreativeStyle, grade.strength, grade.styleLayers)
         case .picture: return .picture(grade.picture)
         case .crop: return .crop(grade.crop, grade.cropRectangle, grade.customCropRatio, grade.cropVariants, grade.geometry.normalized)
@@ -382,6 +437,7 @@ private enum Field: CaseIterable, Sendable {
 private enum Value: Sendable, Equatable {
     case input(InputProfile, LogRendering, Cube?, String?)
     case auto(AutoMode)
+    case autoBias(AutoBias?)
     case styles(Cube?, String?, Double, [StyleLayerDecision])
     case picture(PictureAdjustments)
     case crop(FrameCrop, CGRect?, Double?, [String: CGRect], PictureGeometry)
@@ -401,6 +457,7 @@ private enum Value: Sendable, Equatable {
         switch (lhs, rhs) {
         case let (.input(a, m, x, s), .input(b, n, y, t)): a == b && m == n && sameLook(x, y) && s == t
         case let (.auto(a), .auto(b)): a == b
+        case let (.autoBias(a), .autoBias(b)): a == b
         case let (.styles(a, s, x, i), .styles(b, t, y, j)): sameLook(a, b) && s == t && x == y && i == j
         case let (.picture(a), .picture(b)): a == b
         case let (.crop(a, x, r, v, i), .crop(b, y, s, w, j)): a == b && x == y && r == s && v == w && i == j
@@ -424,6 +481,7 @@ private enum Value: Sendable, Equatable {
             let invalidatesAuto = grade.autoMode != auto
             grade.autoMode = auto
             if invalidatesAuto { grade.autoAdjustment = nil }
+        case .autoBias(let bias): grade.autoBias = bias
         case .styles(let look, let token, let strength, let layers):
             grade.look = look
             grade.unresolvedCreativeStyle = token

@@ -21,8 +21,14 @@ protocol AudioPreviewFeed: AnyObject {
 protocol AudioPreviewFeedReader: AnyObject {
     /// Hands the next decoded buffer and its first timeline frame to `body`. False at a clean end.
     func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool
+    /// Releases state that belongs to the renderer's thread after its last read.
+    func prepareToRetire()
     /// Stops reading. Called once, on another thread, after the renderer's last read.
     func cancel()
+}
+
+extension AudioPreviewFeedReader {
+    func prepareToRetire() {}
 }
 
 /// Processed output: interleaved frames, the timeline frame of the first, and the meter reading of
@@ -319,6 +325,7 @@ final class AudioPreviewRenderer: @unchecked Sendable {
     /// is cancelled and released on another queue instead of delaying the next frames.
     private static func retire(_ reader: AudioPreviewFeedReader?) {
         guard let reader else { return }
+        reader.prepareToRetire()
         let retired = Retired(reader)
         DispatchQueue.global(qos: .utility).async { retired.reader.cancel() }
     }

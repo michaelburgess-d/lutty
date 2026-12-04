@@ -5,6 +5,7 @@
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lutty_rnnoise_resource.h"
 #include "rnnoise_data.h"
 
 @interface LuttyRNNoiseBundleFinder : NSObject
@@ -13,7 +14,7 @@
 @implementation LuttyRNNoiseBundleFinder
 @end
 
-static NSURL *default_model_url(void) {
+static NSURL *default_model_resource(BOOL notice) {
     NSBundle *main = NSBundle.mainBundle;
     NSBundle *image = [NSBundle bundleForClass:LuttyRNNoiseBundleFinder.class];
     // App resources, standalone binaries, and packaged or adjacent XCTest resources.
@@ -25,9 +26,25 @@ static NSURL *default_model_url(void) {
         if (url == nil) continue;
         NSBundle *bundle = [NSBundle bundleWithURL:url];
         NSURL *weights = [bundle URLForResource:@"rnnoise-model" withExtension:@"lzfse"];
-        if (weights != nil) return weights;
+        if (weights != nil) {
+            return notice ? [bundle URLForResource:@"COPYING" withExtension:nil] : weights;
+        }
     }
     return nil;
+}
+
+CFURLRef lutty_rnnoise_copy_weights_url(void) {
+    @autoreleasepool {
+        NSURL *url = default_model_resource(NO);
+        return url == nil ? NULL : CFURLCopyAbsoluteURL((__bridge CFURLRef)url);
+    }
+}
+
+CFURLRef lutty_rnnoise_copy_notice_url(void) {
+    @autoreleasepool {
+        NSURL *url = default_model_resource(YES);
+        return url == nil ? NULL : CFURLCopyAbsoluteURL((__bridge CFURLRef)url);
+    }
 }
 
 const RNNoise *rnn_default_model(void) {
@@ -36,7 +53,7 @@ const RNNoise *rnn_default_model(void) {
     static BOOL ready;
     dispatch_once(&once, ^{
         @autoreleasepool {
-            NSURL *url = default_model_url();
+            NSURL *url = default_model_resource(NO);
             if (url == nil) return;
             NSData *compressed = [NSData dataWithContentsOfURL:url
                 options:NSDataReadingMappedIfSafe error:NULL];

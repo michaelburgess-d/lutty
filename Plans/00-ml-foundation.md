@@ -245,7 +245,7 @@ Modal sheet (`540 × 480 pt`, dark `LuttyTheme.inspector` surface) opened from `
 - **No models downloaded yet**: `Settings › Models` never looks broken or empty—built-in RNNoise and Apple framework rows appear as `Built-in`, and downloadable models show clear feature tags and sizes.
 - **Offline**: `NWPathMonitor` reports offline immediately; uninstalled features show the inline offline message without spinning; installed/bundled models run identically to online mode.
 - **Interrupted download / app quit during download**: `URLSessionDownloadTask` resume data is saved on cancel or termination (`ExportAppDelegate.applicationShouldTerminate` saves resume data for active model downloads without blocking quit behind an export-style confirmation dialog, unless an export is also active). Re-clicking `Download` resumes from the last byte.
-- **Intel Mac / 8 GB Mac**: Intel Macs lack the Apple Neural Engine; `ModelRuntime` falls back cleanly to `.cpuAndGPU` / `.cpuOnly`, caps concurrency to 1 job, and displays a subtle tooltip note on heavy models (`"Runs on CPU/GPU on Intel Macs; slower than Apple silicon."`). On 8 GB Macs, `ModelRuntime` lowers the idle unload timeout from 120 s to 30 s and enforces strict single-heavy-model residency.
+- **8 GB Mac**: `ModelRuntime` lowers the idle unload timeout from 120 s to 30 s and enforces strict single-heavy-model residency.
 - **Latency targets ("what great feels like")**:
   - `ModelStore.status(for:)` and manifest lookup: `< 2 ms` (in-memory manifest + cached filesystem check).
   - `AnalysisCache.get(_:)`: `< 5 ms` median for metadata/JSON/mask payloads up to 2 MB.
@@ -273,7 +273,7 @@ Use these IDs in model receipts, CLI and cache records. Publish enabled entries 
 | `whisper-small-q` | 20, **Speech Translation (Small)** and Smaller Download. Same sources as Turbo. Required for English translation because Turbo lacks translation training. | MIT runtime and weights | 217.4 MB unpacked at the pinned revision. Compiled Core ML components and tokenizer. | macOS 14+ Apple silicon for Lutty. Source-language captions work independently. |
 | `transnetv2` | 30, **Shot Detection**, conditional. [Author code and tracked TensorFlow checkpoint](https://github.com/soCzech/TransNetV2) · [PyTorch converter](https://github.com/soCzech/TransNetV2/tree/master/inference-pytorch) | Repo MIT includes tracked checkpoint files; confirm commercial release interpretation and data provenance | ≈15.5 MB FP16 Core ML, ≈30.5 MB FP32 estimate; on-demand exception to small-model bundle preference. `.all`. | Target macOS 14. Classical detector ships first. |
 | `scnet-base` | 21, **Stem Separation**, conditional. [Author source](https://github.com/starrytong/SCNet) · [Weights grant](https://github.com/starrytong/SCNet/issues/35) · [Conversion reference](https://github.com/demixr/scnet-executorch) | MIT code and author-confirmed MIT checkpoint. Owner gate for MUSDB provenance. | ≈23–46 MB estimated, fixed-shape Core ML spectral model, `.cpuAndGPU`. | Target macOS 14 Apple silicon. Apple Voice/Residual where qualified or existing Audio controls. |
-| `openclip-vit-b32` | 50, **Semantic Search**, conditional. [OpenCLIP](https://github.com/mlfoundations/open_clip/blob/main/LICENSE) · [LAION DataComp-XL weight card](https://huggingface.co/laion/CLIP-ViT-B-32-DataComp.XL-s13B-b90K) | MIT code and MIT checkpoint card; publisher describes deployed use as out of scope. Owner and in-domain validation gate. | ≈155 MB palettized target or ≈305 MB FP16. One ID with image, text and tokenizer artifacts. `.all` Apple silicon, `.cpuAndGPU` Intel. | Target macOS 14. Filename search and built-in Vision similarity. |
+| `openclip-vit-b32` | 50, **Semantic Search**, conditional. [OpenCLIP](https://github.com/mlfoundations/open_clip/blob/main/LICENSE) · [LAION DataComp-XL weight card](https://huggingface.co/laion/CLIP-ViT-B-32-DataComp.XL-s13B-b90K) | MIT code and MIT checkpoint card; publisher describes deployed use as out of scope. Owner and in-domain validation gate. | ≈155 MB palettized target or ≈305 MB FP16. One ID with image, text and tokenizer artifacts. `.all` on Apple silicon. | Target macOS 14. Filename search and built-in Vision similarity. |
 
 See the feature plans for latency targets and release tests. In particular, the planned conversions for TransNetV2, SCNet Base and OpenCLIP have no verified Lutty runtime measurements. Sky, licence plates, RIFE and Real-ESRGAN are evaluation candidates outside the enabled catalogue.
 
@@ -284,7 +284,7 @@ Apple asset installs use the same inline component and `.modelDownload` Jobs bri
 Feature-specific cache wrappers encode or decode their payloads over `AnalysisCache`. Use `AnalysisCacheKey(source:featureID:modelID:modelVersion:parameters:schemaVersion:)` with `SourceFingerprint`. Pure deterministic paths use a stable local engine ID and algorithm version in the key without a model catalogue entry. Submit long analysis as `AnalysisJobRequest` through `AnalysisScheduler` and bridge via `workspace.ml`. Downloads appear immediately as `.modelDownload`; analysis over 500 ms appears as `.analysis`. Use `ModelActionButton` and `InlineModelDownloadPrompt` with the manifest’s name and bytes at point of use, `ModelStore` for install and `ModelRuntime.acquire(_:artifact:)` for runtime leases. Whole model versions can have multiple required components. Keep source analysis keyed independently of grade or timeline wherever the analysis samples the original source.
 
 
-- **Deployment target**: macOS 14.0+ (`Package.swift` `platforms: [.macOS(.v14)]`), universal binary (`arm64` + `x86_64`).
+- **Deployment target**: macOS 14.0+ on Apple silicon (`Package.swift` `platforms: [.macOS(.v14)]`).
 - **SDK and runtime availability.** `Package.swift` declares Swift tools 6.0 and macOS 14. `README.md` requires a Swift 6 toolchain and does not pin Xcode. Compile the baseline with plain `swift build`. In the app and CLI release build entry points, probe the selected `xcrun --sdk macosx` SDK and Swift imports before passing `-Xswiftc -DLUTTY_HAS_VT_FRAME_PROCESSOR` (SDK 15.4+) and `-Xswiftc -DLUTTY_HAS_MACOS26_ML` (SDK 26+). A new compiler alone does not prove SDK declarations exist. Wrap symbol references under the relevant flag, with a buildable baseline stub, and then use `#available` and runtime device, format, dimension or locale checks. VT wrappers use the 15.4 SDK’s `processorSupported` spelling in that build and the SDK 26+ `isSupported` spelling in the modern build. Keep both app and CLI targets on the same flags and test baseline/15.4/26+ builds. [Apple VideoToolbox API history](https://developer.apple.com/videos/play/wwdc2025/300/) · [Apple SpeechAnalyzer](https://developer.apple.com/documentation/speech/speechanalyzer)
 - **Core ML async APIs**: Use `MLModel.compileModel(at:) async throws -> URL` (macOS 13.0+) and `MLModel.load(contentsOf:configuration:) async throws -> MLModel` (macOS 12.0+) off the main actor. Never call the deprecated synchronous `MLModel.compileModel(at:)` or load models on `@MainActor`.
 - **No external Python runtime**: All model conversions (`.pth` / `.safetensors` → `.mlpackage`) happen offline via maintainer scripts in `Scripts/models/` and are published as pinned, SHA-256-verified archives (`.zip` or `.tar.gz`). End users never install Python or `coremltools`.
@@ -509,7 +509,6 @@ public final class ModelLease: @unchecked Sendable {
    - On `.critical`: release all unleased models AND notify `AnalysisScheduler` to pause `.background` and `.selection` jobs until pressure clears.
 5. **Compute-unit fallback chain**:
    - Resolve requested `MLComputeUnits` from `LuttySettings.mlComputeUnits` (or `LUTTY_ML_COMPUTE_UNITS` env override) falling back to `ModelDescriptor.defaultComputeUnits`.
-   - On Intel (`x86_64`), map `.cpuAndNeuralEngine` directly to `.cpuAndGPU`.
    - If `MLModel.load(contentsOf:configuration:)` throws for `.all` or `.cpuAndNeuralEngine` (e.g., an unsupported op or `MLE5Engine` error on a specific OS/GPU), automatically retry `.cpuAndGPU`, then `.cpuOnly`, caching the working fallback for the session and recording a diagnostic note in `LuttyProfiler` / `debug info`.
 
 ---
@@ -650,7 +649,7 @@ public struct AnalysisJobRequest: Sendable {
    - `Workspace.chooseMedia(_:)` calls `AnalysisScheduler.shared.boost(sourceURL: url)`, promoting any queued jobs for the newly visible asset to `.interactive`.
 4. **Concurrency caps**:
    - At most **1** `.heavy` job running at a time (matching `ModelRuntime`).
-   - At most **2** `.light`/`.medium` jobs concurrently (or **1** on ≤ 8 GB RAM / Intel Macs).
+   - At most **2** `.light`/`.medium` jobs concurrently (or **1** on ≤ 8 GB RAM).
    - All work executes on a detached utility/user-initiated cooperative task—never on `@MainActor`.
 5. **Power & thermal awareness (`SystemResourceMonitor`)**:
    - Subscribes to `Notification.Name.NSProcessInfoPowerStateDidChange` and `ProcessInfo.thermalStateDidChangeNotification`.
@@ -929,12 +928,12 @@ Omitted IDs verify all installed models. Exits `0` if all pass (`"valid": true`)
 
 Each stage is PR-sized, independently testable, and shippable without waiting on downstream ML features:
 
-1. **Stage 1 — Manifest, Licences, `ModelStore`, and CLI `models` commands**:
-   Add `Resources/models-manifest.json`, `Resources/Notices/*.txt`, `ModelManifest.swift`, `ModelDownloadTransport.swift`, `ModelStore.swift`, `ModelCommands.swift` (`models list|fetch|remove|verify`), `Package.swift` resources, and `ModelManifestTests` + `ModelStoreTests`.
+1. **Stage 1 — Manifest, licences, model inventory and CLI**:
+   Start with a compiled model manifest, bundled RNNoise verification and the native engines already in use. Share the RNNoise resource lookup and shipped notice with the denoiser. Expose `models list` and `models verify` with manifest and integrity tests. Add the download transport, `ModelStore`, `models fetch` and `models remove` alongside the first qualified downloadable artifact. Put its notice and published archive pins into the catalogue.
 2. **Stage 2 — Core ML compilation cache & `ModelRuntime`**:
    Add `ModelRuntime.swift` (on-demand loading, `ModelLease`, one-heavy-model LRU eviction, compute-unit selection/fallback, memory pressure source) and `ModelRuntimeTests`.
 3. **Stage 3 — `AnalysisCache` and CLI `analysis` commands**:
-   Add `AnalysisCache.swift` (SQLite WAL index + atomic blob store + `SourceFingerprint`), `analysis status|clear` CLI commands, `Empty Analysis Cache` menu item, and `AnalysisCacheTests`.
+   Small inline SQLite payloads keyed by `SourceFingerprint` now serve capture metadata. The app provides **Empty Analysis Cache** and the CLI provides `analysis status|clear`. Catalog reads validate source revisions and commit complete records in batches. Focused tests cover cancellation, clearing, and concurrent access. Add atomic blob publication, leases and model-version invalidation when a consumer needs large or multi-part payloads.
 4. **Stage 4 — `AnalysisScheduler`, Thermal/Battery Monitor, and Jobs Tray integration**:
    Add `AnalysisJob.swift` (`AnalysisScheduler`, `SystemResourceMonitor`, coalescing, priority boost), extend `BackgroundJobs.swift` / `BackgroundJobsTray.swift` with `.modelDownload`, `.analysis`, and paused-job Resume UI, add `ModelPreflight.swift`, and `AnalysisSchedulerTests`.
 5. **Stage 5 — Shared SwiftUI UX Building Blocks, `Settings › Models`, and `AcknowledgementsView`**:

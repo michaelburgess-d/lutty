@@ -103,6 +103,8 @@ extension Workspace {
 
     func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
         folderScan?.cancel()
+        // A run for the previous scan never commits; the new scan's completion checks the folder again.
+        cancelFolderEnhance()
         folderScanRequest += 1
         let revision = folderScanRequest
         let folder = url.standardizedFileURL
@@ -150,6 +152,7 @@ extension Workspace {
                     folderScan = nil
                     requestedFolder = nil
                     if let selection { mediaSelection = [selection] }
+                    scheduleFolderEnhance()
                     completion?()
                 })
             } catch {
@@ -404,6 +407,10 @@ extension Workspace {
             }
         }
         grade.layerStyles = importedLayerStyles
+        if !styleOnly, !replaceMedia, let selection, ordered.contains(selection) {
+            mediaDates[selection] = try? selection.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            mediaInfoRevision &+= 1
+        }
         var known = Set(replaceMedia ? [] : media)
         let imported = ordered.filter {
             !styleOnly && (GradeEngine.isStill($0) || GradeEngine.isVideo($0)) && known.insert($0).inserted
@@ -416,8 +423,9 @@ extension Workspace {
                 mediaDates[file] = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             }
             if saveEnabled, snapshot.inheritedDefaults?[file.path] == nil {
-                let inherited = currentFolder.flatMap { snapshot.defaults[$0.path] }
+                var inherited = currentFolder.flatMap { snapshot.defaults[$0.path] }
                     ?? LibrarySnapshot.FolderSettings()
+                inherited.enhance = nil // A folder setting, not a per-file default.
                 if snapshot.inheritedDefaults == nil { snapshot.inheritedDefaults = [:] }
                 snapshot.inheritedDefaults?[file.path] = inherited
                 changed = true
@@ -440,6 +448,8 @@ extension Workspace {
             snapshot.styles.sort()
             scheduleLibraryWrite()
         }
+        // Files added to the open folder outside a scan. A scan checks the folder from its own completion.
+        if !replaceMedia, !imported.isEmpty, folderScan == nil { scheduleFolderEnhance() }
         if let message = messages.first {
             status = message
         } else if let warning = missingStyleWarning(for: grade) {
@@ -604,6 +614,8 @@ extension Workspace {
         selectedStyleLayer = nil
         selectedTextOverlay = nil
         selectedTimelineSegment = nil
+        selectedMomentID = nil
+        momentMarkerFocused = false
         styleBrush.enabled = false
         frameRevision += 1
         loadedAutoKey = nil
@@ -644,6 +656,7 @@ extension Workspace {
         preparedVideo = nil
         playing = false
         duration = 0
+        sourceDurationTime = .zero
         sourceDuration = 0
         gapFrame = false
         playhead = 0
@@ -744,6 +757,7 @@ extension Workspace {
                 adoptTaggedLogInput(descriptions, for: url)
                 videoFrameRate = rate.isFinite && rate > 0 ? rate : 30
                 sourceSize = geometry.bounds.size
+                sourceDurationTime = sourceLength
                 sourceDuration = length.isFinite ? max(0, length) : 0
                 duration = grade.timeline.duration(sourceDuration: sourceDuration)
                 let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelSettings)

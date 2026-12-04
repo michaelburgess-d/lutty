@@ -92,7 +92,13 @@ public struct ViewerSurface: Sendable, Equatable {
                                 potentialHeadroom.isFinite && potentialHeadroom > 1)
     }
 
-    /// True for HLG and PQ tracks.
+    /// Whether a video needs an EDR-capable surface for this selected input.
+    /// Individual frames still decide whether to restore their highlights.
+    public static func isHighDynamicRange(sourceIsTaggedHDR: Bool, input: InputProfile) -> Bool {
+        !input.isLog && (input.hdrTransferOverride != nil || sourceIsTaggedHDR)
+    }
+
+    /// True for tracks with an HLG or PQ transfer tag.
     public static func isHighDynamicRange(_ descriptions: [CMFormatDescription]) -> Bool {
         descriptions.contains { description in
             guard let transfer = CMFormatDescriptionGetExtension(

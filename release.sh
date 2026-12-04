@@ -25,13 +25,12 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 umask 022
-LUTTY_UNIVERSAL=1 LUTTY_VERSION="${tag#v}" LUTTY_BUILD_NUMBER="$(git rev-list --count "$commit")" \
+LUTTY_VERSION="${tag#v}" LUTTY_BUILD_NUMBER="$(git rev-list --count "$commit")" \
     LUTTY_RELEASE_COMMIT="$commit" LUTTY_OUTPUT_DIR="$scratch" ./Scripts/build-app.sh
 
 bundle="$scratch/Lutty.app"
-for architecture in arm64 x86_64; do
-    /usr/bin/lipo -verify_arch "$architecture" "$bundle/Contents/MacOS/Lutty"
-done
+[[ $(/usr/bin/lipo -archs "$bundle/Contents/MacOS/Lutty") == arm64 ]] ||
+    fail 'Expected an arm64-only Lutty executable.'
 /usr/bin/codesign --verify --deep --strict "$bundle"
 (
     cd "$scratch"
@@ -42,12 +41,14 @@ done
 )
 
 {
-    printf '%s\n\n' 'Lutty for Apple silicon and Intel Macs running macOS 14 or later.'
+    printf '%s\n\n' 'Lutty for Apple silicon Macs running macOS 14 or later.'
     printf '%s\n' '### Install or update' '' 'Quit Lutty before updating.' '' '```sh'
     printf '%s\n' 'installer=$(mktemp -t lutty-install)'
     printf 'curl --fail --silent --show-error --location "https://github.com/%s/releases/download/%s/install.sh" --output "$installer" && sudo /bin/bash "$installer" %s\n' "$repo" "$tag" "$tag"
     printf '%s\n' 'rm -f "$installer"' '```' ''
-    printf '%s\n' 'The installer verifies the archive checksum, signs Lutty ad hoc on your Mac, and installs it in `/Applications`.'
+    printf '%s %s %s\n' 'The installer checks for Apple silicon and macOS 14 or later.' \
+        'It verifies the archive SHA-256 checksum and requires an executable Lutty file, the expected bundle identifier, and an app version matching the release tag.' \
+        'It signs Lutty ad hoc and verifies the staged signature before installing it in `/Applications`.'
 } > "$scratch/release-notes.md"
 
 git push "https://github.com/$repo.git" "$commit:refs/tags/$tag"

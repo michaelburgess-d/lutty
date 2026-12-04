@@ -3,7 +3,7 @@ import LuttyCore
 
 struct EditRecipe {
     private let fields: [String: Any]
-    private let portable: (prepared: PortableEditRecipe.Prepared, groups: Set<RecipeGroup>)?
+    private let portable: PortableEditRecipe.Prepared?
 
     init(_ encoded: String, groups: String?, state: WorkspaceState) throws {
         let data = Data(encoded.utf8)
@@ -15,13 +15,8 @@ struct EditRecipe {
             let recipe: PortableEditRecipe
             do { recipe = try JSONDecoder().decode(PortableEditRecipe.self, from: data) }
             catch { throw CLIError.usage("Invalid portable edit recipe. \(error)") }
-            let selected = try Self.groups(groups, fallback: recipe.groups).intersection(recipe.groups)
-            let library = state.styleURLs
-            let creativePaths = state.looks.filter { $0.role != "input" && $0.status != "unsupported" }.map(\.path)
-            let prepared = try recipe.prepared(groups: selected, stylePaths: creativePaths) { path in
-                try Cube(file: URL(fileURLWithPath: path), library: library)
-            }
-            portable = (prepared, selected)
+            let selected = try Self.groups(groups, fallback: recipe.groups)
+            portable = try Self.prepare(recipe, groups: selected, state: state)
             self.fields = [:]
         } else {
             guard groups == nil else { throw CLIError.usage("--groups requires a portable edit recipe.") }
@@ -31,49 +26,79 @@ struct EditRecipe {
         }
     }
 
+    init(copyingEditsFrom source: Decision, groups: Set<RecipeGroup>, state: WorkspaceState) throws {
+        var original = source
+        original.inputLut = nil
+        if !groups.contains(.styles) {
+            original.look = nil
+            original.styleLayers = nil
+        }
+        let grade = try original.grade(library: state.styleURLs)
+        let recipe = try PortableEditRecipe(copyingEditsFrom: grade, groups: groups)
+        portable = try Self.prepare(recipe, groups: groups, state: state)
+        fields = [:]
+    }
+
+    private static func prepare(_ recipe: PortableEditRecipe, groups: Set<RecipeGroup>,
+                                state: WorkspaceState) throws -> PortableEditRecipe.Prepared {
+        let library = state.styleURLs
+        let creativePaths = state.looks.filter { $0.role != "input" && $0.status != "unsupported" }.map(\.path)
+        return try recipe.prepared(groups: groups, stylePaths: creativePaths) { path in
+            try Cube(file: URL(fileURLWithPath: path), library: library)
+        }
+    }
+
+    func applicableGroups(isVideo: Bool) -> Set<RecipeGroup> {
+        portable?.applicableGroups(isVideo: isVideo) ?? []
+    }
+
     static func groups(_ value: String?, fallback: Set<RecipeGroup>) throws -> Set<RecipeGroup> {
         guard let value else { return fallback }
         let names = value.split(separator: ",", omittingEmptySubsequences: false)
         return try Set(names.map { name in
             guard let group = RecipeGroup(rawValue: name.trimmingCharacters(in: .whitespaces)) else {
-                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, and audio.")
+                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, audio, and text.")
             }
             return group
         })
     }
 
-    func apply(to input: Decision, state: WorkspaceState, file: String) async throws -> Decision {
+    func apply(to input: Decision, state: WorkspaceState, file: String, isVideo: Bool = true) async throws -> Decision {
         if let portable {
+            let groups = portable.applicableGroups(isVideo: isVideo)
             // As the app does: the recipe applies to the target's own grade, which keeps everything outside the
             // recipe's groups, and saved per-aspect crops when the recipe's crop has none.
             var target = input
-            if !portable.prepared.runsAutoFrame || portable.groups.contains(.styles) {
+            if !portable.runsAutoFrame || groups.contains(.styles) {
                 // Metadata edits and replacement styles do not read the previous creative LUTs.
                 target.look = nil
                 target.styleLayers = nil
             }
-            if !portable.prepared.runsAutoFrame { target.inputLut = nil }
-            var grade = try portable.prepared.applying(to: target.grade(library: state.styleURLs))
-            if portable.prepared.runsAutoFrame {
+            if !portable.runsAutoFrame { target.inputLut = nil }
+            var grade = try portable.applying(to: target.grade(library: state.styleURLs), isVideo: isVideo)
+            if portable.runsAutoFrame {
                 grade = try await GradeEngine().autoFramed(grade, source: URL(fileURLWithPath: file))
             }
             let edited = try Decision(edited: grade, source: input)
             var decision = input
-            if portable.groups.contains(.styles) {
+            if groups.contains(.styles) {
                 decision.look = edited.look
                 decision.styleLayers = edited.styleLayers
                 decision.strength = edited.strength
             }
-            if portable.groups.contains(.crop) {
+            if groups.contains(.crop) {
                 decision.crop = grade.crop == .original && grade.cropRectangle != nil ? "free" : edited.crop
                 decision.rectangle = edited.rectangle
-                decision.cropVariants = edited.cropVariants
                 decision.customCropRatio = edited.customCropRatio
-                decision.geometry = edited.geometry
+                if !portable.refitsCrop {
+                    decision.cropVariants = edited.cropVariants
+                    decision.geometry = edited.geometry
+                }
             }
-            if portable.groups.contains(.auto) { decision.auto = edited.auto }
-            if portable.groups.contains(.picture) { decision.picture = edited.picture }
-            if portable.groups.contains(.audio) { decision.audio = edited.audio }
+            if groups.contains(.auto) { decision.auto = edited.auto }
+            if groups.contains(.picture) { decision.picture = edited.picture }
+            if groups.contains(.audio) { decision.audio = edited.audio }
+            if groups.contains(.text) { decision.textOverlays = edited.textOverlays }
             return decision
         }
         var result = input

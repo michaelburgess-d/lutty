@@ -77,6 +77,8 @@ struct TimelineEditor: View {
                         }
                     }
                     Divider()
+                    Button("Add Moment at Playhead") { workspace.addMoment(at: workspace.playhead) }
+                        .disabled(!workspace.canAddMoment)
                     Button("Reset All Cuts", action: workspace.resetTimeline)
                         .disabled(!workspace.grade.timeline.hasEdits)
                 }

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ShortcutScope: String, Codable, Hashable, Sendable {
-    case global, asset, media, browser, picture, crop, styles, audio, text, batch, export, video, timelineSelection, overlaySelection, generation
+    case global, asset, media, browser, picture, crop, styles, audio, text, batch, export, video, timelineSelection, overlaySelection, momentSelection, generation
 
     private var page: Self? {
         switch self {
@@ -17,8 +17,8 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
             return other.page.map { $0 == .media || $0 == .batch } ?? true
         }
         if other == .browser { return other.canOverlap(self) }
-        if (self == .timelineSelection && other == .overlaySelection) ||
-            (self == .overlaySelection && other == .timelineSelection) { return false }
+        let selectionScopes: Set<Self> = [.timelineSelection, .overlaySelection, .momentSelection]
+        if self != other, selectionScopes.contains(self), selectionScopes.contains(other) { return false }
         guard let first = page, let second = other.page else { return true }
         return first == second
     }
@@ -109,6 +109,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case addTitle, addText, addWatermark, deleteOverlay
     case quickExport, exportBatch, grabFrame, copyFrame, revealOutput
     case undo, redo, showHistory, resetEdits
+    case copyEdits, pasteEdits, pasteEditsSpecial, sameAsPrevious
 
     public var worksWhileTyping: Bool {
         switch self {
@@ -119,6 +120,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         }
     }
     case generationTab, automationTab, workflowsTab, focusGenerationPrompt, addGenerationReference, reviewGeneration
+    case commandPalette, enhance
+    case addMoment, previousMoment, nextMoment, dismissMoment
 
     public var id: Self { self }
 
@@ -138,15 +141,15 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var group: Group {
         switch self {
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab:
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .commandPalette:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
-             .clearSelection, .markPick, .markReject, .clearMark:
+             .clearSelection, .markPick, .markReject, .clearMark, .enhance:
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized:
             .viewer
-        case .split, .deleteSection, .rippleDelete, .resetCuts:
+        case .split, .deleteSection, .rippleDelete, .resetCuts, .addMoment, .previousMoment, .nextMoment, .dismissMoment:
             .timeline
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
              .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
@@ -158,7 +161,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .text
         case .quickExport, .exportBatch, .grabFrame, .copyFrame, .revealOutput:
             .delivery
-        case .undo, .redo, .showHistory, .resetEdits:
+        case .undo, .redo, .showHistory, .resetEdits, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
             .history
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration:
             .generation
@@ -248,9 +251,19 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .redo: "Redo"
         case .showHistory: "Show History"
         case .resetEdits: "Reset Edits"
+        case .copyEdits: "Copy Edits"
+        case .pasteEdits: "Paste Edits"
+        case .pasteEditsSpecial: "Paste Edits Special"
+        case .sameAsPrevious: "Same as Previous"
         case .focusGenerationPrompt: "Focus Generation Prompt"
         case .addGenerationReference: "Add Selected Media as Reference"
         case .reviewGeneration: "Review Generation Cost"
+        case .commandPalette: "Command Palette"
+        case .enhance: "Enhance"
+        case .addMoment: "Add Moment at Playhead"
+        case .previousMoment: "Previous Moment"
+        case .nextMoment: "Next Moment"
+        case .dismissMoment: "Dismiss Selected Moment"
         }
     }
 
@@ -261,12 +274,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .selectVisible, .clearSelection:
             .browser
         case .markPick, .markReject, .clearMark, .zoomFit, .zoomActual, .toggleZoom, .compareCreative,
-             .compareNormalized, .quickExport:
+             .compareNormalized, .quickExport, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .enhance:
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
-             .fastReverse, .fastForward, .split, .rippleDelete, .resetCuts, .grabFrame, .copyFrame:
+             .fastReverse, .fastForward, .split, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
+             .addMoment, .previousMoment, .nextMoment:
             .video
         case .deleteSection: .timelineSelection
+        case .dismissMoment: .momentSelection
         case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture:
             .picture
         case .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft,
@@ -279,7 +294,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
-             .undo, .redo, .showHistory, .resetEdits:
+             .undo, .redo, .showHistory, .resetEdits, .commandPalette:
             .global
         }
     }
@@ -334,7 +349,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .compareCreative: [.init("`")]
         case .compareNormalized: [.init("`", .shift)]
         case .split: [.init("b")]
-        case .deleteSection, .deleteOverlay: [.init("delete"), .init("forward-delete")]
+        case .deleteSection, .deleteOverlay, .dismissMoment: [.init("delete"), .init("forward-delete")]
         case .crop: [.init("c")]
         case .autoFrame: [.init("c", .shift)]
         case .rotateLeft: [.init("r", .command)]
@@ -352,6 +367,15 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .quickExport: [.init("e", .command)]
         case .undo: [.init("z", .command)]
         case .redo: [.init("z", [.command, .shift])]
+        case .copyEdits: [.init("c", [.command, .shift])]
+        case .pasteEdits: [.init("v", [.command, .shift])]
+        case .pasteEditsSpecial: [.init("v", [.command, .option, .shift])]
+        case .sameAsPrevious: [.init("d", .command)]
+        case .commandPalette: [.init("k", .command)]
+        case .enhance: [.init("e")]
+        case .addMoment: [.init("m")]
+        case .previousMoment: [.init(",", .option)]
+        case .nextMoment: [.init(".", .option)]
         default: []
         }
     }
@@ -379,7 +403,9 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         overrides = try container.decode([String: Override].self, forKey: .overrides)
         // These actions were added after editable profiles shipped. Older mappings
         // win when they already use one of the newly introduced defaults.
-        for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab]
+        for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab,
+                       .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .commandPalette,
+                       .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

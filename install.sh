@@ -212,6 +212,9 @@ fi
 [[ $(/usr/bin/uname -s) == Darwin ]] || fail 'Lutty requires macOS.'
 macos_version=$(/usr/bin/sw_vers -productVersion)
 [[ ${macos_version%%.*} -ge 14 ]] || fail 'Lutty requires macOS 14 or later.'
+# Query the hardware from a native process even if this shell is translated.
+[[ $(/usr/bin/arch -arm64 /usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null) == 1 ]] ||
+    fail 'This Lutty installer requires an Apple silicon Mac.'
 
 applications=/Applications
 destination="$applications/Lutty.app"

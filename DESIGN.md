@@ -83,6 +83,8 @@ flowchart LR
 
 Empty state, before a folder is open: a drop target that names the two things it accepts, media and looks, and a button that opens a folder. Recent folders are listed under the button.
 
+Enhance uses the current item's Auto mode, framing and audio settings. It runs Auto Frame and loudness analysis off the main actor and uses the existing edit transaction to commit applicable changes together. Undo carries the resulting fields. Recorded Enhance steps run the selected corrections against each replay target. Earlier workflows keep the edit fields they recorded. The app checks the source revision and crop draft again before applying the result. The CLI uses the same runner for saved decisions and dry runs.
+
 ### Media page
 
 - Toolbar: Open Folder, Include Subfolders (off by default), filter chips All / Stills / Video, a search field on filename.
@@ -581,7 +583,11 @@ A one-sided CLF Range clamps at the specified boundary. Input and output values 
 
 Apple Log detection is keyed by file revision. Batch, Automation, Unify and the CLI use the same input default as the viewer, including for clips the user has never opened. Explicit saved and folder inputs take priority. HLG and PQ input use the tagged primaries, including P3-D65, DCI-P3, Rec.709, EBU and SMPTE C. Unspecified primaries default to BT.2020. The SDR curve maps 203 cd/m² reference white to 0.8 linear and reaches white at 1000 cd/m². On a capable display the viewer presents HDR in extended linear light and scales highlights to the available headroom. View → SDR Viewing sets the `LuttyViewingTransform` preference for standard or BT.1886 SDR viewing. A still-export preview uses the delivery plan’s transform. Supported video presets can write HLG through a 10-bit HEVC or ProRes path. YouTube presets default to HEVC 10-bit. Stills can use Display P3, 16-bit PNG or BT.1886 viewing. A matte reserves its border even when the image already fits. PNG and TIFF preserve picture transparency inside the matte.
 
+The **HLG / Rec.2020** and **PQ / Rec.2020** video input profiles force the selected transfer decoding. **Display** follows the transfer tag on each frame. These paths use the source’s YCbCr matrix when provided and fall back to Core Image’s matrix selection for untagged YCbCr. The viewer and HLG export restore highlights only for frames that received the HDR input transform.
+
 ## Timeline, layers, text, and delivery
+
+Manual moments store exact source times in records beside the grade. The timeline projects each range through retained footage and can draw separate fragments after cuts. The lane fits above the section strip and leaves the media selector anchored. Moment and timeline changes share the edit journal. Automation workflow version 4 interleaves moment operations with existing steps and validates each target's footage before saving a batch.
 
 All edits remain attached to the workspace or media item. Crop and style masks use normalized source coordinates. Text uses normalized output canvas coordinates. Preview and export share the same render pipeline. Existing decisions load with an identity value for each new field.
 

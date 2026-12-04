@@ -290,6 +290,42 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect(CameraLog.sonyCodeImage(untouched, input: .slog3Cine) === untouched)
     }
 
+    @Test(.fastTest, arguments: [InputProfile.hlg, .pq])
+    func explicitHDRIsVideoOnlyInDefaultsAndAutomation(_ profile: InputProfile) throws {
+        let video = URL(fileURLWithPath: "/clips/clip.mp4")
+        let still = URL(fileURLWithPath: "/clips/photo.png")
+        let raw = URL(fileURLWithPath: "/clips/photo.ARW")
+        #expect(profile.cliName == profile.rawValue)
+        #expect(InputProfile(cliName: profile.cliName) == profile)
+        #expect(InputProfile.videoProfiles.contains(profile))
+        #expect(!InputProfile.rawStillProfiles.contains(profile))
+        #expect(InputProfile.allCases.filter(\.isLog) == [.slog3Cine, .slog3Gamut3, .appleLog])
+        #expect(!profile.isSceneReferred)
+        #expect(profile.supported(for: video) == profile)
+        #expect(profile.supported(for: still) == .display)
+        #expect(PreviewMedia.defaultInput(for: video, inherited: profile, detected: .some(.appleLog)) == profile)
+        #expect(PreviewMedia.defaultInput(for: raw, inherited: profile) == .display)
+        #expect(AutoMode.folderDefault.resolved(for: video, input: profile) == .off)
+
+        let before = Grade()
+        var after = before
+        after.input = profile
+        #expect(!after.rendersScene)
+        let step = try #require(try AutomationStep.capture(before: before, after: after, title: "Change Input"))
+        let workflow = AutomationWorkflow(name: "Set HDR input", steps: [step])
+        let data = try JSONEncoder().encode(workflow)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let steps = object?["steps"] as? [[String: Any]]
+        #expect(steps?.first?["input"] as? String == profile.rawValue)
+
+        let restored = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
+        #expect(restored.requiresVideo)
+        let prepared = try restored.prepared(availableStyles: [:])
+        let applied = try prepared.apply(to: before, isVideo: true)
+        #expect(applied.input == profile)
+        #expect(throws: LuttyError.self) { try prepared.apply(to: before, isVideo: false) }
+    }
+
     @Test(.fastTest) func bt1886ViewingTransformUsesPureGamma24() {
         let engine = GradeEngine()
         let grey = signalPatch(SIMD3(repeating: 0.5))
@@ -625,6 +661,36 @@ private func sRGBEncode(_ linear: Float) -> Float {
         #expect(close(pqWhite, SIMD3(repeating: referenceWhite), 0.01), "PQ white \(pqWhite)")
         let hlgGrey = workingPixel(hlgFrame, engine: engine, at: CGPoint(x: 80, y: 16))
         #expect(abs(hlgGrey.y - Float(pow(26.1 / 203, 1 / 2.4))) < 0.012, "HLG grey \(hlgGrey)")
+
+        let mistagged = directory.appending(path: "hlg-with-709-transfer.mp4")
+        try await encode("bt709", to: mistagged)
+        let probe = try await MediaFormats.probe(mistagged)
+        #expect(probe.videoTracks.first?.colorTransfer == kCVImageBufferTransferFunction_ITU_R_709_2 as String)
+
+        let ordinaryFrame = try await engine.firstVideoFrame(from: mistagged, input: .display)
+        let forcedFrame = try await engine.firstVideoFrame(from: mistagged, input: .hlg)
+        let whitePoint = CGPoint(x: 16, y: 16)
+        let greyPoint = CGPoint(x: 80, y: 16)
+        let ordinaryWhite = workingPixel(ordinaryFrame, engine: engine, at: whitePoint)
+        let forcedWhite = workingPixel(forcedFrame, engine: engine, at: whitePoint)
+        let forcedGrey = workingPixel(forcedFrame, engine: engine, at: greyPoint)
+        #expect(ordinaryWhite.x < forcedWhite.x - 0.1)
+        #expect(close(forcedWhite, hlgWhite, 0.01))
+        #expect(close(forcedGrey, hlgGrey, 0.01))
+        let forcedPQ = try await engine.firstVideoFrame(from: mistagged, input: .pq)
+        let pqWhitePoint = CGPoint(x: 48, y: 16)
+        #expect(close(workingPixel(forcedPQ, engine: engine, at: pqWhitePoint), pqWhite, 0.01))
+        #expect(!close(workingPixel(ordinaryFrame, engine: engine, at: pqWhitePoint), pqWhite, 0.1))
+
+        var grade = Grade()
+        grade.input = .hlg
+        grade.autoMode = .off
+        let sdr = directory.appending(path: "forced-hlg-to-sdr.mp4")
+        try await ProductionExport.run(source: mistagged, grade: grade, destination: sdr, preset: "custom",
+                                       aspect: "keep", includeLocation: false, settings: ["codec": "hevc-10bit"])
+        let sdrFrame = try await engine.firstVideoFrame(from: sdr, input: .display)
+        #expect(close(workingPixel(sdrFrame, engine: engine, at: whitePoint), forcedWhite, 0.015))
+        #expect(close(workingPixel(sdrFrame, engine: engine, at: greyPoint), forcedGrey, 0.015))
     }
 
     @Test(.tags(.media), .mediaTest) func p3StillExportEmbedsProfileAndSixteenBitPNG() async throws {

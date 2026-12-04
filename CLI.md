@@ -25,6 +25,8 @@ session="$scratch/session.json"
 
 The original `frame SOURCE OUTPUT` and `export SOURCE OUTPUT` commands also work without a workspace. They accept `--lut FILE` and an optional `--input PROFILE` override. The older `--slog3` option is an alternative to `--input`. Without an override, both commands read the camera tag and apply the same media defaults as the viewer. The frame command also accepts `--time SECONDS`.
 
+Use `--input hlg` or `--input pq` to interpret a video with a missing or incorrect transfer tag. In a workspace, use `grade input hlg` or `grade input pq`. Display input follows the frame's HLG or PQ tag when present. Input profiles are independent of the export setting `dynamicRange=hlg`.
+
 ## Automation protocol
 
 Pass global options before the command. Each structured command writes one JSON object with `version: 1`, `ok`, and either `result` or `error`. The original direct commands print an output path unless prefixed by `--json`. Help prints text.
@@ -77,6 +79,16 @@ Export presets are `instagram-feed`, `instagram-story` (alias `instagram-reel`),
 
 `export formats` reports the available still formats and video container/codec pairs without a workspace. `media info` reports the detected container, tracks, decoder availability, and conversion warnings. Custom still exports accept `format` values `jpeg`, `png`, and `tiff`. PNG preserves alpha and padding. JPEG accepts `quality` and a six-digit RGB `jpegBackground` for transparent pixels. Custom video exports select the container and codec independently, for example `--settings '{"container":"mkv","codec":"h265","longEdge":1920}'`. Use MP4, MOV, or MKV with H.264 or HEVC, or MOV with ProRes. MKV needs local FFmpeg and FFprobe. Set `LUTTY_FFMPEG` and `LUTTY_FFPROBE` to absolute paths to override automatic discovery.
 
+For native media, `media info` also includes capture metadata when available. `captured` is a UTC ISO 8601 timestamp and `utcOffset` is the source’s stored offset in seconds when supplied. `captureTimeAssumesLocalZone` indicates that a zone-less date string was interpreted in the Mac’s current time zone. `fileCreated` is the separate filesystem timestamp. Other fields include oriented dimensions, transfer, audio-track details, camera make and model, coordinates and byte size.
+
+Use `media list --sort captured|duration|size` for a metadata-ordered list. Captured order is oldest first with undated items last. Duration and size sort largest first. `--group day|event|camera|orientation` adds a `groups` array with each group’s title, item count, duration in seconds, and items. Day grouping uses the stored capture offset when available. These list options apply to the current call.
+
+Filter a list with `--orientation landscape|portrait|square`, `--min-seconds N`, `--max-seconds N`, `--has-audio`, `--hdr`, or `--has-location`. Duration bounds are inclusive. Use `--flag too-short` to find clips shorter than one second. All supplied conditions must match before grouping. An item with unknown metadata cannot satisfy a condition on that field. `media info` includes the clip’s flags, which leave its mark as set by the user.
+
+Use `media versions` to inspect candidate stacks across native videos in the workspace. Each stack reports a `keeper`, `members` with `duplicate-candidate` or `trim-candidate` relations, and `metadata-only` evidence. Clips need matching camera make, camera model and known UTC capture second. Within 0.1 seconds of the longest duration, the earliest file creation date determines the keeper when available. Both `media versions` and `media versions --dry-run` read a workspace snapshot and keep marks as set by the user.
+
+Use `media moments add SECONDS [--start S] [--end S] [--label TEXT]` to add a moment to the current video. Times are on the edited timeline. If you omit the bounds, the range starts two seconds before the point and ends three seconds after it, clipped to continuous visible footage. `media moments list [--file PATH] [--state suggested|kept|dismissed|all]` reports both original source times and the fragments still visible after cuts. Use `media moments set ID` with `--start`, `--end` or `--state kept|dismissed` to update a moment, and `media moments remove ID` to delete it.
+
 Production preset settings accept `fill` values `color`, `blur`, and `matte`. For a matte, `matteWidth` is a fraction of the shorter output edge from 0 to 0.2 (default 0.04). `matteColor` is a six-digit RGB colour (default white). For example, pass `--settings '{"fill":"matte","matteWidth":0.05,"matteColor":"242424"}'`.
 
 Timeline splits snap to the nearest video sample timestamp. Video plans preserve rational preset frame rates. Check plan warnings for crop trimming to even dimensions and text font substitutions.
@@ -128,11 +140,21 @@ A dry run resolves jobs and estimates without creating files. Omit `--enqueue` t
 "$cli" --workspace "$session" export frame "$scratch/frame.png" --time 2.5
 ```
 
-The app’s Edit Recipes menu reads and writes the same versioned file. Portable recipes can include `styles`, `picture`, `crop`, `auto` and `audio` groups. When importing a recipe that references an external style, first import the LUT or style file. Recipes identify imported styles by a content fingerprint so renaming the style file keeps it usable. A recipe with a creative look in its own slot or a preset with an external LUT uses version 2. The recipe records the content fingerprint of each referenced preset LUT, and replay requires the same contents. Other recipes use version 1. Use `--groups` to apply selected edit groups. A crop recipe with no stored variants preserves the target’s per-aspect crops. The `picked` scope selects marked media in the current workspace.
+The app’s Edit Recipes menu reads and writes the same versioned file. Portable recipes can include `styles`, `picture`, `crop`, `auto`, `audio` and `text` groups. When importing a recipe that references an external style, first import the LUT or style file. Recipes identify imported styles by a content fingerprint so renaming the style file keeps it usable. A recipe with a creative look in its own slot or a preset with an external LUT uses version 2. The recipe records the content fingerprint of each referenced preset LUT, and replay requires the same contents. Recipes with Text and Watermarks or the copy-specific crop and Auto behavior use version 3. A recipe with a stored Personal Auto offset in its Auto group uses version 4. Recipes without these versioned fields use version 1. Use `--groups` to apply selected edit groups. A crop recipe with no stored variants preserves the target’s per-aspect crops. The `picked` scope selects marked media in the current workspace.
+
+`edit copy-from PATH` copies saved edits from one item in the workspace to the current item. Use `--scope selection`, `filtered`, `picked` or `all` for multiple targets. A plain copy applies Styles, Picture and Auto, with brush masks omitted and Auto measured per target. Use `--groups crop,audio,text` to choose other groups. Crop carries the aspect and refits on each target. Audio copies between video items. Each item reports `applied` and `skipped` groups. Use `--dry-run` to see the same list before saving changes.
+
+`edit enhance` runs Colour, Auto Frame and loudness normalization for the current item. Use `--steps colour,frame,audio` to choose steps, `--file PATH` for one registered source, or `--scope selection`, `filtered`, `picked` or `all` for multiple sources. Each result lists the steps in execution order, with a state (`applied`, `ok`, `off` or `unavailable`), a summary and the changed fields. With `--dry-run`, the command returns the proposed decisions without saving the workspace. An Automatic loudness target uses Podcast (−16 LUFS) for the CLI check. When it enables normalization, the saved decision still follows the export target.
+
+For existing items, `edit enhance --off frame,audio` saves steps to skip on later runs. Use `--on` to clear those choices. These flags preserve the current framing and audio settings. For `colour`, they set the saved Source Auto mode. Both flags support the usual scopes and `--dry-run`. On an open folder, `workspace defaults --enhance on` opts into Enhance on the next `media open`. Use `edit enhance --unedited` to run the same eligibility rule on demand. Each step is attempted once per file revision. `--dry-run` leaves both edits and attempt records untouched.
+
+`auto bias list` shows Personal Auto preferences. Set one with `auto bias set '{"warmth":0.12}' --profile display --kind still`. Optional `--strength` scales the offset from 0 to 1. Use the matching profile and kind with `auto bias remove`. Enable Auto with `grade auto auto` before adjusting Picture controls, then use `auto bias save-from [PATH]` to save the nudge. It preserves the item's current edit. Personal Auto copies the resolved offset when Auto is enabled. Existing edits keep their saved offsets until you use `auto bias update` or apply an offset from a workflow or recipe. Use `grade show` to read the saved `autoBias`.
 
 `export frame` saves a full-resolution graded video frame to a JPG or PNG at the requested edited time. Omit `--time` to use the saved playhead. `shortcuts list [--profile PATH]` shows the effective shortcuts. `shortcuts validate PATH` reports invalid bindings or conflicts. `shortcuts export OUTPUT [--profile PATH]` writes a portable profile using the defaults or an explicit input file. All three run without a workspace.
 
 `ui action key --profile PATH --value '{"key":"p","command":true}'` resolves a binding with the app’s shortcut registry. A `sequence` action runs a JSON array of `{"action":"…","value":…}` objects on one headless session. It supports style clicks, reset, overlay deletion, timeline cuts and deletions, and undo or redo. Read the result’s `history` sequence numbers to select an entry. These simulations return the resulting state to the caller and leave the workspace file untouched.
+
+`palette search QUERY [--limit N]` ranks commands with their shortcuts and availability. Use `--workspace FILE` to include media, imported styles and recent folders. `ui action palette --value '{"query":"Go to Picture","run":0}'` runs the result at a zero-based index within the headless session. An unavailable result returns its reason as `E_UI`. Use `export run` to write a preset export to disk.
 
 ### OpenRouter generation
 
@@ -208,6 +230,10 @@ List and inspect workflows saved in Lutty, or export one to a portable JSON file
 
 Workflows that record the external LUTs used by a preset use version 3. Replay checks those fingerprints and reports a missing or changed dependency. Other workflows with reel edits use version 2. The `unify` list stores style selection, style defaults, named option changes and explicit media selections. Grade-only workflows without those dependency records retain version 1. Use `unify plan`, `unify frame` or `unify run` with `--workflow` to apply the reel steps. Use `unify recipe DIRECTORY` to save the file list and options together. An occupied recipe reports `E_EXISTS`; an I/O failure reports `E_IO`. If a save is interrupted during publication, the error identifies the recovery directory. The simulated Unify page supports `ui action unify` and reel undo and redo. Grade-only entry points report `E_AUTOMATION` for a reel-only workflow.
 
+Workflows with moment operations use version 4. Each step applies its timeline edits first, then adds, updates or removes moments by ID. Range operations require the point to be on visible footage and clip the ends to the surrounding continuous footage. Repeated adds and updates or removals of absent IDs count as skips. Preview and apply report the resulting moments and `skippedMomentOperations` for each compatible clip. Export and Unify render commands evaluate those operations for the current run and report `unsavedMomentSteps`. Applying a workflow saves its grade and moment changes together.
+
+Workflows that change a Personal Auto offset use version 5. In a step, an omitted `autoBias` preserves the item's offset, `null` clears it, and an object of Picture offsets replaces it. Version 4 recipes use the same field semantics in the Auto group. Version 6 workflows can include an `enhance` request with `steps` and an optional `automaticLoudnessTarget`. The step reruns those analyses for each source and honours saved opt-outs. When omitted, the target for the Automatic check is Podcast.
+
 ### Unify videos
 
 ```sh
@@ -276,6 +302,14 @@ fixture="$scratch/unify-fixture"
 "$cli" --json --workspace "$fixture/workspace.json" unify frame "$fixture/out/night-vibe.png" --files-from "$fixture/order.txt" --options-file "$fixture/options-night-vibe.json" --time 2
 "$cli" --json --workspace "$fixture/workspace.json" unify run "$fixture/out/night-vibe.mp4" --files-from "$fixture/order.txt" --options-file "$fixture/options-night-vibe.json"
 ```
+
+## On-device model inventory
+
+`models list` and `models verify` work without a workspace. List filters include `--status installed|available|bundled|system|all` and `--feature denoise|auto-frame|voice-isolation`. Each entry reports its delivery and runtime availability. The RNNoise entry also reports its pinned version, compressed size, SHA-256 and licence.
+
+`models verify [ID...]` validates bundled entries by default and reports requested system engines as skipped. Failed checks use `E_MODEL_NOT_FOUND`, `E_MODEL_MISSING`, `E_MODEL_CHECKSUM` or `E_MODEL_RUNTIME`.
+
+`analysis status [--feature FEATURE]` reports the shared cache’s row count, payload bytes and byte limit. `analysis clear [--feature FEATURE]` removes cached records and returns the number removed. Both commands work without a workspace. Use `--feature media.metadata` for capture metadata. The default directory is `~/Library/Caches/Lutty/Analysis`. Set `LUTTY_ANALYSIS_CACHE_DIR` to another directory or to `off`. Storage errors in these commands use `E_ANALYSIS_CACHE`.
 
 ## Guided tutorials
 

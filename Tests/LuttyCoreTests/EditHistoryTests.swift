@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import LuttyCore
 import Testing
@@ -177,5 +178,203 @@ struct EditHistoryTests {
         #expect(undo.grades[asset]?.timeline.hasEdits == false)
         #expect(undo.grades[asset]?.timeline.rippleDelete == true)
         #expect(undo.grades[asset]?.layerStyles["imported"]?.title == "Cool")
+    }
+
+    @Test func momentEditsUndoAndRedoThroughTheSameHistory() throws {
+        let grade = Grade()
+        let empty = ClipMoments()
+        let kept = try makeMoments()
+        let original = try #require(kept.moments.first)
+        var adjusted = try original.adjusted(start: CMTime(value: 1, timescale: 1), end: CMTime(value: 4, timescale: 1),
+                                             timeline: grade.timeline, sourceDuration: CMTime(value: 6, timescale: 1))
+        adjusted.label = "Edited"
+        var edited = kept
+        try edited.upsert(adjusted)
+        adjusted.state = .dismissed
+        var dismissed = edited
+        try dismissed.upsert(adjusted)
+        var removed = dismissed
+        removed.remove(id: original.id)
+        #expect(removed == empty)
+
+        var history = EditHistory()
+        let states = [empty, kept, edited, dismissed, removed]
+        let labels = ["Add Moment", "Edit Moment", "Dismiss Moment", "Remove Moment"]
+        for index in labels.indices {
+            let change = EditHistoryChange(media: asset, before: grade, after: grade,
+                                           beforeMoments: states[index], afterMoments: states[index + 1])
+            #expect(change.inferredScope == .timeline)
+            #expect(change.inferredLabel == "Edit Moments")
+            let recorded = history.record([change], label: labels[index], scope: .timeline)
+            #expect(recorded)
+        }
+        #expect(history.choices(.undo, scope: .timeline).map(\.label) == Array(labels.reversed()))
+
+        var current = removed
+        for index in labels.indices.reversed() {
+            let undoResult = history.perform(.undo, scope: .timeline, current: { _ in nil },
+                                                    currentMoments: { _ in current })
+            let undo = try #require(undoResult)
+            #expect(undo.entries.map(\.label) == [labels[index]])
+            #expect(undo.grades.isEmpty)
+            #expect(undo.moments == [asset: states[index]])
+            current = try #require(undo.moments[asset])
+        }
+        #expect(history.choices(.redo).map(\.label) == labels)
+        for index in labels.indices {
+            let redoResult = history.perform(.redo, current: { _ in nil }, currentMoments: { _ in current })
+            let redo = try #require(redoResult)
+            #expect(redo.entries.map(\.label) == [labels[index]])
+            #expect(redo.grades.isEmpty)
+            #expect(redo.moments == [asset: states[index + 1]])
+            current = try #require(redo.moments[asset])
+        }
+
+        let first = try #require(history.entries.first?.id)
+        let undoAllResult = history.perform(.undo, through: first, current: { _ in nil },
+                                                   currentMoments: { _ in current })
+        let undoAll = try #require(undoAllResult)
+        #expect(undoAll.entries.map(\.label) == Array(labels.reversed()))
+        #expect(undoAll.moments == [asset: empty])
+    }
+
+    @Test func missingOrStaleMomentsRejectAMixedBatchAndTheEntireHistorySelection() throws {
+        let base = Grade()
+        var cropped = base
+        cropped.crop = .square
+        let empty = ClipMoments()
+        let kept = try makeMoments()
+        var history = EditHistory()
+        history.record([
+            .init(media: asset, before: base, after: cropped),
+            .init(media: other, before: base, after: base, afterMoments: kept)
+        ], label: "Batch", scope: .batch)
+        let batch = try #require(history.entries.last?.id)
+        var styled = cropped
+        styled.picture.exposure = 0.2
+        history.record([.init(media: asset, before: cropped, after: styled)], label: "Exposure", scope: .styles)
+
+        #expect(history.perform(.undo, through: batch) { _ in styled } == nil)
+        #expect(history.perform(.undo, through: batch, current: { _ in styled },
+                                currentMoments: { _ in empty }) == nil)
+        #expect(history.choices(.redo).isEmpty)
+        #expect(history.choices(.undo).map(\.label) == ["Exposure", "Batch"])
+
+        let undoResult = history.perform(.undo, through: batch, current: { $0 == asset ? styled : nil },
+                                                currentMoments: { $0 == other ? kept : nil })
+        let undo = try #require(undoResult)
+        #expect(undo.entries.map(\.label) == ["Exposure", "Batch"])
+        #expect(Set(undo.grades.keys) == [asset])
+        #expect(undo.grades[asset]?.crop == base.crop)
+        #expect(undo.grades[asset]?.picture == base.picture)
+        #expect(undo.moments == [other: empty])
+        #expect(history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { _ in kept }) == nil)
+        #expect(history.choices(.redo).map(\.label) == ["Batch", "Exposure"])
+    }
+
+    @Test func combinedCutAndMomentEditReplaysAtomically() throws {
+        let initial = Grade()
+        var cut = initial
+        #expect(cut.timeline.split(at: 1, sourceDuration: 6) != nil)
+        let empty = ClipMoments()
+        let kept = try makeMoments()
+        let change = EditHistoryChange(media: asset, before: initial, after: cut, afterMoments: kept)
+        #expect(change.inferredScope == .timeline)
+        #expect(change.inferredLabel == "Edit Timeline")
+
+        var history = EditHistory()
+        history.record([change], label: "Cut and Add Moment", scope: .timeline)
+        #expect(history.perform(.undo, current: { _ in initial }, currentMoments: { _ in kept }) == nil)
+        #expect(history.perform(.undo, current: { _ in cut }, currentMoments: { _ in empty }) == nil)
+        #expect(history.entries.last?.isApplied == true)
+
+        let undoResult = history.perform(.undo, current: { _ in cut }, currentMoments: { _ in kept })
+        let undo = try #require(undoResult)
+        #expect(undo.grades[asset]?.timeline == initial.timeline)
+        #expect(undo.moments == [asset: empty])
+        let redoResult = history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { undo.moments[$0] })
+        let redo = try #require(redoResult)
+        #expect(redo.grades[asset]?.timeline == cut.timeline)
+        #expect(redo.moments == [asset: kept])
+    }
+
+    @Test func selectiveMomentHistoryKeepsCutsAndOtherClipsIndependent() throws {
+        let initial = Grade()
+        let empty = ClipMoments()
+        let kept = try makeMoments()
+        let edited = try makeMoments(updating: kept, label: "Edited")
+        var history = EditHistory()
+        history.record([.init(media: asset, before: initial, after: initial, afterMoments: kept)],
+                       label: "Add Moment", scope: .timeline)
+        let add = try #require(history.entries.last?.id)
+        var cropped = initial
+        cropped.crop = .square
+        history.record([.init(media: asset, before: initial, after: cropped)], label: "Crop", scope: .picture)
+        var cut = cropped
+        #expect(cut.timeline.split(at: 1, sourceDuration: 6) != nil)
+        history.record([.init(media: asset, before: cropped, after: cut)], label: "Split", scope: .timeline)
+        let split = try #require(history.entries.last?.id)
+        history.record([.init(media: asset, before: cut, after: cut, beforeMoments: kept, afterMoments: edited)],
+                       label: "Edit Moment", scope: .timeline)
+        let edit = try #require(history.entries.last?.id)
+        history.record([.init(media: other, before: initial, after: initial, afterMoments: kept)],
+                       label: "Other Moment", scope: .timeline)
+
+        #expect(history.availability(.undo, scope: .timeline, target: add).reason?.contains("Edit Moment") == true)
+        let cutUndo = try #require(history.perform(.undo, scope: .timeline, through: split) { _ in cut })
+        #expect(cutUndo.moments.isEmpty)
+        #expect(cutUndo.grades[asset]?.crop == .square)
+        #expect(cutUndo.grades[asset]?.timeline.hasEdits == false)
+        let editUndoResult = history.perform(.undo, scope: .timeline, through: edit,
+                                                    current: { cutUndo.grades[$0] }, currentMoments: { _ in edited })
+        let editUndo = try #require(editUndoResult)
+        #expect(editUndo.moments == [asset: kept])
+        let addUndoResult = history.perform(.undo, scope: .timeline, through: add,
+                                                   current: { cutUndo.grades[$0] }, currentMoments: { editUndo.moments[$0] })
+        let addUndo = try #require(addUndoResult)
+        #expect(addUndo.grades.isEmpty)
+        #expect(addUndo.moments == [asset: empty])
+        #expect(history.choices(.undo).map(\.label) == ["Other Moment", "Crop"])
+        #expect(history.choices(.redo, scope: .timeline).map(\.label) == ["Add Moment", "Edit Moment", "Split"])
+        #expect(history.availability(.redo, scope: .timeline, target: edit).reason?.contains("Add Moment") == true)
+    }
+
+    @Test func coalescedMomentEditsReplayAtTheRelinkedURL() throws {
+        let grade = Grade()
+        let empty = ClipMoments()
+        let kept = try makeMoments()
+        let edited = try makeMoments(updating: kept, label: "Edited")
+        let start = ContinuousClock.now
+        var history = EditHistory()
+        history.record([.init(media: asset, before: grade, after: grade, afterMoments: kept)],
+                       label: "Set Moment", scope: .timeline, coalescingKey: "moment", at: start)
+        history.record([.init(media: asset, before: grade, after: grade, beforeMoments: kept, afterMoments: edited)],
+                       label: "Set Moment", scope: .timeline, coalescingKey: "moment",
+                       at: start.advanced(by: .milliseconds(100)))
+        #expect(history.entries.count == 1)
+        history.relink(from: asset, to: other)
+        #expect(history.entries.last?.media == [other])
+        let undoResult = history.perform(.undo, current: { _ in nil }, currentMoments: { $0 == other ? edited : nil })
+        let undo = try #require(undoResult)
+        #expect(undo.moments == [other: empty])
+        let redoResult = history.perform(.redo, current: { _ in nil }, currentMoments: { undo.moments[$0] })
+        let redo = try #require(redoResult)
+        #expect(redo.moments == [other: edited])
+    }
+
+    private func makeMoments() throws -> ClipMoments {
+        let moment = try Moment.manual(at: CMTime(value: 2, timescale: 1), timeline: TimelineEdits(),
+                                       sourceDuration: CMTime(value: 6, timescale: 1))
+        var result = ClipMoments()
+        try result.upsert(moment)
+        return result
+    }
+
+    private func makeMoments(updating moments: ClipMoments, label: String) throws -> ClipMoments {
+        var moment = try #require(moments.moments.first)
+        moment.label = label
+        var result = moments
+        try result.upsert(moment)
+        return result
     }
 }

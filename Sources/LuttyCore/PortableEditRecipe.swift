@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
-    case styles, picture, crop, auto, audio
+    case styles, picture, crop, auto, audio, text
 
     public var title: String {
         switch self {
@@ -11,6 +11,7 @@ public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
         case .crop: "Crop"
         case .auto: "Auto"
         case .audio: "Audio"
+        case .text: "Text and Watermarks"
         }
     }
 }
@@ -22,10 +23,11 @@ public enum MediaMark: String, CaseIterable, Codable, Sendable {
 }
 
 public struct PortableEditRecipe: Codable, Identifiable, Sendable {
-    /// The newest recipe format this build reads. Version 2 keeps the creative style slot apart from the style layers
-    /// and records the content of the LUTs that darktable and RawTherapee presets reference. A recipe with neither is
-    /// still written as version 1, so older builds read it; they refuse a version 2 recipe instead of misreading it.
-    public static let currentVersion = 2
+    /// Version 2 adds the creative slot and preset LUT dependencies. Version 3 adds text and the copy-and-paste
+    /// behavior for Crop and Auto. Version 4 adds a saved Personal Auto offset.
+    /// New recipes use the oldest format that can represent their edits.
+    public static let currentVersion = 4
+    package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto]
 
     public let id: UUID
     public let name: String
@@ -35,7 +37,11 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var picture: PictureAdjustments?
     private var crop: Crop?
     private var auto: AutoMode?
+    private var autoBias: AutoBiasChange?
     private var audio: AudioEdits?
+    private var text: [TextOverlay]?
+    /// Copy uses the aspect choice alone and invalidates any measured Auto adjustment on the target.
+    private var copiedEdits: Bool?
     private var references: [String: String]?
     /// The creative style slot (version 2). A darktable exposure at its head runs on scene light ahead of the
     /// rendering, so it is not the same edit as a style layer. Version 1 recipes folded it into the first layer.
@@ -43,6 +49,37 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     /// For each recorded preset fingerprint, the LUTs it references, by the reference the preset writes, with the
     /// fingerprint of the content baked into the look or `Cube.unavailableLUT` (version 2).
     private var lutDependencies: [String: [String: String]]?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, version, styleLayers, picture, crop, auto, autoBias, audio, text
+        case copiedEdits, references, look, lutDependencies
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(UUID.self, forKey: .id)
+        name = try fields.decode(String.self, forKey: .name)
+        version = try fields.decode(Int.self, forKey: .version)
+        styleLayers = try fields.decodeIfPresent([StyleLayerDecision].self, forKey: .styleLayers)
+        picture = try fields.decodeIfPresent(PictureAdjustments.self, forKey: .picture)
+        crop = try fields.decodeIfPresent(Crop.self, forKey: .crop)
+        auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
+        autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
+        audio = try fields.decodeIfPresent(AudioEdits.self, forKey: .audio)
+        text = try fields.decodeIfPresent([TextOverlay].self, forKey: .text)
+        copiedEdits = try fields.decodeIfPresent(Bool.self, forKey: .copiedEdits)
+        references = try fields.decodeIfPresent([String: String].self, forKey: .references)
+        look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
+        lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
+        // A version 4 envelope without an offset can still be written in a legacy format.
+        if version == 4 && autoBias == nil {
+            if text != nil || copiedEdits != nil {
+                version = 3
+            } else {
+                version = look == nil && lutDependencies == nil ? 1 : 2
+            }
+        }
+    }
 
     private struct CreativeSlot: Codable, Sendable {
         let name: String
@@ -75,10 +112,20 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if crop != nil { groups.insert(.crop) }
         if auto != nil { groups.insert(.auto) }
         if audio != nil { groups.insert(.audio) }
+        if text != nil { groups.insert(.text) }
         return groups
     }
 
     public init(name: String, grade: Grade, groups: Set<RecipeGroup>, autoFrame: Bool = false) throws {
+        try self.init(name: name, grade: grade, groups: groups, autoFrame: autoFrame, copyingEdits: false)
+    }
+
+    /// Capture the portable groups so callers can choose which to paste after copying.
+    package init(copyingEditsFrom grade: Grade, groups: Set<RecipeGroup> = Set(RecipeGroup.allCases)) throws {
+        try self.init(name: "Copied Edits", grade: grade, groups: groups, autoFrame: false, copyingEdits: true)
+    }
+
+    private init(name: String, grade: Grade, groups: Set<RecipeGroup>, autoFrame: Bool, copyingEdits: Bool) throws {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !groups.isEmpty else {
             throw LuttyError.message("Name the recipe and select at least one edit group.")
@@ -86,16 +133,29 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         id = UUID()
         self.name = title
         version = 1
+        if copyingEdits && (groups.contains(.crop) || groups.contains(.auto)) { copiedEdits = true }
+        if groups.contains(.text) {
+            try Self.validateText(grade.textOverlays)
+            text = grade.textOverlays
+        }
+        if text != nil || copiedEdits != nil { version = 3 }
         if groups.contains(.picture) { picture = grade.picture }
         if groups.contains(.crop) {
             crop = Crop(aspect: grade.crop.rawValue,
-                        rectangle: autoFrame ? nil : grade.cropRectangle,
+                        rectangle: autoFrame || copyingEdits ? nil : grade.cropRectangle,
                         customRatio: grade.crop == .custom ? grade.effectiveCropRatio : nil,
-                        variants: grade.cropVariants.isEmpty ? nil : grade.cropVariants,
-                        geometry: (autoFrame || grade.geometry.isIdentity) ? nil : grade.geometry.normalized,
+                        variants: copyingEdits || grade.cropVariants.isEmpty ? nil : grade.cropVariants,
+                        geometry: (autoFrame || copyingEdits || grade.geometry.isIdentity) ? nil : grade.geometry.normalized,
                         autoFrame: autoFrame ? true : nil)
         }
-        if groups.contains(.auto) { auto = grade.autoMode }
+        if groups.contains(.auto) {
+            auto = grade.autoMode
+            // As in older recipes, capturing Auto without an offset leaves the target's offset alone.
+            if let bias = grade.autoBias {
+                autoBias = AutoBiasChange(value: bias)
+                version = 4
+            }
+        }
         if groups.contains(.audio) { audio = grade.audio }
         guard groups.contains(.styles) else { return }
 
@@ -129,6 +189,10 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         var layers = grade.styleLayers
         for index in layers.indices {
+            if copyingEdits {
+                layers[index].mask = .whole
+                layers[index].strokes = []
+            }
             if let key = layers[index].styleKey { layers[index].styleKey = try portable(key) }
         }
         if let key = slot?.styleKey { slot?.styleKey = try portable(key) }
@@ -136,7 +200,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         look = slot
         if !titles.isEmpty { references = titles }
         if !dependencies.isEmpty { lutDependencies = dependencies }
-        if look != nil || lutDependencies != nil { version = 2 }
+        if version == 1 && (look != nil || lutDependencies != nil) { version = 2 }
     }
 
     public func prepared(groups requestedGroups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Prepared {
@@ -150,6 +214,17 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         guard version >= 2 || (look == nil && lutDependencies == nil) else {
             throw LuttyError.message("The recipe's creative style and LUT records need a version 2 recipe.")
+        }
+        guard version >= 3 || (text == nil && copiedEdits == nil) else {
+            throw LuttyError.message("The recipe's text and copied framing or Auto settings need a version 3 recipe.")
+        }
+        if autoBias != nil {
+            guard version >= 4 else {
+                throw LuttyError.message("A Personal Auto offset needs a version 4 recipe.")
+            }
+            guard auto != nil else {
+                throw LuttyError.message("A Personal Auto offset needs the recipe's Auto group.")
+            }
         }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
@@ -223,13 +298,18 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             }
             framing = .init(aspect: aspect, rectangle: crop.rectangle, customRatio: crop.customRatio,
                             variants: crop.variants ?? [:], geometry: crop.geometry ?? PictureGeometry(),
-                            autoFrame: crop.autoFrame == true)
+                            autoFrame: crop.autoFrame == true && copiedEdits != true,
+                            aspectOnly: copiedEdits == true)
         }
         let sound = groups.contains(.audio) ? audio : nil
         guard sound?.isValid ?? true else { throw LuttyError.message("The recipe's audio adjustments are out of range.") }
+        let overlays = groups.contains(.text) ? text : nil
+        if let overlays { try Self.validateText(overlays) }
         return Prepared(layers: layers, creative: creative, styles: resolvedStyles,
                         picture: groups.contains(.picture) ? picture : nil,
-                        framing: framing, auto: groups.contains(.auto) ? auto : nil, audio: sound)
+                        framing: framing, auto: groups.contains(.auto) ? auto : nil,
+                        autoBias: groups.contains(.auto) ? autoBias : nil, audio: sound,
+                        text: overlays, resetsAutoAdjustment: copiedEdits == true)
     }
 
     public func applying(to grade: Grade, groups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Grade {
@@ -244,6 +324,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             let variants: [String: CGRect]
             let geometry: PictureGeometry
             let autoFrame: Bool
+            let aspectOnly: Bool
         }
 
         fileprivate struct Creative: Sendable {
@@ -257,13 +338,32 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         fileprivate let picture: PictureAdjustments?
         fileprivate let framing: Framing?
         fileprivate let auto: AutoMode?
+        fileprivate let autoBias: AutoBiasChange?
         fileprivate let audio: AudioEdits?
+        fileprivate let text: [TextOverlay]?
+        fileprivate let resetsAutoAdjustment: Bool
 
         public var runsAutoFrame: Bool { framing?.autoFrame == true }
+        package var refitsCrop: Bool { framing?.aspectOnly == true }
+
+        package func applicableGroups(isVideo: Bool) -> Set<RecipeGroup> {
+            var groups: Set<RecipeGroup> = []
+            if layers != nil { groups.insert(.styles) }
+            if picture != nil { groups.insert(.picture) }
+            if framing != nil { groups.insert(.crop) }
+            if auto != nil { groups.insert(.auto) }
+            if audio != nil && isVideo { groups.insert(.audio) }
+            if text != nil { groups.insert(.text) }
+            return groups
+        }
 
         /// The target's own settings outside the recipe's groups are kept, including saved per-aspect crops when
         /// the recipe's crop has none.
         public func applying(to existing: Grade) -> Grade {
+            applying(to: existing, isVideo: true)
+        }
+
+        package func applying(to existing: Grade, isVideo: Bool) -> Grade {
             var grade = existing
             if let layers {
                 grade.look = creative?.style
@@ -272,23 +372,43 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 grade.layerStyles.merge(styles) { _, resolved in resolved }
             }
             if let picture { grade.picture = picture }
-            if let audio { grade.audio = audio }
+            if let audio, isVideo { grade.audio = audio }
+            if let text { grade.textOverlays = text }
             if let framing {
                 grade.crop = framing.aspect
                 grade.customCropRatio = framing.customRatio
-                if !framing.autoFrame {
-                    grade.cropRectangle = framing.rectangle
-                    grade.geometry = framing.geometry
-                }
-                if !framing.variants.isEmpty {
-                    grade.cropVariants = framing.variants
+                if framing.aspectOnly {
+                    grade.cropRectangle = nil
+                } else {
+                    if !framing.autoFrame {
+                        grade.cropRectangle = framing.rectangle
+                        grade.geometry = framing.geometry
+                    }
+                    if !framing.variants.isEmpty {
+                        grade.cropVariants = framing.variants
+                    }
                 }
             }
-            if let auto, auto != grade.autoMode {
+            if let auto, resetsAutoAdjustment || auto != grade.autoMode {
                 grade.autoMode = auto
                 grade.autoAdjustment = nil
             }
+            if let autoBias { grade.autoBias = autoBias.value }
             return grade
+        }
+    }
+
+    private static func validateText(_ overlays: [TextOverlay]) throws {
+        // Match the overlay stack and field limits used by Automation replay.
+        guard overlays.count <= 2_048, Set(overlays.map(\.id)).count == overlays.count,
+              overlays.allSatisfy({ overlay in
+                  overlay.content.utf8.count <= 16_384 && overlay.fontName.utf8.count <= 512 &&
+                      (overlay.scaleX.map(TextOverlay.canvasScaleRange.contains) ?? true) &&
+                      (overlay.scaleY.map(TextOverlay.canvasScaleRange.contains) ?? true) &&
+                      (overlay.start.map { $0.isFinite && $0 >= 0 } ?? true) &&
+                      (overlay.end.map { $0.isFinite && $0 > (overlay.start ?? 0) } ?? true)
+              }) else {
+            throw LuttyError.message("The recipe contains an invalid text overlay.")
         }
     }
 

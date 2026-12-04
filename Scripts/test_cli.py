@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "Samples"
@@ -33,7 +34,9 @@ class CLI:
         prefix = [self.binary, "--json"]
         if not without_workspace:
             prefix += ["--workspace", self.workspace]
-        environment = dict(os.environ, LUTTY_CACHE_DIR=str(self.workspace.parent / "previews"))
+        environment = dict(os.environ, LUTTY_CACHE_DIR=str(self.workspace.parent / "previews"),
+                           LUTTY_ANALYSIS_CACHE_DIR=str(self.workspace.parent / "analysis"),
+                           LUTTY_AUTO_BIAS_DIR=str(self.workspace.parent / "auto-bias"))
         if env_overrides:
             environment.update(env_overrides)
         process = subprocess.run([*prefix, *map(str, args)], input=stdin, capture_output=True, text=True, timeout=90, env=environment)
@@ -672,8 +675,357 @@ def visual(cli, root, app):
     assert result["page"] == "help" and result["tutorial"] == "video" and digest(tutorial) != outputs["help"]
 
 
+def command_palette(cli, root):
+    actions = cli.call("palette", "search", "Go to Picture", "--limit", "1", without_workspace=True)
+    assert actions == [{"id": "action:pictureTab", "kind": "action", "title": "Go to Picture",
+                        "action": "Run", "enabled": True, "shortcut": "⌘3"}]
+    assert cli.call("palette", "search", "", "--limit", "0", without_workspace=True) == []
+    disabled = cli.call("palette", "search", "Split at Playhead", "--limit", "1", without_workspace=True)[0]
+    assert disabled["id"] == "action:split" and not disabled["enabled"] and disabled["disabledReason"]
+    cli.call("ui", "action", "palette", "--value", '{"query":"Split at Playhead","run":0}',
+             expected=("E_UI", 1), without_workspace=True)
+    cli.call("ui", "action", "palette", "--value", '{"query":"","run":-1}',
+             expected=("E_USAGE", 2), without_workspace=True)
+
+    photo = root / "Palette Test Photo.jpg"
+    shutil.copy2(SAMPLES / "Fixtures/Portrait-PD-Gardner-1863.jpg", photo)
+    cli.call("workspace", "init")
+    cli.call("media", "open", root)
+    cli.call("media", "select", photo)
+    start = digest(cli.workspace)
+    palette = cli.call("ui", "action", "palette", "--value", '{"query":"Go to Picture","run":0}')["state"]
+    shortcut = cli.call("ui", "action", "key", "--value", '{"key":"3","command":true}')["state"]
+    assert palette == shortcut and palette["page"] == "picture"
+    style = cli.call("ui", "action", "palette", "--value", '{"query":"Warm","run":0}')["state"]
+    assert style["lookCommitted"] and style["committedLook"] == "warm" and style["history"]
+    results = cli.call("palette", "search", "Palette Test Photo", "--limit", "1")
+    assert results[0]["kind"] == "media" and results[0]["enabled"], results
+    assert digest(cli.workspace) == start
+
+
+def manual_moments(cli, root):
+    clip = root / "manual-moments.mp4"
+    shutil.copy2(CHART, clip)
+    cli.call("workspace", "init")
+    cli.call("media", "open", root)
+    cli.call("media", "select", clip)
+    assert cli.call("media", "moments", "list")["moments"] == []
+    before_keys = digest(cli.workspace)
+    key = lambda **value: {"action": "key", "value": value}
+    events = [key(key="m"), key(key="z", command=True), key(key="z", command=True, shift=True), key(key="delete")]
+    keyboard = cli.call("ui", "action", "sequence", "--value", json.dumps(events))["state"]
+    assert [edit["label"] for edit in keyboard["history"]] == ["Add Moment", "Dismiss Moment"]
+    assert keyboard["moments"][0]["state"] == "dismissed" and "selectedMomentID" not in keyboard
+    assert digest(cli.workspace) == before_keys
+    moment = cli.call("media", "moments", "add", "0.75", "--start", "0.25", "--end", "1.25",
+                      "--label", "Opening")["moment"]
+    moment_id = moment["id"]
+    assert moment["time"] == moment["sourceTime"] == 0.75
+    assert moment["fragments"] == [{"start": 0.25, "end": 1.25}]
+    assert (moment["state"], moment["origin"], moment["label"]) == ("kept", "user", "Opening")
+    assert str(clip) not in cli.call("workspace", "status")["decisions"]
+    before = digest(cli.workspace)
+    listed = cli.call("media", "moments", "list", "--file", clip, "--state", "kept")["moments"]
+    assert listed == [moment]
+    assert digest(cli.workspace) == before
+
+    cli.call("timeline", "split", "0.5")
+    legacy = json.loads(cli.workspace.read_text())
+    legacy["state"]["decisions"][str(clip)]["moments"] = legacy["state"].pop("momentsByFile")[str(clip)]
+    cli.workspace.write_text(json.dumps(legacy))
+    assert cli.call("media", "moments", "list")["moments"] == [moment]
+    adjusted = cli.call("media", "moments", "set", moment_id, "--end", "1.5", "--state", "dismissed")["moment"]
+    upgraded = cli.call("workspace", "status")
+    assert str(clip) in upgraded["momentsByFile"] and "moments" not in upgraded["decisions"][str(clip)]
+    assert adjusted["id"] == moment_id and adjusted["sourceEnd"] == 1.5
+    assert cli.call("media", "moments", "list", "--state", "kept")["moments"] == []
+    assert cli.call("media", "moments", "list", "--state", "dismissed")["moments"] == [adjusted]
+    moved = clip.with_name("relinked-moments.mp4")
+    clip.rename(moved)
+    cli.call("workspace", "relink", clip, moved)
+    assert cli.call("media", "moments", "list")["moments"] == [adjusted]
+    assert cli.call("media", "moments", "remove", moment_id)["removed"] == moment_id
+    assert cli.call("media", "moments", "list")["moments"] == []
+    cli.call("media", "moments", "remove", moment_id, expected=("E_MOMENT", 1))
+
+
+def automation_moments(cli, root):
+    clip = root / "workflow-moments.mp4"
+    shutil.copy2(CHART, clip)
+    cli.call("workspace", "init")
+    cli.call("media", "open", root)
+    cli.call("media", "select", clip)
+
+    def step(title, **value):
+        return {"id": str(uuid4()), "title": title, "dependencyNames": {}, **value}
+
+    def write_workflow(name, steps, version=4):
+        path = root / f"{name}.json"
+        path.write_text(json.dumps({"id": str(uuid4()), "version": version, "name": name, "steps": steps}))
+        return path
+
+    moment_id = str(uuid4()).upper()
+    moment = {"id": moment_id, "origin": "user", "state": "kept", "score": 1, "reasons": ["manual"], "label": "Opening",
+              "sourceStart": {"value": 1, "timescale": 4}, "sourceTime": {"value": 3, "timescale": 4},
+              "sourceEnd": {"value": 5, "timescale": 4}}
+    add = step("Add Moment", moments={"operations": [{"kind": "add", "id": moment_id, "moment": moment}]})
+    add_only = write_workflow("Only Moment", [add])
+    layout_before = cli.call("view", "layout")
+    reel_before = cli.call("unify", "plan", "--scope", "current")
+    before_preview = digest(cli.workspace)
+    preview = cli.call("automation", "preview", add_only)
+    assert preview["items"][0]["compatible"] and preview["items"][0]["moments"][0]["id"] == moment_id
+    assert digest(cli.workspace) == before_preview
+    cli.call("automation", "apply", add_only)
+    assert str(clip) not in cli.call("workspace", "status")["decisions"]
+    layout_after = cli.call("view", "layout")
+    assert layout_after["mediaSelectorTop"] == layout_before["mediaSelectorTop"]
+    assert layout_after["momentsLaneHeight"] == 24
+    assert layout_after["timelineTop"] == layout_after["momentsLaneTop"] + 24
+    replayed_reel = cli.call("unify", "plan", "--scope", "current", "--workflow", add_only)
+    assert replayed_reel["plan"] == reel_before["plan"]
+    assert replayed_reel["unsavedMomentSteps"] == 1 and replayed_reel["skippedMomentOperations"] == 1
+    recipe = root / "reel-recipe"
+    recipe.mkdir()
+    saved = cli.call("unify", "recipe", recipe, "--scope", "current", "--workflow", add_only)
+    assert saved["unappliedGradeSteps"] == 0 and saved["unappliedMomentSteps"] == 1
+    assert cli.call("automation", "apply", add_only)["items"][0]["skippedMomentOperations"] == 1
+    before_export = digest(cli.workspace)
+    export = cli.call("export", "batch", "--scope", "current", "--preset", "prototype",
+                      "--workflow-file", add_only, "--dry-run")
+    assert export["jobs"] and export["unsavedMomentSteps"] == 1 and export["skippedMomentOperations"] == 1
+    assert digest(cli.workspace) == before_export
+
+    split = step("Split", timeline={"reset": False, "addedBoundaries": [0.5], "removedBoundaries": [], "dispositions": []})
+    dismiss = step("Dismiss", moments={"operations": [{"kind": "set", "id": moment_id, "fields": ["state"],
+                                                      "moment": dict(moment, state="dismissed")}]})
+    mixed = write_workflow("Split then Dismiss", [split, dismiss])
+    cli.call("automation", "apply", mixed)
+    sections = cli.call("timeline", "list")["segments"]
+    assert len(sections) == 2 and sections[1]["sourceStart"] == 0.5
+    stored = cli.call("media", "moments", "list")["moments"]
+    assert len(stored) == 1 and stored[0]["id"] == moment_id and stored[0]["state"] == "dismissed"
+
+    late_id = str(uuid4())
+    late = dict(moment, id=late_id, sourceStart={"value": 900, "timescale": 1},
+                sourceTime={"value": 901, "timescale": 1}, sourceEnd={"value": 902, "timescale": 1})
+    failure = write_workflow("Late", [step("Lift", picture={"exposure": 1.0}),
+                                     step("Late Moment", moments={"operations": [{"kind": "add", "id": late_id, "moment": late}]})])
+    before_failure = digest(cli.workspace)
+    message = cli.call("automation", "apply", failure, expected=("E_AUTOMATION", 1))
+    assert "Step 2" in message and "Late Moment" in message
+    assert digest(cli.workspace) == before_failure
+    mislabelled = write_workflow("Mislabelled", [add], version=3)
+    cli.call("automation", "validate", mislabelled, without_workspace=True, expected=("E_AUTOMATION", 1))
+
+    shortened = root / "z-shortened.mp4"
+    shutil.copy2(CHART, shortened)
+    cli.call("media", "add", shortened)
+    cli.call("media", "select", shortened)
+    shortened_sections = cli.call("timeline", "split", "1.0")["segments"]
+    cli.call("timeline", "delete", shortened_sections[0]["id"])
+    fresh_id = str(uuid4())
+    fresh = dict(moment, id=fresh_id)
+    all_files = write_workflow("Whole batch", [step("Lift", picture={"exposure": 1.0}),
+                                              step("New Moment", moments={"operations": [
+                                                  {"kind": "add", "id": fresh_id, "moment": fresh}
+                                              ]})])
+    before_batch = digest(cli.workspace)
+    candidates = cli.call("automation", "preview", all_files, "--scope", "all")["items"]
+    assert {item["file"]: item["compatible"] for item in candidates} == {str(clip): True, str(shortened): False}
+    cli.call("automation", "apply", all_files, "--scope", "all", expected=("E_AUTOMATION", 1))
+    assert digest(cli.workspace) == before_batch
+
+
+def one_press_enhance(cli, root):
+    photo = root / "portrait.jpg"
+    silent = root / "silent.mp4"
+    shutil.copy2(SAMPLES / "Fixtures/Portrait-PD-Gardner-1863.jpg", photo)
+    shutil.copy2(CHART, silent)
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", photo, silent)
+    cli.call("media", "select", photo)
+    baseline = digest(cli.workspace)
+    lock = cli.workspace.with_name(cli.workspace.name + ".lock")
+    lock.unlink(missing_ok=True)
+
+    preview = cli.call("edit", "enhance", "--steps", "audio,frame,colour", "--scope", "all", "--dry-run")
+    assert preview["dryRun"] and set(preview["files"]) == {str(photo), str(silent)}
+    rows = {row["file"]: row for row in preview["results"]}
+    for row in rows.values():
+        assert [step["step"] for step in row["steps"]] == ["colour", "frame", "audio"]
+        assert row["steps"][2]["state"] == "unavailable" and row["steps"][2]["changed"] == []
+    assert rows[str(photo)]["steps"][0]["state"] == "applied"
+    assert rows[str(photo)]["decision"]["auto"] == "auto"
+    assert digest(cli.workspace) == baseline and not lock.exists()
+    for invalid in ("", "colour,unknown", "colour,"):
+        cli.call("edit", "enhance", "--steps", invalid, "--dry-run", expected=("E_USAGE", 2))
+    cli.call("edit", "enhance", "--file", photo, "--scope", "all", "--dry-run", expected=("E_USAGE", 2))
+    assert digest(cli.workspace) == baseline
+
+    keys = [{"action": "key", "value": {"key": "e"}},
+            {"action": "key", "value": {"key": "z", "command": True}}]
+    undone = cli.call("ui", "action", "sequence", "--value", json.dumps(keys))["state"]
+    assert len(undone["history"]) == 1 and undone["history"][0]["label"] == "Enhance"
+    assert not undone["history"][0]["isApplied"]
+    keys.append({"action": "key", "value": {"key": "z", "command": True, "shift": True}})
+    redone = cli.call("ui", "action", "sequence", "--value", json.dumps(keys))["state"]
+    assert len(redone["history"]) == 1 and redone["history"][0]["isApplied"]
+    assert digest(cli.workspace) == baseline
+
+    applied = cli.call("edit", "enhance", "--steps", "colour", "--file", photo)
+    assert not applied["dryRun"] and applied["results"][0]["decision"]["auto"] == "auto"
+    assert cli.call("grade", "show")["auto"] == "auto"
+    cli.call("grade", "auto", "off")
+    baseline = digest(cli.workspace)
+    skipped = cli.call("edit", "enhance", "--steps", "colour")["results"][0]
+    assert skipped["steps"][0]["state"] == "off" and skipped["decision"]["auto"] == "off"
+    assert digest(cli.workspace) == baseline
+
+    no_audio = cli.call("edit", "enhance", "--steps", "audio", "--file", silent)["results"][0]
+    assert no_audio["steps"][0]["state"] == "unavailable"
+    assert str(silent) not in json.loads(cli.workspace.read_text())["state"]["decisions"]
+    assert digest(cli.workspace) == baseline
+
+    silent.unlink()
+    cli.call("edit", "enhance", "--scope", "all", expected=("E_MEDIA", 1))
+    assert digest(cli.workspace) == baseline
+
+    hidden = root / "other-member.jpg"
+    unselected = root / "outside-selection.jpg"
+    shutil.copy2(photo, hidden)
+    shutil.copy2(photo, unselected)
+    cli.call("media", "add", hidden, unselected)
+    cli.call("media", "select", photo, hidden)
+    cli.call("media", "filter", "--search", "portrait")
+    scoped = cli.call("edit", "enhance", "--scope", "selection", "--steps", "colour")
+    assert set(scoped["files"]) == {str(photo), str(hidden)}
+    assert {row["file"]: row["steps"][0]["state"] for row in scoped["results"]} == {
+        str(photo): "off", str(hidden): "applied",
+    }
+    saved = json.loads(cli.workspace.read_text())["state"]["decisions"]
+    assert saved[str(hidden)]["auto"] == "auto" and str(unselected) not in saved
+
+    cli.call("edit", "enhance", "--file", unselected, "--off", "frame")
+    baseline = digest(cli.workspace)
+    record = cli.call("workspace", "status")["enhanceByFile"][str(unselected)]
+    assert record == {"off": ["frame"]}
+    declined = cli.call("edit", "enhance", "--file", unselected, "--steps", "frame")
+    assert declined["results"][0]["steps"][0]["state"] == "off"
+    assert str(unselected) not in json.loads(cli.workspace.read_text())["state"]["decisions"]
+    assert digest(cli.workspace) == baseline
+    permitted = cli.call("edit", "enhance", "--file", unselected, "--on", "frame", "--dry-run")
+    assert permitted["results"][0]["declined"] == [] and digest(cli.workspace) == baseline
+    moved = unselected.with_name("moved-preference.jpg")
+    unselected.rename(moved)
+    cli.call("workspace", "relink", unselected, moved)
+    assert cli.call("workspace", "status")["enhanceByFile"] == {str(moved): record}
+    cli.call("edit", "enhance", "--file", moved, "--on", "frame")
+    assert "enhanceByFile" not in cli.call("workspace", "status")
+
+
+    folder = root / "enhance-on-open"
+    folder.mkdir()
+    clip = folder / "no-audio.mp4"
+    shutil.copy2(CHART, clip)
+    cli.call("media", "open", folder)
+    cli.call("workspace", "defaults", "--enhance", "on")
+    assert cli.call("workspace", "defaults")["enhance"] is True
+    old = digest(cli.workspace)
+    proposed = cli.call("edit", "enhance", "--steps", "audio", "--unedited", "--dry-run")
+    assert len(proposed["results"]) == 1 and digest(cli.workspace) == old
+    cli.call("edit", "enhance", "--steps", "audio", "--unedited")
+    replay = cli.call("edit", "enhance", "--steps", "audio", "--unedited")
+    assert replay["skipped"] == 1 and replay["results"] == []
+    cli.call("media", "open", folder)
+    opened = cli.call("workspace", "status")
+    assert set(opened["enhanceByFile"][str(clip)]["opened"]["steps"]) == {"colour", "frame", "audio"}
+    assert "enhance" not in opened["inheritedDefaults"][str(clip)]
+    cli.call("workspace", "defaults", "--enhance", "off")
+    assert "enhance" not in cli.call("workspace", "defaults")
+
+
+def personal_auto_preferences(cli, root):
+    photo = root / "portrait.jpg"
+    other = root / "other.jpg"
+    shutil.copy2(SAMPLES / "Fixtures/Portrait-PD-Gardner-1863.jpg", photo)
+    shutil.copy2(photo, other)
+    assert cli.call("auto", "bias", "list", without_workspace=True) == {"entries": []}
+    cli.call("auto", "bias", "set", '{"warmth":0.5}', without_workspace=True)
+    cli.call("auto", "bias", "set", '{"contrast":-0.25}', "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "set", '{"warmth":-0.5}', "--profile", "display", "--kind", "still",
+             "--strength", 0.5, without_workspace=True)
+    assert len(cli.call("auto", "bias", "list", without_workspace=True)["entries"]) == 3
+    cli.call("auto", "bias", "set", '{"sharpness":0.5}', without_workspace=True, expected=("E_USAGE", 2))
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", photo, other)
+    cli.call("media", "select", photo)
+    cli.call("grade", "auto", "auto")
+    cli.call("media", "select", other)
+    cli.call("grade", "auto", "off")
+    assert cli.call("auto", "bias", "update", "--scope", "all")["updated"] == []
+    assert cli.call("grade", "show", "--file", photo)["autoBias"] == {"warmth": -0.25}
+    assert "autoBias" not in cli.call("grade", "show", "--file", other)
+    before = digest(cli.workspace)
+    cli.call("auto", "bias", "remove", "--profile", "display", "--kind", "still", without_workspace=True)
+    assert cli.call("grade", "show", "--file", photo)["autoBias"] == {"warmth": -0.25}
+    assert digest(cli.workspace) == before
+    cli.call("auto", "bias", "update", "--scope", "all")
+    assert cli.call("grade", "show", "--file", photo)["autoBias"] == {"contrast": -0.25}
+
+    cli.call("media", "select", photo)
+    cli.call("edit", "recipe", '{"picture":{"warmth":0.25}}')
+    before_save = digest(cli.workspace)
+    stored = cli.call("auto", "bias", "save-from")
+    assert stored["offset"] == {"contrast": -0.25, "warmth": 0.25}
+    assert digest(cli.workspace) == before_save
+    cli.call("media", "select", other)
+    assert cli.call("grade", "auto", "auto")["autoBias"] == stored["offset"]
+
+
+def automation_enhance(cli, root):
+    first = root / "auto.jpg"
+    other = root / "off.jpg"
+    shutil.copy2(SAMPLES / "Fixtures/Portrait-PD-Gardner-1863.jpg", first)
+    shutil.copy2(first, other)
+    cli.call("workspace", "init")
+    cli.call("media", "add", first, other)
+    cli.call("media", "select", other)
+    cli.call("grade", "auto", "off")
+    cli.call("edit", "enhance", "--file", first, "--off", "frame")
+    payload = {
+        "id": str(uuid4()), "version": 6, "name": "Enhance each item",
+        "steps": [{"id": str(uuid4()), "title": "Enhance", "dependencyNames": {},
+                   "enhance": {"steps": ["colour", "frame"], "automaticLoudnessTarget": "podcast"}}],
+    }
+    workflow = root / "enhance.json"
+    workflow.write_text(json.dumps(payload))
+    before = digest(cli.workspace)
+    result = cli.call("automation", "preview", workflow, "--scope", "all")
+    rows = {row["file"]: row for row in result["items"]}
+    assert rows[str(first)]["compatible"] and rows[str(first)]["decision"]["auto"] == "auto"
+    assert "rectangle" not in rows[str(first)]["decision"]
+    assert rows[str(other)]["compatible"] and rows[str(other)]["decision"]["auto"] == "off"
+    assert digest(cli.workspace) == before
+    cli.call("automation", "apply", workflow, "--scope", "all")
+    state = cli.call("workspace", "status")
+    assert state["decisions"][str(first)]["auto"] == "auto"
+    assert state["enhanceByFile"][str(first)] == {"off": ["frame"]}
+    assert state["decisions"][str(other)]["auto"] == "off"
+
+    payload["version"] = 5
+    workflow.write_text(json.dumps(payload))
+    before = digest(cli.workspace)
+    cli.call("automation", "apply", workflow, "--scope", "all", expected=("E_AUTOMATION", 1))
+    assert digest(cli.workspace) == before
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
-             generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, cleanup_quotes, hardening]
+             generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, cleanup_quotes, hardening,
+             command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
+             automation_enhance]
 
 
 def main():

@@ -23,6 +23,7 @@ public extension GradeEngine {
     func editedVideoFrame(from source: URL, at seconds: Double, with grade: Grade) async throws
         -> (image: CIImage, time: Double, isGap: Bool) {
         guard Self.isVideo(source), seconds.isFinite else { throw LuttyError.message("Select a video frame.") }
+        try grade.timeline.requireUnretimedPlayback()
         let timeline = try await VideoFrameTimeline.load(from: source)
         if !grade.timeline.changesPlayback {
             let cursor = min(max(0, seconds), timeline.duration)
@@ -35,7 +36,7 @@ public extension GradeEngine {
         let index = segments.firstIndex { $0.start <= cursor && cursor < $0.end } ?? (segments.count - 1)
         let segment = segments[index]
         if !segment.isGap {
-            let requestedTime = segment.sourceStart + (cursor - segment.start)
+            let requestedTime = segment.sourceTime(at: cursor)
             let displayedTime = try await timeline.steppedTime(from: requestedTime, by: 0)
             // The right edge is exclusive. At a trailing ripple cut, the frame at the
             // section's end can still exist in the source, but it is no longer visible.

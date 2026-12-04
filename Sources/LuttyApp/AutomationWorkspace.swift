@@ -2,6 +2,11 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
+enum EnhanceRecording: Sendable {
+    case run([EnhanceStep], AudioEdits.LoudnessTarget)
+    case toggle(EnhanceStep, enabled: Bool)
+}
+
 @MainActor
 final class AutomationWorkspace: ObservableObject {
     private struct Capture: Sendable {
@@ -14,6 +19,8 @@ final class AutomationWorkspace: ObservableObject {
         /// Set when the edit was Auto Style Controls, so the step measures each target again.
         var styleAutoMethod: StyleAutoMethod? = nil
         var styleAutoControls: Set<StyleAutoControl> = []
+        var moments: (before: ClipMoments, after: ClipMoments)?
+        var enhance: EnhanceRecording?
     }
 
     @Published private(set) var saved: [AutomationWorkflow] = []
@@ -45,6 +52,7 @@ final class AutomationWorkspace: ObservableObject {
     private var queued: [Capture] = []
     private var worker: Task<Void, Never>?
     private var insertAt = 0
+    private var amendableEnhanceID: UUID?
     private struct UnifyCapture {
         let before: UnifyCommit
         var after: UnifyCommit
@@ -112,6 +120,7 @@ final class AutomationWorkspace: ObservableObject {
     func begin(on asset: URL, at index: Int? = nil) {
         guard canEdit, !running else { return }
         insertAt = min(draft.steps.count, max(0, index ?? draft.steps.count))
+        amendableEnhanceID = nil
         recordingAsset = asset
         report = []
         message = nil
@@ -185,16 +194,20 @@ final class AutomationWorkspace: ObservableObject {
     func capture(asset: URL, before: Grade, after: Grade, title: String, mergeKey: String?, holdsOpen: Bool = false,
                  resetCuts: Bool = false,
                  autoFrameMode: AutoFrameMode? = nil,
-                 styleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)? = nil) {
+                 styleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)? = nil,
+                 moments: (before: ClipMoments, after: ClipMoments)? = nil,
+                 enhance: EnhanceRecording? = nil) {
         guard recordingAsset == asset else { return }
-        let reruns = autoFrameMode != nil || styleAuto != nil
+        let reruns = autoFrameMode != nil || styleAuto != nil || enhance != nil
+        let mergeKey = moments == nil ? mergeKey : nil
         if !reruns, let mergeKey, pending?.mergeKey == mergeKey {
             pending?.after = after
         } else {
             flushPending()
             pending = Capture(before: before, after: after, title: title, mergeKey: reruns ? nil : mergeKey,
                               resetCuts: resetCuts, autoFrameMode: autoFrameMode,
-                              styleAutoMethod: styleAuto?.method, styleAutoControls: styleAuto?.controls ?? [])
+                              styleAutoMethod: styleAuto?.method, styleAutoControls: styleAuto?.controls ?? [],
+                              moments: moments, enhance: enhance)
         }
         if mergeKey == nil {
             flushPending()
@@ -220,6 +233,27 @@ final class AutomationWorkspace: ObservableObject {
         if !editing { finishGesture() }
     }
 
+    private func amendEnhance(_ step: EnhanceStep, enabled: Bool) throws -> Bool {
+        // Only amend an adjacent run. Intervening edits must keep their recorded order.
+        let index = insertAt - 1
+        guard draft.steps.indices.contains(index), draft.steps[index].id == amendableEnhanceID,
+              let run = draft.steps[index].enhance else { return false }
+        var requested = Set(run.steps)
+        if enabled { requested.insert(step) } else { requested.remove(step) }
+        if requested.isEmpty {
+            draft.steps.remove(at: index)
+            insertAt -= 1
+            amendableEnhanceID = nil
+        } else {
+            let original = draft.steps[index]
+            draft.steps[index] = try AutomationStep.enhanceStep(id: original.id, title: original.title,
+                                                                 steps: EnhanceStep.allCases.filter(requested.contains),
+                                                                 automaticLoudnessTarget: run.automaticLoudnessTarget)
+        }
+        unsaved = true
+        return true
+    }
+
     private func flushPending() {
         pendingTimer?.cancel()
         pendingTimer = nil
@@ -237,10 +271,16 @@ final class AutomationWorkspace: ObservableObject {
             while !self.queued.isEmpty {
                 let capture = self.queued.removeFirst()
                 do {
+                    if case .toggle(let step, let enabled) = capture.enhance,
+                       try self.amendEnhance(step, enabled: enabled) { continue }
                     guard self.draft.stepCount < AutomationWorkflow.stepLimit else {
                         throw LuttyError.message("This workflow has reached its step limit.")
                     }
                     let step = try await Task.detached(priority: .utility) { () throws -> AutomationStep? in
+                        if case .run(let steps, let target) = capture.enhance {
+                            return try AutomationStep.enhanceStep(title: capture.title, steps: steps,
+                                                                   automaticLoudnessTarget: target)
+                        }
                         if let method = capture.styleAutoMethod {
                             return try AutomationStep.autoStyleControlsStep(title: capture.title, method: method,
                                                                             controls: capture.styleAutoControls)
@@ -252,10 +292,12 @@ final class AutomationWorkspace: ObservableObject {
                                 customRatio: aspect == .custom ? capture.after.effectiveCropRatio : nil, mode: mode.rawValue)
                         }
                         return try AutomationStep.capture(before: capture.before, after: capture.after, title: capture.title,
-                                                          availableStyles: capture.after.layerStyles, resetCuts: capture.resetCuts)
+                                                          availableStyles: capture.after.layerStyles, resetCuts: capture.resetCuts,
+                                                          moments: capture.moments)
                     }.value
                     if let step {
                         self.draft.steps.insert(step, at: self.insertAt)
+                        self.amendableEnhanceID = step.enhance == nil ? nil : step.id
                         self.insertAt += 1
                         self.unsaved = true
                     }

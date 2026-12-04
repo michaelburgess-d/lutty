@@ -508,7 +508,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let chosen = ViewerSurface.choose(
             gpuSupportsFloatSurface: device.supportsFamily(.mac2),
             potentialHeadroom: screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1,
-            sourceIsHighDynamicRange: workspace.sourceIsHighDynamicRange,
+            sourceIsHighDynamicRange: isHDRVideo(input: workspace.grade.input),
             preference: UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey))
         guard !surfaceConfigured || chosen != surface else { return }
         surfaceConfigured = true
@@ -518,6 +518,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.colorspace = chosen.layerColorSpace
         (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = chosen.extendedDynamicRange
         lastRender = nil
+    }
+
+    private func isHDRVideo(input: InputProfile) -> Bool {
+        workspace.isVideo && ViewerSurface.isHighDynamicRange(
+            sourceIsTaggedHDR: workspace.sourceIsHighDynamicRange, input: input)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -610,11 +615,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         // HLG and PQ sources show their highlights on an EDR surface, limited to the screen's current
         // headroom; SDR frames go through the viewer's viewing transform (or a still plan's).
         let viewing = ViewingTransform.viewerSetting()
-        // The track decides the EDR surface; each frame decides whether it has HDR highlights to restore, as in
-        // an HLG export: an SDR buffer in a mixed track, or an HDR buffer read as camera log, has none.
-        let sourceIsHDR = workspace.isVideo && workspace.sourceIsHighDynamicRange
+        // The track and input decide the EDR surface; each frame decides whether it has HDR highlights to restore,
+        // as in an HLG export: an SDR buffer in a mixed track, or an HDR buffer read as camera log, has none.
+        let sourceIsHDR = isHDRVideo(input: grade.input)
             && (workspace.lastPixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) }
-                ?? !grade.input.isLog)
+                ?? false)
         let highDynamicRange = surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan)
         let screen = view.window?.screen ?? NSScreen.main
         let headroom = highDynamicRange

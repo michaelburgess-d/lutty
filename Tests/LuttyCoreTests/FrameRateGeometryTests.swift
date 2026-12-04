@@ -94,6 +94,23 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
 @Suite(.serialized, .timeLimit(.minutes(1))) struct FrameRateGeometryTests {
     private static let videoURL = URL(fileURLWithPath: "/synthetic.mp4")
 
+    @Test(.fastTest) func storedFrameRatesDecodeToValidCoreMediaTimes() throws {
+        let decoder = JSONDecoder()
+        let compatible = Data(#"{"numerator":60000,"denominator":2002}"#.utf8)
+        let rate = try decoder.decode(FrameRate.self, from: compatible)
+        #expect(rate == .ntsc29_97)
+        #expect(rate.frameDuration == CMTime(value: 1001, timescale: 30_000))
+        #expect(try decoder.decode(FrameRate.self, from: JSONEncoder().encode(rate)) == rate)
+
+        for invalid in [#"{"numerator":0,"denominator":1}"#, #"{"numerator":30,"denominator":0}"#,
+                        #"{"numerator":2147483648,"denominator":1}"#] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(FrameRate.self, from: Data(invalid.utf8))
+            }
+        }
+        #expect(FrameRate.matching(.greatestFiniteMagnitude) == .rate30)
+    }
+
     @Test(.fastTest) func ntscAndIntegerFrameRateResolutionMatchesReportCases() throws {
         #expect(FrameRate.matching(23.976) == .ntsc23_976)
         #expect(FrameRate.matching(29.97) == .ntsc29_97)

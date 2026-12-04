@@ -16,16 +16,19 @@ struct PreviewFullscreenButton: View {
 
 struct PreviewWindowProbe: NSViewRepresentable {
     let workspace: Workspace
+    var connected: (NSWindow) -> Void = { _ in }
 
-    func makeNSView(context: Context) -> Probe { Probe(workspace: workspace) }
+    func makeNSView(context: Context) -> Probe { Probe(workspace: workspace, connected: connected) }
     func updateNSView(_ view: Probe, context: Context) {}
 
     final class Probe: NSView {
         private weak var workspace: Workspace?
+        private let connected: (NSWindow) -> Void
         private var addedFullSizeContent = false
 
-        init(workspace: Workspace) {
+        init(workspace: Workspace, connected: @escaping (NSWindow) -> Void) {
             self.workspace = workspace
+            self.connected = connected
             super.init(frame: .zero)
         }
 
@@ -43,6 +46,7 @@ struct PreviewWindowProbe: NSViewRepresentable {
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, let window, self.window === window else { return }
                 workspace?.connectPreviewWindow(window)
+                connected(window)
             }
         }
 

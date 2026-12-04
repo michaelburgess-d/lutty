@@ -45,18 +45,32 @@ public extension GradeEngine {
         return try await videoPixelSettings(for: track, pixelFormat422: pixelFormat422)
     }
 
-    /// True when `videoFrame` takes this buffer through the HLG or PQ input transform, and so its highlights
-    /// went through the invertible shoulder. Output stages restore highlights only for such a frame: the
-    /// decision follows each buffer's own transfer and the selected input, not a track-wide summary, so an SDR
-    /// frame in a mixed track or an HDR-tagged buffer read as camera log keeps SDR white at reference white.
+    /// True when `videoFrame` applies the HLG or PQ input transform to this buffer.
+    /// Only these frames have a highlight shoulder for HDR output to invert.
     static func receivesHDRInputTransform(_ pixels: CVPixelBuffer, input: InputProfile) -> Bool {
-        !input.isLog && VideoTransfer.of(pixels).isHDR
+        VideoDecode.effectiveTransfer(pixels, input: input)?.isHDR == true
     }
 
     func videoFrame(_ pixels: CVPixelBuffer, orientation: CGAffineTransform, input: InputProfile) -> CIImage {
         var image: CIImage
-        // Keep this branch in step with `receivesHDRInputTransform`.
-        if input.isLog {
+        if let transfer = VideoDecode.effectiveTransfer(pixels, input: input) {
+            let primaries = CVBufferCopyAttachment(pixels, kCVImageBufferColorPrimariesKey, nil) as? String
+            if transfer.isHDR {
+                // Use Core Image's YCbCr conversion with the source matrix attachment, and assign our
+                // working colour space to pass the resulting R'G'B' signal to the BT.2100 transform.
+                // Without a matrix attachment the chroma conversion is Core Image's default.
+                let signal = CIImage(cvPixelBuffer: pixels, options: [.colorSpace: Self.rec709])
+                image = HDRTransform.working(fromSignal: signal, transfer: transfer,
+                                             primaries: HDRPrimaries(attachment: primaries))
+            } else if transfer == .colorMatched {
+                // sRGB and linear transfers go through Core Image colour matching.
+                image = CIImage(cvPixelBuffer: pixels)
+            } else {
+                // Treat 709, 601, xvYCC (iec61966-2-4), BT.2020-10/12 and unknown transfers as
+                // 709-encoded while honouring the source primaries tag.
+                image = VideoDecode.rec709EncodedImage(pixels, primaries: primaries, workingSpace: Self.rec709)
+            }
+        } else {
             // Decode camera log directly into the working numeric space without display
             // colour matching so log kernels and technical LUTs receive raw signal values.
             image = CIImage(cvPixelBuffer: pixels, options: [.colorSpace: Self.rec709])
@@ -65,24 +79,6 @@ public extension GradeEngine {
             if input.usesSonyCodeValues,
                let range = VideoDecode.videoRangeScaleOffset(for: CVPixelBufferGetPixelFormatType(pixels)) {
                 image = VideoDecode.applyRangeAffine(image, scale: range.scale, offset: range.offset)
-            }
-        } else {
-            let transfer = CVBufferCopyAttachment(pixels, kCVImageBufferTransferFunctionKey, nil) as? String
-            let primaries = CVBufferCopyAttachment(pixels, kCVImageBufferColorPrimariesKey, nil) as? String
-            let kind = VideoTransfer(transferFunction: transfer)
-            if kind.isHDR {
-                // Explicit BT.2100 transforms: HLG (1000 cd/m² system gamma 1.2) or PQ to light relative
-                // to the 203 cd/m² reference white, the tagged primaries (BT.2020 when untagged) to Rec.709
-                // with gamut compression, then an invertible highlight shoulder into the SDR-referred working space.
-                image = HDRTransform.working(fromSignal: CIImage(cvPixelBuffer: pixels, options: [.colorSpace: Self.rec709]),
-                                             transfer: kind, primaries: HDRPrimaries(attachment: primaries))
-            } else if let transfer, VideoDecode.colorMatchedTransfers.contains(transfer) {
-                // sRGB and linear transfers go through Core Image colour matching.
-                image = CIImage(cvPixelBuffer: pixels)
-            } else {
-                // Treat 709, 601, xvYCC (iec61966-2-4), BT.2020-10/12 and unknown transfers as
-                // 709-encoded while honouring the source primaries tag.
-                image = VideoDecode.rec709EncodedImage(pixels, primaries: primaries, workingSpace: Self.rec709)
             }
         }
         return image.transformed(by: orientation)
@@ -135,6 +131,20 @@ public extension GradeEngine {
         return (duration, fps > 0 ? Double(fps) : 30)
     }
 
+    /// The full source duration with precise timing, for edits in source sample coordinates.
+    static func videoDuration(_ url: URL) async throws -> CMTime {
+        let asset = try await MediaFormats.prepareVideoAsset(url, preciseTiming: true)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard !tracks.isEmpty else {
+            throw LuttyError.message("This file has no video track.")
+        }
+        let duration = try await asset.load(.duration)
+        guard TimelineTimeMath.isTimelineTime(duration), duration > .zero else {
+            throw LuttyError.message("Video duration is unavailable.")
+        }
+        return duration
+    }
+
     func exportVideo(from source: URL, with grade: Grade, to destination: URL,
                      maximumDuration: Double = 3) async throws {
         _ = try await exportVideoVerified(from: source, with: grade, to: destination, maximumDuration: maximumDuration)
@@ -142,6 +152,7 @@ public extension GradeEngine {
 
     package func exportVideoVerified(from source: URL, with grade: Grade, to destination: URL,
                                      maximumDuration: Double = 3) async throws -> UnifyFileIdentity {
+        try grade.timeline.requireUnretimedPlayback()
         let asset = try await MediaFormats.prepareVideoAsset(source)
         return try await exportVideo(asset, with: grade, to: destination, maximumDuration: maximumDuration,
                                      on: MediaReaderQueue("video.export"))
@@ -259,10 +270,11 @@ extension SonyColor {
 }
 
 enum VideoDecode {
-    static let colorMatchedTransfers: Set<String> = [
-        kCVImageBufferTransferFunction_sRGB as String,
-        kCVImageBufferTransferFunction_Linear as String,
-    ]
+    /// Camera log bypasses display transfer decoding. Display follows each buffer's own tag.
+    static func effectiveTransfer(_ pixels: CVPixelBuffer, input: InputProfile) -> VideoTransfer? {
+        if input.isLog { return nil }
+        return input.hdrTransferOverride ?? VideoTransfer.of(pixels)
+    }
 
     /// Maps Core Image's video-range YCbCr→RGB output (`(Y - 64) / 876` for 10-bit,
     /// `(Y - 16) / 219` for 8-bit) back to normalized camera code (`Y / 1023` or `Y / 255`).

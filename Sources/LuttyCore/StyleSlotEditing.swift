@@ -38,7 +38,8 @@ public extension StyleStackEditing {
         guard let look = after.look, before.look?.id == look.id, before.strength != after.strength,
               before.styleLayers == after.styleLayers, before.picture == after.picture,
               before.technicalLook?.id == after.technicalLook?.id, before.input == after.input,
-              before.rendering == after.rendering, before.autoMode == after.autoMode else { return nil }
+              before.rendering == after.rendering, before.autoMode == after.autoMode,
+              before.autoBias == after.autoBias else { return nil }
         return "strength.slot." + look.id.uuidString
     }
 }

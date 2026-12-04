@@ -129,13 +129,19 @@ extension Workspace {
         if resumeCrop { finishCrop() }
         defer { if resumeCrop, page == .picture { beginCrop() } }
         var history = editHistory
-        guard let application = history.perform(direction, scope: scope, through: target, current: { [self] url in
-            resolvedGrade(for: url)
-        }) else { return }
+        guard let application = history.perform(direction, scope: scope, through: target,
+                                                current: { resolvedGrade(for: $0) },
+                                                currentMoments: { clipMoments(for: $0) }) else { return }
         editHistory = history
-        if let target = automation.recordingAsset, let after = application.grades[target] {
-            automation.capture(asset: target, before: resolvedGrade(for: target), after: after,
-                               title: direction.title + " Edit", mergeKey: nil)
+        if let target = automation.recordingAsset {
+            let updatedGrade = application.grades[target]
+            let updatedMoments = application.moments[target]
+            if updatedGrade != nil || updatedMoments != nil {
+                let before = resolvedGrade(for: target)
+                automation.capture(asset: target, before: before, after: updatedGrade ?? before,
+                                   title: direction.title + " Edit", mergeKey: nil,
+                                   moments: updatedMoments.map { (clipMoments(for: target), $0) })
+            }
         }
         let currentSelection = selection
         let originalTimeline = grade.timeline
@@ -154,11 +160,15 @@ extension Workspace {
                 saveDecision(decision, for: url)
             }
         }
+        for (url, moments) in application.moments {
+            saveMoments(moments, for: url)
+        }
+        let affected = Set(application.grades.keys).union(application.moments.keys)
         if let currentSelection, application.grades[currentSelection] != nil,
            isVideo, grade.timeline != originalTimeline {
             let time = originalTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }
             reloadTimeline(currentSelection, at: time ?? playhead)
-        } else if application.grades.count == 1, let target = application.grades.keys.first,
+        } else if affected.count == 1, let target = affected.first,
                   target != currentSelection, media.contains(target) {
             select(target)
         }
@@ -175,10 +185,13 @@ extension Workspace {
         if !timelineSegments.contains(where: { $0.id == selectedTimelineSegment }) { selectedTimelineSegment = nil }
     }
 
-    func applyGradeChanges(_ changes: [EditHistoryChange], grades: [URL: Grade], label: String, scope: EditScope) {
+    func applyGradeChanges(_ changes: [EditHistoryChange], grades: [URL: Grade], label: String, scope: EditScope,
+                           moments: [URL: ClipMoments] = [:], enhance: EnhanceRecording? = nil) {
         guard editHistory.record(changes, label: label, scope: scope) else { return }
         if let target = automation.recordingAsset, let change = changes.first(where: { $0.media == target }) {
-            automation.capture(asset: target, before: change.before, after: change.after, title: label, mergeKey: nil)
+            let momentsChange = change.beforeMoments != change.afterMoments ? (change.beforeMoments, change.afterMoments) : nil
+            automation.capture(asset: target, before: change.before, after: change.after, title: label, mergeKey: nil,
+                               moments: momentsChange, enhance: enhance)
         }
         applyingEditHistory = true
         defer { applyingEditHistory = false }
@@ -193,7 +206,15 @@ extension Workspace {
                 saveDecision(decision, for: url)
             }
         }
+        for (url, value) in moments { saveMoments(value, for: url) }
         scheduleLibraryWrite()
+    }
+
+    func commitMoments(_ moments: ClipMoments, for file: URL, label: String) {
+        let grade = resolvedGrade(for: file)
+        let before = clipMoments(for: file)
+        let change = EditHistoryChange(media: file, before: grade, after: grade, beforeMoments: before, afterMoments: moments)
+        applyGradeChanges([change], grades: [:], label: label, scope: .timeline, moments: [file: moments])
     }
 
     func applyLookToFolder() { applyStyle(to: Set(media)) }
@@ -209,6 +230,7 @@ extension Workspace {
             decision.strength = grade.strength
             decision.styleLayers = grade.styleLayers
             decision.autoMode = grade.autoMode
+            decision.autoBias = grade.autoBias
             decision.autoAdjustment = nil
             if copyStyleInput && GradeEngine.isVideo(url) {
                 decision.input = grade.input
@@ -255,7 +277,13 @@ extension Workspace {
         guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
         guard whenCameraTagsKnown(urls, { [weak self] in self?.runAutomation(workflow, on: urls, purpose: purpose) })
         else { return }
-        let originals = urls.map { ($0, resolvedGrade(for: $0)) }
+        let usesMoments = workflow.hasMomentSteps
+        let usesEnhance = workflow.steps.contains { $0.enhance != nil }
+        let checkSourceRevisions = (usesMoments || usesEnhance) && purpose == .apply
+        let originals = urls.map {
+            ($0, resolvedGrade(for: $0), usesMoments ? clipMoments(for: $0) : ClipMoments(),
+             usesEnhance ? enhanceDeclined(for: $0) : [])
+        }
         let styles = importedLayerStyles
         let preset = batchTarget
         let custom = batchCustomExport
@@ -267,14 +295,23 @@ extension Workspace {
             let prepared = try workflow.prepared(availableStyles: styles)
             var assessments: [AutomationRunItem] = []
             var grades: [URL: Grade] = [:]
+            var moments: [URL: ClipMoments] = [:]
+            var skippedMoments = 0
+            var sourceRevisions: [URL: UnifyFileFingerprint] = [:]
             let interval = max(1, originals.count / 100)
             for (offset, entry) in originals.enumerated() {
                 try Task.checkCancellation()
-                let (url, grade) = entry
+                let (url, grade, originalMoments, declines) = entry
                 do {
                     guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
                           FileManager.default.isReadableFile(atPath: url.path) else {
                         throw LuttyError.message("The source file is missing or unreadable.")
+                    }
+                    if checkSourceRevisions {
+                        guard let revision = UnifyFileFingerprint.resolved(url) else {
+                            throw LuttyError.message("The source file is missing or unreadable.")
+                        }
+                        sourceRevisions[url] = revision
                     }
                     let video = GradeEngine.isVideo(url)
                     if purpose == .export || purpose == .batchPreview {
@@ -283,10 +320,18 @@ extension Workspace {
                             throw LuttyError.message("The Batch export preset does not support this asset.")
                         }
                     }
-                    let duration: Double? = if workflow.requiresSourceDuration && video {
-                        try await GradeEngine.videoInfo(url).duration
-                    } else { nil }
-                    grades[url] = try await prepared.apply(to: grade, source: url, sourceDuration: duration)
+                    if usesMoments {
+                        let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(url) : nil
+                        let result = try await prepared.apply(to: grade, moments: originalMoments, source: url,
+                                                              sourceDuration: duration, enhanceDeclined: declines)
+                        grades[url] = result.grade
+                        moments[url] = result.moments
+                        skippedMoments += result.skippedMomentOperations
+                    } else {
+                        let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoInfo(url).duration : nil
+                        grades[url] = try await prepared.apply(to: grade, source: url, sourceDuration: duration,
+                                                               enhanceDeclined: declines)
+                    }
                     assessments.append(.init(id: url, error: nil))
                 } catch is CancellationError {
                     throw CancellationError()
@@ -298,23 +343,31 @@ extension Workspace {
                     await monitor.update(job, completed: done, total: originals.count)
                 }
             }
-            return (assessments, grades)
+            return (items: assessments, grades: grades, moments: moments,
+                    skippedMoments: skippedMoments, sourceRevisions: sourceRevisions)
         }
         monitor.setCancellation(job) { work.cancel() }
         Task { [weak self] in
             guard let self else { return }
             do {
-                var (items, grades) = try await work.value
+                let evaluated = try await work.value
+                var (items, grades) = (evaluated.items, evaluated.grades)
+                let (moments, skippedMoments) = (evaluated.moments, evaluated.skippedMoments)
                 if work.isCancelled { throw CancellationError() }
                 if purpose == .apply {
                     let currentMedia = Set(self.media)
                     var changes: [EditHistoryChange] = []
+                    var changedGrades: [URL: Grade] = [:]
+                    var changedMoments: [URL: ClipMoments] = [:]
                     for (index, entry) in originals.enumerated() {
-                        let (url, original) = entry
+                        let (url, original, originalMoments, declines) = entry
                         guard var next = grades[url] else { continue }
                         let current = self.resolvedGrade(for: url)
                         guard currentMedia.contains(url),
-                              EditHistoryChange(media: url, before: original, after: current).inferredScope == nil else {
+                              !checkSourceRevisions || UnifyFileFingerprint.resolved(url) == evaluated.sourceRevisions[url],
+                              EditHistoryChange(media: url, before: original, after: current).inferredScope == nil,
+                              !usesMoments || self.clipMoments(for: url) == originalMoments,
+                              !usesEnhance || self.enhanceDeclined(for: url) == declines else {
                             grades[url] = nil
                             items[index] = .init(id: url, error: "The asset changed while the workflow was running.")
                             continue
@@ -324,13 +377,20 @@ extension Workspace {
                             next.autoAdjustment = current.autoAdjustment
                         }
                         grades[url] = next
-                        changes.append(.init(media: url, before: current, after: next))
+                        let afterMoments = moments[url] ?? originalMoments
+                        if EditHistoryChange(media: url, before: current, after: next).inferredScope != nil {
+                            changedGrades[url] = next
+                        }
+                        if afterMoments != originalMoments { changedMoments[url] = afterMoments }
+                        changes.append(.init(media: url, before: current, after: next,
+                                             beforeMoments: originalMoments, afterMoments: afterMoments))
                     }
                     if grades.count == originals.count {
                         let oldTimeline = self.grade.timeline
                         let oldTime = oldTimeline.sourceTime(at: self.playhead, sourceDuration: self.sourceDuration)
-                        self.applyGradeChanges(changes, grades: grades, label: "Apply " + workflow.name, scope: .batch)
-                        if let selected = self.selection, grades[selected] != nil,
+                        self.applyGradeChanges(changes, grades: changedGrades, label: "Apply " + workflow.name,
+                                               scope: .batch, moments: changedMoments)
+                        if let selected = self.selection, changedGrades[selected] != nil,
                            self.isVideo, oldTimeline != self.grade.timeline {
                             let time = oldTime.flatMap {
                                 self.grade.timeline.editedTime(forSourceTime: $0, sourceDuration: self.sourceDuration)
@@ -354,6 +414,14 @@ extension Workspace {
                         workflowGrades: grades, workflowExportSettings: custom)
                     message = failed ? self.status : "Queued \(self.exportJobs.count - count) exports using \(workflow.name)."
                 }
+                if usesMoments, !failed {
+                    if purpose == .export {
+                        message += " Evaluated \(workflow.momentStepCount) moment steps for this export. The changes are temporary."
+                    } else if purpose == .preview || purpose == .batchPreview {
+                        message += " Previewed \(workflow.momentStepCount) moment steps. Apply the workflow to save them."
+                    }
+                }
+                if skippedMoments > 0 { message += " Skipped \(skippedMoments) moment operations." }
                 self.automation.endRun(items, message: message)
                 monitor.finish(job, state: failed ? .failed : .completed, detail: message)
             } catch is CancellationError {

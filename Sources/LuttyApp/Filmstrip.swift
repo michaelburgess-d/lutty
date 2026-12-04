@@ -171,6 +171,7 @@ struct Filmstrip: View {
         let title = workspace.mediaTitle(url)
         let origin = EditorLabels.mediaOrigin(url, isExample: workspace.examples.contains(url))
         let selected = isSelected(url, role: role)
+        let video = GradeEngine.isVideo(url)
         // On Batch and Unify the highlight shows membership; an outline marks the file in the preview.
         let current = role != .choose && workspace.selection == url
         return Button { activate(url, role: role, visible: visible) } label: {
@@ -187,11 +188,22 @@ struct Filmstrip: View {
                 .clipped()
                 .overlay(alignment: .bottom) {
                     if compact {
-                        Text(title).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
-                            .padding(.horizontal, 2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.black.opacity(0.82))
+                        // The grid's duration sits at the end of the name band, so it never covers the badges at
+                        // the top corners; the name truncates in the middle to make room.
+                        HStack(spacing: 2) {
+                            Text(title).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 0)
+                            if video {
+                                MediaDurationBadge(catalog: workspace.mediaCatalog, url: url, fontSize: 9, inset: 0)
+                            }
+                        }
+                        .padding(.horizontal, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.black.opacity(0.82))
                     }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !compact && video { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
                 }
                 .overlay(alignment: .topTrailing) { badge(url, role: role, visible: visible, selected: selected) }
                 .overlay(alignment: .topLeading) {
@@ -223,13 +235,18 @@ struct Filmstrip: View {
         .contextMenu {
             if role != .storyboardMembership {
                 MediaMarkMenu(current: workspace.workflow.mark(for: url)) { workspace.workflow.mark($0, urls: [url]) }
+                Divider()
+                EditClipboardMenuItems(workspace: workspace, source: url,
+                                       targets: workspace.editPasteTargets(clicked: url, batch: role == .batchSelection))
             }
         }
         .accessibilityLabel(title)
-        .accessibilityValue([accessibilityValue(url, role: role), origin].filter { !$0.isEmpty }.joined(separator: ", "))
         .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .optionTooltip(title, detail: tooltip(url, origin: origin, role: role, selected: selected))
+        .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, url: url, title: title,
+                                    detail: tooltip(url, origin: origin, role: role, selected: selected),
+                                    value: [accessibilityValue(url, role: role), origin].filter { !$0.isEmpty }
+                                        .joined(separator: ", ")))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
     }
 

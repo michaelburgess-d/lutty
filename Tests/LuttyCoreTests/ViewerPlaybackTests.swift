@@ -64,6 +64,14 @@ struct ViewerPlaybackTests {
         #expect(ViewerSurface(depth: .tenBit, extendedDynamicRange: true).extendedDynamicRange == false)
     }
 
+    @Test(.fastTest) func hdrSurfaceEligibilityFollowsTheSelectedInput() {
+        #expect(!ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: false, input: .display))
+        #expect(ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: false, input: .hlg))
+        #expect(ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: false, input: .pq))
+        #expect(ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: true, input: .display))
+        #expect(!ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: true, input: .appleLog))
+    }
+
     @Test(.fastTest) func hdrDetectionReadsTheTrackTransferFunction() throws {
         func description(_ transfer: CFString?) throws -> CMFormatDescription {
             var extensions: [CFString: Any] = [:]

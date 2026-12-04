@@ -105,6 +105,10 @@ struct BatchToolbar: View {
                                     detail: "Show every file in the library. The Batch selection does not change.",
                                     action: workspace.clearBatchFilters)
                 }
+                LuttyIconMenu(title: "Copy and Paste Edits", systemImage: "doc.on.clipboard",
+                              detail: "Copy the previewed item's edits, or paste them onto every file in the Batch.") {
+                    EditClipboardMenuItems(workspace: workspace, targets: workspace.batchSelection)
+                }
                 LuttyIconButton(title: "Select Visible", systemImage: "checklist",
                                 detail: "Add every file shown to the Batch.", shortcut: .selectVisible) {
                     workspace.batchSelection.formUnion(assets)
@@ -279,6 +283,9 @@ struct BatchBrowser: View {
         }
         Divider()
         MediaMarkMenu(current: mark) { workspace.workflow.mark($0, urls: [url]) }
+        Divider()
+        EditClipboardMenuItems(workspace: workspace, source: url,
+                               targets: workspace.editPasteTargets(clicked: url, batch: true))
     }
 
     @ViewBuilder

@@ -15,16 +15,16 @@ enum UnifyCommands {
         if command.command.id == "unify run" {
             return try await withRunSignals {
                 let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
-                return try await render(command, input: input)
+                return try await input.reportingUnsavedMoments(in: render(command, input: input))
             }
         }
         let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
         switch command.command.id {
         case "unify plan":
             let project = try await prepare(input)
-            return try describe(input, project: project)
+            return try input.reportingUnsavedMoments(in: describe(input, project: project))
         case "unify frame":
-            return try await frame(command, input: input)
+            return try await input.reportingUnsavedMoments(in: frame(command, input: input))
         default:
             throw CLIError.usage("Unsupported Unify command.")
         }
@@ -77,6 +77,9 @@ enum UnifyCommands {
         /// Each source's saved decision, and the imported styles they resolve against.
         private let decisions: [Decision]
         private let library: [URL]
+        private let moments: [ClipMoments]
+        private let enhanceDeclines: [Set<EnhanceStep>]
+        private let skippedMomentOperations: Int
 
         init(_ command: Invocation, workspace: String?) async throws {
             let id = command.command.id
@@ -140,16 +143,31 @@ enum UnifyCommands {
                     throw CLIError.failed("E_LOOK", "Could not load the saved grade for \(file). \(error.localizedDescription)")
                 }
             }
-            self.init(sources: sources, options: options, workflow: workflow, decisions: decisions, library: library)
+            let moments = files.map { state?.moments(for: $0) ?? ClipMoments() }
+            let enhanceDeclines = files.map { state?.enhanceRecord(for: $0).declined ?? [] }
+            self.init(sources: sources, options: options, workflow: workflow, decisions: decisions, library: library,
+                      moments: moments, enhanceDeclines: enhanceDeclines, skippedMomentOperations: 0)
         }
 
         private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
-                     decisions: [Decision], library: [URL]) {
+                     decisions: [Decision], library: [URL], moments: [ClipMoments],
+                     enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int) {
             self.sources = sources
             self.options = options
             self.workflow = workflow
             self.decisions = decisions
             self.library = library
+            self.moments = moments
+            self.enhanceDeclines = enhanceDeclines
+            self.skippedMomentOperations = skippedMomentOperations
+        }
+
+        func reportingUnsavedMoments(in output: [String: Any]) -> [String: Any] {
+            guard let workflow, workflow.hasMomentSteps else { return output }
+            var result = output
+            result["unsavedMomentSteps"] = workflow.momentStepCount
+            result["skippedMomentOperations"] = skippedMomentOperations
+            return result
         }
 
         /// Apply the workflow's grade steps to each source's saved grade, as `automation preview` would, without
@@ -158,18 +176,22 @@ enum UnifyCommands {
             guard let workflow, !workflow.steps.isEmpty else { return self }
             let replay = try AutomationCommands.Replay(workflow: workflow, library: library, allowingUnifyOnly: true)
             var graded: [UnifySource] = []
-            for (source, decision) in zip(sources, decisions) {
+            var skippedMoments = 0
+            for (index, source) in sources.enumerated() {
                 try Task.checkCancellation()
                 do {
-                    let edited = try await replay.apply(to: decision, file: source.url.path)
-                    graded.append(UnifySource(url: source.url, grade: try edited.grade(library: library)))
+                    let applied = try await replay.apply(to: decisions[index], file: source.url.path, moments: moments[index],
+                                                         enhanceDeclined: enhanceDeclines[index])
+                    skippedMoments += applied.skippedMomentOperations
+                    graded.append(UnifySource(url: source.url, grade: try applied.decision.grade(library: library)))
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
                     throw CLIError.failed("E_AUTOMATION", "\(source.url.lastPathComponent): \(error.localizedDescription)")
                 }
             }
-            return Input(sources: graded, options: options, workflow: workflow, decisions: decisions, library: library)
+            return Input(sources: graded, options: options, workflow: workflow, decisions: decisions, library: library,
+                         moments: moments, enhanceDeclines: enhanceDeclines, skippedMomentOperations: skippedMoments)
         }
     }
 
@@ -211,7 +233,8 @@ enum UnifyCommands {
         ]
         if let workflow = input.workflow {
             result["workflow"] = AutomationCommands.describe(workflow)
-            result["unappliedGradeSteps"] = workflow.steps.count
+            result["unappliedGradeSteps"] = workflow.gradeStepCount
+            if workflow.hasMomentSteps { result["unappliedMomentSteps"] = workflow.momentStepCount }
         }
         return result
     }

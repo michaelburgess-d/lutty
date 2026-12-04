@@ -23,8 +23,8 @@ enum SonyColor {
             return (SIMD3(1.6269474, -0.5401385, -0.0868089),
                     SIMD3(-0.1785155, 1.4179409, -0.2394254),
                     SIMD3(-0.0444361, -0.1959200, 1.2403561))
-        case .display, .cameraRaw, .appleLog:
-            // Display and developed RAW light are already in Rec.709 primaries. Apple Log maps to S-Gamut3 above.
+        case .display, .hlg, .pq, .cameraRaw, .appleLog:
+            // Display, decoded HDR and developed RAW use Rec.709 primaries. Apple Log maps to S-Gamut3 above.
             return (SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1))
         }
     }

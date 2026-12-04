@@ -64,6 +64,14 @@ public enum VideoTransfer: String, Codable, Sendable {
 }
 
 public extension InputProfile {
+    package var hdrTransferOverride: VideoTransfer? {
+        switch self {
+        case .hlg: .hlg
+        case .pq: .pq
+        default: nil
+        }
+    }
+
     /// Sony profiles decode raw camera code (`code / 1023`). Apple Log is defined on the
     /// normalized video signal, so its decode skips the video-range affine.
     var usesSonyCodeValues: Bool { self == .slog3Cine || self == .slog3Gamut3 }
@@ -76,6 +84,8 @@ public extension InputProfile {
     var cliName: String {
         switch self {
         case .display: "display"
+        case .hlg: "hlg"
+        case .pq: "pq"
         case .slog3Cine: "slog3-cine"
         case .slog3Gamut3: "slog3-gamut3"
         case .appleLog: "apple-log"

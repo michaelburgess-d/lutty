@@ -50,15 +50,47 @@ extension Workspace {
         return parent.appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
     }
 
-    func export() {
-        guard let selection else { return }
+    func exportUnavailableReason(preset: ExportTarget, scope: AppExportScope) -> String? {
+        guard selection != nil else { return "Select media to export." }
+        guard deliveryBudget.enabled else { return nil }
+        guard deliveryBudget.targetBytes != nil else { return "Set a delivery size target." }
+        if preset == .custom && !isVideo && customExport.imageFormat == .png && scope == .current {
+            return "Choose a different image format for a delivery size target."
+        }
+        return nil
+    }
+
+    @discardableResult
+    func export(scope requestedScope: AppExportScope? = nil) -> Bool {
+        let scope = requestedScope ?? exportScope
+        if let reason = exportUnavailableReason(preset: exportTarget, scope: scope) {
+            status = reason
+            return false
+        }
+        guard let selection else { return false }
+        let tutorialSource: URL?
+        if tutorials.expected == .export {
+            guard tutorials.run?.pendingExport == nil else {
+                status = "Wait for the tutorial export to finish."
+                return false
+            }
+            guard let source = tutorials.run?.source, selection == source, scope == .current else {
+                status = "Choose Current Media under Media scope to export the sample."
+                tutorials.exportFailed(status)
+                return false
+            }
+            tutorialSource = source
+        } else {
+            tutorialSource = nil
+        }
         let sources: [URL]
-        switch exportScope {
+        switch scope {
         case .current: sources = [selection]
         case .selected: sources = media.filter { mediaSelection.contains($0) }
         case .filtered: sources = visibleMedia
         }
-        enqueueExports(sources, preset: exportTarget, aspect: exportAspect, location: exportLocation, batch: false)
+        return enqueueExports(sources, preset: exportTarget, aspect: exportAspect, location: exportLocation,
+                              batch: false, tutorialSource: tutorialSource)
     }
 
     func enqueueQuickExport(source: URL, configuration: QuickExportConfiguration) -> Bool {
@@ -90,11 +122,16 @@ extension Workspace {
     @discardableResult
     func enqueueExports(_ sources: [URL], preset: ExportTarget, aspect: ExportAspect,
                                 location: Bool, batch: Bool, quick: QuickExportConfiguration? = nil,
-                                workflowGrades: [URL: Grade]? = nil, workflowExportSettings: CustomExportSettings? = nil) -> Bool {
+                                workflowGrades: [URL: Grade]? = nil, workflowExportSettings: CustomExportSettings? = nil,
+                                tutorialSource: URL? = nil) -> Bool {
+        if let tutorialSource, tutorials.run?.source == tutorialSource, tutorials.run?.pendingExport != nil {
+            return false
+        }
         // A clip that was never opened takes its camera's log tag as its default input, as the viewer would.
         guard workflowGrades != nil || whenCameraTagsKnown(sources, { [weak self] in
             self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
-                                 workflowGrades: workflowGrades, workflowExportSettings: workflowExportSettings)
+                                 workflowGrades: workflowGrades, workflowExportSettings: workflowExportSettings,
+                                 tutorialSource: tutorialSource)
         }) else { return true }
         let batchRecipe: PortableEditRecipe.Prepared?
         do {
@@ -156,6 +193,7 @@ extension Workspace {
         }
         guard let firstJob = pending.first else {
             status = skipped.first ?? "Select media to export."
+            if let tutorialSource, tutorials.run?.source == tutorialSource { tutorials.exportFailed(status) }
             return false
         }
         if !batch && quick == nil {
@@ -164,6 +202,9 @@ extension Workspace {
                 stillSettings: exportSettings(video: false), videoSettings: exportSettings(video: true))
         }
         exportJobs += pending
+        if let tutorialSource, let job = pending.first(where: { $0.source == tutorialSource }) {
+            tutorials.exportQueued(job)
+        }
         trackQueuedExports(pending)
         scheduleExports()
         if let first = skipped.first {

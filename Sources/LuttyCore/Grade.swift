@@ -15,6 +15,10 @@ public enum LuttyError: LocalizedError {
 
 public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable {
     case display
+    /// Force the BT.2100 HLG transfer for video, regardless of its transfer tag.
+    case hlg
+    /// Force the BT.2100 PQ transfer for video, regardless of its transfer tag.
+    case pq
     case slog3Cine
     case slog3Gamut3
     /// Apple Log (iPhone 15 Pro and later) in BT.2020 primaries.
@@ -30,12 +34,23 @@ public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable 
 
     public var id: Self { self }
     /// Camera log video: S-Log3, or Apple Log re-encoded as S-Log3 for the scene kernel.
-    public var isLog: Bool { self != .display && self != .cameraRaw }
+    public var isLog: Bool {
+        switch self {
+        case .slog3Cine, .slog3Gamut3, .appleLog: true
+        case .display, .hlg, .pq, .cameraRaw: false
+        }
+    }
+
+    /// Input profiles that can only be applied to video.
+    public var requiresVideo: Bool { isLog || hdrTransferOverride != nil }
+
     /// Scene light that Lutty's rendering develops: camera log or a linearly developed RAW.
     public var isSceneReferred: Bool { isLog || self == .cameraRaw }
     public var title: String {
         switch self {
         case .display: "Display"
+        case .hlg: "HLG / Rec.2020"
+        case .pq: "PQ / Rec.2020"
         case .slog3Cine: "S-Log3 / S-Gamut3.Cine"
         case .slog3Gamut3: "S-Log3 / S-Gamut3"
         case .appleLog: "Apple Log / Rec.2020"
@@ -43,7 +58,7 @@ public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable 
         }
     }
 
-    /// The nearest profile this source supports: log profiles need a video and the RAW scene profile
+    /// The nearest profile this source supports: HDR and log profiles need video and the RAW scene profile
     /// needs a Sony RAW still. Anything else falls back to Display.
     public func supported(for source: URL) -> InputProfile {
         if GradeEngine.isVideo(source) { return self == .cameraRaw ? .display : self }
@@ -187,6 +202,7 @@ public struct Grade: Sendable {
     public var unresolvedTechnicalStyle: String?
     public var autoMode: AutoMode = .folderDefault
     public var autoAdjustment: AutoAdjustment?
+    public var autoBias: AutoBias?
     public var look: Cube? {
         didSet { unresolvedCreativeStyle = nil }
     }
@@ -365,15 +381,19 @@ public struct GradeEngine: Sendable {
 
     /// The graded, cropped picture before film grain and text. Grain is returned as a separate amount map in
     /// the picture's coordinates, so an export can place it like the picture and add it at output resolution.
-    func renderPicture(_ image: CIImage, with grade: Grade, at time: Double? = nil,
+    func renderPicture(_ image: CIImage, with sourceGrade: Grade, at time: Double? = nil,
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1) -> RenderedPicture {
+        var grade = sourceGrade
         var result: CIImage
-        var picture = grade.picture
         var auto: AutoAdjustment?
         if grade.autoMode != .off, let adjustment = grade.autoAdjustment,
            grade.autoMode == .folderDefault || grade.autoMode == adjustment.mode {
             auto = adjustment
+            if adjustment.mode != .off, let bias = grade.autoBias {
+                grade.picture = bias.applying(to: grade.picture)
+            }
         }
+        var picture = grade.picture
         let resolve: (String) -> Cube? = { key in grade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
         let sourceFraming = grade.framing(in: image.extent)
         let sourceCrop = showFullCanvas ? sourceFraming.canvas : grade.cropBounds(in: image.extent)

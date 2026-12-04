@@ -162,10 +162,21 @@ struct WorkspaceTray: View {
                 .background(LuttyTheme.rail)
                 .accessibilityIdentifier("lutty.tray.transport")
                 VStack(spacing: 0) {
+                    if layout.momentsLaneHeight > 0 {
+                        MomentsLane(entries: workspace.momentLaneEntries, selectedID: workspace.selectedMomentID,
+                                    duration: workspace.duration, playhead: workspace.playhead,
+                                    actions: .init(select: workspace.selectMoment,
+                                                   seek: { workspace.scrub(to: $0, precise: true) },
+                                                   add: workspace.addMoment, setBounds: workspace.setMomentBounds,
+                                                   remove: workspace.removeMoment, dismiss: workspace.dismissMoment,
+                                                   markerFocusChanged: { workspace.momentMarkerFocused = $0 }),
+                                    addShortcut: .addMoment, previousShortcut: .previousMoment, nextShortcut: .nextMoment,
+                                    allowsAdd: workspace.canAddMoment)
+                    }
                     TimelineEditor(workspace: workspace)
                     AudioTimeline(workspace: workspace)
                 }
-                .frame(height: LuttyCore.PreviewLayout.videoLaneHeight + LuttyCore.PreviewLayout.audioLaneHeight, alignment: .top)
+                .frame(height: layout.videoControlsHeight - LuttyCore.PreviewLayout.transportHeight, alignment: .top)
                 .clipped()
                 .background(LuttyTheme.rail)
                 .accessibilityIdentifier("lutty.tray.timeline")

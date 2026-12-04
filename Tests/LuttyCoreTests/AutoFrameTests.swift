@@ -215,16 +215,46 @@ private func proposal(_ rect: CGRect, straighten: Double = 0) -> FrameSuggestion
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyAutoFrameCancel-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let file = directory.appending(path: "panel.png")
     let engine = GradeEngine()
-    let image = try #require(engine.context.createCGImage(tiltedPanel(degrees: 5), from: canvas, format: .RGBA8,
-                                                          colorSpace: GradeEngine.sRGB))
-    let destination = try #require(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
-    CGImageDestinationAddImage(destination, image, nil)
-    #expect(CGImageDestinationFinalize(destination))
+    let file = try saveTiltedPanel(in: directory, engine: engine)
     let task = Task {
         withUnsafeCurrentTask { $0?.cancel() }
         return try await engine.frameAdvice(for: file, grade: Grade(), mode: .auto)
     }
     await #expect(throws: CancellationError.self) { try await task.value }
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func enhanceUsesNativeFramingAndLoudness() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyEnhance-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let engine = GradeEngine()
+    let analyzers = Enhance.Analyzers.live(engine: engine)
+    let photo = try saveTiltedPanel(in: directory, engine: engine)
+
+    let framed = try await Enhance.run(Grade(), source: photo, options: .init(steps: [.frame]), analyzers: analyzers)
+    #expect(framed.outcomes.first?.state == .applied)
+    #expect(abs(framed.after.geometry.straighten + 5) <= 1)
+    #expect(framed.after.cropRectangle != nil)
+
+    let clip = try await makeAudioClip(in: directory, name: "quiet", seconds: 1) { frame, _ in
+        Float(0.01 * sin(2 * .pi * 997 * Double(frame) / 48_000))
+    }
+    var grade = Grade()
+    grade.audio.trebleDB = -1
+    let enhanced = try await Enhance.run(grade, source: clip, options: .init(steps: [.audio]), analyzers: analyzers)
+    #expect(enhanced.outcomes.first?.state == .applied)
+    #expect(enhanced.after.audio.normalizeLoudness)
+    #expect(enhanced.after.audio.loudnessTarget == nil)
+    #expect(enhanced.after.audio.trebleDB == -1)
+}
+
+private func saveTiltedPanel(in directory: URL, engine: GradeEngine) throws -> URL {
+    let file = directory.appending(path: "panel.png")
+    let image = try #require(engine.context.createCGImage(tiltedPanel(degrees: 5), from: canvas, format: .RGBA8,
+                                                          colorSpace: GradeEngine.sRGB))
+    let destination = try #require(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    try #require(CGImageDestinationFinalize(destination))
+    return file
 }

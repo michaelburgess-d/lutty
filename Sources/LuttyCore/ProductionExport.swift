@@ -10,8 +10,28 @@ public struct FrameRate: Codable, Equatable, Hashable, Sendable {
     public init(numerator: Int, denominator: Int = 1) {
         precondition(numerator > 0 && denominator > 0, "Frame rate must be positive.")
         let divisor = Self.gcd(numerator, denominator)
+        precondition(numerator / divisor <= Int(CMTimeScale.max), "Frame rate exceeds the Core Media timescale.")
         self.numerator = numerator / divisor
         self.denominator = denominator / divisor
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case numerator, denominator
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let numerator = try values.decode(Int.self, forKey: .numerator)
+        let denominator = try values.decode(Int.self, forKey: .denominator)
+        guard numerator > 0, denominator > 0 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: values.codingPath,
+                                                    debugDescription: "Frame rate must be positive."))
+        }
+        guard numerator / Self.gcd(numerator, denominator) <= Int(CMTimeScale.max) else {
+            throw DecodingError.dataCorruptedError(forKey: .numerator, in: values,
+                                                   debugDescription: "Frame rate exceeds the Core Media timescale.")
+        }
+        self.init(numerator: numerator, denominator: denominator)
     }
 
     public var value: Double { Double(numerator) / Double(denominator) }
@@ -67,7 +87,7 @@ public struct FrameRate: Codable, Equatable, Hashable, Sendable {
     }
 
     public static func matching(_ fps: Double, tolerance: Double = 0.002) -> FrameRate {
-        guard fps.isFinite, fps > 0 else { return .rate30 }
+        guard fps.isFinite, fps > 0, fps <= Double(CMTimeScale.max) else { return .rate30 }
         if let standard = closestMatch(to: fps, in: standardRates, tolerance: tolerance) {
             return standard
         }
@@ -75,7 +95,9 @@ public struct FrameRate: Codable, Equatable, Hashable, Sendable {
         if rounded >= 1, relativeDifference(fps, rounded) <= tolerance {
             return FrameRate(numerator: Int(rounded), denominator: 1)
         }
-        return FrameRate(numerator: max(1, Int((fps * 1000).rounded())), denominator: 1000)
+        let numerator = max(1, Int((fps * 1000).rounded()))
+        guard numerator / gcd(numerator, 1000) <= Int(CMTimeScale.max) else { return .rate30 }
+        return FrameRate(numerator: numerator, denominator: 1000)
     }
 
     /// Resolves a source frame rate against an optional list of accepted rates without changing cadence.

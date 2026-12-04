@@ -17,6 +17,7 @@ struct StylesPanel: View {
     }
 
     var body: some View {
+        EnhanceBar(workspace: workspace)
         // Style Layers comes first and stays short: its rows, then the selected layer's settings only when opened
         // or while painting. The stack, its order and any brush layer stay in view at 1280x820 and in compact
         // windows while the library below is browsed or a layer is painted.
@@ -85,7 +86,10 @@ struct StylesPanel: View {
         }
 
         InspectorSection(title: "Style Controls", symbol: "slider.horizontal.3", expanded: $showControls) {
-            autoRow
+            HStack(spacing: 8) {
+                autoRow
+                if !showSource { PersonalAutoBadge(workspace: workspace) }
+            }
             autoNotes
             PictureAdjustmentControls(adjustments: $workspace.grade.picture,
                                       onEditingChanged: workspace.sliderEditing,
@@ -123,7 +127,8 @@ struct StylesPanel: View {
                 }
             }
             HStack {
-                LuttyPicker("Source Auto", selection: $workspace.grade.autoMode,
+                LuttyPicker("Source Auto", selection: Binding(get: { workspace.grade.autoMode },
+                                                              set: { workspace.setSourceAutoMode($0) }),
                             choices: AutoMode.allCases.map { .init($0, $0.title) })
                     .optionTooltip("Source Auto", detail: "Normalize the source's exposure and white balance before "
                         + "the Style Controls. Style Controls Auto sets editable slider values instead.")
@@ -132,6 +137,7 @@ struct StylesPanel: View {
                                     action: workspace.saveFolderDefaults)
                 }
             }
+            PersonalAutoControls(workspace: workspace)
             if let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off {
                 let exposure = adjustment.exposureStops.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)))
                 Text("Source exposure \(exposure) EV").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)

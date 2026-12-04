@@ -1,0 +1,425 @@
+import AVFoundation
+import Foundation
+
+/// Creates a fresh decoder for a finite range in the original track's PCM frame grid.
+typealias RetimedAudioReaderFactory = (Range<Int64>) throws -> AudioSampleSource
+
+/// Edited PCM for the export chain. Its format is the delivery's decode format, before channel mapping.
+final class RetimedAudioSampleSource: AudioSampleSource {
+    private let cursor: RetimedPCMCursor
+    private let format: CMAudioFormatDescription
+    private var started = false
+    private var cancelled = false
+    private(set) var error: Error?
+
+    var completed: Bool { started && !cancelled && error == nil && cursor.isAtEnd }
+
+    convenience init(asset: AVAsset, track: AVAssetTrack, plan: RetimedAudioPlan,
+                     delivery: AudioDeliveryFormat) throws {
+        try self.init(plan: plan, delivery: delivery,
+                      makeReader: RetimedPCMConfiguration.assetReader(asset: asset, track: track, delivery: delivery))
+    }
+
+    init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat, makeReader: @escaping RetimedAudioReaderFactory) throws {
+        let configuration = try RetimedPCMConfiguration(plan: plan, delivery: delivery, makeReader: makeReader)
+        cursor = RetimedPCMCursor(configuration, at: 0)
+        format = try configuration.formatDescription()
+    }
+
+    func start() throws { started = true }
+
+    func next() -> CMSampleBuffer? {
+        guard started, !cancelled, error == nil else { return nil }
+        do {
+            var sample: CMSampleBuffer?
+            _ = try cursor.next { samples, start in
+                sample = try package(samples, at: start)
+            }
+            return sample
+        } catch {
+            self.error = error
+            cursor.cancel()
+            return nil
+        }
+    }
+
+    func cancel() {
+        if !completed { cancelled = true }
+        cursor.cancel()
+    }
+
+    private func package(_ samples: UnsafeBufferPointer<Float>, at start: Int64) throws -> CMSampleBuffer {
+        let bytes = samples.count * MemoryLayout<Float>.stride
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes,
+            blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+            dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+        ) == kCMBlockBufferNoErr, let block,
+              CMBlockBufferReplaceDataBytes(with: samples.baseAddress!, blockBuffer: block,
+                                            offsetIntoDestination: 0, dataLength: bytes) == kCMBlockBufferNoErr else {
+            throw LuttyError.message("Could not allocate retimed audio samples.")
+        }
+        var sample: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
+            sampleCount: samples.count / cursor.channels, presentationTimeStamp: cursor.time(of: start),
+            packetDescriptions: nil, sampleBufferOut: &sample
+        ) == noErr, let sample else {
+            throw LuttyError.message("Could not package retimed audio.")
+        }
+        return sample
+    }
+}
+
+/// Edited PCM for the preview chain. Each seek gets independent decoder and pitch state.
+final class RetimedAudioPreviewFeed: AudioPreviewFeed {
+    private let configuration: RetimedPCMConfiguration
+
+    convenience init(asset: AVAsset, track: AVAssetTrack, plan: RetimedAudioPlan,
+                     delivery: AudioDeliveryFormat, sourceSampleRate: Double) throws {
+        try self.init(plan: plan, delivery: delivery, sourceSampleRate: sourceSampleRate,
+                      makeReader: RetimedPCMConfiguration.assetReader(asset: asset, track: track, delivery: delivery))
+    }
+
+    init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat, sourceSampleRate: Double? = nil,
+         makeReader: @escaping RetimedAudioReaderFactory) throws {
+        configuration = try RetimedPCMConfiguration(plan: plan, delivery: delivery, sourceSampleRate: sourceSampleRate,
+                                                    makeReader: makeReader)
+    }
+
+    func start(at frame: Int64) throws -> AudioPreviewFeedReader {
+        guard frame >= 0, frame <= configuration.plan.totalFrames else { throw AudioPreviewFeedError.pastEnd }
+        return RetimedPCMCursor(configuration, at: frame)
+    }
+}
+
+private struct RetimedPCMConfiguration {
+    static let blockFrames = 4_096
+
+    let plan: RetimedAudioPlan
+    let channels: Int
+    let layout: Data?
+    let makeReader: RetimedAudioReaderFactory
+    private let resamplePeriod: Int64
+
+    init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat, sourceSampleRate: Double? = nil,
+         makeReader: @escaping RetimedAudioReaderFactory) throws {
+        guard plan.sampleRate > 0, delivery.sampleRate == Double(plan.sampleRate),
+              delivery.sourceChannels <= Int(UInt32.max) / (Self.blockFrames * MemoryLayout<Float>.stride) else {
+            throw AudioPreviewFeedError.unexpectedLayout
+        }
+        self.plan = plan
+        channels = delivery.sourceChannels
+        layout = delivery.sourceLayout
+        self.makeReader = makeReader
+        guard let sourceRate = Int32(exactly: sourceSampleRate ?? delivery.sampleRate), sourceRate > 0 else {
+            throw AudioPreviewFeedError.unexpectedLayout
+        }
+        if sourceRate == plan.sampleRate {
+            resamplePeriod = 0
+        } else {
+            var a = plan.sampleRate
+            var b = sourceRate
+            while b != 0 { (a, b) = (b, a % b) }
+            resamplePeriod = Int64(plan.sampleRate / a)
+        }
+    }
+
+    func decodeStart(for frame: Int64, runStart: Int64) -> Int64 {
+        guard resamplePeriod > 0 else { return frame }
+        // Warm the converter from the same phase as a sequential read. Only frames from
+        // the mapped start onward are delivered to the renderer or the pitch graph.
+        let distance = max(0, frame - runStart - 512)
+        return runStart + (distance / resamplePeriod) * resamplePeriod
+    }
+
+    static func assetReader(asset: AVAsset, track: AVAssetTrack,
+                            delivery: AudioDeliveryFormat) -> RetimedAudioReaderFactory {
+        { frames in
+            let reader = try AVAssetReader(asset: asset)
+            reader.timeRange = CMTimeRange(
+                start: AudioEditing.time(ofFrame: frames.lowerBound, rate: delivery.sampleRate),
+                duration: AudioEditing.time(ofFrame: frames.upperBound - frames.lowerBound, rate: delivery.sampleRate))
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: delivery.decodeSettings)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { throw AudioPreviewFeedError.cannotDecode }
+            reader.add(output)
+            return AssetReaderAudioSource(reader: reader, output: output)
+        }
+    }
+
+    func formatDescription() throws -> CMAudioFormatDescription {
+        let frameBytes = UInt32(channels * MemoryLayout<Float>.stride)
+        var stream = AudioStreamBasicDescription(
+            mSampleRate: Double(plan.sampleRate), mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: frameBytes, mFramesPerPacket: 1, mBytesPerFrame: frameBytes,
+            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
+        var description: CMAudioFormatDescription?
+        let status = (layout ?? Data()).withUnsafeBytes { bytes in
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault, asbd: &stream, layoutSize: bytes.count,
+                layout: bytes.isEmpty ? nil : bytes.baseAddress?.assumingMemoryBound(to: AudioChannelLayout.self),
+                magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &description)
+        }
+        guard status == noErr, let description else { throw AudioPreviewFeedError.unexpectedLayout }
+        return description
+    }
+}
+
+/// One forward traversal of the edited frame grid. Owners cancel only after the last read returns.
+private final class RetimedPCMCursor: AudioPreviewFeedReader {
+    private let configuration: RetimedPCMConfiguration
+    private var frame: Int64
+    private var runIndex: Int
+    private var runOutputAnchor: Int64 = 0
+    private var input: RetimedPCMInput?
+    private var pitch: IsolatedTimePitch?
+    private var scratch: [Float]
+    private var stopped = false
+
+    var channels: Int { configuration.channels }
+    var isAtEnd: Bool { frame == configuration.plan.totalFrames }
+
+    init(_ configuration: RetimedPCMConfiguration, at frame: Int64) {
+        self.configuration = configuration
+        self.frame = frame
+        let runs = configuration.plan.runs
+        var lower = 0
+        var upper = runs.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if runs[middle].editedFrames.upperBound <= frame { lower = middle + 1 } else { upper = middle }
+        }
+        runIndex = lower
+        scratch = [Float](repeating: 0, count: RetimedPCMConfiguration.blockFrames * configuration.channels)
+    }
+
+    func time(of frame: Int64) -> CMTime {
+        AudioEditing.time(ofFrame: frame, rate: Double(configuration.plan.sampleRate))
+    }
+
+    func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool {
+        guard !stopped, !isAtEnd else { return false }
+        do {
+            let run = configuration.plan.runs[runIndex]
+            if input == nil, let source = run.sourceFrames {
+                try begin(run: run, source: source)
+            }
+            let count = Int(min(Int64(RetimedPCMConfiguration.blockFrames), run.editedFrames.upperBound - frame))
+            let start = frame
+            try render(frames: count, at: start)
+            applyFades(run: run, frames: count, at: start)
+            frame += Int64(count)
+            if frame == run.editedFrames.upperBound {
+                retireRun()
+                runIndex += 1
+            }
+            try scratch.withUnsafeBufferPointer {
+                try body(UnsafeBufferPointer(rebasing: $0[..<(count * channels)]), start)
+            }
+            return true
+        } catch {
+            cancel()
+            throw error
+        }
+    }
+
+    func cancel() {
+        stopped = true
+        retireRun()
+    }
+
+    func prepareToRetire() {
+        pitch = nil
+    }
+
+    private func retireRun() {
+        prepareToRetire()
+        input?.cancel()
+        input = nil
+    }
+
+    private func begin(run: RetimedAudioPlan.Run, source: Range<Int64>) throws {
+        let runStart = run.editedFrames.lowerBound
+        let elapsed = frame - runStart
+        let stretch: RationalRate? = run.rate.flatMap { $0.isUnit ? nil : $0 }
+        // Reconstruct at most 200 ms of output history inside this run. A new time-pitch
+        // graph cannot reproduce arbitrary prior DSP state, and the probe showed rate-dependent
+        // startup delay. Keep the rational source anchor and leave latency qualification to wiring.
+        let preroll = stretch == nil ? 0 : min(elapsed, Int64(configuration.plan.sampleRate) / 5)
+        runOutputAnchor = frame - preroll
+        let sourceStart = try run.sourceFrame(at: runOutputAnchor, sampleRate: configuration.plan.sampleRate, in: source)
+        let decodeStart = configuration.decodeStart(for: sourceStart, runStart: source.lowerBound)
+        let input = RetimedPCMInput(configuration, frames: sourceStart..<source.upperBound, decodeStart: decodeStart)
+        self.input = input
+        guard let stretch else { return }
+        let pitch = try IsolatedTimePitch(sampleRate: configuration.plan.sampleRate, channels: channels,
+                                          layout: configuration.layout)
+        try pitch.begin(rate: stretch, pull: input.pull)
+        self.pitch = pitch
+        var discarded: Int64 = 0
+        while discarded < preroll {
+            let count = Int(min(Int64(RetimedPCMConfiguration.blockFrames), preroll - discarded))
+            try render(frames: count, at: runOutputAnchor + discarded)
+            discarded += Int64(count)
+        }
+    }
+
+    private func render(frames: Int, at start: Int64) throws {
+        let samples = frames * channels
+        try scratch.withUnsafeMutableBufferPointer {
+            let buffer = UnsafeMutableBufferPointer(rebasing: $0[..<samples])
+            if let pitch {
+                try pitch.render(frames: frames, into: buffer)
+            } else if let input {
+                try input.pull(buffer, start - runOutputAnchor)
+            } else {
+                buffer.baseAddress!.update(repeating: 0, count: samples)
+            }
+        }
+    }
+
+    private func applyFades(run: RetimedAudioPlan.Run, frames: Int, at start: Int64) {
+        // Evaluate the same equal-power dip as AudioEditing on exact edited frame indices.
+        let end = start + Int64(frames)
+        let fadeInEnd = run.editedFrames.lowerBound + Int64(run.fadeInFrames)
+        let fadeOutStart = run.editedFrames.upperBound - Int64(run.fadeOutFrames)
+        for frame in start..<max(start, min(end, fadeInEnd)) {
+            let progress = Double(frame - run.editedFrames.lowerBound) / Double(run.fadeInFrames)
+            applyGain(Float(sin(progress * .pi / 2)), at: Int(frame - start))
+        }
+        for frame in min(end, max(start, fadeOutStart))..<end {
+            let progress = Double(frame - fadeOutStart) / Double(run.fadeOutFrames)
+            applyGain(Float(cos(progress * .pi / 2)), at: Int(frame - start))
+        }
+    }
+
+    private func applyGain(_ gain: Float, at frame: Int) {
+        let start = frame * channels
+        for sample in start..<(start + channels) { scratch[sample] *= gain }
+    }
+}
+
+/// Sparse PCM on one finite source interval. The first decoded buffer covering a frame owns
+/// that frame. Reads keep only the current buffer and leave holes and out-of-range pulls at zero.
+private final class RetimedPCMInput {
+    private struct Span {
+        let sample: CMSampleBuffer
+        let frames: Range<Int64>
+    }
+
+    private let configuration: RetimedPCMConfiguration
+    private let frames: Range<Int64>
+    private let decodeStart: Int64
+    private var reader: AudioSampleSource?
+    private var span: Span?
+    private var nextOffset: Int64 = 0
+    private var reachedEnd = false
+
+    init(_ configuration: RetimedPCMConfiguration, frames: Range<Int64>, decodeStart: Int64) {
+        self.configuration = configuration
+        self.frames = frames
+        self.decodeStart = decodeStart
+    }
+
+    deinit { cancel() }
+
+    func cancel() {
+        reader?.cancel()
+        reader = nil
+        span = nil
+    }
+
+    func pull(_ buffer: UnsafeMutableBufferPointer<Float>, _ offset: Int64) throws {
+        let channels = configuration.channels
+        guard buffer.count % channels == 0 else { throw AudioPreviewFeedError.unexpectedLayout }
+        guard let output = buffer.baseAddress, !buffer.isEmpty else { return }
+        output.update(repeating: 0, count: buffer.count)
+        let requested = Int64(buffer.count / channels)
+        let leading = -min(0, max(offset, -requested))
+        let first = max(0, offset)
+        let available = frames.upperBound - frames.lowerBound
+        guard leading < requested, first < available else { return }
+
+        // Pitch requests are absolute and may revisit an earlier position. Restart from the
+        // same finite range so that buffer-overlap precedence remains the same.
+        if first < nextOffset {
+            cancel()
+            reachedEnd = false
+        }
+        let count = min(requested - leading, available - first)
+        nextOffset = first + count
+        let start = frames.lowerBound + first
+        let stop = start + count
+        var position = start
+        while position < stop {
+            guard let current = try span(at: position) else { break }
+            if position < current.frames.lowerBound {
+                position = min(stop, current.frames.lowerBound)
+                continue
+            }
+            let end = min(stop, current.frames.upperBound)
+            let samples = Int(end - position) * channels
+            try current.sample.withAudioBufferList { buffers, _ in
+                guard buffers.count == 1, let buffer = buffers.first, Int(buffer.mNumberChannels) == channels,
+                      let data = buffer.mData?.assumingMemoryBound(to: Float.self),
+                      end - current.frames.lowerBound <= Int(buffer.mDataByteSize) / (channels * MemoryLayout<Float>.stride) else {
+                    throw AudioPreviewFeedError.unexpectedLayout
+                }
+                let skip = Int(position - current.frames.lowerBound) * channels
+                output.advanced(by: Int(leading + (position - start)) * channels)
+                    .update(from: data.advanced(by: skip), count: samples)
+            }
+            position = end
+        }
+    }
+
+    private func span(at frame: Int64) throws -> Span? {
+        if let span, frame < span.frames.upperBound { return span }
+        guard !reachedEnd else { return nil }
+        if reader == nil {
+            reader = try configuration.makeReader(decodeStart..<frames.upperBound)
+            try reader?.start()
+        }
+        guard let reader else { return nil }
+        while let decoded = autoreleasepool(invoking: { reader.next() }) {
+            guard decoded.numSamples > 0 else { continue }
+            let pts = decoded.presentationTimeStamp
+            guard TimelineTimeMath.isTimelineTime(pts) else { throw AudioPreviewFeedError.cannotDecode }
+            let timestamp = CMTimeConvertScale(pts, timescale: configuration.plan.sampleRate, method: .roundHalfAwayFromZero)
+            let start = timestamp.value
+            let (end, overflow) = start.addingReportingOverflow(Int64(decoded.numSamples))
+            guard timestamp.isNumeric, !overflow else { throw AudioPreviewFeedError.cannotDecode }
+            guard end > frame else { continue }
+            // A decoder can return a leading or trailing buffer crossing the requested range.
+            // The pull's intersected range controls which frames from that buffer can be read.
+            if start >= frames.upperBound {
+                if let error = reader.error { throw error }
+                reachedEnd = true
+                cancel()
+                return nil
+            }
+            guard let format = decoded.formatDescription,
+                  let stream = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+                  stream.mSampleRate == Double(configuration.plan.sampleRate),
+                  stream.mFormatID == kAudioFormatLinearPCM, stream.mBitsPerChannel == 32,
+                  stream.mFormatFlags & kLinearPCMFormatFlagIsFloat != 0,
+                  stream.mFormatFlags & kLinearPCMFormatFlagIsBigEndian == 0,
+                  configuration.channels == 1 || stream.mFormatFlags & kLinearPCMFormatFlagIsNonInterleaved == 0,
+                  stream.mBytesPerFrame == UInt32(configuration.channels * MemoryLayout<Float>.stride),
+                  stream.mChannelsPerFrame == UInt32(configuration.channels) else {
+                throw AudioPreviewFeedError.unexpectedLayout
+            }
+            let current = Span(sample: decoded, frames: start..<end)
+            span = current
+            return current
+        }
+        if let error = reader.error { throw error }
+        guard reader.completed else { throw AudioPreviewFeedError.cannotDecode }
+        reachedEnd = true
+        cancel()
+        return nil
+    }
+}

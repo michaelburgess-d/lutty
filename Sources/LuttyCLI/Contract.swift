@@ -3,18 +3,30 @@ import LuttyCore
 
 struct Command {
     let id: String
+    let nameWords: Int
     let arguments: ClosedRange<Int>
     let options: [String: Bool]
     let usage: String
     let status: String
 
     init(_ usage: String, _ arguments: ClosedRange<Int> = 0...0, values: [String] = [],
-         flags: [String] = [], status: String = "ready") {
-        self.id = usage.split(separator: " ").prefix(2).joined(separator: " ")
+         flags: [String] = [], status: String = "ready", nameWords: Int = 2) {
+        self.id = usage.split(separator: " ").prefix(nameWords).joined(separator: " ")
+        self.nameWords = nameWords
         self.arguments = arguments
         self.options = Dictionary(uniqueKeysWithValues: values.map { ($0, true) } + flags.map { ($0, false) })
         self.usage = usage
         self.status = status
+    }
+
+    static let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+    private static let nameLengths = Set(all.map(\.nameWords)).sorted(by: >)
+
+    static func match(_ tokens: ArraySlice<String>) -> Command? {
+        for length in nameLengths where tokens.count >= length {
+            if let command = byID[tokens.prefix(length).joined(separator: " ")] { return command }
+        }
+        return nil
     }
 
     private static let unifyValues = ["files-from", "scope", "style", "options", "options-file", "workflow", "library"]
@@ -23,20 +35,27 @@ struct Command {
     static let all: [Command] = [
         .init("workspace init"),
         .init("workspace status"),
-        .init("workspace defaults [--input PROFILE] [--auto MODE]", values: ["input", "auto"]),
+        .init("workspace defaults [--input PROFILE] [--auto MODE] [--enhance on|off]",
+              values: ["input", "auto", "enhance"]),
         .init("workspace recent"),
         .init("workspace relink OLD NEW", 2...2),
         .init("media open FOLDER [--recursive]", 1...1, flags: ["recursive"]),
         .init("media add PATH...", 1...5_000),
         .init("media drop PATH...", 1...5_000),
-        .init("media list [--kind all|still|video] [--search TEXT] [--sort name|modified] [--mark all|pick|reject|unmarked]",
-              values: ["kind", "search", "sort", "mark"]),
+        .init("media list [--kind all|still|video] [--search TEXT] [--sort name|modified|captured|duration|size] [--group day|event|camera|orientation] [--mark all|pick|reject|unmarked] [--orientation landscape|portrait|square] [--min-seconds N] [--max-seconds N] [--has-audio] [--hdr] [--has-location] [--flag too-short]",
+              values: ["kind", "search", "sort", "group", "mark", "orientation", "min-seconds", "max-seconds", "flag"],
+              flags: ["has-audio", "hdr", "has-location"]),
         .init("media filter [--kind all|still|video] [--search TEXT] [--sort name|modified] [--mark all|pick|reject|unmarked]",
               values: ["kind", "search", "sort", "mark"]),
         .init("media mark pick|reject|unmarked [--scope SCOPE]", 1...1, values: ["scope"]),
         .init("media select PATH... [--extend]", 1...5_000, flags: ["extend"]),
         .init("media move previous|next [--extend]", 1...1, flags: ["extend"]),
         .init("media info [PATH]", 0...1),
+        .init("media versions [--dry-run]", flags: ["dry-run"]),
+        .init("media moments list [--file PATH] [--state suggested|kept|dismissed|all]", values: ["file", "state"], nameWords: 3),
+        .init("media moments add SECONDS [--start S] [--end S] [--label TEXT]", 1...1, values: ["start", "end", "label"], nameWords: 3),
+        .init("media moments set ID [--start S] [--end S] [--state kept|dismissed]", 1...1, values: ["start", "end", "state"], nameWords: 3),
+        .init("media moments remove ID", 1...1, nameWords: 3),
         .init("media poster OUTPUT [--file PATH] [--long-edge PIXELS]", 1...1, values: ["file", "long-edge"]),
         .init("look import PATH... [--role creative|input] [--gamut PROFILE]", 1...5_000, values: ["role", "gamut"]),
         .init("look list [--search TEXT]", values: ["search"]),
@@ -55,11 +74,21 @@ struct Command {
               values: ["lut", "rendering"]),
         .init("grade auto MODE", 1...1),
         .init("grade analyze [--file PATH]", values: ["file"]),
+        .init("auto bias list", nameWords: 3),
+        .init("auto bias set JSON [--profile PROFILE] [--kind still|video] [--strength N]", 1...1,
+              values: ["profile", "kind", "strength"], nameWords: 3),
+        .init("auto bias remove [--profile PROFILE] [--kind still|video]", values: ["profile", "kind"], nameWords: 3),
+        .init("auto bias save-from [PATH]", 0...1, nameWords: 3),
+        .init("auto bias update [--scope SCOPE]", values: ["scope"], nameWords: 3),
         .init("style auto [--method balanced|subtle|levels] [--controls LIST] [--file PATH | --scope SCOPE] [--time SECONDS] [--dry-run]",
               values: ["method", "controls", "file", "scope", "time"], flags: ["dry-run"]),
         .init("style methods"),
         .init("edit recipe [JSON] [--recipe-file PATH] [--scope current|selection|filtered|picked|all] [--groups LIST]", 0...1,
               values: ["scope", "recipe-file", "groups"]),
+        .init("edit copy-from PATH [--groups LIST] [--scope SCOPE] [--dry-run]", 1...1,
+              values: ["groups", "scope"], flags: ["dry-run"]),
+        .init("edit enhance [--steps LIST | --off LIST | --on LIST] [--file PATH | --scope SCOPE] [--unedited] [--dry-run]",
+              values: ["steps", "off", "on", "file", "scope"], flags: ["unedited", "dry-run"]),
         .init("edit reset [--file PATH]", values: ["file"]),
         .init("recipe save NAME OUTPUT [--groups LIST] [--auto-frame]", 2...2, values: ["groups"], flags: ["auto-frame"]),
         .init("automation list [--library PATH]", values: ["library"]),
@@ -77,6 +106,12 @@ struct Command {
         .init("shortcuts list [--profile PATH]", values: ["profile"]),
         .init("shortcuts validate PATH", 1...1),
         .init("shortcuts export OUTPUT [--profile PATH]", 1...1, values: ["profile"]),
+        .init("palette search QUERY [--limit N]", 1...1, values: ["limit"]),
+        .init("models list [--status installed|available|bundled|system|all] [--feature FEATURE]",
+              values: ["status", "feature"]),
+        .init("models verify [ID...]", 0...10_000),
+        .init("analysis status [--feature FEATURE]", values: ["feature"]),
+        .init("analysis clear [--feature FEATURE]", values: ["feature"]),
         .init("generate models [--kind image|video|svg] [--refresh]", values: ["kind"], flags: ["refresh"]),
         .init("generate plan REQUEST.json", 1...1),
         .init("generate cleanup SOURCE --target photo|frame|clip --model ID [--time SECONDS] [--input PROFILE] [--mode denoise|color|custom] [--prompt TEXT] [--max-cost-usd AMOUNT]", 1...1,

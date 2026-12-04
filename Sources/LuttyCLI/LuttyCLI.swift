@@ -44,12 +44,11 @@ struct LuttyCLI {
                     "unifyStyles": UnifyStyle.allCases.map { ["id": $0.rawValue, "title": $0.title, "icon": $0.icon] }]])
                 return
             }
-            let key = args.prefix(2).joined(separator: " ")
             let legacyStyleAlias = args.first == "style" ? "look " + (args.dropFirst().first ?? "") : nil
-            if let spec = Command.all.first(where: { $0.id == key })
-                ?? Command.all.first(where: { $0.id == legacyStyleAlias }) {
-                if args.dropFirst(2) == ["--help"] { print(spec.usage); return }
-                let invocation = try Invocation(spec, tokens: args.dropFirst(2))
+            if let spec = Command.match(args) ?? legacyStyleAlias.flatMap({ Command.byID[$0] }) {
+                let operands = args.dropFirst(spec.nameWords)
+                if operands == ["--help"] { print(spec.usage); return }
+                let invocation = try Invocation(spec, tokens: operands)
                 if spec.status == "planned" { throw CLIError.pending(spec.id.replacingOccurrences(of: " ", with: ".")) }
                 let result = try await run(invocation, workspace: workspace)
                 try emit(["ok": true, "result": result])
@@ -182,7 +181,17 @@ struct LuttyCLI {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(profile).write(to: output, options: .withoutOverwriting)
             return ["output": output.path, "version": profile.version]
+        case "palette search":
+            let state = try workspace.map {
+                try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: WorkspaceState.path($0)))
+            } ?? WorkspaceState()
+            return try AdditionalCommands.paletteSearch(command, state: state)
+        case "models list": return try ModelCommands.list(command)
+        case "models verify": return try ModelCommands.verify(command)
+        case "analysis status", "analysis clear": return try AnalysisCommands.run(command)
         case "export formats": return try json(MediaFormats.capabilities)
+        case "auto bias list", "auto bias set", "auto bias remove":
+            return try AutoBiasCommands.preferences(command)
         case "style methods":
             let methods: [[String: Any]] = StyleAutoMethod.allCases.map { method in
                 ["id": method.rawValue, "name": method.title, "summary": method.summary,
@@ -222,6 +231,11 @@ struct LuttyCLI {
             return ["jobs": try json(jobs), "failures": jobs.filter { $0.status == "failed" }.count]
         }
         let path = WorkspaceState.path(workspace)
+        if id == "media versions" || id == "media moments list" || id == "auto bias save-from" ||
+            (["edit copy-from", "edit enhance"].contains(id) && command["dry-run"] != nil) {
+            let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
+            return try await WorkspaceOperation(command: command, state: snapshot).run().0
+        }
         let batchExport = id == "export batch" || id == "automation run"
         // Read streamed input before acquiring the workspace lock. A manifest producer
         // may itself need the workspace (for example, to list the current selection).

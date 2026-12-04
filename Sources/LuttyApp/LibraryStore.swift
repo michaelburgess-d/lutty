@@ -6,6 +6,9 @@ struct LibrarySnapshot: Codable, Sendable {
     struct FolderSettings: Codable, Sendable, Equatable {
         var input: String?
         var auto: String?
+        /// Enhance on Open for the folder itself. Nil (off) in older snapshots. Never copied into `inheritedDefaults`,
+        /// so a file keeps no Enhance setting of its own when it is moved or the folder setting changes.
+        var enhance: Bool? = nil
     }
 
     struct Edit: Codable, Sendable {
@@ -20,12 +23,19 @@ struct LibrarySnapshot: Codable, Sendable {
         var cropVariants: [String: CGRect]? = nil
         var geometry: PictureGeometry? = nil
         var auto: String
+        var autoBias: AutoBias? = nil
         var picture: PictureAdjustments? = nil
         var styleLayers: [StyleLayerDecision]? = nil
         var textOverlays: [TextOverlay]? = nil
         var timeline: TimelineEdits? = nil
+        var moments: ClipMoments? = nil
         var audio: AudioEdits? = nil
         var rendering: String? = nil
+    }
+
+    struct MomentRecord: Codable, Sendable {
+        let moments: ClipMoments
+        var bookmark: Data?
     }
 
     struct MarkRelink: Codable, Equatable, Sendable {
@@ -35,12 +45,16 @@ struct LibrarySnapshot: Codable, Sendable {
     }
 
     var edits: [String: Edit] = [:]
+    var momentsByFile: [String: MomentRecord]?
     var recentFolders: [String] = []
     var defaults: [String: FolderSettings] = [:]
     var styles: [String] = []
     var page: String?
     var inheritedDefaults: [String: FolderSettings]?
     var pendingMarkRelinks: [MarkRelink]?
+    /// Per-file Enhance preferences by standardized path, such as a Frame or Audio opt-out. Separate from `edits`,
+    /// so Undo and rendering never read them. Nil when empty, so older snapshots keep their shape.
+    var enhanceByFile: [String: EnhanceRecord]?
 }
 
 actor LibraryStore {

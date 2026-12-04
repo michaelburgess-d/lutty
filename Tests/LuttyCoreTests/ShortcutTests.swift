@@ -67,6 +67,18 @@ import Testing
     #expect(migrated.bindings(for: .unifyTab).isEmpty)
 }
 
+@Test(.fastTest, .timeLimit(.minutes(1))) func paletteDefaultYieldsToAnExistingCustomBinding() throws {
+    let paletteDefault = ShortcutChord("k", .command)
+    #expect(ShortcutAction.commandPalette.defaults == [paletteDefault])
+    #expect(!ShortcutAction.commandPalette.worksWhileTyping)
+    var previous = ShortcutProfile()
+    previous.set(paletteDefault, for: .openFolder)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .openFolder) == [paletteDefault])
+    #expect(migrated.bindings(for: .commandPalette).isEmpty)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func tooltipStaysLeftOfTabRailAndShrinksOrHidesAtScreenEdge() throws {
     let screen = CGRect(x: -1900, y: 12, width: 1800, height: 920)
     let railButton = CGRect(x: -147, y: 500, width: 36, height: 36)

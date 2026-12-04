@@ -28,6 +28,7 @@ public struct PreviewLayout {
     public static let mediaSelectorHeight: CGFloat = 112
     public static let transportHeight: CGFloat = 34
     public static let videoLaneHeight: CGFloat = 40
+    public static let momentLaneHeight: CGFloat = 24
     public static let audioLaneHeight: CGFloat = 58
     public static let videoShelfHeight = transportHeight + videoLaneHeight + audioLaneHeight
 
@@ -39,6 +40,7 @@ public struct PreviewLayout {
     public let transport: TrayTransport
     /// Height of the tray's transport slot: lanes for a clip, one row for the storyboard, zero otherwise.
     public let videoControlsHeight: CGFloat
+    public let momentsLaneHeight: CGFloat
 
     /// Top of the shared tray, measured from the top of the column.
     public var trayTop: CGFloat { canvasHeight + styleCarouselHeight }
@@ -57,16 +59,19 @@ public struct PreviewLayout {
     ///   - hasPhotoStyles: The Media tab shows its photo style carousel above the tray (stills only).
     ///   - mediaGallery: The selector layout. It changes rows and thumbnail scale, never the selector height.
     public init(in bounds: CGSize, video: Bool, displaySize: CGSize = .zero, mode: PreviewMode,
-                hasFilmstrip: Bool, hasPhotoStyles: Bool = false, mediaGallery: PreviewGallery? = nil) {
+                hasFilmstrip: Bool, hasPhotoStyles: Bool = false, mediaGallery: PreviewGallery? = nil,
+                hasMoments: Bool = false) {
         self.init(in: bounds, transport: video ? .clip : .none, mode: mode, hasFilmstrip: hasFilmstrip,
-                  hasPhotoStyles: hasPhotoStyles, mediaGallery: mediaGallery)
+                  hasPhotoStyles: hasPhotoStyles, mediaGallery: mediaGallery, hasMoments: hasMoments)
     }
 
     /// - Parameter transport: What the tray's transport slot controls on the current tab.
     public init(in bounds: CGSize, transport: TrayTransport, mode: PreviewMode,
-                hasFilmstrip: Bool, hasPhotoStyles: Bool = false, mediaGallery: PreviewGallery? = nil) {
+                hasFilmstrip: Bool, hasPhotoStyles: Bool = false, mediaGallery: PreviewGallery? = nil,
+                hasMoments: Bool = false) {
         self.transport = transport
-        videoControlsHeight = transport.height
+        momentsLaneHeight = transport == .clip && hasMoments ? Self.momentLaneHeight : 0
+        videoControlsHeight = transport.height + momentsLaneHeight
         let usable = max(1, bounds.height - videoControlsHeight)
         let showsFilmstrip = mode.showsEditorChrome && hasFilmstrip
         let carousel = mode.showsEditorChrome && hasPhotoStyles && transport == .none

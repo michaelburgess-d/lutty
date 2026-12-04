@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import LuttyCore
 
@@ -11,6 +12,7 @@ struct UIActionEdits {
 
     private(set) var history = EditHistory()
     private var grades: [URL: Grade] = [:]
+    private var momentsByFile: [URL: ClipMoments] = [:]
     private var lengths: [URL: Double] = [:]
 
     var entries: [HistoryEntry] {
@@ -63,6 +65,16 @@ struct UIActionEdits {
         return record(file, previous: previous, next: next, label: clicks == 1 ? "Choose \(title)" : "Toggle \(title)", scope: .styles)
     }
 
+    mutating func enhance(in state: WorkspaceState, keepingCropDraft: Bool) async throws {
+        let file = URL(fileURLWithPath: try state.item())
+        let previous = try grade(for: file, in: state)
+        var declined = state.enhanceRecord(for: file.path).declined
+        if keepingCropDraft { declined.insert(.frame) }
+        let options = Enhance.Options(declined: declined)
+        let result = try await Enhance.run(previous, source: file, options: options, analyzers: .live(engine: GradeEngine()))
+        record(file, previous: previous, next: result.after, label: "Enhance", scope: .media)
+    }
+
     mutating func reset(in state: WorkspaceState) throws {
         let file = URL(fileURLWithPath: try state.item())
         let previous = try grade(for: file, in: state)
@@ -108,12 +120,64 @@ struct UIActionEdits {
         return ripple ? min(section.start, next.timeline.duration(sourceDuration: length)) : nil
     }
 
+    func moments(for file: URL, in state: WorkspaceState) -> ClipMoments {
+        momentsByFile[file] ?? state.moments(for: file.path)
+    }
+
+    mutating func addMoment(at seconds: Double, in state: WorkspaceState) async throws -> UUID {
+        let file = try state.video()
+        let duration = try await GradeEngine.videoDuration(file)
+        let grade = try grade(for: file, in: state)
+        let time = CMTime(seconds: seconds, preferredTimescale: 30_000_000)
+        let moment = try Moment.manual(at: time, timeline: grade.timeline, sourceDuration: duration)
+        let before = moments(for: file, in: state)
+        var after = before
+        try after.upsert(moment)
+        recordMoments(file, grade: grade, before: before, after: after, label: "Add Moment")
+        return moment.id
+    }
+
+    mutating func dismissMoment(_ id: UUID, in state: WorkspaceState) throws {
+        let file = try state.video()
+        let before = moments(for: file, in: state)
+        guard var moment = before.moments.first(where: { $0.id == id && $0.state != .dismissed }) else { return }
+        let grade = try grade(for: file, in: state)
+        moment.state = .dismissed
+        var after = before
+        try after.upsert(moment)
+        recordMoments(file, grade: grade, before: before, after: after, label: "Dismiss Moment")
+    }
+
+    func navigationMoment(from playhead: Double, forward: Bool, in state: WorkspaceState) async throws -> (id: UUID, time: Double)? {
+        let file = try state.video()
+        let duration = try await GradeEngine.videoDuration(file)
+        let timeline = try grade(for: file, in: state).timeline
+        var closest: (id: UUID, time: Double)?
+        for moment in moments(for: file, in: state).moments where moment.state != .dismissed {
+            let projection = try moment.projection(timeline: timeline, sourceDuration: duration)
+            guard let time = (projection.fragments.first?.lowerBound ?? projection.time)?.seconds else { continue }
+            let offset = forward ? time - playhead : playhead - time
+            guard offset > 0.05 else { continue }
+            if let closest, abs(closest.time - playhead) <= offset { continue }
+            closest = (moment.id, time)
+        }
+        return closest
+    }
+
+    private mutating func recordMoments(_ file: URL, grade: Grade, before: ClipMoments, after: ClipMoments, label: String) {
+        let change = EditHistoryChange(media: file, before: grade, after: grade, beforeMoments: before, afterMoments: after)
+        if history.record([change], label: label, scope: .timeline) { momentsByFile[file] = after }
+    }
+
     mutating func apply(_ direction: EditDirection, scope: EditScope?, through selection: UInt64?) throws {
         let target = selection.flatMap { number in history.entries.first(where: { $0.sequence == number })?.id }
         guard selection == nil || target != nil else { throw CLIError.usage("Choose an existing edit history sequence.") }
         let current = grades
-        if let result = history.perform(direction, scope: scope, through: target, current: { current[$0] }) {
+        let currentMoments = momentsByFile
+        if let result = history.perform(direction, scope: scope, through: target, current: { current[$0] },
+                                        currentMoments: { currentMoments[$0] }) {
             grades.merge(result.grades) { _, new in new }
+            momentsByFile.merge(result.moments) { _, new in new }
         }
     }
 

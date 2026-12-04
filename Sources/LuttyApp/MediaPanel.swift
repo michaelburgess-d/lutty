@@ -24,7 +24,9 @@ enum MediaKind: String, CaseIterable {
         }
     }
 }
-enum MediaSort: String, CaseIterable { case name = "Name", modified = "Modified" }
+enum MediaSort: String, CaseIterable {
+    case name = "Name", modified = "Modified", captured = "Captured", duration = "Duration", size = "Size"
+}
 
 struct MediaPanel: View {
     @ObservedObject var workspace: Workspace
@@ -37,6 +39,7 @@ struct MediaPanel: View {
     }
 
     var body: some View {
+        EnhanceBar(workspace: workspace)
         PhotosImportControl(workspace: workspace) {
             LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder,
                             action: workspace.openFolder)
@@ -73,7 +76,9 @@ struct MediaPanel: View {
             }
         LuttySegments(title: "Media kind", selection: $workspace.mediaKind,
                       choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
+        MediaFilterControls(workspace: workspace)
         LuttyPicker("Sort", selection: $workspace.mediaSort, choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
+        LuttyPicker("Group", selection: $workspace.mediaGroup, choices: MediaGroup.allCases.map { .init($0, $0.rawValue) })
         LuttyPicker("Mark", selection: Binding(
             get: { workspace.workflow.mediaMarkFilter },
             set: { workspace.workflow.mediaMarkFilter = $0 }
@@ -82,6 +87,10 @@ struct MediaPanel: View {
             .disabled(!workspace.media.contains { workspace.workflow.mark(for: $0) == .pick })
         Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
             .onChange(of: workspace.includeSubfolders) { workspace.rescanFolder() }
+        FolderEnhanceToggle(workspace: workspace)
+        if workspace.selection != nil {
+            MediaInfoSection(workspace: workspace)
+        }
         let guidedExample = tutorialExample
         let visibleExamples = workspace.workflow.visibleMarkedMedia(workspace.visibleExamples)
         let examples = guidedExample.map { wanted in [wanted.url] + visibleExamples.filter { $0 != wanted.url } }
@@ -102,11 +111,30 @@ struct MediaPanel: View {
         }
         let exampleSet = Set(workspace.examples)
         let folderMedia = workspace.visibleMedia.filter { !exampleSet.contains($0) }
-        if !folderMedia.isEmpty {
+        let filtering = !workspace.mediaFilter.isEmpty
+        // While filtering, a folder can show nothing until its info is read, so keep the heading and status.
+        let filteredOut = folderMedia.isEmpty && filtering && workspace.media.contains { !exampleSet.contains($0) }
+        if !folderMedia.isEmpty || filteredOut {
             Text(workspace.currentFolder?.lastPathComponent ?? "Opened media").font(LuttyTheme.bodyFont.weight(.semibold))
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                ForEach(folderMedia, id: \.self) { file in
-                    MediaTile(workspace: workspace, url: file)
+            if workspace.mediaCatalogNeeded {
+                MediaCatalogStatus(catalog: workspace.mediaCatalog,
+                                   files: filtering ? workspace.media.filter { !exampleSet.contains($0) } : folderMedia,
+                                   filtering: filtering)
+            }
+            if filteredOut {
+                MediaFilterEmptyStatus(catalog: workspace.mediaCatalog)
+            }
+            if let sections = workspace.mediaSections(folderMedia) {
+                ForEach(sections) { section in
+                    MediaSectionHeader(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
+                                       unreadable: section.urls.filter { workspace.mediaCatalog.unreadable.contains($0) }.count)
+                    MediaSectionGrid(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section)
+                }
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(folderMedia, id: \.self) { file in
+                        MediaTile(workspace: workspace, url: file)
+                    }
                 }
             }
         }
@@ -129,6 +157,24 @@ struct MediaPanel: View {
         guard case .example(let kind) = tutorials.expected,
               let url = kind.preferred(in: workspace.examples) else { return nil }
         return (url, kind)
+    }
+}
+
+/// One group's tiles. It observes the collapse state so a header's collapse hides the tiles at once. Collapsing
+/// hides the tiles only; their selection and Batch membership are kept.
+private struct MediaSectionGrid: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var collapse: MediaSectionCollapse
+    let section: MediaSection
+
+    var body: some View {
+        if !collapse.contains(section.id) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(section.urls, id: \.self) { file in
+                    MediaTile(workspace: workspace, url: file)
+                }
+            }
+        }
     }
 }
 
@@ -165,6 +211,9 @@ private struct MediaTile: View {
                     }
                 }
                 .frame(height: 55)
+                .overlay(alignment: .bottomTrailing) {
+                    if GradeEngine.isVideo(url) { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
+                }
                 HStack(spacing: 3) {
                     Text(workspace.mediaTitle(url)).lineLimit(2)
                     if mark != .unmarked {
@@ -188,10 +237,14 @@ private struct MediaTile: View {
         })
         .contextMenu {
             MediaMarkMenu(current: mark) { workspace.workflow.mark($0, urls: [url]) }
+            Divider()
+            EditClipboardMenuItems(workspace: workspace, source: url,
+                                   targets: workspace.media.contains(url)
+                                       ? workspace.editPasteTargets(clicked: url, batch: false) : [])
         }
-        .accessibilityValue(mark.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .optionTooltip(workspace.mediaTitle(url), detail: url.lastPathComponent)
+        .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, url: url, title: workspace.mediaTitle(url),
+                                    detail: url.lastPathComponent, value: mark.title))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
         .tutorialTarget(guidedKind.map(TutorialTarget.example))
     }

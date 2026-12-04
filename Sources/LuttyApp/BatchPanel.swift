@@ -19,6 +19,7 @@ struct BatchPanel: View {
                 .disabled(workspace.media.isEmpty)
             LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, action: workspace.openFolder)
         }
+        batchEnhanceControls
         AutomationBatchControls(workspace: workspace, automation: automation)
         if automation.batchWorkflow == nil {
             RecipeControls(workspace: workspace, batch: true)
@@ -70,6 +71,42 @@ struct BatchPanel: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.batch.current")
+        }
+    }
+
+    /// Enhance for every Batch member, hidden ones included, with the steps ticked in the Enhance bar's menu.
+    @ViewBuilder
+    private var batchEnhanceControls: some View {
+        let state = workspace.batchEnhance
+        let reason = workspace.batchEnhanceUnavailableReason
+        HStack(spacing: 8) {
+            if state.running {
+                if state.showsProgress {
+                    ProgressView(value: Double(state.done), total: Double(max(state.total, 1)))
+                        .frame(maxWidth: 120)
+                        .accessibilityLabel("Enhancing Batch")
+                        .accessibilityValue("\(state.done) of \(state.total)")
+                    Text("Enhancing \(min(state.done + 1, state.total)) of \(state.total)…")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                }
+                LuttyIconButton(title: "Cancel Enhance", systemImage: "xmark.circle",
+                                detail: "Stop Enhance. Nothing is changed until every file has been analysed.",
+                                showsTitle: true, action: workspace.cancelBatchEnhance)
+            } else {
+                LuttyIconButton(title: "Enhance Batch", systemImage: "wand.and.rays",
+                                detail: reason ?? "Run the steps ticked in the Enhance menu on every Batch file, "
+                                    + "including hidden ones. Undo restores them all.",
+                                showsTitle: true, action: workspace.enhanceBatch)
+                    .disabled(reason != nil)
+            }
+            Spacer(minLength: 0)
+        }
+        if let summary = state.summary, !state.running {
+            Text(summary)
+                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("lutty.batch.enhanceSummary")
         }
     }
 

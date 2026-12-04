@@ -36,6 +36,9 @@ struct LuttyApp: App {
         .commands {
             CommandMenu("Lutty Tools") {
                 Button("Empty Preview Cache", action: workspace.clearPreviewCache)
+                Button("Empty Analysis Cache", action: workspace.clearAnalysisCache)
+                    .disabled(workspace.clearingAnalysisCache)
+                    .help("Deletes saved on-device analysis results. Results already on screen stay; media is re-analysed only when a feature next needs it.")
                 Button("Copy Debug Info", action: workspace.copyDebugInfo)
                     .disabled(!workspace.loadedExamples)
                 if let profile = LuttyProfiler.active {
@@ -54,6 +57,9 @@ struct LuttyApp: App {
             }
             CommandGroup(replacing: .help) {
                 Button("Lutty Tutorials") { workspace.page = .help }
+            }
+            CommandGroup(after: .pasteboard) {
+                EditClipboardCommands(workspace: workspace)
             }
             CommandGroup(after: .undoRedo) {
                 // On the Unify tab these undo and redo the reel (UnifyAutomation.swift).

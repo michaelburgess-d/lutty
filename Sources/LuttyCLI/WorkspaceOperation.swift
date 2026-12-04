@@ -11,14 +11,35 @@ struct WorkspaceOperation {
     private var args: [String] { command.arguments }
 
     func run() async throws -> (Any, WorkspaceState?) {
+        if id.hasPrefix("media moments ") {
+            return try await MomentCommands.run(command, state: state)
+        }
+        if id == "media versions" {
+            let files = state.files.map { URL(fileURLWithPath: $0) }
+                .filter { MediaFormats.isVideo($0) && !MediaFormats.isMatroska($0) }
+            // Even cache hits update access order. Keep this inspection free of writes.
+            let catalog = try await MediaMetadataReader.readCatalog(files, cache: nil)
+            return (["stacks": try json(MediaVersions.candidates(catalog))], nil)
+        }
+        if id == "edit enhance" {
+            return try await enhance()
+        }
+        if id == "auto bias save-from" {
+            return (try AutoBiasCommands.saveFrom(command, state: state), nil)
+        }
+        if id == "edit copy-from", command["dry-run"] != nil {
+            return try await copyEdits(dryRun: true)
+        }
         var operation = self
         // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
         // a decision, and again for media the command added. A read-only command saves only the tags.
         let tagsChanged = await operation.state.refreshCameraLogTags()
         let refreshed = operation.state
         let (output, update) = try await operation.execute()
-        guard var update else { return (output, tagsChanged ? refreshed : nil) }
-        await update.refreshCameraLogTags()
+        guard var update else { return (output, tagsChanged && id != "edit copy-from" ? refreshed : nil) }
+        // Apply already validated the source revisions immediately before returning its changes.
+        // It neither adds media nor needs another camera tag read before the workspace save.
+        if id != "automation apply" { await update.refreshCameraLogTags() }
         return (output, update)
     }
 
@@ -31,9 +52,7 @@ struct WorkspaceOperation {
         case "media open", "media add", "media drop", "media filter", "media select", "media move":
             return try await changeMedia()
         case "media list":
-            var filter = state.filter
-            try filter.update(command)
-            return (try listing(filter), nil)
+            return (try await mediaList(), nil)
         case "media mark":
             let name = try command.choice(args[0], from: MediaMark.allCases.map(\.rawValue), label: "mark")
             let files = try state.scope(command["scope"] ?? "current")
@@ -53,10 +72,26 @@ struct WorkspaceOperation {
             var info = try mediaInfo(file)
             let url = URL(fileURLWithPath: file)
             if info["missing"] as? Bool != true {
-                let probe = try await MediaFormats.probe(url)
+                let (metadata, probe) = try await MediaMetadataReader.readWithFormat(url)
                 info["format"] = try json(probe)
                 if let duration = probe.duration { info["duration"] = duration }
                 if let fps = probe.fps { info["fps"] = fps }
+                info["width"] = probe.width
+                info["height"] = probe.height
+                let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+                info["captured"] = metadata.captureDate.map(dateFormat.format)
+                info["utcOffset"] = metadata.utcOffsetSeconds
+                info["captureTimeAssumesLocalZone"] = metadata.captureTimeAssumesLocalZone
+                info["fileCreated"] = metadata.fileCreationDate.map(dateFormat.format)
+                info["latitude"] = metadata.latitude
+                info["longitude"] = metadata.longitude
+                info["orientation"] = metadata.orientation?.rawValue
+                info["transfer"] = metadata.transfer?.rawValue
+                info["audioTracks"] = try metadata.audioTracks.map(json)
+                info["make"] = metadata.make
+                info["model"] = metadata.model
+                info["bytes"] = metadata.fileSize
+                info["flags"] = metadata.flags.map(\.rawValue)
             }
             return (info, nil)
         case "look list":
@@ -95,6 +130,8 @@ struct WorkspaceOperation {
                 edits.append(edit)
             }
             return (["files": files, "edits": try json(edits)], state)
+        case "edit copy-from":
+            return try await copyEdits(dryRun: false)
         case "automation preview", "automation apply":
             return try await AutomationCommands.run(command, state: state, selectedFiles: manifestFiles,
                                                      preview: id == "automation preview")
@@ -173,6 +210,8 @@ struct WorkspaceOperation {
             return try await editGeometry()
         case "style auto":
             return try await autoStyleControls()
+        case "auto bias update":
+            return try AutoBiasCommands.update(command, state: state)
         case "grade analyze":
             let file = URL(fileURLWithPath: try state.item(command["file"]))
             return (try json(await GradeEngine().analyze(source: file, with: state.decision(file.path).grade(library: state.styleURLs))), nil)
@@ -220,6 +259,34 @@ struct WorkspaceOperation {
         }
     }
 
+    private func copyEdits(dryRun: Bool) async throws -> (Any, WorkspaceState?) {
+        let source = try state.item(args[0])
+        let files = try state.scope(command["scope"] ?? "current")
+        let groups = try EditRecipe.groups(command["groups"], fallback: PortableEditRecipe.defaultCopyGroups)
+        let sourceIsVideo = GradeEngine.isVideo(URL(fileURLWithPath: source))
+        let sourceGroups = sourceIsVideo ? groups : groups.subtracting([.audio])
+        let recipe = sourceGroups.isEmpty ? nil :
+            try EditRecipe(copyingEditsFrom: state.decision(source), groups: sourceGroups, state: state)
+        var rows: [[String: Any]] = []
+        var edits: [String: Decision] = [:]
+        for file in files {
+            try Task.checkCancellation()
+            let isVideo = GradeEngine.isVideo(URL(fileURLWithPath: file))
+            let applied = file == source ? [] : recipe?.applicableGroups(isVideo: isVideo) ?? []
+            let skipped = groups.subtracting(applied)
+            rows.append(["file": file, "applied": RecipeGroup.allCases.filter(applied.contains).map(\.rawValue),
+                         "skipped": RecipeGroup.allCases.filter(skipped.contains).map(\.rawValue)])
+            if !dryRun, let recipe, !applied.isEmpty {
+                edits[file] = try await recipe.apply(to: state.decision(file), state: state, file: file, isVideo: isVideo)
+            }
+        }
+        let output: [String: Any] = ["source": source, "dryRun": dryRun, "items": rows]
+        guard !edits.isEmpty else { return (output, nil) }
+        var update = state
+        update.decisions.merge(edits) { _, edit in edit }
+        return (output, update)
+    }
+
     private func mediaInfo(_ file: String) throws -> [String: Any] {
         let url = URL(fileURLWithPath: file)
         return ["path": file, "name": url.lastPathComponent, "kind": GradeEngine.isVideo(url) ? "video" : "still",
@@ -229,9 +296,95 @@ struct WorkspaceOperation {
     }
 
     private func listing(_ filter: WorkspaceState.Filter? = nil) throws -> [String: Any] {
-        let items = state.filtered(using: filter)
-        return ["folder": state.folder.map { $0 as Any } ?? NSNull(), "count": items.count,
-                "current": state.current.map { $0 as Any } ?? NSNull(), "items": try items.map(mediaInfo)]
+        try listing(files: state.filtered(using: filter))
+    }
+
+    private func listing(files: [String]) throws -> [String: Any] {
+        ["folder": state.folder.map { $0 as Any } ?? NSNull(), "count": files.count,
+         "current": state.current.map { $0 as Any } ?? NSNull(), "items": try files.map(mediaInfo)]
+    }
+
+    private func mediaList() async throws -> [String: Any] {
+        let order: MediaGrouping.Sort
+        if let value = command["sort"] {
+            let name = try command.choice(value, from: MediaGrouping.Sort.allCases.map(\.rawValue), label: "sort")
+            order = MediaGrouping.Sort(rawValue: name) ?? .name
+        } else {
+            order = MediaGrouping.Sort(rawValue: state.filter.sort) ?? .name
+        }
+        let grouping = try command["group"].flatMap { value in
+            let name = try command.choice(value, from: MediaGrouping.Mode.allCases.map(\.rawValue), label: "group")
+            return MediaGrouping.Mode(rawValue: name)
+        }
+        var filter = state.filter
+        try filter.update(command, includeSort: false)
+        let metadataFilter = try mediaListMetadataFilter()
+        if metadataFilter.isEmpty, grouping == nil, order == .name || order == .modified {
+            filter.sort = order.rawValue
+            return try listing(filter)
+        }
+
+        filter.sort = "name"
+        let files = state.filtered(using: filter).map { URL(fileURLWithPath: $0) }
+        let metadata = try await MediaMetadataReader.readCatalog(files)
+        let items = files.map { file in
+            let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            return MediaGrouping.Item(url: file, modificationDate: modified, metadata: metadata[file])
+        }.filter(metadataFilter.matches)
+        if let grouping {
+            let groups = MediaGrouping.group(items, by: grouping, sortedBy: order, fallbackTimeZone: .current)
+            var listing = try listing(files: groups.flatMap { $0.items.map(\.url.path) })
+            listing["groups"] = try groups.map { group -> [String: Any] in
+                ["title": groupTitle(group.key), "count": group.count, "seconds": group.seconds,
+                 "items": try group.items.map { try mediaInfo($0.url.path) }]
+            }
+            return listing
+        }
+        return try listing(files: MediaGrouping.sort(items, by: order).map(\.url.path))
+    }
+
+    private func mediaListMetadataFilter() throws -> MediaGrouping.Filter {
+        let orientation = try command["orientation"].map { value in
+            guard let orientation = MediaMetadata.Orientation(rawValue: value) else {
+                throw CLIError.usage("orientation must be one of landscape, portrait, square.")
+            }
+            return orientation
+        }
+        let flag = try command["flag"].map { value in
+            guard let flag = MediaMetadata.Flag(rawValue: value) else {
+                throw CLIError.usage("Use too-short with --flag.")
+            }
+            return flag
+        }
+        func durationBound(_ option: String) throws -> Double? {
+            guard let value = command[option] else { return nil }
+            guard let seconds = Double(value) else {
+                throw CLIError.usage("--\(option) must be a number of seconds.")
+            }
+            return seconds
+        }
+
+        let minimum = try durationBound("min-seconds")
+        let maximum = try durationBound("max-seconds")
+        do {
+            return try MediaGrouping.Filter(orientation: orientation, minSeconds: minimum, maxSeconds: maximum,
+                                            hasAudio: command["has-audio"] != nil, hdr: command["hdr"] != nil,
+                                            hasLocation: command["has-location"] != nil, flag: flag)
+        } catch {
+            throw CLIError.usage(error.localizedDescription)
+        }
+    }
+
+    private func groupTitle(_ key: MediaGrouping.Group.Key) -> String {
+        switch key {
+        case .all: "All"
+        case .undated: "Undated"
+        case .day(let day): String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
+        case .event(let first): "From \(first.lastPathComponent)"
+        case .camera(let make, let model):
+            make == nil && model == nil ? "Unknown camera" : [make, model].compactMap { $0 }.joined(separator: " ")
+        case .orientation(let value): value?.rawValue.capitalized ?? "Unknown orientation"
+        }
     }
 
     private mutating func changeMedia() async throws -> (Any, WorkspaceState?) {
@@ -251,6 +404,10 @@ struct WorkspaceOperation {
         }
         // New media lists the input the app would open it with.
         if ["media open", "media add", "media drop"].contains(id) { await state.refreshCameraLogTags() }
+        if id == "media open", let folder = state.folder, state.folderDefaults?[folder]?.enhance == true {
+            let (_, updated) = try await runEnhance(state.files, steps: EnhanceStep.allCases, unedited: true, dryRun: false)
+            if let updated { state = updated }
+        }
         return (try listing(), state)
     }
 
@@ -295,6 +452,7 @@ struct WorkspaceOperation {
                 target.strength = source.strength
                 target.styleLayers = source.styleLayers
                 target.auto = source.auto
+                target.autoBias = source.autoBias
                 if changedInputs.contains(file) {
                     target.input = source.input
                     target.inputLut = source.inputLut
@@ -313,33 +471,36 @@ struct WorkspaceOperation {
             grade.look = try state.creative(args[0])
             if let strength = command["strength"] { grade.strength = try parseStrength(strength) }
         case "grade input":
-            let profile = try command.choice(args[0], from: InputProfile.allCases.map(\.cliName), label: "input")
+            let name = try command.choice(args[0], from: InputProfile.allCases.map(\.cliName), label: "input")
+            let profile = InputProfile(cliName: name) ?? .display
             let source = URL(fileURLWithPath: file)
-            if profile == InputProfile.cameraRaw.cliName {
-                guard InputProfile.cameraRaw.supported(for: source) == .cameraRaw else {
-                    throw CLIError.usage("Camera RAW scene input requires a Sony RAW (.arw) still.")
+            guard profile.supported(for: source) == profile else {
+                switch profile {
+                case .cameraRaw: throw CLIError.usage("Camera RAW scene input requires a Sony RAW (.arw) still.")
+                case .hlg, .pq: throw CLIError.usage("\(profile.cliName.uppercased()) input requires a video.")
+                default: throw CLIError.usage("Log input requires a video.")
                 }
-                guard command["lut"] == nil else { throw CLIError.usage("An input style applies to log input.") }
-            } else if profile != "display", !GradeEngine.isVideo(source) {
-                throw CLIError.usage("Log input requires a video.")
             }
             if let lut = command["lut"] {
+                if profile.hdrTransferOverride != nil || profile == .cameraRaw {
+                    throw CLIError.usage("An input style applies to log input.")
+                }
                 let selected = try state.look(lut)
-                guard selected.status != "unsupported", selected.role == "input", selected.gamut == profile else {
+                guard selected.status != "unsupported", selected.role == "input", selected.gamut == name else {
                     throw CLIError.failed("E_LOOK", "Import the input style with the matching gamut first.")
                 }
                 grade.inputLut = selected.path
             } else { grade.inputLut = nil }
             if let rendering = command["rendering"] {
-                guard profile != "display" else {
+                guard profile.isSceneReferred else {
                     throw CLIError.usage("Rendering applies to log and camera RAW scene input.")
                 }
                 grade.rendering = try command.choice(rendering, from: LogRendering.allCases.map(\.rawValue), label: "rendering")
             }
-            grade.input = InputProfile(cliName: profile)?.rawValue ?? InputProfile.display.rawValue
+            grade.input = profile.rawValue
         case "grade auto":
             let mode = try command.choice(args[0], from: ["off", "default", "auto", "color", "tone"], label: "Auto mode")
-            grade.auto = mode
+            try AutoBiasCommands.changeMode(mode, file: file, decision: &grade)
         default: break
         }
         state.decisions[file] = grade
@@ -410,6 +571,122 @@ struct WorkspaceOperation {
         decision.rectangle = [updated.minX, updated.minY, updated.width, updated.height]
         state.decisions[file] = decision
         return (try json(decision), state)
+    }
+
+    private func enhance() async throws -> (Any, WorkspaceState?) {
+        guard command["file"] == nil || command["scope"] == nil else {
+            throw CLIError.usage("Choose either --file or --scope.")
+        }
+        let files = try command["file"].map { [try state.item($0)] } ?? state.scope(command["scope"] ?? "current")
+        let dryRun = command["dry-run"] != nil
+        let unedited = command["unedited"] != nil
+        guard ["steps", "off", "on"].count(where: { command[$0] != nil }) <= 1 else {
+            throw CLIError.usage("Choose one of --steps, --off or --on.")
+        }
+        func parseSteps(_ raw: String) throws -> [EnhanceStep] {
+            try raw.components(separatedBy: ",").map { token in
+                guard let step = EnhanceStep(rawValue: token.trimmingCharacters(in: .whitespaces)) else {
+                    throw CLIError.usage("Choose Enhance steps from colour, frame and audio.")
+                }
+                return step
+            }
+        }
+        if let preference = command["off"] ?? command["on"] {
+            guard !unedited else { throw CLIError.usage("--unedited applies to an Enhance run.") }
+            return try setEnhancePreferences(Set(parseSteps(preference)), for: files,
+                                             disabled: command["off"] != nil, dryRun: dryRun)
+        }
+        let steps = try command["steps"].map(parseSteps) ?? EnhanceStep.allCases
+        return try await runEnhance(files, steps: steps, unedited: unedited, dryRun: dryRun)
+    }
+
+    private func runEnhance(_ files: [String], steps: [EnhanceStep], unedited: Bool, dryRun: Bool)
+        async throws -> (Any, WorkspaceState?) {
+        let analyzers = Enhance.Analyzers.live(engine: GradeEngine())
+        var rows: [[String: Any]] = []
+        var revisions: [URL: UnifyFileFingerprint] = [:]
+        for file in files {
+            let source = URL(fileURLWithPath: file)
+            guard (GradeEngine.isVideo(source) || GradeEngine.isStill(source)),
+                  let revision = UnifyFileFingerprint.resolved(source) else {
+                throw CLIError.failed("E_MEDIA", "Could not read \(source.lastPathComponent) as media.")
+            }
+            revisions[source] = revision
+        }
+        await CameraTagIngest.prepare(files, state: state)
+        var next = state
+        var changed = false
+        for file in files {
+            let source = URL(fileURLWithPath: file)
+            guard let revision = revisions[source] else { continue }
+            var record = state.enhanceRecord(for: file)
+            let requested = unedited ? record.stepsNotAttempted(steps, revision: revision) : steps
+            if unedited, state.decisions[file] != nil || requested.isEmpty { continue }
+            let original = state.decision(file)
+            let grade = try original.grade(library: state.styleURLs)
+            let options = Enhance.Options(steps: requested, declined: record.declined)
+            let result = try await Enhance.run(grade, source: source, options: options, analyzers: analyzers)
+            if unedited {
+                record.markAttempted(result.outcomes.map(\.step), revision: revision)
+                next.setEnhanceRecord(record, for: file)
+                changed = true
+            }
+            var decision = original
+            for outcome in result.outcomes where outcome.state == .applied {
+                switch outcome.step {
+                case .colour:
+                    decision.auto = result.after.autoMode.rawValue
+                case .frame:
+                    decision.crop = result.after.crop == .original ? "free" : result.after.crop.rawValue
+                    decision.rectangle = result.after.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+                    decision.geometry = result.after.geometry.isIdentity ? nil : result.after.geometry
+                case .audio:
+                    decision.audio = result.after.audio
+                }
+                changed = true
+                next.decisions[file] = decision
+            }
+            let reports: [[String: Any]] = result.outcomes.map {
+                ["step": $0.step.rawValue, "state": $0.state.rawValue, "summary": $0.summary, "changed": $0.changed]
+            }
+            rows.append(["file": file, "steps": reports, "decision": try json(decision)])
+        }
+        try Task.checkCancellation()
+        for (source, revision) in revisions where UnifyFileFingerprint.resolved(source) != revision {
+            throw CLIError.failed("E_MEDIA", "\(source.lastPathComponent) changed during Enhance.")
+        }
+        var output: [String: Any] = ["files": files, "dryRun": dryRun, "results": rows]
+        if unedited { output["skipped"] = files.count - rows.count }
+        return (output, changed && !dryRun ? next : nil)
+    }
+
+    private func setEnhancePreferences(_ steps: Set<EnhanceStep>, for files: [String], disabled: Bool,
+                                       dryRun: Bool) throws -> (Any, WorkspaceState?) {
+        var next = state
+        var rows: [[String: Any]] = []
+        var changed = false
+        for file in files {
+            let original = state.enhanceRecord(for: file)
+            var record = original
+            record.setDeclined(steps, to: disabled)
+            var decision = state.decision(file)
+            if record != original {
+                next.setEnhanceRecord(record, for: file)
+                changed = true
+            }
+            if steps.contains(.colour) {
+                let mode = disabled ? AutoMode.off : .auto
+                if decision.auto != mode.rawValue {
+                    decision.auto = mode.rawValue
+                    next.decisions[file] = decision
+                    changed = true
+                }
+            }
+            var declined = record.declined
+            if decision.auto == AutoMode.off.rawValue { declined.insert(.colour) }
+            rows.append(["file": file, "declined": EnhanceStep.allCases.filter(declined.contains).map(\.rawValue)])
+        }
+        return (["files": files, "dryRun": dryRun, "results": rows], changed && !dryRun ? next : nil)
     }
 
     /// Sets Style Controls from each file's own pixels, as the Auto button in Styles does. Controls outside
@@ -706,9 +983,10 @@ struct WorkspaceOperation {
         // not the tab's filters, so it keeps its place on every tab. Only the Media tab adds the still style shelf.
         let filmstrip = !state.files.isEmpty
         let gallery = state.view.previewGallery ?? .filmstrip
+        let hasMoments = state.current.map { state.moments(for: $0).moments.contains { $0.state != .dismissed } } ?? false
         let preview = PreviewLayout(in: CGSize(width: width, height: height), transport: transport,
                                     mode: mode, hasFilmstrip: filmstrip,
-                                    hasPhotoStyles: photoStyles, mediaGallery: gallery)
+                                    hasPhotoStyles: photoStyles, mediaGallery: gallery, hasMoments: hasMoments)
         var layout: [String: Any] = [
             "page": state.view.page, "surface": surface.rawValue, "previewMode": mode.rawValue,
             "showsInspector": mode.showsEditorChrome,
@@ -731,8 +1009,13 @@ struct WorkspaceOperation {
         if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.canvasHeight }
         if transport != .none { layout["transportTop"] = preview.transportTop }
         if transport == .clip {
-            layout["timelineTop"] = preview.transportTop + PreviewLayout.transportHeight
-            layout["audioLaneTop"] = preview.transportTop + PreviewLayout.transportHeight + PreviewLayout.videoLaneHeight
+            let lanesTop = preview.transportTop + PreviewLayout.transportHeight
+            if preview.momentsLaneHeight > 0 {
+                layout["momentsLaneTop"] = lanesTop
+                layout["momentsLaneHeight"] = preview.momentsLaneHeight
+            }
+            layout["timelineTop"] = lanesTop + preview.momentsLaneHeight
+            layout["audioLaneTop"] = lanesTop + preview.momentsLaneHeight + PreviewLayout.videoLaneHeight
         }
         return layout
     }
@@ -1008,6 +1291,7 @@ struct WorkspaceOperation {
         var jobs: [WorkspaceState.Job] = []
         var skipped: [String] = []
         var workflowSkipped: [[String: String]] = []
+        var skippedMoments = 0
         for file in files {
             let input = URL(fileURLWithPath: file)
             var info = stat()
@@ -1033,8 +1317,12 @@ struct WorkspaceOperation {
             }
             let decision: Decision
             if let automation {
-                do { decision = try await automation.apply(to: original, file: file) }
-                catch is CancellationError { throw CancellationError() }
+                do {
+                    let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
+                                                             enhanceDeclined: state.enhanceRecord(for: file).declined)
+                    decision = applied.decision
+                    skippedMoments += applied.skippedMomentOperations
+                } catch is CancellationError { throw CancellationError() }
                 catch {
                     skipped.append(file)
                     workflowSkipped.append(["file": file, "error": error.localizedDescription])
@@ -1069,6 +1357,10 @@ struct WorkspaceOperation {
             if let automation {
                 result["workflow"] = AutomationCommands.describe(automation.workflow)
                 result["workflowSkipped"] = workflowSkipped
+                if automation.workflow.hasMomentSteps {
+                    result["unsavedMomentSteps"] = automation.workflow.momentStepCount
+                    result["skippedMomentOperations"] = skippedMoments
+                }
             }
             return (result, nil)
         }
@@ -1081,6 +1373,10 @@ struct WorkspaceOperation {
         if let automation {
             result["workflow"] = AutomationCommands.describe(automation.workflow)
             result["workflowSkipped"] = workflowSkipped
+            if automation.workflow.hasMomentSteps {
+                result["unsavedMomentSteps"] = automation.workflow.momentStepCount
+                result["skippedMomentOperations"] = skippedMoments
+            }
         }
         return (result, state)
     }

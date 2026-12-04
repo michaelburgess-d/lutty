@@ -102,7 +102,15 @@ enum AutomationCommands {
             catch { throw CLIError.failed("E_AUTOMATION", error.localizedDescription) }
         }
 
-        func apply(to original: Decision, file: String) async throws -> Decision {
+        struct Result {
+            let decision: Decision
+            let gradeChanged: Bool
+            let moments: ClipMoments
+            let skippedMomentOperations: Int
+        }
+
+        func apply(to original: Decision, file: String, moments: ClipMoments,
+                   enhanceDeclined: Set<EnhanceStep> = []) async throws -> Result {
             try Task.checkCancellation()
             let source = URL(fileURLWithPath: file)
             guard try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
@@ -111,9 +119,23 @@ enum AutomationCommands {
             }
             let video = GradeEngine.isVideo(source)
             guard video || !workflow.requiresVideo else { throw LuttyError.message("This workflow requires video.") }
+            let originalGrade = try original.grade(library: library)
+            if workflow.hasMomentSteps {
+                let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoDuration(source) : nil
+                let applied = try await prepared.apply(to: originalGrade, moments: moments, source: source,
+                                                       sourceDuration: duration, enhanceDeclined: enhanceDeclined)
+                let changed = EditHistoryChange(media: source, before: originalGrade, after: applied.grade).inferredScope != nil
+                let decision = changed ? try Decision(edited: applied.grade, source: original) : original
+                return Result(decision: decision, gradeChanged: changed, moments: applied.moments,
+                              skippedMomentOperations: applied.skippedMomentOperations)
+            }
             let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoInfo(source).duration : nil
-            let grade = try await prepared.apply(to: original.grade(library: library), source: source, sourceDuration: duration)
-            return try Decision(edited: grade, source: original)
+            let grade = try await prepared.apply(to: originalGrade, source: source, sourceDuration: duration,
+                                                 enhanceDeclined: enhanceDeclined)
+            let changed = !workflow.steps.contains(where: { $0.enhance != nil }) ||
+                EditHistoryChange(media: source, before: originalGrade, after: grade).inferredScope != nil
+            return Result(decision: changed ? try Decision(edited: grade, source: original) : original, gradeChanged: changed,
+                          moments: moments, skippedMomentOperations: 0)
         }
     }
 
@@ -125,14 +147,39 @@ enum AutomationCommands {
         let registered = Set(state.files)
         var rows: [[String: Any]] = []
         var next = state
+        var changed = false
+        var sourceRevisions: [String: UnifyFileFingerprint] = [:]
+        let checkRevisions = replay.workflow.hasMomentSteps || replay.workflow.steps.contains { $0.enhance != nil }
         for file in files {
             do {
                 guard registered.contains(file) else {
                     throw LuttyError.message("Add this source to the workspace before previewing or applying its edits.")
                 }
-                let decision = try await replay.apply(to: state.decision(file), file: file)
-                rows.append(["file": file, "compatible": true, "decision": try json(decision)])
-                if !preview { next.decisions[file] = decision }
+                if checkRevisions, !preview {
+                    guard let revision = UnifyFileFingerprint.resolved(URL(fileURLWithPath: file)) else {
+                        throw LuttyError.message("The source is unavailable.")
+                    }
+                    sourceRevisions[file] = revision
+                }
+                let originalMoments = state.moments(for: file)
+                let result = try await replay.apply(to: state.decision(file), file: file, moments: originalMoments,
+                                                    enhanceDeclined: state.enhanceRecord(for: file).declined)
+                var row: [String: Any] = ["file": file, "compatible": true, "decision": try json(result.decision)]
+                if workflow.hasMomentSteps {
+                    row["moments"] = try json(result.moments.moments)
+                    row["skippedMomentOperations"] = result.skippedMomentOperations
+                }
+                rows.append(row)
+                if !preview {
+                    if result.gradeChanged {
+                        next.decisions[file] = result.decision
+                        changed = true
+                    }
+                    if result.moments != originalMoments {
+                        next.setMoments(result.moments, for: file)
+                        changed = true
+                    }
+                }
             } catch is CancellationError { throw CancellationError() }
             catch {
                 if !preview {
@@ -142,7 +189,16 @@ enum AutomationCommands {
                 rows.append(["file": file, "compatible": false, "error": error.localizedDescription])
             }
         }
-        return (["workflow": describe(replay.workflow), "items": rows], preview ? nil : next)
+        if changed {
+            for file in files {
+                guard let earlier = sourceRevisions[file] else { continue }
+                if UnifyFileFingerprint.resolved(URL(fileURLWithPath: file)) != earlier {
+                    throw CLIError.failed("E_AUTOMATION",
+                        "\(URL(fileURLWithPath: file).lastPathComponent): The source changed while the workflow was running.")
+                }
+            }
+        }
+        return (["workflow": describe(replay.workflow), "items": rows], changed ? next : nil)
     }
 }
 
@@ -167,6 +223,7 @@ extension Decision {
         cropVariants = grade.cropVariants.isEmpty ? nil : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
         geometry = grade.geometry.isIdentity && original.geometry == nil ? nil : (grade.geometry.isIdentity ? nil : grade.geometry.normalized)
         auto = grade.autoMode.rawValue
+        autoBias = grade.autoBias
         picture = grade.picture == PictureAdjustments() && original.picture == nil ? nil : grade.picture
         styleLayers = grade.styleLayers.isEmpty && original.styleLayers == nil ? nil : grade.styleLayers
         textOverlays = grade.textOverlays.isEmpty && original.textOverlays == nil ? nil : grade.textOverlays

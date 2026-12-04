@@ -1,6 +1,6 @@
 # Lutty feature plans
 
-This index covers the 18 numbered documents, including the foundation, and 17 user-facing features. Sizes describe implementation scope. **S** is a narrow change, **M** is a few coordinated PRs, and **L** is a multi-stage change with persistence, pipeline or platform work. A dependency listed as optional adds integration after both plans land.
+This index covers the foundation and the feature plans available in this worktree. Sizes describe implementation scope. **S** is a narrow change, **M** is a few coordinated PRs, and **L** is a multi-stage change with persistence, pipeline or platform work. A dependency listed as optional adds integration after both plans land.
 
 | Plan | User value | Primary UI | Models or APIs | Plan dependencies | In-flight prerequisites | Size |
 |---|---|---|---|---|---|---|
@@ -20,10 +20,15 @@ This index covers the 18 numbered documents, including the foundation, and 17 us
 | [50 · Semantic Search and Style Suggestions](50-semantic-search-and-style-suggestions.md) | Find media visually and suggest looks from the Style Library. | Media/Batch search, Styles › Style Library | Vision feature prints; conditional OpenCLIP DataComp-XL | 00; 51 optional shared search and prints | B3/B5 consistent neutral/creative render taps | L |
 | [51 · Batch Culling](51-batch-culling.md) | Review bursts, find weak frames and mark picks. | Media › Cull, viewer loupe, Batch marks filter | Vision, Core Image, Accelerate | 00; 50 optional shared prints and search | B3/B8 neutral previews, B9 viewer/loupe | M |
 | [52 · Still Image Upscaling](52-image-upscaling.md) | Enlarge a cropped still and compare the result at delivery size. | Still Export › Enhance Resolution, Picture shortcut, viewer curtain | VideoToolbox 26 and Lanczos | 00; 40 shared VideoToolbox wrapper | B4 texture order, B8 colour formats, B10 scaler, B11 parity | M |
+| [54 · Moments](54-moments.md) | Mark and find useful stretches of source clips. | Timeline moments lane and Media | Native audio and visual analysis in later stages | 00 and 53 for suggestions | Source-time mapping and timeline history | L |
 | [60 · Scopes](60-scopes.md) | Inspect luminance, colour and clipping during a grade. | Picture/Styles inspector dock and viewer overlay menu | Metal/Core Image and AppKit EDR | 31 optional for reference traces | B3 scene spine, B8 HDR/P3, B9 rgba16Float/EDR, B11 parity | M |
 | [61 · Keyframes](61-keyframes.md) | Animate adjustments in the inspector and edit their timing. | Slider diamonds and optional Keyframe Lane | Core Media, Metal/Core Image, audio tap | 30/32/42 for composed timing; 11/21 optional integration | Rational timeline/frame policy; B7 audio and B9/B11 presentation parity | L |
 
 In-flight names are from the planning queue. Rational time, exact frame-rate policy and pending B work are inputs. B5 technical LUTs use the A3/B2 path described in the queue. B6, B1 and the preset research need no new work for these features.
+| [90 · One-Press Enhance](90-one-press-enhance.md) | Run suitable automatic corrections together. | Enhance bar and keyboard shortcut | Existing Auto, Auto Frame and audio tools | 92 for personal offsets later | Atomic edits and preview/export parity | M |
+| [91 · Copy and Paste Edits](91-copy-paste-edits.md) | Copy edits between items, or apply the previous item's edits with one key. | Edit menu, tile menus, Batch toolbar | Existing recipes | — | — | S |
+| [92 · Personal Auto](92-personal-auto.md) | Save your usual nudge after Auto so Auto includes it next time. | Styles beside Auto, Settings › Tools › My Auto | Existing Auto | 53 for per-camera keys | B3 scene spine for where the offset applies | S–M |
+| [93 · Command Palette](93-command-palette.md) | Search and run common editing actions. | Command palette and keyboard shortcut | Existing action and media registries | — | Keyboard focus and execution parity | S |
 
 ## Recommended build waves
 

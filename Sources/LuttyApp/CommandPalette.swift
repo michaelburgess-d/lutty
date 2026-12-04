@@ -1,0 +1,688 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+
+/// What a palette row does when it runs. Each case calls an entry point the app already uses for the same
+/// command, so undo, Automation recording and enablement need no palette-specific handling.
+enum PaletteCommand: Sendable {
+    /// `performShortcut`, the handler behind the action's keyboard shortcut.
+    case action(ShortcutAction)
+    /// Sets the page, as a click on the tab's title or rail icon does.
+    case tab(Page)
+    /// `activateStyleTile(_:mode: .only)`, as a click on the style's tile.
+    case style(Cube)
+    /// `applySavedRecipe` on the current media with all of the recipe's groups, as Apply Recipe ▸ Current Media.
+    case recipe(UUID)
+    /// Queues the selected media using the chosen preset and the current export destination.
+    case exportPreset(ExportTarget)
+    /// `addTextOverlay`, as the Text tab's preset menu.
+    case textPreset(TextPreset)
+    /// `UnifyWorkspace.choose`, as the Unify tab's style grid.
+    case unifyStyle(UnifyStyle)
+    /// `chooseMedia` without modifiers, as a plain click on a tile.
+    case media(URL)
+    /// `openFolder(_:)`, as Recent Folders on the Media tab.
+    case recentFolder(URL)
+}
+
+struct PaletteMediaSource: Equatable, Sendable {
+    let files: [URL]
+    let folder: URL?
+}
+
+/// The palette's state. The workspace builds the entries; this model searches them, keeps the selection and
+/// remembers which entries were used. Usage is a local, UI-only preference.
+@MainActor
+final class CommandPaletteModel: ObservableObject {
+    /// Results shown for one query. Media has its own smaller cap so a large folder cannot drown the commands.
+    static let resultLimit = 60
+    static let mediaLimit = 20
+    /// Media is searched only after this many typed characters.
+    static let mediaQueryLength = 2
+    /// Bounds the media index for very large folders.
+    static let mediaIndexLimit = 20_000
+
+    @Published private(set) var isPresented = false
+    @Published var query = "" {
+        didSet { if query != oldValue { refreshResults(keepSelection: false) } }
+    }
+    @Published private(set) var results: [PaletteEntry] = []
+    @Published private(set) var searchingMedia = false
+    @Published var selectedID: String?
+    /// Why the last Return did nothing, or what it did when the palette stayed open.
+    @Published private(set) var notice: String?
+    /// Incremented to move keyboard focus back into the search field.
+    @Published private(set) var focusRequest = 0
+
+    private(set) var commands: [String: PaletteCommand] = [:]
+    private var entriesByID: [String: PaletteEntry] = [:]
+    private var index = PaletteIndex(entries: [])
+    private var mediaSource: PaletteMediaSource?
+    private var currentMedia: URL?
+    private var mediaSearch: Task<Void, Never>?
+    private var mediaBuild: Task<MediaIndex?, Never>?
+    private var mediaIndex: MediaIndex?
+    private var usage = PaletteUsageStore()
+    private weak var restoreWindow: NSWindow?
+    private weak var restoreResponder: NSResponder?
+
+    var selectedEntry: PaletteEntry? {
+        results.first { $0.id == selectedID } ?? results.first
+    }
+
+    func present(window: NSWindow?, entries: [(PaletteEntry, PaletteCommand)],
+                 media: PaletteMediaSource, selection: URL?) {
+        restoreWindow = window
+        restoreResponder = window?.firstResponder
+        notice = nil
+        query = ""
+        replace(entries: entries, media: media, selection: selection)
+        isPresented = true
+        refreshResults(keepSelection: false)
+        focusRequest += 1
+    }
+
+    /// Rebuilds the entries after a command ran with the palette kept open, so availability is current.
+    func replace(entries: [(PaletteEntry, PaletteCommand)], media: PaletteMediaSource, selection: URL?) {
+        commands = Dictionary(entries.map { ($0.0.id, $0.1) }, uniquingKeysWith: { first, _ in first })
+        entriesByID = Dictionary(entries.map { ($0.0.id, $0.0) }, uniquingKeysWith: { first, _ in first })
+        index = PaletteIndex(entries: entries.map(\.0))
+        currentMedia = selection
+        if mediaSource != media {
+            mediaBuild?.cancel()
+            mediaBuild = nil
+            mediaIndex = nil
+            mediaSource = media
+        }
+    }
+
+    /// Hides the palette, returns focus where it was, then runs `then` once the panel is gone, so a sheet or
+    /// open panel the command shows is not covered by the palette.
+    func close(then: (@MainActor @Sendable () -> Void)? = nil) {
+        guard isPresented else { return }
+        isPresented = false
+        let window = restoreWindow
+        let responder = restoreResponder
+        restoreWindow = nil
+        restoreResponder = nil
+        mediaSource = nil
+        currentMedia = nil
+        mediaSearch?.cancel()
+        mediaSearch = nil
+        mediaBuild?.cancel()
+        mediaBuild = nil
+        searchingMedia = false
+        mediaIndex = nil
+        index = PaletteIndex(entries: [])
+        commands = [:]
+        entriesByID = [:]
+        results = []
+        selectedID = nil
+        notice = nil
+        query = ""
+        DispatchQueue.main.async { [weak window, weak responder] in
+            if let window, window.isVisible {
+                let view = responder as? NSView
+                window.makeFirstResponder(view?.window === window ? view : nil)
+            }
+            then?()
+        }
+    }
+
+    func moveSelection(by offset: Int) {
+        guard !results.isEmpty else { return }
+        let current = results.firstIndex { $0.id == selectedID } ?? 0
+        let entry = results[min(results.count - 1, max(0, current + offset))]
+        guard entry.id != selectedID else { return }
+        selectedID = entry.id
+        let availability = entry.disabledReason.map { "Unavailable: \($0)" } ?? entry.suggestedAction
+        AccessibilityNotification.Announcement("\(CommandPaletteOverlay.kindTitle(entry)), \(entry.title). \(availability)").post()
+    }
+
+    func command(for entry: PaletteEntry) -> PaletteCommand? {
+        if let command = commands[entry.id] { return command }
+        return mediaIndex?.files[entry.id].map(PaletteCommand.media)
+    }
+
+    func noteUsed(_ entry: PaletteEntry) { usage.note(entry.id) }
+
+    func show(_ message: String) {
+        notice = message
+        AccessibilityNotification.Announcement(message).post()
+    }
+
+    func requestFocus() { focusRequest += 1 }
+
+    func refreshResults(keepSelection: Bool) {
+        guard isPresented else { return }
+        mediaSearch?.cancel()
+        mediaSearch = nil
+        searchingMedia = false
+
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let used = usage.values
+        let found = text.isEmpty ? emptyQueryResults(used) : index.search(text, usage: used, limit: Self.resultLimit)
+        let retained = keepSelection && mediaIndex != nil ? results.filter { $0.kind == .media }.map(mediaAvailability) : []
+        results = found + retained
+        if !keepSelection || !results.contains(where: { $0.id == selectedID }) { selectedID = results.first?.id }
+        if !keepSelection { notice = nil }
+
+        guard text.unicodeScalars.dropFirst(Self.mediaQueryLength - 1).first != nil,
+              let source = mediaSource, !source.files.isEmpty else { return }
+        let build = mediaBuild ?? Task.detached(priority: .userInitiated) { MediaIndex(source) }
+        mediaBuild = build
+        let limit = Self.mediaLimit
+        searchingMedia = true
+        mediaSearch = Task.detached(priority: .userInitiated) { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard let media = await build.value, !Task.isCancelled else { return }
+            let matches = media.index.search(text, usage: used, limit: limit)
+            guard !Task.isCancelled else { return }
+            await self?.appendMedia(matches, index: media)
+        }
+    }
+
+    private func appendMedia(_ matches: [PaletteEntry], index: MediaIndex) {
+        guard isPresented, !Task.isCancelled else { return }
+        mediaIndex = index
+        searchingMedia = false
+        results = results.filter { $0.kind != .media } + matches.map(mediaAvailability)
+        if !results.contains(where: { $0.id == selectedID }) { selectedID = results.first?.id }
+    }
+
+    private func mediaAvailability(_ entry: PaletteEntry) -> PaletteEntry {
+        let selected = currentMedia.map { mediaIndex?.files[entry.id] == $0 } ?? false
+        return PaletteEntry(id: entry.id, kind: entry.kind, title: entry.title, suggestedAction: entry.suggestedAction,
+                            disabledReason: selected ? "Selected now" : nil)
+    }
+
+    /// Recent entries, then the most used, then everything else in title order.
+    private func emptyQueryResults(_ used: [String: PaletteIndex.Usage]) -> [PaletteEntry] {
+        let known = used.filter { entriesByID[$0.key] != nil }
+        let recent = known.compactMap { id, use in use.lastUsed.map { (id, $0) } }
+            .sorted { $0.1 > $1.1 }.prefix(5).map(\.0)
+        let frequent = known.filter { !recent.contains($0.key) && $0.value.count > 1 }
+            .sorted { $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.key < $1.key }
+            .prefix(5).map(\.key)
+        let leading = (recent + frequent).compactMap { entriesByID[$0] }
+        let ids = Set(leading.map(\.id))
+        let rest = index.search("", usage: [:], limit: Self.resultLimit + ids.count).filter { !ids.contains($0.id) }
+        return Array((leading + rest).prefix(Self.resultLimit))
+    }
+
+    private struct MediaIndex: Sendable {
+        let index: PaletteIndex
+        let files: [String: URL]
+
+        init?(_ source: PaletteMediaSource) {
+            var entries: [PaletteEntry] = []
+            var files: [String: URL] = [:]
+            for url in source.files {
+                if Task.isCancelled { return nil }
+                let id = "media:\(url.path)"
+                guard files[id] == nil else { continue }
+                files[id] = url
+                let parent = url.deletingLastPathComponent()
+                let keywords = if let folder = source.folder, parent.path != folder.path,
+                                  parent.path.hasPrefix(folder.path.hasSuffix("/") ? folder.path : folder.path + "/") {
+                    [parent.lastPathComponent]
+                } else {
+                    [String]()
+                }
+                entries.append(PaletteEntry(id: id, kind: .media, title: url.lastPathComponent,
+                                            keywords: keywords, suggestedAction: "Select"))
+            }
+            index = PaletteIndex(entries: entries)
+            self.files = files
+        }
+    }
+}
+
+/// When each palette entry was last used and how often, kept in user defaults on this Mac only.
+struct PaletteUsageStore {
+    private struct Record: Codable {
+        var lastUsed: Date
+        var count: Int
+    }
+
+    private static let key = "LuttyCommandPaletteUsage"
+    private static let limit = 200
+    private var records: [String: Record]
+
+    init() {
+        let data = UserDefaults.standard.data(forKey: Self.key)
+        records = data.flatMap { try? JSONDecoder().decode([String: Record].self, from: $0) } ?? [:]
+    }
+
+    var values: [String: PaletteIndex.Usage] {
+        records.mapValues { PaletteIndex.Usage(lastUsed: $0.lastUsed, count: $0.count) }
+    }
+
+    mutating func note(_ id: String) {
+        var record = records[id] ?? Record(lastUsed: .now, count: 0)
+        record.lastUsed = .now
+        record.count = min(record.count + 1, 1_000_000)
+        records[id] = record
+        if records.count > Self.limit {
+            for (stale, _) in records.sorted(by: { $0.value.lastUsed < $1.value.lastUsed }).prefix(records.count - Self.limit) {
+                records[stale] = nil
+            }
+        }
+        if let data = try? JSONEncoder().encode(records) { UserDefaults.standard.set(data, forKey: Self.key) }
+    }
+}
+
+// MARK: - Workspace
+
+@MainActor
+extension Workspace {
+    func openCommandPalette() {
+        guard !commandPalette.isPresented else { return }
+        // A held compare key or a style audition would otherwise stay on while the palette has the keyboard.
+        shortcuts.cancelHeld()
+        compareMode = nil
+        cancelStylePreview()
+        OptionTooltips.dismissAll()
+        commandPalette.present(window: NSApp.keyWindow, entries: paletteEntries(),
+                               media: paletteMediaSource(), selection: selection)
+    }
+
+    func closeCommandPalette() { commandPalette.close() }
+
+    func runSelectedPaletteEntry(keepOpen: Bool) {
+        guard let entry = commandPalette.selectedEntry else {
+            NSSound.beep()
+            return
+        }
+        runPaletteEntry(entry, keepOpen: keepOpen)
+    }
+
+    /// Checks availability again, because state can change while the palette is open, then runs the entry.
+    func runPaletteEntry(_ entry: PaletteEntry, keepOpen: Bool) {
+        let palette = commandPalette
+        palette.selectedID = entry.id
+        guard let command = palette.command(for: entry) else { return }
+        if let reason = paletteUnavailableReason(command) {
+            palette.show("\(entry.title): \(reason)")
+            NSSound.beep()
+            return
+        }
+        if keepOpen && !paletteCommandLeavesPalette(command) {
+            let failure = performPaletteCommand(command)
+            if failure == nil { palette.noteUsed(entry) }
+            palette.replace(entries: paletteEntries(), media: paletteMediaSource(), selection: selection)
+            palette.refreshResults(keepSelection: true)
+            if let failure {
+                palette.show(failure)
+                NSSound.beep()
+            } else {
+                palette.show("\(entry.kind == .exportPreset ? "Export requested" : "Ran") \(entry.title).")
+            }
+            palette.requestFocus()
+        } else {
+            palette.close { [weak self] in
+                guard let self else { return }
+                if let failure = self.paletteUnavailableReason(command) ?? self.performPaletteCommand(command) {
+                    self.status = failure
+                } else {
+                    self.commandPalette.noteUsed(entry)
+                }
+            }
+        }
+    }
+
+    /// Commands that open a panel or sheet, or move keyboard focus, close the palette even with ⌘Return.
+    private func paletteCommandLeavesPalette(_ command: PaletteCommand) -> Bool {
+        switch command {
+        case .action(let action):
+            return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
+                    .focusGenerationPrompt, .reviewGeneration, .commandPalette].contains(action)
+        case .recentFolder:
+            return true
+        case .tab, .style, .recipe, .exportPreset, .textPreset, .unifyStyle, .media:
+            return false
+        }
+    }
+
+    private func performPaletteCommand(_ command: PaletteCommand) -> String? {
+        switch command {
+        case .action(let action):
+            return performPaletteAction(action)
+        case .tab(let page):
+            self.page = page
+            tutorials.perform(.tab(page))
+        case .style(let look):
+            // Styles change the selected media; show it on a tab with the shared canvas.
+            if page.surface != .stage { page = .looks }
+            activateStyleTile(look, mode: .only)
+        case .recipe(let id):
+            guard let recipe = workflow.recipes.first(where: { $0.id == id }), let selection else {
+                return "Select media and a saved recipe."
+            }
+            Task { await applySavedRecipe(recipe, groups: recipe.groups, targets: [selection]) }
+        case .exportPreset(let target):
+            if exportTarget != target { exportTarget = target }
+            if let selection, selection == tutorials.run?.source { tutorials.perform(.preset(target)) }
+            page = .export
+            return export(scope: .current) ? nil : status
+        case .textPreset(let preset):
+            page = .text
+            addTextOverlay(preset)
+        case .unifyStyle(let style):
+            page = .unify
+            unify.choose(style)
+        case .media(let url):
+            if page.surface != .stage { page = .media }
+            chooseMedia(url, modifiers: [])
+        case .recentFolder(let url):
+            openFolder(url)
+        }
+        return nil
+    }
+
+    private func paletteUnavailableReason(_ command: PaletteCommand) -> String? {
+        switch command {
+        case .action(let action):
+            return paletteUnavailableReason(action)
+        case .tab(let target):
+            return page == target ? "Open now" : nil
+        case .style(let look):
+            if selection == nil { return "Needs selected media" }
+            return styleToken(look) == nil ? "The style file is unavailable" : nil
+        case .recipe(let id):
+            guard let recipe = workflow.recipes.first(where: { $0.id == id }) else { return "The recipe was removed" }
+            if recipe.groups.isEmpty { return "The recipe has no edits to apply" }
+            return selection == nil ? "Needs selected media" : nil
+        case .exportPreset(let target):
+            if let reason = exportUnavailableReason(preset: target, scope: .current) { return reason }
+            if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
+            guard let selection else { return "Needs selected media" }
+            guard let extensions = try? ProductionExport.outputExtensions(source: selection, preset: target.rawValue),
+                  !extensions.isEmpty else { return "This preset needs a different media type" }
+            return nil
+        case .textPreset:
+            return selection == nil ? "Needs selected media" : nil
+        case .unifyStyle:
+            return nil
+        case .media(let url):
+            if selection == url { return "Selected now" }
+            return media.contains(url) || examples.contains(url) ? nil : "No longer in this folder"
+        case .recentFolder(let url):
+            if currentFolder?.standardizedFileURL == url.standardizedFileURL { return "Open now" }
+            return FileManager.default.fileExists(atPath: url.path) ? nil : "The folder cannot be found"
+        }
+    }
+
+    /// Every entry except media, in provider priority order. Availability is recorded now and checked again on run.
+    private func paletteEntries() -> [(PaletteEntry, PaletteCommand)] {
+        var entries: [(PaletteEntry, PaletteCommand)] = []
+        func add(_ entry: PaletteEntry, _ command: PaletteCommand) {
+            entries.append((PaletteEntry(id: entry.id, kind: entry.kind, title: entry.title, keywords: entry.keywords,
+                                         shortcutText: entry.shortcutText, suggestedAction: entry.suggestedAction,
+                                         disabledReason: paletteUnavailableReason(command),
+                                         shortcutAction: entry.shortcutAction), command))
+        }
+        let profile = LuttySettings.shared.shortcuts
+        for entry in PaletteIndex.shortcutEntries(profile: profile) {
+            if let action = entry.shortcutAction { add(entry, .action(action)) }
+        }
+        for target in Page.allCases {
+            let keys = target.shortcut.map { profile.bindings(for: $0).map(\.display) } ?? []
+            add(PaletteEntry(id: "tab:\(target.automationName)", kind: .tab, title: target.rawValue,
+                             keywords: [target.sectionTitle, "tab", "page"],
+                             shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "), suggestedAction: "Open"),
+                .tab(target))
+        }
+        for look in stockStyles + looks {
+            guard let token = styleToken(look) else { continue }
+            add(PaletteEntry(id: "style:\(token)", kind: .style, title: look.title,
+                             keywords: look.kind == .stock ? ["style", "look"] : ["style", "look", "imported"],
+                             suggestedAction: "Apply"),
+                .style(look))
+        }
+        for recipe in workflow.recipes {
+            add(PaletteEntry(id: "recipe:\(recipe.id.uuidString)", kind: .recipe, title: recipe.name,
+                             keywords: ["recipe"] + recipe.groups.map(\.title), suggestedAction: "Apply"),
+                .recipe(recipe.id))
+        }
+        for target in ExportTarget.allCases {
+            add(PaletteEntry(id: "export:\(target.rawValue)", kind: .exportPreset, title: target.title,
+                             keywords: [target.summary, "export", "preset"], suggestedAction: "Export Current Media"),
+                .exportPreset(target))
+        }
+        for preset in TextPreset.allCases {
+            add(PaletteEntry(id: "text:\(preset.rawValue)", kind: .textPreset, title: preset.title,
+                             keywords: [preset.kind.title, "text", "overlay"], suggestedAction: "Add"),
+                .textPreset(preset))
+        }
+        for style in UnifyStyle.allCases {
+            add(PaletteEntry(id: "unify:\(style.rawValue)", kind: .unifyStyle, title: style.title,
+                             keywords: ["Unify", "reel", "vibe"], suggestedAction: "Use"),
+                .unifyStyle(style))
+        }
+        for folder in recentFolders {
+            add(PaletteEntry(id: "folder:\(folder.standardizedFileURL.path)", kind: .recentFolder,
+                             title: folder.lastPathComponent, keywords: ["recent folder", folder.path],
+                             suggestedAction: "Open"),
+                .recentFolder(folder))
+        }
+        return entries
+    }
+
+    private func paletteMediaSource() -> PaletteMediaSource {
+        let limit = CommandPaletteModel.mediaIndexLimit
+        let files = media.prefix(limit)
+        let extra = showExamples ? examples.prefix(limit - files.count) : []
+        return PaletteMediaSource(files: Array(files + extra), folder: currentFolder)
+    }
+
+    /// Keys while the palette is open. Escape closes, arrows move, Return runs, ⌘Return runs and keeps it open.
+    /// Typing goes to the search field; other command keys are held back from the menus and the workspace.
+    func handlePaletteKey(_ event: NSEvent) -> Bool {
+        // A sheet, alert or popover over the palette keeps its own keys.
+        guard let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
+              window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        if let text = window.firstResponder as? NSTextView, text.hasMarkedText() { return false }
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.keyCode {
+        case 53:
+            if !event.isARepeat { closeCommandPalette() }
+            return true
+        case 125: commandPalette.moveSelection(by: 1); return true
+        case 126: commandPalette.moveSelection(by: -1); return true
+        case 121: commandPalette.moveSelection(by: 8); return true
+        case 116: commandPalette.moveSelection(by: -8); return true
+        case 36, 76:
+            if !event.isARepeat { runSelectedPaletteEntry(keepOpen: flags.contains(.command)) }
+            return true
+        case 48: return true // Tab would move focus out of the search field.
+        default: break
+        }
+        let toggle = LuttySettings.shared.shortcuts.bindings(for: .commandPalette)
+        let chords = [ShortcutRouter.chord(event, physical: true), ShortcutRouter.chord(event, physical: false)]
+        if chords.contains(where: { chord in chord.map { toggle.contains($0) } ?? false }) {
+            if !event.isARepeat { closeCommandPalette() }
+            return true
+        }
+        guard flags.contains(.command) else { return false }
+        // Standard text editing and the reserved window commands still work.
+        let logical = ShortcutRouter.chord(event, physical: false)
+        if let logical {
+            if logical.isReserved { return false }
+            if let field = window.firstResponder as? NSTextView, field.isEditable {
+                let editing: Set<ShortcutChord> = [
+                    .init("a", .command), .init("c", .command), .init("v", .command), .init("x", .command),
+                    .init("z", .command), .init("z", [.command, .shift]),
+                    .init("left", .command), .init("right", .command), .init("delete", .command),
+                    .init("left", [.command, .shift]), .init("right", [.command, .shift]),
+                    .init("delete", [.command, .shift]),
+                ]
+                if editing.contains(logical) { return false }
+            }
+        }
+        return true
+    }
+}
+
+// MARK: - View
+
+/// The palette, drawn over the window. It is part of the window's own view tree rather than a separate panel, so
+/// it follows LuttyTheme and full-screen preview, and the workspace's key monitor can route keys to it.
+struct CommandPaletteOverlay: View {
+    let workspace: Workspace
+    @ObservedObject var palette: CommandPaletteModel
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        if palette.isPresented {
+            ZStack(alignment: .top) {
+                Color.black.opacity(0.32)
+                    .contentShape(Rectangle())
+                    .onTapGesture { workspace.closeCommandPalette() }
+                    .accessibilityHidden(true)
+                panel
+                    .padding(.top, 64)
+                    .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private var panel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+                TextField("Search actions, tabs, styles, presets and media", text: $palette.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 17))
+                    .focused($searchFocused)
+                    .accessibilityLabel("Search commands")
+                    .accessibilityHint("Up and down arrows choose a result. Return runs it; Command-Return runs it "
+                                       + "and keeps the palette open. Escape closes.")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            if palette.results.isEmpty, palette.searchingMedia {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Searching media")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+            } else if palette.results.isEmpty {
+                Text(palette.query.isEmpty ? "Nothing to show." : "No matches.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+            } else {
+                results
+            }
+            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            Text(palette.notice ?? "↩ Run  ·  ⌘↩ Run and keep open  ·  ⎋ Close")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .accessibilityAddTraits(.updatesFrequently)
+        }
+        .frame(maxWidth: 600)
+        .background(LuttyTheme.inspector, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(LuttyTheme.divider) }
+        .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Command Palette")
+        .accessibilityAddTraits(.isModal)
+        .onAppear { searchFocused = true }
+        .onChange(of: palette.focusRequest) { _, _ in searchFocused = true }
+    }
+
+    private var results: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(palette.results) { entry in
+                        row(entry).id(entry.id)
+                    }
+                }
+                .padding(6)
+            }
+            .frame(maxHeight: 380)
+            .onChange(of: palette.selectedID) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
+        }
+    }
+
+    private func row(_ entry: PaletteEntry) -> some View {
+        let selected = entry.id == (palette.selectedID ?? palette.results.first?.id)
+        return Button {
+            workspace.runPaletteEntry(entry, keepOpen: NSEvent.modifierFlags.contains(.command))
+            if palette.isPresented { palette.requestFocus() }
+        } label: {
+            HStack(spacing: 10) {
+                Text(Self.kindTitle(entry))
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(width: 64, alignment: .leading)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(entry.title)
+                        .foregroundStyle(entry.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .lineLimit(1)
+                    if let reason = entry.disabledReason {
+                        Text(reason)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if let shortcut = entry.shortcutText {
+                    Text(shortcut)
+                        .font(LuttyTheme.secondaryFont.monospaced())
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 5))
+                }
+                if entry.isEnabled {
+                    Text(entry.suggestedAction)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 7).fill(selected ? LuttyTheme.accent.opacity(0.16) : .clear)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .accessibilityLabel("\(Self.kindTitle(entry)), \(entry.title)")
+        .accessibilityValue(entry.disabledReason.map { "Unavailable: \($0)" } ?? entry.suggestedAction)
+        .accessibilityHint(entry.shortcutText.map { "Shortcut \($0)" } ?? "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    static func kindTitle(_ entry: PaletteEntry) -> String {
+        switch entry.kind {
+        case .action: "Action"
+        case .tab: "Tab"
+        case .style: "Style"
+        case .recipe: "Recipe"
+        case .exportPreset: "Export"
+        case .textPreset: "Text"
+        case .unifyStyle: "Unify"
+        case .control: "Control"
+        case .setting: "Setting"
+        case .media: "Media"
+        case .recentFolder: "Folder"
+        }
+    }
+}

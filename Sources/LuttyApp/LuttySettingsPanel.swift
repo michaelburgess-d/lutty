@@ -452,6 +452,8 @@ struct LuttySettingsPanel: View {
             .sliderReset("Style Preview Delay", value: $settings.stylePreviewDelay, to: LuttySettings.defaultStylePreviewDelay)
             Text(settings.stylePreviewDelay.formatted(.number.precision(.fractionLength(1))) + " seconds")
                 .foregroundStyle(LuttyTheme.secondary)
+            Divider()
+            PersonalAutoSettings()
         }
     }
 

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import Foundation
 import Testing
 @testable import LuttyCore
@@ -109,4 +110,40 @@ import Testing
         #expect(TimelineSegment.containing(time, in: segments) == nil)
     }
     #expect(TimelineSegment.containing(0, in: []) == nil)
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))
+func trailingRippleBoundaryIsExclusiveInFrameCapture() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = directory.appending(path: "ripple-capture.mp4")
+    // Keep frames 3 through 5. Only the last kept frame is white.
+    try await writeTestVideo(to: source, frameRate: .rate24, frameCount: 9) { frame in
+        frame == 5 ? (255, 255, 255) : (0, 0, 0)
+    }
+
+    let sourceDuration = 9.0 / 24
+    var grade = Grade()
+    let firstCut = grade.timeline.split(at: 3.0 / 24, sourceDuration: sourceDuration)
+    try #require(firstCut != nil)
+    let secondCut = grade.timeline.split(at: 6.0 / 24, sourceDuration: sourceDuration)
+    let trailing = try #require(secondCut)
+    let leading = try #require(grade.timeline.segments(sourceDuration: sourceDuration).first?.id)
+    let removedLeading = grade.timeline.delete(segmentID: leading, sourceDuration: sourceDuration)
+    let removedTrailing = grade.timeline.delete(segmentID: trailing, sourceDuration: sourceDuration)
+    try #require(removedLeading && removedTrailing)
+
+    let engine = GradeEngine()
+    let end = 3.0 / 24
+    #expect(grade.timeline.sourceTime(at: end, sourceDuration: sourceDuration) == 6.0 / 24)
+    let frame = try await engine.editedVideoFrame(from: source, at: end, with: grade)
+    #expect(frame.time == end)
+    var pixel = [UInt8](repeating: 0, count: 4)
+    pixel.withUnsafeMutableBytes { buffer in
+        engine.context.render(frame.image, toBitmap: buffer.baseAddress!, rowBytes: 4,
+                              bounds: CGRect(x: 32, y: 18, width: 1, height: 1),
+                              format: .RGBA8, colorSpace: GradeEngine.sRGB)
+    }
+    #expect(pixel[0] > 220)
 }

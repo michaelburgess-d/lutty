@@ -81,6 +81,17 @@ struct WorkspaceStageTests {
         #expect(legacy.transport == .clip && legacy.trayTop == clip.trayTop)
     }
 
+    @Test func momentsLaneKeepsTheMediaSelectorAnchored() {
+        let size = CGSize(width: 840, height: 700)
+        let plain = PreviewLayout(in: size, transport: .clip, mode: .editor, hasFilmstrip: true)
+        let moments = PreviewLayout(in: size, transport: .clip, mode: .editor, hasFilmstrip: true, hasMoments: true)
+        let reel = PreviewLayout(in: size, transport: .storyboard, mode: .editor, hasFilmstrip: true, hasMoments: true)
+        #expect(moments.momentsLaneHeight == PreviewLayout.momentLaneHeight)
+        #expect(moments.mediaSelectorTop == plain.mediaSelectorTop)
+        #expect(moments.canvasHeight == plain.canvasHeight - moments.momentsLaneHeight)
+        #expect(reel.momentsLaneHeight == 0)
+    }
+
     /// Planned window sizes, from the minimum window to a large display. The column is the window less the
     /// inspector and rail; every tab keeps a usable primary area above the tray.
     @Test func plannedWindowSizesLeaveRoomAboveTheTray() {
