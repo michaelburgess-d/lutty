@@ -82,10 +82,12 @@ struct StylesPanel: View {
                 }
             }
         }
-        .onChange(of: workspace.searchFocusRequest) { _, request in
-            guard workspace.page == .looks, request != 0 else { return }
+        .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
+            guard request?.target == .stylesInspector else { return }
+            workspace.searchFocusRequest = nil
             showPresets = true
-            searchFocused = true
+            // After this update, so a field whose inspector or section has just appeared is in its window.
+            DispatchQueue.main.async { searchFocused = true }
         }
 
         InspectorSection(title: "Style Controls", symbol: "slider.horizontal.3", expanded: $showControls) {

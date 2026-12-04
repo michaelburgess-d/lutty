@@ -1,6 +1,6 @@
 import Foundation
 
-/// The one filter over the library: file-name search, kind and mark. Media, Batch's grid, the tray and the CLI list
+/// The one filter over the library: file-name search, kind and mark. Media, the tray's media selector and the CLI list
 /// the files it matches. The app's metadata filters and sort order apply on top of it.
 public struct LibraryFilter: Equatable, Sendable {
     public enum Kind: String, CaseIterable, Codable, Sendable {
@@ -27,7 +27,7 @@ public struct LibraryFilter: Equatable, Sendable {
     }
 }
 
-/// The rules of the one multi-selection, shared by the tray, Media's catalogue and Batch's grid. A plain click
+/// The rules of the one multi-selection, shared by the tray's media selector and Media's catalogue. A plain click
 /// never changes the selection; these are the command-click, shift-click and check-badge changes.
 public enum LibrarySelection {
     /// Command-click or a check badge toggles `item`. With `extends` (shift-click) every shown item from `anchor`

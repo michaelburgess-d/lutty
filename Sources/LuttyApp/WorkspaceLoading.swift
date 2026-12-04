@@ -90,7 +90,7 @@ extension Workspace {
     }
 
     /// Starts a guided tutorial. Batch, Workflows and Unify work on several samples, which have to be in the library
-    /// for the tray, Batch's grid and the selection to reach them. The samples their selection steps name are added
+    /// for the tray's media selector and the selection to reach them. The samples their selection steps name are added
     /// first, and a library filter that would hide one is cleared. Single-file steps still open their example from
     /// Media, so a sample named only by an `example` step is not added.
     func beginTutorial(_ guide: TutorialGuide) {
@@ -239,7 +239,7 @@ extension Workspace {
         return true
     }
 
-    /// A click on a media tile in the tray, Media's catalogue or Batch's grid, or a keyboard move. A plain click shows
+    /// A click on a media tile in the tray's media selector or Media's catalogue, or a keyboard move. A plain click shows
     /// the file in the preview and never changes the selection. Command toggles the file's place in the selection
     /// and leaves the preview alone. Shift adds every shown file from the last toggled one (or the current file)
     /// and shows the clicked file, so Shift-arrow keys extend as they move.

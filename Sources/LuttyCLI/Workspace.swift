@@ -434,13 +434,18 @@ struct WorkspaceState: Codable {
         return LibrarySelection.ordered(Set(selected), shown: filtered(using: filter), library: filtered(using: library))
     }
 
-    /// The Multi preview's grid for an area, or nil when the preview shows Single.
+    /// The Multi preview's grid for an area, or nil when the preview shows Single. As in the app, Picture with a
+    /// current file edits one file on one canvas, and a current file outside the selection shows alone.
+    /// `singleCanvasToolActive` adds the caller's own one-canvas tools, such as a crop draft.
     func multiPreview(in size: CGSize, singleCanvasToolActive: Bool = false) -> (MultiPreviewLayout, [String])? {
         let preferences = view.layoutPreferences
         let files = multiPreviewFiles
+        let pictureEditing = view.page == "picture" && current != nil
         guard WorkspaceSurface(page: view.page) == .stage,
               MultiPreviewLayout.isEffective(arrangement: preferences.arrangement, fileCount: files.count,
-                                             singleCanvasToolActive: singleCanvasToolActive) else { return nil }
+                                             singleCanvasToolActive: singleCanvasToolActive || pictureEditing,
+                                             currentIsSelected: current.map(selected.contains) ?? true)
+        else { return nil }
         let layout = MultiPreviewLayout(in: size, fileCount: files.count, perPage: preferences.multiPerPage,
                                         page: (view.multiPage ?? 1) - 1)
         return (layout, Array(files[layout.visibleRange]))

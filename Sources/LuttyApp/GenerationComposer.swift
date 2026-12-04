@@ -2,7 +2,7 @@ import LuttyCore
 import SwiftUI
 
 /// AI Generation's Video or Image mode in the inspector, below the mode switch in `GenerationPanel`: one prompt,
-/// the output's shown models (Settings ▸ AI Generation), their options, its references and Review Cost, top to
+/// the output's shown models (Settings ▸ AI), their options, its references and Review Cost, top to
 /// bottom in one column that fits the inspector at its narrowest. The prompt text follows a switch between Video
 /// and Image; each output keeps its own model, options and references so switching back restores them.
 struct GenerationComposer: View {
@@ -10,7 +10,7 @@ struct GenerationComposer: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
-    /// Opens Settings ▸ AI Generation.
+    /// Opens Settings ▸ AI.
     var chooseModels: (() -> Void)?
 
     var body: some View {

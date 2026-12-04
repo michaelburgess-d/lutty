@@ -49,6 +49,8 @@ struct LuttySettingsPanel: View {
     @ObservedObject var generation: GenerationWorkspace
     /// False in capture sessions, which never list models from the network.
     var loadsModels = true
+    /// The workspace's layout (`Workspace.layout`): the person's saved layout, or a capture's own copy.
+    var layoutPreferences: Binding<LayoutPreferences>
     @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var model = Model()
 
@@ -471,30 +473,30 @@ struct LuttySettingsPanel: View {
     /// commands. A setting, not an edit, so changes are not undoable and Automation does not record them.
     private var layoutControls: some View {
         VStack(alignment: .leading, spacing: 12) {
-            LuttyPicker("Media selector", selection: $settings.layout.selector,
+            LuttyPicker("Media selector", selection: layoutPreferences.selector,
                         choices: SelectorSize.allCases.map { .init($0, MediaSelector.title($0)) })
             .fixedSize()
-            if settings.layout.selector == .grid {
-                Slider(value: $settings.layout.gridFraction, in: LayoutPreferences.gridFractionRange, step: 0.05) {
+            if layoutPreferences.wrappedValue.selector == .grid {
+                Slider(value: layoutPreferences.gridFraction, in: LayoutPreferences.gridFractionRange, step: 0.05) {
                     Text("Grid share")
                 } minimumValueLabel: { Text("20%") } maximumValueLabel: { Text("80%") }
-                .accessibilityValue(settings.layout.gridFraction.formatted(.percent.precision(.fractionLength(0))))
-                .sliderReset("Grid Share", value: $settings.layout.gridFraction, to: LayoutPreferences.defaultGridFraction)
-                Text("The grid takes " + settings.layout.gridFraction.formatted(.percent.precision(.fractionLength(0)))
+                .accessibilityValue(layoutPreferences.wrappedValue.gridFraction.formatted(.percent.precision(.fractionLength(0))))
+                .sliderReset("Grid Share", value: layoutPreferences.gridFraction, to: LayoutPreferences.defaultGridFraction)
+                Text("The grid takes " + layoutPreferences.wrappedValue.gridFraction.formatted(.percent.precision(.fractionLength(0)))
                      + " of the column. The preview keeps at least 120 points.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Toggle("Timeline Lanes", isOn: $settings.layout.lanes)
-            Toggle("Inspector", isOn: $settings.layout.inspector)
+            Toggle("Timeline Lanes", isOn: layoutPreferences.lanes)
+            Toggle("Inspector", isOn: layoutPreferences.inspector)
             Text("Hiding the inspector hides these settings too. Bring it back with the button at the top of the "
                  + "rail, View ▸ Show Inspector or \(shortcutHint(.toggleInspector)).")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            LuttyPicker("Preview", selection: $settings.layout.arrangement,
+            LuttyPicker("Preview", selection: layoutPreferences.arrangement,
                         choices: [.init(.single, "Single"), .init(.multi, "Multi")])
             .fixedSize()
-            LuttyPicker("Cells per page", selection: $settings.layout.multiPerPage,
+            LuttyPicker("Cells per page", selection: layoutPreferences.multiPerPage,
                         choices: LayoutPreferences.multiPerPageChoices.map { .init($0, "\($0)") })
             .fixedSize()
             ForEach(PreviewOverlay.allCases, id: \.self) { overlay in
@@ -503,15 +505,15 @@ struct LuttySettingsPanel: View {
             LuttyIconButton(title: "Reset Layout", systemImage: "arrow.counterclockwise",
                             detail: "Restore the default selector, lanes, inspector, preview and overlays.",
                             showsTitle: true) {
-                settings.layout = .defaults
+                layoutPreferences.wrappedValue = .defaults
             }
         }
     }
 
     private func overlayRow(_ overlay: PreviewOverlay) -> some View {
         let placement = Binding {
-            settings.layout.placement(for: overlay)
-        } set: { settings.layout.setPlacement($0, for: overlay) }
+            layoutPreferences.wrappedValue.placement(for: overlay)
+        } set: { layoutPreferences.wrappedValue.setPlacement($0, for: overlay) }
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("\(overlay.title) overlay").font(LuttyTheme.bodyFont.weight(.medium))

@@ -2,7 +2,7 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-/// The model groups a person curates in Settings ▸ AI Generation. AI Generation shows at most six models per group.
+/// The model groups a person curates in Settings ▸ AI. AI Generation shows at most six models per group.
 ///
 /// Clean Up is one group for both kinds of editing model: image models that take a reference (Photo and Current
 /// Frame) and video models that take a source video (Full Clip). Each Clean Up target shows only the chosen models
@@ -113,7 +113,7 @@ struct GenerationModelShelfGrid: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
-    /// Opens Settings ▸ AI Generation.
+    /// Opens Settings ▸ AI.
     var chooseModels: (() -> Void)?
 
     var body: some View {

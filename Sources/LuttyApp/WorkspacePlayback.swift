@@ -339,7 +339,9 @@ extension Workspace {
     }
 
     func startTransport() {
-        defer { multiPreviewTransportChanged() }
+        // While a seek is in flight or queued the player has not moved yet: Multi's cells would start from the old
+        // time. `processSeek` starts the transport again when the seek lands, and the cells start with it.
+        defer { if !seeking, queuedSeek == nil { multiPreviewTransportChanged() } }
         let wasBuffered = bufferedPlaybackActive
         steppedPlayback?.cancel()
         steppedPlayback = nil

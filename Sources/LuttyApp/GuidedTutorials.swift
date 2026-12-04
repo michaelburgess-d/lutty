@@ -9,7 +9,7 @@ enum TutorialArea: Hashable {
     case rail
     /// The inspector pane's scroll view.
     case inspector
-    /// The stage and the tray: the viewer, transport, timeline, Batch's grid and the media tray.
+    /// The stage and the tray: the viewer, transport, timeline and the media selector.
     case preview
     /// A control outside every scrolling pane, such as a grouped page's section title or the recording badge.
     /// It is never clipped to a viewport or scrolled to.

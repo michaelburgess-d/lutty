@@ -226,8 +226,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         )
     }
 
-    /// The Multi preview, when it shows. Cropping needs the one canvas, so a crop draft shows Single. The cell
-    /// frames do not matter here, only the page.
+    /// The Multi preview, when it shows. Cropping needs the one canvas, so a crop draft shows Single, as Picture
+    /// with a current file does (`WorkspaceState.multiPreview`). The cell frames do not matter here, only the page.
     private var multiPreview: (MultiPreviewLayout, [String])? {
         state.multiPreview(in: CGSize(width: 800, height: 450), singleCanvasToolActive: cropDraft != nil)
     }

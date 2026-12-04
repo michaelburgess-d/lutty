@@ -272,5 +272,9 @@ struct LayoutPreferencesTests {
         #expect(!MultiPreviewLayout.isEffective(arrangement: .multi, fileCount: 0, singleCanvasToolActive: false))
         #expect(!MultiPreviewLayout.isEffective(arrangement: .multi, fileCount: 5, singleCanvasToolActive: true))
         #expect(!MultiPreviewLayout.isEffective(arrangement: .single, fileCount: 5, singleCanvasToolActive: false))
+        #expect(!MultiPreviewLayout.isEffective(arrangement: .multi, fileCount: 5, singleCanvasToolActive: false,
+                                                currentIsSelected: false))
+        #expect(MultiPreviewLayout.isEffective(arrangement: .multi, fileCount: 5, singleCanvasToolActive: false,
+                                               currentIsSelected: true))
     }
 }

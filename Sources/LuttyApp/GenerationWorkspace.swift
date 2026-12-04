@@ -22,7 +22,7 @@ final class GenerationWorkspace: ObservableObject {
     @Published private(set) var working = false
     @Published var message: String?
     @Published var quote: GenerationQuote?
-    /// The models chosen in Settings ▸ AI Generation for each group.
+    /// The models chosen in Settings ▸ AI for each group.
     @Published private(set) var shelves: GenerationShelfChoices
     /// The job whose output the main column previews. Nil shows the newest job.
     @Published var selectedJobID: UUID?
@@ -330,7 +330,7 @@ final class GenerationWorkspace: ObservableObject {
         catch { if self.service === service, !Task.isCancelled { report(error) } }
     }
 
-    /// Lists every group's catalog for Settings ▸ AI Generation, one after another.
+    /// Lists every group's catalog for Settings ▸ AI, one after another.
     func loadShelfCatalogs(refresh: Bool = false) async {
         for draft in allDrafts {
             guard !Task.isCancelled else { return }

@@ -11,7 +11,7 @@ struct GenerationPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     let paneWidth: CGFloat
-    /// Opens Settings ▸ AI Generation. WorkspaceView supplies it, because it owns the Settings section.
+    /// Opens Settings ▸ AI. WorkspaceView supplies it, because it owns the Settings section.
     var openModelSettings: (() -> Void)?
     @StateObject private var presentation = Presentation()
 

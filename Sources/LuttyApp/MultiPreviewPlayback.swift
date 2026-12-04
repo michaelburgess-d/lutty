@@ -13,15 +13,31 @@ extension Workspace {
         LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
     }
 
-    /// Crop, brush and text editing need one canvas, so they show Single until they end.
+    /// Picture edits the current file on one canvas (it opens the crop as soon as the file is shown), and crop, brush
+    /// and text editing need one canvas, so they show Single until they end.
     var singleCanvasToolActive: Bool {
-        cropEditing || activeBrushMask != nil || (page == .text && selectedTextOverlay != nil)
+        (page == .picture && selection != nil) || cropEditing || activeBrushMask != nil
+            || (page == .text && selectedTextOverlay != nil)
+    }
+
+    /// Multi leaves out a current file that is not selected, so the preview shows it alone instead.
+    var currentIsSelected: Bool {
+        selection.map(batchSelection.contains) ?? true
     }
 
     /// True when the shared preview shows the Multi grid instead of the Viewer.
     var multiPreviewEffective: Bool {
         MultiPreviewLayout.isEffective(arrangement: layout.arrangement, fileCount: batchSelection.count,
-                                       singleCanvasToolActive: singleCanvasToolActive)
+                                       singleCanvasToolActive: singleCanvasToolActive,
+                                       currentIsSelected: currentIsSelected)
+    }
+
+    /// Why Multi, chosen, shows Single: the note under the Controls overlay's Single | Multi.
+    var multiPreviewSingleReason: String {
+        if batchSelection.count < 2 { return "Select two or more files for Multi" }
+        if page == .picture && selection != nil { return "Picture edits one file at a time" }
+        if !currentIsSelected { return "Showing the current file alone: it isn't selected." }
+        return "Single while editing on one canvas"
     }
 }
 
@@ -34,8 +50,11 @@ final class MultiPreviewCellModel: ObservableObject {
 
     @Published fileprivate(set) var image: CGImage?
     @Published fileprivate(set) var failure: String?
-    /// The cell is playing, on its own or with the transport.
-    @Published fileprivate(set) var playing = false
+    /// The cell is playing, on its own or with the transport. The model republishes too, for Play Page.
+    @Published fileprivate(set) var playing = false {
+        didSet { if oldValue != playing { onPlayingChanged?() } }
+    }
+    fileprivate var onPlayingChanged: (() -> Void)?
     /// Edited timeline time shown, for the scrub bar.
     @Published fileprivate(set) var time = 0.0
     @Published fileprivate(set) var duration = 0.0
@@ -84,6 +103,12 @@ final class MultiPreviewCellModel: ObservableObject {
     /// Paused and seeking to the transport's time as it moves (`MultiPreviewCell.Transport.follow`).
     fileprivate var following = false
 
+    // Audio edits, attached as the workspace's player attaches them while the cell is heard.
+    fileprivate var audioEdits: AudioEdits?
+    fileprivate var audioSession: AudioEditing.PlaybackSession?
+    fileprivate var audioTask: Task<Void, Never>?
+    fileprivate var loudness: AudioEditing.LoudnessAnalysis?
+
     init(url: URL) {
         self.url = url
         isVideo = GradeEngine.isVideo(url)
@@ -105,6 +130,11 @@ final class MultiPreviewCellModel: ObservableObject {
     fileprivate func resetVideo() {
         loadTask?.cancel()
         loadTask = nil
+        audioTask?.cancel()
+        audioTask = nil
+        audioEdits = nil
+        audioSession = nil
+        loudness = nil
         if let endObservation { NotificationCenter.default.removeObserver(endObservation) }
         endObservation = nil
         player?.pause()
@@ -188,6 +218,7 @@ final class MultiPreviewModel: ObservableObject {
         for url in newFiles where cells[url] == nil {
             let cell = MultiPreviewCellModel(url: url)
             cell.renderSize = size
+            cell.onPlayingChanged = { [weak self] in self?.objectWillChange.send() }
             cells[url] = cell
         }
         files = newFiles
@@ -470,9 +501,11 @@ final class MultiPreviewModel: ObservableObject {
                         self.cellStopped(cell)
                     }
                 }
-                self.seek(cell, to: self.transportTime, precise: true)
+                // The transport may have played on while the clip loaded: start from where it is now.
+                let start = self.liveTransportTime
+                self.seek(cell, to: start, precise: true)
                 self.applyAudio()
-                if wasPlaying || self.transportPlaying { self.applyTransport(to: cell, startingAt: self.transportTime) }
+                if wasPlaying || self.transportPlaying { self.applyTransport(to: cell, startingAt: start) }
                 self.loadWaveform(cell, timeline: timeline)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let cell else { return }
@@ -696,6 +729,16 @@ final class MultiPreviewModel: ObservableObject {
         workspace.isVideo && workspace.playing && !workspace.scrubbing
     }
 
+    /// The transport's time now: the playhead while it plays, since `transportTime` changes only when the
+    /// transport starts, stops or seeks; otherwise the time it last stopped or seeked to. Cells that load, or come
+    /// onto the page, start here.
+    private var liveTransportTime: Double {
+        transportPlaying ? workspace.playhead : transportTime
+    }
+
+    /// How far a playing cell may be from the transport when it (re)starts before it is moved back in step.
+    private static let restartTolerance = 0.25
+
     /// Play, pause, rate or scrub changed: every video cell follows the transport.
     func transportChanged() {
         guard isActive else { return }
@@ -744,11 +787,14 @@ final class MultiPreviewModel: ObservableObject {
                 seek(cell, to: seconds, precise: true)
                 return
             }
-            if !cell.isMoving {
-                // Start from the transport's time, so every cell begins in step.
-                cell.lastSeekTarget = MultiPreviewCell.time(forTransport: seconds, duration: cell.duration)
-                player.seek(to: TimelineEdits.roundedTime(cell.lastSeekTarget ?? seconds),
-                            toleranceBefore: .zero, toleranceAfter: .zero)
+            // Start from the transport's time, so every cell begins in step. A cell still moving when the transport
+            // (re)starts, after a seek or a rate change, is moved back in step too.
+            let target = MultiPreviewCell.time(forTransport: seconds, duration: cell.duration)
+            let position = player.currentTime().seconds
+            if !cell.isMoving || !position.isFinite || abs(position - target) > Self.restartTolerance {
+                cell.lastSeekTarget = target
+                cell.queuedSeek = nil
+                player.seek(to: TimelineEdits.roundedTime(target), toleranceBefore: .zero, toleranceAfter: .zero)
             }
             player.playImmediately(atRate: rate)
             cell.playing = true
@@ -833,11 +879,67 @@ final class MultiPreviewModel: ObservableObject {
             cell.audioChosen = audio.isChosen(cell.url)
             guard cell.isVideo, let player = cell.player else { continue }
             let muted = cell.grade.map { $0.audio.muted || $0.audio.removed } ?? true
-            player.isMuted = !audio.cellIsAudible(cell.url, current: current,
-                                                   transportPlaysCurrent: transportPlaysCurrent,
-                                                   rate: cell.ownPlayback ? 1 : workspace.speed, mutedByEdits: muted)
+            let heard = audio.cellIsAudible(cell.url, current: current, transportPlaysCurrent: transportPlaysCurrent,
+                                            rate: cell.ownPlayback ? 1 : workspace.speed, mutedByEdits: muted)
+            player.isMuted = !heard
+            if heard { attachAudioEdits(cell) } else { releaseAudioEdits(cell) }
         }
         workspace.updatePlayerMute()
+    }
+
+    /// A heard cell plays its file's audio edits, built as the workspace's player builds them
+    /// (`Workspace.refreshAudioMix`): the same tap chain and cut fades, and the loudness analysis when Normalize
+    /// Loudness is on. Changed edits update the chain in place when it can take them.
+    private func attachAudioEdits(_ cell: MultiPreviewCellModel) {
+        guard let grade = cell.grade, let item = cell.player?.currentItem else { return }
+        let edits = grade.audio.resolvingLoudnessTarget(
+            ProductionExport.defaultLoudnessTarget(forPreset: workspace.exportTarget.rawValue))
+        guard cell.audioEdits != edits else { return }
+        cell.audioEdits = edits
+        let asset = item.asset
+        let source = AudioEditing.PlaybackSource(asset)
+        let cached = edits.normalizeLoudness ? cell.loudness.flatMap { $0.matches(asset, edits: edits) ? $0 : nil } : nil
+        // RNNoise and Voice Isolation set the chain's latency, so turning one on builds a new session.
+        let current = cell.audioSession
+        let existing = current?.update(edits: edits, analysis: cached) == true ? current : nil
+        let needsAnalysis = edits.normalizeLoudness && !edits.silencesTrack && cached == nil
+        guard existing == nil || needsAnalysis else { return }
+        cell.audioTask?.cancel()
+        cell.audioTask = Task { [weak cell, weak item] in
+            guard let cell, let item else { return }
+            do {
+                let session: AudioEditing.PlaybackSession
+                if let existing {
+                    session = existing
+                } else {
+                    var initial = edits
+                    if needsAnalysis { initial.normalizeLoudness = false }
+                    let built = try await AudioEditing.playbackSession(for: source, edits: initial, analysis: cached)
+                    guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits else { return }
+                    item.audioMix = built?.mix
+                    cell.audioSession = built?.session
+                    guard let built else { return }
+                    session = built.session
+                }
+                guard needsAnalysis else { return }
+                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits)
+                guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits else { return }
+                cell.loudness = analysis
+                session.update(edits: edits, analysis: analysis)
+            } catch {
+                // The cell keeps playing its audio as it was; the Audio tab reports the problem for its file.
+            }
+        }
+    }
+
+    /// A silent cell drops its audio chain, so only heard cells run the taps' readers.
+    private func releaseAudioEdits(_ cell: MultiPreviewCellModel) {
+        guard cell.audioEdits != nil || cell.audioSession != nil || cell.audioTask != nil else { return }
+        cell.audioTask?.cancel()
+        cell.audioTask = nil
+        cell.audioEdits = nil
+        cell.audioSession = nil
+        cell.player?.currentItem?.audioMix = nil
     }
 
     // MARK: Capture

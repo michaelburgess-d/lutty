@@ -12,6 +12,16 @@ private final class PlaybackPosition {
     var seconds = 0.0
 }
 
+/// A Focus Search request. Media and Styles focus their inspector's search and every other tab the media selector's,
+/// so the request names its field: only that field acts on it and clears it, and a request left over while its field
+/// was off screen never moves focus elsewhere. The serial makes a repeated request a change.
+struct SearchFocusRequest: Equatable {
+    enum Target: Equatable { case mediaInspector, stylesInspector, selector }
+
+    let target: Target
+    let serial: Int
+}
+
 @MainActor
 final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
@@ -36,10 +46,28 @@ final class Workspace: ObservableObject {
     @Published var previewMode = PreviewMode.editor
     /// The left column's layout preferences (plan 56), stored per user in `LuttySettings`. Changes republish
     /// through `layoutObserver`, so views that observe the workspace follow them.
+    ///
+    /// An automation capture uses its own in-memory copy of the defaults (`captureLayout`), so a capture neither
+    /// shows the person's saved layout nor saves the changes a capture's tutorial makes. Every app read and write of
+    /// the layout goes through here.
     var layout: LayoutPreferences {
-        get { LuttySettings.shared.layout }
-        set { LuttySettings.shared.layout = newValue }
+        get { captureLayout ?? LuttySettings.shared.layout }
+        set {
+            if captureLayout != nil {
+                let normalized = newValue.normalized()
+                if normalized != captureLayout {
+                    objectWillChange.send()
+                    captureLayout = normalized
+                }
+            } else {
+                LuttySettings.shared.layout = newValue
+            }
+        }
     }
+    /// The capture session's layout, nil outside captures. Set from the launch arguments before any view reads the
+    /// layout, since `captureReceipt` is read later, while the library loads.
+    private var captureLayout: LayoutPreferences? =
+        CommandLine.arguments.contains("--capture-receipt") ? LayoutPreferences.defaults : nil
     private var layoutObserver: AnyCancellable?
     /// The selector's one or two rows, as before plan 56. Grid reads as two rows and Hidden as one; setting it
     /// chooses Strip or Rows.
@@ -197,7 +225,7 @@ final class Workspace: ObservableObject {
     }
     @Published var showExamples = true
     /// The one library filter's search text and kind, with `workflow.mediaMarkFilter` its mark (`libraryFilter`).
-    /// Media's inspector and Batch's toolbar edit the same values; `visibleMedia` lists what they match.
+    /// Media's inspector and the media selector's filters edit the same values; `visibleMedia` lists what they match.
     @Published var mediaSearch = "" { didSet { invalidateMediaLists() } }
     @Published var mediaKind = MediaKind.all { didSet { invalidateMediaLists() } }
     @Published var mediaSort = MediaSort.name { didSet { mediaOrderChanged(oldValue != mediaSort) } }
@@ -208,7 +236,8 @@ final class Workspace: ObservableObject {
     let mediaCatalog = MediaCatalog()
     @Published var includeSubfolders = false
     @Published var styleSearch = ""
-    @Published var searchFocusRequest = 0
+    /// Focus Search (⌘F), for the one search field it targets. That field clears it once it has focused.
+    @Published var searchFocusRequest: SearchFocusRequest?
     @Published var styleCollection: StyleCollection?
     let workflow = WorkflowStore()
     @Published var editHistory = EditHistory()
@@ -733,6 +762,8 @@ final class Workspace: ObservableObject {
             shortcuts.cancelHeld()
             OptionTooltips.dismissAll()
             compareMode = nil
+            // A Focus Search request belongs to the tab it was made on.
+            if searchFocusRequest != nil { searchFocusRequest = nil }
             if oldValue == .picture, cropEditing { finishCrop() }
             if oldValue == .looks || oldValue == .media { cancelStylePreview() }
             if page == .picture { beginCrop() }

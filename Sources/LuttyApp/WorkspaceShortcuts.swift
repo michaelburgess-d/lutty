@@ -152,9 +152,19 @@ extension Workspace {
         case .extendPreviousMedia: navigateMedia(by: -1, extending: true)
         case .extendNextMedia: navigateMedia(by: 1, extending: true)
         case .focusSearch:
-            // The selector's search is in its grid header or its filter popover, so a hidden selector shows first.
-            if page != .media, page != .looks, layout.selector == .hidden { layout.selector = .strip }
-            searchFocusRequest += 1
+            let target: SearchFocusRequest.Target = switch page {
+            case .media: .mediaInspector
+            case .looks: .stylesInspector
+            default: .selector
+            }
+            if target == .selector {
+                // The selector's search is in its grid header or its filter popover, so a hidden selector shows first.
+                if layout.selector == .hidden { layout.selector = .strip }
+            } else if !layout.inspector {
+                // Media and Styles search in their inspector, so a hidden inspector shows first.
+                layout.inspector = true
+            }
+            searchFocusRequest = SearchFocusRequest(target: target, serial: (searchFocusRequest?.serial ?? 0) + 1)
         case .selectVisible:
             if page == .unify { unify.add(unifyVisibleMedia) } else { selectShown() }
         case .clearSelection:
@@ -250,7 +260,7 @@ extension Workspace {
         // Compare shows the other version only while a key is held; a palette row has no release to end it.
         if action.holds {
             let keys = LuttySettings.shared.shortcuts.bindings(for: action).map(\.display)
-            return keys.isEmpty ? "Works only while a key is held. Assign one in Settings ▸ Keyboard."
+            return keys.isEmpty ? "Works only while a key is held. Assign one in Settings ▸ Shortcuts."
                 : "Hold \(keys.joined(separator: " or ")) to compare; it ends when you let go."
         }
         if action == .commandPalette { return "Open now" }

@@ -647,13 +647,27 @@ def custom_layout(cli, root):
     cli.call("view", "preview", "multi", "--per-page", 5, expected=("E_USAGE", 2))
     cli.call("view", "preview", "multi", "--page", 0, expected=("E_USAGE", 2))
     cli.call("view", "preview", "multi", "--per-page", 4)
-    for page in ("batch", "settings", "picture"):
+    for page in ("batch", "settings"):
         cli.call("view", "page", page)
         assert layout()["multiPages"] == 2, page
     for page in ("unify", "generation", "help"):
         cli.call("view", "page", page)
         assert "multiColumns" not in layout(), page
+    # Picture edits the current file on one canvas, so it shows Single while a file is current.
+    cli.call("view", "page", "picture")
+    picture = layout()
+    assert picture["previewArrangement"] == "multi" and "multiColumns" not in picture and "multiFiles" not in picture
     cli.call("view", "page", "media")
+    # A current file outside the selection shows alone: Multi would leave it out.
+    cli.call("media", "select", clips[1], clips[2])
+    assert layout()["multiFiles"] == [str(clips[1]), str(clips[2])]
+    stored = json.loads(cli.workspace.read_text())
+    stored["state"]["current"] = str(clips[0])
+    cli.workspace.write_text(json.dumps(stored))
+    outside = layout()
+    assert outside["previewArrangement"] == "multi" and "multiColumns" not in outside and "multiFiles" not in outside
+    assert "multiPage" not in cli.call("ui", "action", "toggle-lanes")["state"]
+    cli.call("media", "select", photo, *clips)
 
     # UI actions drive the same preferences. They report state and do not save it.
     before = digest(cli.workspace)

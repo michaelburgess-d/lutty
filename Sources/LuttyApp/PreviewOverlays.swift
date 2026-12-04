@@ -62,7 +62,7 @@ struct PreviewOverlays: ViewModifier {
         let ordered = anchor.unitPoint.y > 0.5 ? Array(here.reversed()) : here
         return VStack(alignment: anchor.alignment.horizontal, spacing: 6) {
             ForEach(ordered, id: \.self) { overlay in
-                PreviewOverlayFrame(overlay: overlay, workspace: workspace, canvasSize: canvas.size,
+                PreviewOverlayFrame(overlay: overlay, workspace: workspace, canvas: canvas,
                                     showsGrip: !captureSession) {
                     switch overlay {
                     case .controls:
@@ -80,7 +80,8 @@ struct PreviewOverlays: ViewModifier {
 }
 
 /// The canvas size the grips snap against. The app keeps view state in observable objects (it builds without the
-/// SwiftUI macro plugin), so this and `OverlayDrag` stand in for `@State`.
+/// SwiftUI macro plugin), so this and `OverlayDrag` stand in for `@State`. Not published: nothing draws from it, and
+/// each drag reads the size when it ends, so a resize between drags is never stale.
 @MainActor private final class CanvasSize: ObservableObject {
     var size = CGSize.zero
 }
@@ -150,7 +151,8 @@ extension Workspace {
 private struct PreviewOverlayFrame<Content: View>: View {
     let overlay: PreviewOverlay
     @ObservedObject var workspace: Workspace
-    let canvasSize: CGSize
+    /// Read when a drag ends, for the canvas's size at that moment.
+    let canvas: CanvasSize
     /// Captures leave the grip out, so they show the overlay as before it could move.
     let showsGrip: Bool
     @ViewBuilder let content: () -> Content
@@ -189,7 +191,7 @@ private struct PreviewOverlayFrame<Content: View>: View {
                 }
                 .onEnded { value in
                     if drag.active {
-                        let anchor = OverlayAnchor.nearest(to: value.location, in: canvasSize)
+                        let anchor = OverlayAnchor.nearest(to: value.location, in: canvas.size)
                         drag.active = false
                         drag.offset = .zero
                         workspace.updateOverlay(overlay) { $0.anchor = anchor }
@@ -276,8 +278,7 @@ struct PreviewControlsOverlay: View {
                 }
             }
             if arrangement == .multi, !multi {
-                Text(workspace.batchSelection.count < 2 ? "Select two or more files for Multi"
-                     : "Single while editing on one canvas")
+                Text(workspace.multiPreviewSingleReason)
                     .font(.caption)
                     .foregroundStyle(LuttyTheme.secondary)
                     .padding(.horizontal, 8)

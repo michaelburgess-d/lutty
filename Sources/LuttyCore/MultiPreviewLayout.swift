@@ -89,10 +89,12 @@ public struct MultiPreviewLayout: Equatable, Sendable {
         return best
     }
 
-    /// Multi shows only when chosen, with at least two files selected, and while no tool that needs one canvas
-    /// (crop, brush or text editing) is active. Otherwise the preview shows Single.
+    /// Multi shows only when chosen, with at least two files selected, while no tool that needs one canvas
+    /// (Picture, crop, brush or text editing) is active, and while the current file, if any, is one of the selected
+    /// files: a current file outside the selection would otherwise be missing from the preview. Otherwise the
+    /// preview shows Single.
     public static func isEffective(arrangement: PreviewArrangement, fileCount: Int,
-                                   singleCanvasToolActive: Bool) -> Bool {
-        arrangement == .multi && fileCount >= 2 && !singleCanvasToolActive
+                                   singleCanvasToolActive: Bool, currentIsSelected: Bool = true) -> Bool {
+        arrangement == .multi && fileCount >= 2 && !singleCanvasToolActive && currentIsSelected
     }
 }

@@ -72,9 +72,9 @@ struct MediaSelector: View {
 
     /// Focus Search: the grid's search field, or the strip's filter popover. Media and Styles focus the search in
     /// their own inspector instead.
-    private func focusSearch(_ request: Int) {
-        guard request != 0, workspace.page != .media, workspace.page != .looks else { return }
-        workspace.searchFocusRequest = 0
+    private func focusSearch(_ request: SearchFocusRequest?) {
+        guard request?.target == .selector else { return }
+        workspace.searchFocusRequest = nil
         // After this update, so a selector that has just appeared is in its window before the popover opens.
         DispatchQueue.main.async {
             if workspace.layout.selector == .grid { gridSearchFocused = true } else { interaction.showsFilters = true }

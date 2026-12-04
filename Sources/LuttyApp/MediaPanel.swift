@@ -77,10 +77,10 @@ struct MediaPanel: View {
         TextField("Search filenames", text: $workspace.mediaSearch)
             .focused($searchFocused)
             .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
-                if request != 0 {
-                    searchFocused = true
-                    workspace.searchFocusRequest = 0
-                }
+                guard request?.target == .mediaInspector else { return }
+                workspace.searchFocusRequest = nil
+                // After this update, so a field whose inspector has just appeared is in its window.
+                DispatchQueue.main.async { searchFocused = true }
             }
         LuttySegments(title: "Media kind", selection: $workspace.mediaKind,
                       choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
