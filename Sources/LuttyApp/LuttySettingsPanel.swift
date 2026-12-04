@@ -35,7 +35,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .shortcuts: "Record, import and export keyboard shortcuts."
         case .interface: "Theme, tooltips, layout and developer options."
-        case .editing: "Style previews, My Auto and media tools."
+        case .editing: "Enhance, style previews, My Auto and media tools."
         case .ai: "The models AI Generation offers."
         }
     }
@@ -525,10 +525,7 @@ struct LuttySettingsPanel: View {
                 .fixedSize()
             }
             .optionTooltip("\(overlay.title) Overlay", detail: overlay.detail)
-            HStack(spacing: 14) {
-                Toggle("Hidden", isOn: placement.hidden)
-                Toggle("Locked", isOn: placement.locked)
-            }
+            Toggle("Hidden", isOn: placement.hidden)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.settings.overlay.\(overlay.rawValue)")
@@ -593,6 +590,9 @@ struct LuttySettingsPanel: View {
 
     private var editingSection: some View {
         VStack(alignment: .leading, spacing: 18) {
+            LuttyDisclosure("Enhance", id: "settings.editing.enhance", systemImage: "wand.and.rays") {
+                EnhanceSettings()
+            }
             LuttyDisclosure("Styles", id: "settings.editing.styles", systemImage: Page.looks.icon) {
                 VStack(alignment: .leading, spacing: 8) {
                     Slider(value: $settings.stylePreviewDelay, in: 0...2, step: 0.1) {

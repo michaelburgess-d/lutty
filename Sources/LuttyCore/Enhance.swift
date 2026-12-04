@@ -3,6 +3,11 @@ import Foundation
 
 public enum EnhanceStep: String, CaseIterable, Codable, Sendable {
     case colour, frame, audio
+
+    /// What Enhance runs until the user chooses otherwise, in the app's Settings › Editing › Enhance or with the
+    /// CLI's `--steps`. Level & Frame is opt-in: it straightens and crops, and a crop should never be a surprise
+    /// (owner, 2026-12-04).
+    public static let defaultSteps: [EnhanceStep] = [.colour, .audio]
 }
 
 /// Per-file Enhance preferences. Rendering and the edit journal do not read this record.

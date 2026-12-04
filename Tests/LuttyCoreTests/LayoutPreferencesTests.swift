@@ -25,9 +25,8 @@ struct LayoutPreferencesTests {
          "multiPerPage": 5, "overlays": {"controls": {"anchor": "nowhere", "locked": true}, "scopes": {"hidden": true},
          "info": 7}, "extra": [1, 2]}
         """)
-        var expected = LayoutPreferences.defaults
-        expected.setPlacement(PreviewOverlayPlacement(anchor: .topTrailing, locked: true), for: .controls)
-        #expect(invalid == expected)
+        // An invalid anchor keeps the default, and the retired `locked` key is ignored.
+        #expect(invalid == .defaults)
         #expect(try decode(#"{"gridFraction": 3}"#).gridFraction == 0.8)
         #expect(try decode(#"{"gridFraction": 0}"#).gridFraction == 0.2)
         #expect(try decode(#"{"overlays": []}"#) == .defaults)
@@ -38,12 +37,13 @@ struct LayoutPreferencesTests {
     @Test func encodingRoundTripsWithStringKeys() throws {
         var layout = LayoutPreferences(selector: .grid, gridFraction: 0.6, lanes: false, inspector: false,
                                        arrangement: .multi, multiPerPage: 9)
-        layout.setPlacement(PreviewOverlayPlacement(anchor: .bottom, hidden: false, locked: true), for: .info)
+        layout.setPlacement(PreviewOverlayPlacement(anchor: .bottom, hidden: false), for: .info)
         let data = try JSONEncoder().encode(layout)
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let overlays = try #require(object["overlays"] as? [String: [String: Any]])
         #expect(Set(overlays.keys) == ["controls", "info"])
         #expect(overlays["info"]?["anchor"] as? String == "bottom")
+        #expect(overlays["info"]?["locked"] == nil)
         #expect(object["selector"] as? String == "grid")
         #expect(try JSONDecoder().decode(LayoutPreferences.self, from: data) == layout)
     }
@@ -69,22 +69,9 @@ struct LayoutPreferencesTests {
         #expect(LayoutPreferences(gallery: .grid).selector == .rows)
     }
 
-    @Test func anchorsSnapToTheNearestOfNine() {
+    @Test func anchorsAreUnitPoints() {
         let size = CGSize(width: 400, height: 200)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 10, y: 10), in: size) == .topLeading)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 210, y: 5), in: size) == .top)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 390, y: 40), in: size) == .topTrailing)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 50, y: 100), in: size) == .leading)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 200, y: 100), in: size) == .center)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 350, y: 120), in: size) == .trailing)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 0, y: 200), in: size) == .bottomLeading)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 180, y: 190), in: size) == .bottom)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 900, y: 900), in: size) == .bottomTrailing)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: -50, y: -50), in: size) == .topLeading)
-        #expect(OverlayAnchor.nearest(to: CGPoint(x: 5, y: 5), in: .zero) == .center)
-        for anchor in OverlayAnchor.allCases {
-            #expect(OverlayAnchor.nearest(to: anchor.point(in: size), in: size) == anchor)
-        }
+        #expect(OverlayAnchor.bottomTrailing.point(in: size) == CGPoint(x: 400, y: 200))
         #expect(OverlayAnchor.topLeading.unitPoint == .zero)
         #expect(OverlayAnchor.center.unitPoint == CGPoint(x: 0.5, y: 0.5))
         #expect(OverlayAnchor.bottomTrailing.unitPoint == CGPoint(x: 1, y: 1))
@@ -163,7 +150,9 @@ struct LayoutPreferencesTests {
         let usable = size.height - slot
         switch selector {
         case .hidden:
-            #expect(layout.filmstripHeight == 0 && !layout.showsSelector, "\(label)")
+            // A thin bar stays, so the selector can be brought back where it was.
+            #expect(layout.filmstripHeight == PreviewLayout.collapsedSelectorHeight, "\(label)")
+            #expect(!layout.showsSelector && layout.selectorCollapsed, "\(label)")
         case .strip, .rows:
             #expect(layout.filmstripHeight == PreviewLayout.mediaSelectorHeight, "\(label)")
         case .grid:

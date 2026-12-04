@@ -13,7 +13,7 @@ import SwiftUI
 // They are written only with the final commit, and only for files whose result was accepted, so a cancelled,
 // superseded or stale run leaves no marker behind.
 //
-// Pausing: the run never starts a file, or commits, while a local export, a workflow run, playback, the Enhance bar
+// Pausing: the run never starts a file, or commits, while a local export, a workflow run, playback, the Enhance control
 // or Batch Enhance is active. It waits for those states to change through their published values, then continues.
 // A file already being analysed finishes first. The wait has no time limit and no polling.
 
@@ -318,7 +318,7 @@ extension Workspace {
             applyGradeChanges(changes, grades: grades, label: "Enhance on Open", scope: .batch)
             if reopenCrop, page == .picture { beginCrop() }
             for receipt in receipts { enhanceReceipts[receipt.asset] = receipt }
-            // Receipts are a session convenience; keep the store bounded, as the Enhance bar does.
+            // Receipts are a session convenience; keep the store bounded, as the Enhance control does.
             while enhanceReceipts.count > 64,
                   let stale = enhanceReceipts.keys.first(where: { $0 != selection && grades[$0] == nil })
                     ?? enhanceReceipts.keys.first(where: { $0 != selection }) {

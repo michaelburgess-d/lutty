@@ -71,7 +71,7 @@ struct UIActionEdits {
         let previous = try grade(for: file, in: state)
         var declined = state.enhanceRecord(for: file.path).declined
         if keepingCropDraft { declined.insert(.frame) }
-        let options = Enhance.Options(declined: declined)
+        let options = Enhance.Options(steps: EnhanceStep.defaultSteps, declined: declined)
         let result = try await Enhance.run(previous, source: file, options: options, analyzers: .live(engine: GradeEngine()))
         record(file, previous: previous, next: result.after, label: "Enhance", scope: .media)
     }

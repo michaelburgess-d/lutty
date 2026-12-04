@@ -429,7 +429,7 @@ struct WorkspaceOperation {
         // New media lists the input the app would open it with.
         if ["media open", "media add", "media drop"].contains(id) { await state.refreshCameraLogTags() }
         if id == "media open", let folder = state.folder, state.folderDefaults?[folder]?.enhance == true {
-            let (_, updated) = try await runEnhance(state.files, steps: EnhanceStep.allCases, unedited: true, dryRun: false)
+            let (_, updated) = try await runEnhance(state.files, steps: EnhanceStep.defaultSteps, unedited: true, dryRun: false)
             if let updated { state = updated }
         }
         return (try listing(), state)
@@ -620,7 +620,7 @@ struct WorkspaceOperation {
             return try setEnhancePreferences(Set(parseSteps(preference)), for: files,
                                              disabled: command["off"] != nil, dryRun: dryRun)
         }
-        let steps = try command["steps"].map(parseSteps) ?? EnhanceStep.allCases
+        let steps = try command["steps"].map(parseSteps) ?? EnhanceStep.defaultSteps
         return try await runEnhance(files, steps: steps, unedited: unedited, dryRun: dryRun)
     }
 
@@ -1017,12 +1017,10 @@ struct WorkspaceOperation {
                 OverlayAnchor(rawValue: try command.choice($0, from: OverlayAnchor.allCases.map(\.rawValue), label: "anchor"))!
             }
             let hidden = try command["hidden"].map { try command.choice($0, from: ["on", "off"], label: "hidden") == "on" }
-            let locked = try command["locked"].map { try command.choice($0, from: ["on", "off"], label: "locked") == "on" }
             state.view.updateLayout { preferences in
                 var placement = preferences.placement(for: overlay)
                 if let anchor { placement.anchor = anchor }
                 if let hidden { placement.hidden = hidden }
-                if let locked { placement.locked = locked }
                 preferences.setPlacement(placement, for: overlay)
             }
         case "view layout-reset":
@@ -1065,7 +1063,7 @@ struct WorkspaceOperation {
         var layout: [String: Any] = [
             "page": state.view.page, "surface": surface.rawValue, "previewMode": mode.rawValue,
             "showsInspector": mode.showsEditorChrome && preferences.inspector,
-            "showsRail": mode.showsEditorChrome, "showsFilmstrip": preview.filmstripHeight > 0,
+            "showsRail": mode.showsEditorChrome, "showsFilmstrip": preview.showsSelector,
             "showsTransport": transport != .none, "trayTransport": transport.rawValue,
             "traySelector": TraySelectorRole(page: state.view.page).rawValue,
             "showsStyleCarousel": preview.styleCarouselHeight > 0,
@@ -1083,11 +1081,12 @@ struct WorkspaceOperation {
         layout["multiPerPage"] = preferences.multiPerPage
         layout["overlays"] = Dictionary(uniqueKeysWithValues: PreviewOverlay.allCases.map { overlay in
             let placement = preferences.placement(for: overlay)
-            return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden,
-                                       "locked": placement.locked] as [String: Any])
+            return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden] as [String: Any])
         })
-        if preview.filmstripHeight > 0 {
-            layout["mediaSelectorTop"] = preview.mediaSelectorTop
+        // A hidden selector leaves a thin bar that brings it back, so it still has a top.
+        if preview.filmstripHeight > 0 { layout["mediaSelectorTop"] = preview.mediaSelectorTop }
+        layout["selectorCollapsed"] = preview.selectorCollapsed
+        if preview.showsSelector {
             if let rows = preferences.selector.rowCount {
                 layout["galleryRows"] = rows
             }

@@ -526,8 +526,8 @@ def custom_layout(cli, root):
     """Layout preferences: selector sizes, lanes, inspector, Single and Multi, overlays, reset and the gallery alias."""
     pages = ("media", "looks", "picture", "audio", "text", "export", "unify", "batch", "generation", "automation",
              "settings", "help")
-    default_overlays = {"controls": {"anchor": "topTrailing", "hidden": False, "locked": False},
-                        "info": {"anchor": "bottomLeading", "hidden": True, "locked": False}}
+    default_overlays = {"controls": {"anchor": "topTrailing", "hidden": False},
+                        "info": {"anchor": "bottomLeading", "hidden": True}}
 
     def layout():
         return cli.call("view", "layout", "--width", 840, "--height", 700)
@@ -567,11 +567,12 @@ def custom_layout(cli, root):
             cli.call("view", "page", page)
             tab = layout()
             assert tab["selector"] == size, (size, page)
+            # Hidden collapses to a thin bar at the bottom of the tray, so the selector can be brought back.
+            assert tab["mediaSelectorTop"] + tab["filmstripHeight"] == 700, (size, page)
+            assert tab["selectorCollapsed"] == (size == "hidden"), (size, page)
             if size == "hidden":
-                assert not tab["showsFilmstrip"] and tab["filmstripHeight"] == 0, page
-                assert "mediaSelectorTop" not in tab and "galleryRows" not in tab, page
-            else:
-                assert tab["mediaSelectorTop"] + tab["filmstripHeight"] == 700, (size, page)
+                assert not tab["showsFilmstrip"] and tab["filmstripHeight"] == 26, page
+                assert "galleryRows" not in tab and "galleryThumbnailScale" not in tab, page
             if size in ("strip", "rows"):
                 assert tab["filmstripHeight"] == 112 and tab["galleryRows"] == (1 if size == "strip" else 2), page
             if size == "grid":
@@ -587,7 +588,7 @@ def custom_layout(cli, root):
     hidden_selector = cli.call("view", "selector", "hidden")
     assert hidden_selector["layout"]["selector"] == "hidden"
     hidden = layout()
-    assert hidden["canvasHeight"] == 700 - 132 and hidden["trayHeight"] == 132
+    assert hidden["canvasHeight"] == 700 - 132 - 26 and hidden["trayHeight"] == 132 + 26
     tall = cli.call("view", "selector", "grid", "--fraction", 0.8)
     assert tall["layout"]["gridFraction"] == 0.8
     squeezed = layout()
@@ -692,17 +693,18 @@ def custom_layout(cli, root):
     assert not cli.call("ui", "action", "toggle-inspector")["state"]["inspector"]
     assert digest(cli.workspace) == before
 
-    # Overlays: anchor, hidden and locked round-trip.
-    info = {"anchor": "top", "hidden": False, "locked": True}
-    placed = cli.call("view", "overlay", "info", "--anchor", "top", "--hidden", "off", "--locked", "on")
+    # Overlays: anchor and hidden round-trip. Lock was retired: overlays move only when asked.
+    info = {"anchor": "top", "hidden": False}
+    placed = cli.call("view", "overlay", "info", "--anchor", "top", "--hidden", "off")
     assert placed["layout"]["overlays"]["info"] == info
     cli.call("view", "overlay", "controls", "--anchor", "bottomLeading", "--hidden", "on")
     overlays = layout()["overlays"]
     assert overlays["info"] == info
-    assert overlays["controls"] == {"anchor": "bottomLeading", "hidden": True, "locked": False}
+    assert overlays["controls"] == {"anchor": "bottomLeading", "hidden": True}
     cli.call("view", "overlay", "info", "--anchor", "nowhere", expected=("E_USAGE", 2))
     cli.call("view", "overlay", "scopes", expected=("E_USAGE", 2))
-    cli.call("view", "overlay", "info", "--locked", "maybe", expected=("E_USAGE", 2))
+    cli.call("view", "overlay", "info", "--hidden", "maybe", expected=("E_USAGE", 2))
+    cli.call("view", "overlay", "info", "--locked", "on", expected=("E_USAGE", 2))
 
     # The gallery is an alias for the strip and rows, in both directions.
     alias = cli.call("view", "gallery", "grid")
@@ -733,7 +735,7 @@ def custom_layout(cli, root):
                                                   "overlays": {"info": {"anchor": "top"}}}))
     tolerant = layout()
     assert tolerant["selector"] == "strip" and tolerant["lanes"]
-    assert tolerant["overlays"]["info"] == {"anchor": "top", "hidden": True, "locked": False}
+    assert tolerant["overlays"]["info"] == {"anchor": "top", "hidden": True}
     assert stored_view()["layout"]["selector"] == "huge"
 
 
@@ -1106,6 +1108,10 @@ def one_press_enhance(cli, root):
     assert rows[str(photo)]["steps"][0]["state"] == "applied"
     assert rows[str(photo)]["decision"]["auto"] == "auto"
     assert digest(cli.workspace) == baseline and not lock.exists()
+    # Without --steps, Enhance runs the defaults: Level & Frame, which crops, is opt-in.
+    default = cli.call("edit", "enhance", "--scope", "all", "--dry-run")
+    for row in default["results"]:
+        assert [step["step"] for step in row["steps"]] == ["colour", "audio"]
     for invalid in ("", "colour,unknown", "colour,"):
         cli.call("edit", "enhance", "--steps", invalid, "--dry-run", expected=("E_USAGE", 2))
     cli.call("edit", "enhance", "--file", photo, "--scope", "all", "--dry-run", expected=("E_USAGE", 2))
@@ -1187,7 +1193,8 @@ def one_press_enhance(cli, root):
     assert replay["skipped"] == 1 and replay["results"] == []
     cli.call("media", "open", folder)
     opened = cli.call("workspace", "status")
-    assert set(opened["enhanceByFile"][str(clip)]["opened"]["steps"]) == {"colour", "frame", "audio"}
+    # Level & Frame is opt-in, so Enhance on Open runs only the default steps.
+    assert set(opened["enhanceByFile"][str(clip)]["opened"]["steps"]) == {"colour", "audio"}
     assert "enhance" not in opened["inheritedDefaults"][str(clip)]
     cli.call("workspace", "defaults", "--enhance", "off")
     assert "enhance" not in cli.call("workspace", "defaults")

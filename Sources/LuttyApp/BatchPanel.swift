@@ -173,7 +173,7 @@ struct BatchPanel: View {
 
     private var applyDetail: String {
         let what = switch workspace.batchApplyKind {
-        case .enhance: "Run the steps ticked in the Enhance menu on"
+        case .enhance: "Run the corrections chosen in Settings › Editing › Enhance on"
         case .copiedEdits: "Paste the copied Styles, Picture and Auto edits onto"
         case .recipe: "Apply the recipe's ticked groups to"
         case .workflow: "Apply the workflow's steps to"
@@ -218,11 +218,12 @@ struct BatchPanel: View {
         }
     }
 
-    /// Enhance for every selected file, hidden ones included, with the steps ticked in the Enhance bar's menu.
+    /// Enhance for every selected file, hidden ones included, with the steps chosen in Settings › Editing › Enhance.
     @ViewBuilder
     private var enhanceControls: some View {
         let state = workspace.batchEnhance
-        note("Runs the steps ticked in the Enhance menu on each selected file. Each file is analysed itself.")
+        note("Runs the corrections chosen in Settings › Editing › Enhance on each selected file. Each file is "
+             + "analysed itself.")
         if state.running {
             // Apply to N is hidden while Enhance runs, so its tutorial step highlights the progress instead.
             HStack(spacing: 8) {

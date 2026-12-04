@@ -8,7 +8,8 @@ import SwiftUI
 /// every tab but Unify a click shows the file and its check badge changes the one selection; on Unify a click adds
 /// or removes a reel source.
 ///
-/// Its size is a layout preference (`LayoutPreferences.selector`), the same on every tab: Hidden (not drawn),
+/// Its size is a layout preference (`LayoutPreferences.selector`), the same on every tab: Hidden (a thin Show Media
+/// bar drawn by `WorkspaceTray`),
 /// Strip (one row), Rows (two compact rows) or Grid (a vertical grid whose top edge drags to resize it). The one
 /// library filter lives here: in the grid's header, or in the strip's filter popover. While the filter hides files,
 /// a "Filtered · Clear" chip says so.
@@ -579,8 +580,9 @@ struct MediaSelector: View {
     private var sizeMenu: some View {
         let current = workspace.layout.selector
         return LuttyIconMenu(title: "Media Selector Size", systemImage: Self.symbol(current),
-                             detail: "Hide the media selector, or show one row, two compact rows or a grid whose top "
-                                 + "edge you drag to resize it. Applies on every tab.") {
+                             detail: "Collapse the media selector to a thin Show Media bar, or show one row, two "
+                                 + "compact rows or a grid whose top edge you drag to resize it. Applies on every "
+                                 + "tab.") {
             ForEach(SelectorSize.allCases, id: \.self) { size in
                 Button {
                     workspace.layout.selector = size

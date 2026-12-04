@@ -26,6 +26,8 @@ public struct PreviewLayout {
     /// Retained for callers that size their own strips. The shared tray uses `mediaSelectorHeight`.
     public static let minimumFilmstripHeight: CGFloat = 88
     public static let mediaSelectorHeight: CGFloat = 112
+    /// The thin bar a hidden (collapsed) selector leaves, so it can always be brought back where it was.
+    public static let collapsedSelectorHeight: CGFloat = 26
     public static let transportHeight: CGFloat = 34
     public static let videoLaneHeight: CGFloat = 40
     public static let momentLaneHeight: CGFloat = 24
@@ -41,8 +43,8 @@ public struct PreviewLayout {
     /// Height of the tray's transport slot: lanes for a clip, one row for the storyboard, zero otherwise.
     public let videoControlsHeight: CGFloat
     public let momentsLaneHeight: CGFloat
-    /// The selector size the layout was made for. `filmstripHeight` is 0 when the selector does not show
-    /// (hidden, no media, or full-screen preview).
+    /// The selector size the layout was made for. `filmstripHeight` is `collapsedSelectorHeight` when the selector
+    /// is hidden, and 0 when there is no media or the preview is full screen.
     public let selector: SelectorSize
     /// The clip's moments, video and audio lanes show below the transport row. False for every transport but
     /// `.clip`, and for a clip whose lanes the user collapsed.
@@ -86,7 +88,8 @@ public struct PreviewLayout {
 
     /// The column for the user's layout preferences.
     ///
-    /// - The selector is 0 when hidden, `mediaSelectorHeight` for the strip and rows, and `gridFraction` of the
+    /// - The selector is a `collapsedSelectorHeight` bar when hidden, `mediaSelectorHeight` for the strip and rows,
+    ///   and `gridFraction` of the
     ///   column for the grid: at least `minimumGridSelectorHeight`, leaving the canvas (and any Media style shelf)
     ///   at least `minimumCanvasHeightWithGrid`, and never smaller than the strip would be. The grid keeps its
     ///   place across tabs and media types unless the canvas minimum shrinks it in a short window.
@@ -102,13 +105,15 @@ public struct PreviewLayout {
         videoControlsHeight = transport == .clip && !showsLanes ? Self.transportHeight
             : transport.height + momentsLaneHeight
         let usable = max(1, bounds.height - videoControlsHeight)
-        let showsFilmstrip = mode.showsEditorChrome && hasFilmstrip && preferences.selector != .hidden
+        let showsFilmstrip = mode.showsEditorChrome && hasFilmstrip
         let carousel = mode.showsEditorChrome && hasPhotoStyles && transport == .none
         let reserve = carousel ? Self.videoShelfHeight : 0
         let fixed = min(Self.mediaSelectorHeight, max(0, usable - reserve - 1))
         let strip: CGFloat
         if !showsFilmstrip {
             strip = 0
+        } else if preferences.selector == .hidden {
+            strip = min(Self.collapsedSelectorHeight, max(0, usable - reserve - 1))
         } else if preferences.selector == .grid {
             // A share of the whole column, not of the room left by the transport slot, so the grid's top edge
             // stays put between stills and clips and on Unify, as the strip's does.
@@ -122,8 +127,10 @@ public struct PreviewLayout {
         filmstripHeight = strip
     }
 
-    /// The media selector is on screen.
-    public var showsSelector: Bool { filmstripHeight > 0 }
+    /// The media selector's thumbnails are on screen.
+    public var showsSelector: Bool { filmstripHeight > 0 && selector != .hidden }
+    /// The selector is hidden and shows only its thin bar.
+    public var selectorCollapsed: Bool { filmstripHeight > 0 && selector == .hidden }
     /// Top of the clip's lanes (moments, then video, then audio), when they show.
     public var lanesTop: CGFloat? { showsLanes ? transportTop + Self.transportHeight : nil }
 }

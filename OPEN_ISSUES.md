@@ -196,7 +196,7 @@ Open follow-ups:
 - Developer mode labels each major component with its type name.
 - The selector is `MediaSelector`, with Hidden, Strip, Rows and Grid sizes and the library filter on it. Batch's separate grid and toolbar are gone, and Unify uses the shared filter.
 - The inspector and lanes can be hidden (⌥⌘I, ⌥⌘L). The selector shortcuts are ⇧⌘M (cycle sizes) and ⌃⌘M (hide or show).
-- The preview's Controls and Info overlays snap to nine anchors and can be locked or hidden.
+- The preview's Controls and Info overlays sit at one of nine anchors and can be hidden. (Since 2026-12-04 they move from a right-click menu; the grip and Lock are gone.)
 - The Multi preview shows graded cells driven by the tray's transport.
 
 A read-only review found ten issues, and nine were fixed. The tenth, a repeated missing-style warning, cannot happen, because `StyleFileRevisions` reports each disappearance once.
@@ -212,7 +212,7 @@ A read-only review found ten issues, and nine were fixed. The tenth, a repeated 
 - **Selector.** Sizes from the menu, ⇧⌘M, ⌃⌘M and the View menu. Dragging the Grid edge, including the 120 pt preview floor and persistence after relaunch. ⌘F in Strip, Grid, Hidden, on Unify, and on Media and Styles with the inspector hidden.
 - **Tiles and tutorials.** Grid tile badges, context menu, and Command- and Shift-click. Tutorial sample highlights and the tray spotlight in Strip and Grid, including Unify's reel-add step.
 - **Inspector and lanes.** The inspector toggle on every tab, including AI Generation, Workflows and Help. Tutorials that bring back a hidden inspector, lanes or selector.
-- **Overlays.** Dragging and snapping, after a window resize as well. Lock, Hide and Reset Position. Clicks beside the overlays still reaching the canvas (play and pause, text editing, crop handles).
+- **Overlays.** Right-click Move To, Hide and Reset Position, after a window resize as well. Right-clicking a button inside the Controls overlay shows the same menu. Clicks beside the overlays still reaching the canvas (play and pause, text editing, crop handles).
 - **Multi preview.**
   - Performance and drift with 4 and with 9 4K clips.
   - Joining a page or Multi during playback; play pressed during a seek; reverse play and 3×.
@@ -228,6 +228,26 @@ A read-only review found ten issues, and nine were fixed. The tenth, a repeated 
 - An inspector width the user can drag is not implemented (see the plan's Open questions).
 - Media's inspector catalogue still duplicates the selector grid. Removing it waits for the grid to group by day, event and camera.
 - For the Unify thread: Unify's browser lost its own search and kind fields. `unify.browserQuery` and `browserKind` remain in `UnifyWorkspace` but nothing uses them. The reel browser now follows the shared filter, including mark and metadata filters, and the library's sort order. The storyboard preview could become a Single or Multi preview of the reel's sources.
+
+### Inspector header, Enhance placement and layout clean-up (2026-12-04)
+
+Owner decisions on 2026-12-04:
+- Every tab uses a one-row inspector header with the title on the left and optional art on the right. The wordmark is gone.
+- Enhance moved from the top of four inspectors to a labelled button in the preview's Controls overlay, on every editing tab.
+- The overlay grip and Lock were removed; overlays move from a right-click menu.
+- Hidden collapses the media selector to a thin Show Media bar.
+- Enhance's corrections are chosen in Settings › Editing › Enhance. Level & Frame, which crops, is off by default in the app and the CLI.
+
+**Verified.** The debug core, app and CLI build. `LayoutPreferencesTests`, `EnhanceTests` (including the new `framingIsOptIn`), `ShortcutTests` and the palette suites pass. `Scripts/test_cli.py --suite full` passed 142 scenarios, including the updated `custom_layout` and `one_press_enhance`.
+
+**Needs hands-on checks** (the GUI was not launched):
+- The header's title sits at the same place on Media, Styles, Picture, Audio, Text, Export, Unify, Batch and Settings, with art on and off. Check "Batch | Workflows" at 340 pt.
+- The Enhance button, its popover after a click, the accent icon after `E`, the chips and Enhance Settings… opening Settings › Editing.
+- Right-click on the Controls overlay, including over its buttons: Move To, Hide and Reset Position.
+- The Show Media bar when Hidden: its file count, the "shown by the filter" text, and that a click restores Strip.
+- The one-time migration that removes Level & Frame from step choices saved before this change.
+- Clean Up's new `sparkles` icon in the preview and in AI Generation.
+
 
 ## v0.3.0 execution record
 

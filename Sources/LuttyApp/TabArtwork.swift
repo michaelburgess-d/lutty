@@ -2,66 +2,39 @@ import AppKit
 import ImageIO
 import SwiftUI
 
+/// The inspector's one-row header: the tab's title on the left and, when Tab Artwork is on, its art on the right.
+/// Every tab uses this same row at the same height, so the title never moves when switching tabs and the pane's
+/// content always starts at the same place. A grouped page's title is the group itself ("Media | AI"), whose
+/// words open its pages. The title keeps its full size; the art gives way when the title needs the room.
 struct LuttyPaneMasthead: View {
+    static let height: CGFloat = 34
+
     let title: String
     let page: Page
     @EnvironmentObject private var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
 
-    private static let wordmark = Bundle.main.url(forResource: "LuttyWordmark", withExtension: "png")
-        .flatMap(NSImage.init(contentsOf:))
-
     var body: some View {
         let sections = page.sectionPages
-        Group {
-            if sections.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        wordmarkView
-                        Text(title)
-                            .font(LuttyTheme.titleFont)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if settings.showArt {
-                        TabArtwork(page: page).frame(width: 146, height: 90, alignment: .topTrailing)
-                    }
-                }
-            } else {
-                // A grouped page's title is the group itself: "Media | AI". It needs the full pane width, so it
-                // sits under the wordmark and art at the same place for every page in the group.
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .top, spacing: 6) {
-                        wordmarkView.frame(maxWidth: .infinity, alignment: .leading)
-                        if settings.showArt {
-                            TabArtwork(page: page).frame(width: 146, height: 50, alignment: .topTrailing)
-                        }
-                    }
-                    sectionTitle(sections)
-                    // The line is reserved on every page in the group so the pane below does not move.
-                    let context = title == page.rawValue ? "" : title
-                    Text(context.isEmpty ? " " : context)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
+        HStack(alignment: .center, spacing: 10) {
+            Group {
+                if sections.isEmpty {
+                    Text(title)
+                        .font(LuttyTheme.titleFont)
                         .lineLimit(1)
-                        .accessibilityHidden(context.isEmpty)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    sectionTitle(sections)
                 }
             }
-        }
-        .frame(minHeight: 90, alignment: .top)
-    }
-
-    private var wordmarkView: some View {
-        Group {
-            if let wordmark = Self.wordmark {
-                Image(nsImage: wordmark).resizable().scaledToFit()
-                    .accessibilityHidden(true)
-            } else {
-                Text("Lutty").font(.custom("SnellRoundhand", size: 30)).accessibilityHidden(true)
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            if settings.showArt {
+                TabArtwork(page: page).frame(minWidth: 0, maxWidth: 92)
             }
         }
-        .frame(width: 126, height: 42, alignment: .leading)
+        .frame(height: Self.height)
     }
 
     /// Type size, width and word gap for a grouped title, widest first. Both groups fit at the normal title size:
@@ -82,7 +55,6 @@ struct LuttyPaneMasthead: View {
         // A section without its own rail icon, such as Workflows, is a tutorial step's target: the title that holds
         // it is highlighted. Marking the fitted title, not a word, keeps the variants ViewThatFits measures out of it.
         .tutorialTarget(sections.first { $0.railPage != $0 }.map(TutorialTarget.tab))
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(page.railPage.rawValue + " sections")
         .accessibilityIdentifier("lutty.sections." + page.railPage.automationName)

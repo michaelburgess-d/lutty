@@ -84,7 +84,7 @@ struct GenerationPanel: View {
                     model.selectMode(kind)
                 }
             }
-            taskButton("Clean Up", symbol: "wand.and.stars", selected: model.activeDraft.cleanup,
+            taskButton("Clean Up", symbol: "sparkles", selected: model.activeDraft.cleanup,
                        identifier: "lutty.generation.mode.cleanup",
                        hint: "Edit a photo, a frame or an MP4 clip from Media.") {
                 model.activate(model.cleanupDraft)

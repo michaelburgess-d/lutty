@@ -97,6 +97,7 @@ final class LuttySettings: ObservableObject {
         // Before plan 56 the selector's one or two rows were saved on their own as `LuttyPreviewGallery`.
         layout = (stored.layout ?? LayoutPreferences(gallery: defaults.string(forKey: "LuttyPreviewGallery")
             .flatMap(PreviewGallery.init(rawValue:)))).normalized()
+        EnhancePreferences.migrateFramingOptIn(defaults)
         collapsedSections = stored.collapsedSections ?? []
         expandedSections = stored.expandedSections ?? []
         shortcuts = stored.shortcuts.validationProblems().isEmpty ? stored.shortcuts : ShortcutProfile()

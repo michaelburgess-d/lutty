@@ -10,7 +10,6 @@ struct AudioPanel: View {
     }
 
     var body: some View {
-        EnhanceBar(workspace: workspace)
         if workspace.audioChannelCount > 0 {
             trackHeader
             if workspace.grade.audio.removed {

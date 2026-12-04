@@ -19,7 +19,6 @@ struct StylesPanel: View {
     }
 
     var body: some View {
-        EnhanceBar(workspace: workspace)
         // Style Layers comes first and stays short: its rows, then the selected layer's settings only when opened
         // or while painting. The stack, its order and any brush layer stay in view at 1280x820 and in compact
         // windows while the library below is browsed or a layer is painted.

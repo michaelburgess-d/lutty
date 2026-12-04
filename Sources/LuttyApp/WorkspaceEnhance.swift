@@ -2,7 +2,7 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-// One-press Enhance, stage 1 (Plans/90-one-press-enhance.md): the Enhance bar's run, its per-file receipts and the
+// One-press Enhance, stage 1 (Plans/90-one-press-enhance.md): the Enhance control's run, its per-file receipts and the
 // chip toggles. Enhance only sets existing Grade fields through ordinary edits, so preview, export, recipes,
 // Undo and Automation read the result like any other edit. Receipts are session-only and never saved. Frame and
 // Audio opt-outs are saved per file in the library (`EnhanceRecord`), outside the edit and its history.
@@ -56,16 +56,37 @@ extension EnhanceStep {
     }
 }
 
-/// The Enhance menu's ticks, separately for stills and video. A preference, never part of an edit.
+/// The steps Enhance runs, chosen in Settings › Editing › Enhance separately for stills and video. A preference,
+/// never part of an edit.
 enum EnhancePreferences {
     static func key(video: Bool) -> String { video ? "LuttyEnhanceStepsVideo" : "LuttyEnhanceStepsStill" }
+    private static let framingOptInKey = "LuttyEnhanceFramingOptIn"
 
-    /// Stage 1 steps need no download, so every offered step is ticked until the user unticks it.
+    /// Until the user chooses, the core defaults: Level & Frame, which crops, is opt-in.
     static func steps(video: Bool, stored: String? = nil) -> [EnhanceStep] {
         let offered = EnhanceStep.offered(video: video)
-        guard let raw = stored ?? UserDefaults.standard.string(forKey: key(video: video)) else { return offered }
+        guard let raw = stored ?? UserDefaults.standard.string(forKey: key(video: video)) else {
+            return offered.filter(EnhanceStep.defaultSteps.contains)
+        }
         let chosen = Set(raw.split(separator: ",").compactMap { EnhanceStep(rawValue: String($0)) })
         return offered.filter(chosen.contains)
+    }
+
+    /// Level & Frame became opt-in on 2026-12-04. Choices saved before then, when it was ticked by default, lose it
+    /// once; ticking it again afterwards keeps it.
+    static func migrateFramingOptIn(_ defaults: UserDefaults = .standard) {
+        guard !defaults.bool(forKey: framingOptInKey) else { return }
+        defaults.set(true, forKey: framingOptInKey)
+        for video in [false, true] {
+            guard let raw = defaults.string(forKey: key(video: video)) else { continue }
+            let chosen = Set(raw.split(separator: ",").compactMap { EnhanceStep(rawValue: String($0)) })
+            defaults.set(encode(chosen.subtracting([.frame])), forKey: key(video: video))
+        }
+    }
+
+    /// Clears the saved choices, so both kinds of media run the defaults again.
+    static func reset(_ defaults: UserDefaults = .standard) {
+        for video in [false, true] { defaults.removeObject(forKey: key(video: video)) }
     }
 
     static func encode(_ steps: Set<EnhanceStep>) -> String {
@@ -132,15 +153,19 @@ struct EnhanceReceipt {
 
 @MainActor
 extension Workspace {
-    static let enhanceTabs: Set<Page> = [.media, .looks, .picture, .audio]
+    /// The editing tabs, where the preview shows one file and its controls overlay offers Enhance.
+    static let enhanceTabs: Set<Page> = [.media, .looks, .picture, .audio, .text, .export]
 
-    /// Why Enhance cannot run now, shared by the bar, the `E` shortcut and the palette. Nil means it can.
+    /// Why Enhance cannot run now, shared by the preview's Enhance control, the `E` shortcut and the palette. Nil
+    /// means it can.
     var enhanceUnavailableReason: String? {
-        guard Self.enhanceTabs.contains(page) else { return "Enhance works on the Media, Styles, Picture and Audio tabs." }
+        guard Self.enhanceTabs.contains(page) else {
+            return "Enhance works on the Media, Styles, Picture, Audio, Text and Export tabs."
+        }
         guard let selection else { return "Select a photo or video to enhance." }
         if previewLoadFailed { return "This file couldn’t be opened, so there is nothing to enhance." }
         if EnhancePreferences.steps(video: GradeEngine.isVideo(selection)).isEmpty {
-            return "Tick at least one step in the Enhance menu."
+            return "Choose at least one correction in Settings › Editing › Enhance."
         }
         return nil
     }
@@ -501,6 +526,13 @@ extension Workspace {
     }
 
     /// Opens the tab and control that own a step's setting.
+    /// Opens Settings › Editing, where the Enhance section chooses the corrections.
+    func openEnhanceSettings() {
+        OptionTooltips.dismissAll()
+        page = .settings
+        paletteJump.begin(.toolSettings, page: .settings, selection: nil)
+    }
+
     func openEnhanceOwner(_ step: EnhanceStep) {
         page = step.barPage
         if step == .frame, page == .picture, !cropEditing { beginCrop() }

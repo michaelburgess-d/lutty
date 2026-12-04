@@ -3,7 +3,8 @@ import Foundation
 
 /// How much of the left-hand column the tray's media selector takes.
 public enum SelectorSize: String, Codable, CaseIterable, Sendable {
-    /// No selector. The preview's controls overlay offers Show Media instead.
+    /// Collapsed to a thin bar at the bottom of the tray (`PreviewLayout.collapsedSelectorHeight`) that says how many
+    /// files there are and brings the selector back with one click.
     case hidden
     /// One row of thumbnails (the former `PreviewGallery.filmstrip`).
     case strip
@@ -26,7 +27,7 @@ public enum SelectorSize: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// Thumbnail rows: none when hidden, one or two for the strip and rows. `nil` for the grid, whose rows fill
+    /// Thumbnail rows: none when collapsed, one or two for the strip and rows. `nil` for the grid, whose rows fill
     /// its height and scroll.
     public var rowCount: Int? {
         switch self {
@@ -72,21 +73,11 @@ public enum OverlayAnchor: String, Codable, CaseIterable, Sendable {
         CGPoint(x: unitPoint.x * size.width, y: unitPoint.y * size.height)
     }
 
-    /// The anchor nearest to `point` in an area of `size` (top-left origin, Y down). Points outside the area snap
-    /// to its nearest edge or corner, and an empty area snaps to the centre.
-    public static func nearest(to point: CGPoint, in size: CGSize) -> OverlayAnchor {
-        func step(_ value: CGFloat, _ length: CGFloat) -> Int {
-            guard length > 0, value.isFinite else { return 1 }
-            let unit = min(1, max(0, value / length))
-            return unit < 0.25 ? 0 : (unit <= 0.75 ? 1 : 2)
-        }
-        return allCases[step(point.y, size.height) * 3 + step(point.x, size.width)]
-    }
 }
 
-/// Preview chrome that the user can move, lock and hide. Text overlays and crop handles are edits, not these.
+/// Preview chrome that the user can move and hide. Text overlays and crop handles are edits, not these.
 public enum PreviewOverlay: String, Codable, CaseIterable, Sendable {
-    /// Clean Up, Full Screen, Single | Multi, Multi paging and Show Media.
+    /// Single | Multi, Enhance, Clean Up, Full Screen and Multi paging.
     case controls
     /// The current file's name, size, time code and style.
     case info
@@ -99,16 +90,15 @@ public enum PreviewOverlay: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Where one overlay sits. A `locked` key from older preferences is ignored: overlays move only when asked, from
+/// their context menu, Settings or the CLI, so there is nothing to lock.
 public struct PreviewOverlayPlacement: Codable, Equatable, Sendable {
     public var anchor: OverlayAnchor
     public var hidden: Bool
-    /// A locked overlay cannot be dragged.
-    public var locked: Bool
 
-    public init(anchor: OverlayAnchor, hidden: Bool = false, locked: Bool = false) {
+    public init(anchor: OverlayAnchor, hidden: Bool = false) {
         self.anchor = anchor
         self.hidden = hidden
-        self.locked = locked
     }
 }
 
@@ -198,7 +188,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     }
 
     private enum PlacementKeys: String, CodingKey {
-        case anchor, hidden, locked
+        case anchor, hidden
     }
 
     public init(from decoder: Decoder) throws {
@@ -224,7 +214,6 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
                 var placement = overlay.defaultPlacement
                 if let anchor = try? fields.decodeIfPresent(OverlayAnchor.self, forKey: .anchor) { placement.anchor = anchor }
                 if let hidden = try? fields.decodeIfPresent(Bool.self, forKey: .hidden) { placement.hidden = hidden }
-                if let locked = try? fields.decodeIfPresent(Bool.self, forKey: .locked) { placement.locked = locked }
                 overlays[overlay] = placement
             }
         }

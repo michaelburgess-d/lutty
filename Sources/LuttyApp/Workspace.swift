@@ -1060,7 +1060,7 @@ final class Workspace: ObservableObject {
     lazy var multiPreview = MultiPreviewModel(workspace: self)
 
     // MARK: Enhance storage (WorkspaceEnhance.swift)
-    /// Session-only results per file, read by the Enhance bar's chips. Never saved. Saved Frame and Audio opt-outs
+    /// Session-only results per file, read by the Enhance control's chips. Never saved. Saved Frame and Audio opt-outs
     /// live in `snapshot.enhanceByFile`; this revision redraws the bar when one changes without an edit.
     @Published var enhanceReceipts: [URL: EnhanceReceipt] = [:]
     @Published var enhancePreferenceRevision = 0

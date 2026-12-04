@@ -568,8 +568,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
     private var enhanceUnavailableReason: String? {
         guard state.current != nil else { return "Select media first" }
-        guard ["media", "looks", "picture", "audio"].contains(state.view.page) else {
-            return "Open Media, Styles, Picture or Audio"
+        guard WorkspaceSurface.stagePages.contains(state.view.page) else {
+            return "Open Media, Styles, Picture, Audio, Text or Export"
         }
         return nil
     }

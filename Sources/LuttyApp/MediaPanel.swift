@@ -47,7 +47,6 @@ struct MediaPanel: View {
     }
 
     var body: some View {
-        EnhanceBar(workspace: workspace)
         PhotosImportControl(workspace: workspace) {
             LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder,
                             action: workspace.openFolder)

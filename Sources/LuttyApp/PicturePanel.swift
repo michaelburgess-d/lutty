@@ -56,7 +56,6 @@ struct PicturePanel: View {
     }
 
     var body: some View {
-        EnhanceBar(workspace: workspace)
         InspectorSection(title: "Crop & Framing", symbol: "crop", expanded: Binding(
             get: {
                 if case .crop = tutorials.expected { return true }

@@ -55,9 +55,16 @@ struct WorkspaceTray: View {
             case .none:
                 EmptyView()
             }
-            // Hidden leaves no selector; the strip, rows and grid take the height `PreviewLayout` gives them. The
-            // grid's drag handle measures against the whole column, and the canvas above keeps its minimum.
-            if layout.filmstripHeight > 0 {
+            // Hidden leaves a thin bar that brings the selector back; the strip, rows and grid take the height
+            // `PreviewLayout` gives them. The grid's drag handle measures against the whole column, and the canvas
+            // above keeps its minimum.
+            if layout.selectorCollapsed {
+                collapsedSelector
+                    .frame(height: layout.filmstripHeight)
+                    .background(LuttyTheme.rail)
+                    .accessibilityIdentifier("lutty.tray.mediaSelector")
+                    .devLabel("MediaSelector", row: 1)
+            } else if layout.filmstripHeight > 0 {
                 MediaSelector(workspace: workspace, height: layout.filmstripHeight, columnHeight: layout.trayTop + layout.trayHeight,
                               maximumGridHeight: layout.filmstripHeight + layout.canvasHeight
                                   - LuttyCore.PreviewLayout.minimumCanvasHeightWithGrid)
@@ -71,6 +78,35 @@ struct WorkspaceTray: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Transport and media")
         .accessibilityIdentifier("lutty.tray")
+    }
+
+    /// The hidden selector's bar: one click, or the Show/Hide Media Selector shortcut, brings the strip back.
+    private var collapsedSelector: some View {
+        let count = workspace.trayMedia.count
+        let files = count == 1 ? "1 file" : "\(count.formatted()) files"
+        return Button {
+            workspace.layout.selector = .strip
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
+                Text("Show Media").font(LuttyTheme.secondaryFont.weight(.medium))
+                Text("· " + files + (workspace.libraryFiltersActive ? " shown by the filter" : ""))
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(LuttyTheme.primary)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .top) { Rectangle().fill(LuttyTheme.divider).frame(height: 1).allowsHitTesting(false) }
+        .optionTooltip("Show Media Selector", detail: "Bring back the media selector as one row of thumbnails. Its "
+                       + "size menu also offers two rows or a grid. Applies on every tab.",
+                       action: .toggleMediaSelector)
+        .accessibilityLabel("Show Media Selector")
+        .accessibilityValue(files)
     }
 
     /// The disclosure at the end of the transport row: collapses or expands the clip's moments, video and audio

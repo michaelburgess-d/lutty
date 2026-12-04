@@ -10,7 +10,7 @@ The autos exist but are spread out: Auto colour and tone in Styles, Auto Frame i
 
 ### Where it lives
 
-- **Enhance bar.** One compact row at the top of the Media, Styles, Picture and Audio inspectors. It is the same component in each, so it is always in the same place.
+- **Enhance control.** A labelled **Enhance** button with an arrow in the preview's Controls overlay, on every editing tab (Media, Styles, Picture, Audio, Text and Export). The arrow opens a popover that says what Enhance does and holds the results and step ticks. (Revised 2026-12-04, owner: the earlier Enhance bar at the top of four inspectors moved each tab's title and content and was unclear, so it was removed.)
 - **Shortcut.** `E`, which is unbound today (`⌘E` is Quick Export).
 - **Batch.** An **Enhance** button for the selection.
 - **Media.** An optional per-folder **Enhance on open** setting, beside the existing folder Auto default.
@@ -18,7 +18,7 @@ The autos exist but are spread out: Auto colour and tone in Styles, Auto Frame i
 ### Primary workflow
 
 1. Select a clip and press `E`.
-2. The bar fills with chips as each step finishes: `Colour` `Level −1.8°` `Audio −16 LUFS`.
+2. When the button was clicked, its popover opens with a chip for each result: `Colour` `Level −1.8°` `Audio −16 LUFS`. With `E` the button's icon turns the accent colour instead, and the arrow shows the chips.
 3. The picture and sound update. Press the compare key (grave accent) to see the original.
 4. Click `Level` to switch it off, or click its arrow to jump to Auto Frame in Picture with the crop open.
 5. `⌘Z` once undoes the whole Enhance.
@@ -50,7 +50,7 @@ The first three exist today and make up stage 1. The others join as their plans 
 
 ### Choosing the steps
 
-The Enhance bar's menu lists the steps with a tick each, separately for stills and video. That choice is a preference, not part of any edit. A step that needs a download is never ticked by default.
+**Settings › Editing › Enhance** lists the steps with a tick and a one-line explanation each, separately for stills and video, and has Restore Defaults. The Enhance popover shows which steps run and links there. That choice is a preference, not part of any edit. The defaults are Colour and Audio (`EnhanceStep.defaultSteps`): Level & Frame straightens and crops, so it is opt-in (owner, 2026-12-04). Choices saved before then lose Level & Frame once. The CLI uses the same defaults when `--steps` is omitted. A step that needs a download is never ticked by default.
 
 ## Design
 
@@ -65,14 +65,14 @@ The Enhance bar's menu lists the steps with a tick each, separately for stills a
 ### New files
 
 - `Sources/LuttyCore/Enhance.swift` — `EnhanceStep`, `EnhanceOutcome` (state, summary text, the change), and `Enhance.run(_:steps:)`, which calls the existing analysers and returns the combined change.
-- `Sources/LuttyApp/EnhanceBar.swift` — the chip row and menu.
+- `Sources/LuttyApp/EnhanceControl.swift` — the button, its popover, the chips and the step ticks.
 
 ### Existing files to change
 
 | File | Change |
 |---|---|
 | `Sources/LuttyApp/WorkflowActions.swift` | `enhanceCurrent()`, `enhanceSelection()`, chip toggles. |
-| `Sources/LuttyApp/MediaPanel.swift`, `StylesPanel.swift`, `PicturePanel.swift`, `AudioPanel.swift` | Mount `EnhanceBar` at the top. |
+| `Sources/LuttyApp/PreviewOverlays.swift` | Mount `EnhanceControl` in the Controls overlay. |
 | `Sources/LuttyApp/BatchPanel.swift` | The Enhance button. |
 | `Sources/LuttyCore/Shortcuts.swift` | `.enhance` with default `E`, scope `.asset`. |
 | `Sources/LuttyApp/LuttySettings.swift`, `LibraryStore.swift` | The step preference; `enhance` on `FolderSettings` for Enhance on open. |

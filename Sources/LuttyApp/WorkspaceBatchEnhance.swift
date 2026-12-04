@@ -3,7 +3,7 @@ import LuttyCore
 import SwiftUI
 
 // One-press Enhance for the selection (Plans/90-one-press-enhance.md, stage 2; Plans/55). Batch's Apply section
-// runs it. It runs the same core runner as the Enhance bar on every selected file, including files a filter hides,
+// runs it. It runs the same core runner as the Enhance control on every selected file, including files a filter hides,
 // one source at a time, then commits every change as one undoable "Enhance Selection" edit. Nothing is written
 // until every source has been analysed and rechecked, so Cancel, a selection change or a changed file leaves every
 // edit as it was.
@@ -45,7 +45,7 @@ extension Workspace {
         if batchSelection.isEmpty { return "Select photos or videos first." }
         if automation.running { return "Wait for the running workflow to finish." }
         if EnhancePreferences.steps(video: false).isEmpty && EnhancePreferences.steps(video: true).isEmpty {
-            return "Tick at least one step in the Enhance menu."
+            return "Choose at least one correction in Settings › Editing › Enhance."
         }
         return nil
     }
@@ -260,7 +260,7 @@ extension Workspace {
             applyGradeChanges(changes, grades: grades, label: "Enhance Selection", scope: .batch, enhance: recording)
             if reopenCrop, page == .picture { beginCrop() }
             for receipt in receipts { enhanceReceipts[receipt.asset] = receipt }
-            // Receipts are a session convenience; keep the store bounded, as the Enhance bar does.
+            // Receipts are a session convenience; keep the store bounded, as the Enhance control does.
             while enhanceReceipts.count > 64,
                   let stale = enhanceReceipts.keys.first(where: { $0 != selection && grades[$0] == nil })
                     ?? enhanceReceipts.keys.first(where: { $0 != selection }) {
@@ -294,7 +294,7 @@ extension Workspace {
     }
 }
 
-/// Analyses one selected file off the main actor with the Enhance bar's runner.
+/// Analyses one selected file off the main actor with the Enhance control's runner.
 private enum BatchEnhanceAnalysis {
     static func analyse(_ target: BatchEnhanceTarget, engine: GradeEngine) async throws -> BatchEnhanceItem {
         try Task.checkCancellation()

@@ -26,7 +26,7 @@ enum GenerationShelf: String, CaseIterable, Identifiable {
         switch self {
         case .video: GenerationKind.video.symbol
         case .image: GenerationKind.image.symbol
-        case .cleanup: "wand.and.stars"
+        case .cleanup: "sparkles"
         }
     }
 

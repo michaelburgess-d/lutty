@@ -53,7 +53,7 @@ Layout is a **setting, not an edit**. It is not undoable, not recorded by Automa
 | `inspector` | on, off | on | Off hides the inspector. The rail stays. |
 | `arrangement` | `single`, `multi` | `single` | The preview mode. |
 | `multiPerPage` | 2, 4, 6, 9 | 4 | Cells per Multi page. |
-| `overlays` | per overlay: anchor, hidden, locked | see below | Where the preview's overlays sit. |
+| `overlays` | per overlay: anchor, hidden | see below | Where the preview's overlays sit. Lock was retired on 2026-12-04. |
 
 - `PreviewGallery` maps onto `selector`: `filmstrip` is `strip` and `grid` is `rows`. The app migrates the old `LuttyPreviewGallery` default. `view gallery` and the `toggle-media-grid` UI action keep working.
 - The selector size and arrangement are **global**, not per tab. The selector keeps its place when switching tabs, which plan 55's tests rely on. The owner chose this.
@@ -66,7 +66,7 @@ Layout is a **setting, not an edit**. It is not undoable, not recorded by Automa
 
 The tray's selector has four sizes, chosen from a size control at its left edge, the View menu, shortcuts and the CLI:
 
-- **Hidden.** No selector. A **Show Media** button joins the preview's controls overlay, and the shortcut brings it back.
+- **Hidden.** A thin **Show Media** bar with the file count, at the bottom of the tray. A click or the shortcut brings the strip back. (Revised 2026-12-04: Hidden used to draw nothing and put an icon-only Show Media button in the controls overlay, which was too hard to find.)
 - **Strip.** One row (today's filmstrip).
 - **Rows.** Two compact rows (today's "grid").
 - **Grid.** A vertical grid that takes `gridFraction` of the column. Drag its top edge to resize it. The preview shrinks but keeps at least 120 pt.
@@ -101,12 +101,12 @@ Multi is a view. It changes no edits and records nothing in Automation.
 
 Overlays are preview chrome, not content:
 
-- **Controls:** Clean Up, Full Screen, Single | Multi, Multi paging and Show Media. The default anchor is top trailing.
+- **Controls:** Single | Multi, Enhance ([plan 90](90-one-press-enhance.md)), Clean Up, Full Screen and Multi paging. The default anchor is top trailing.
 - **Info:** the current file's name, size, time code and style. Hidden by default.
 
 Text overlays and crop handles are edits and are not affected. Scopes ([plan 60](60-scopes.md)) will join this list.
 
-Each overlay has a grip. Dragging it snaps to the nearest of nine anchors. Its menu has **Lock** (no dragging), **Hide** and **Reset Position**. A hidden overlay comes back from Settings › UI › Layout, the View menu or the preview's context menu. While cropping, the Controls overlay still hides, as it does today, so it never covers crop handles.
+A right-click on an overlay offers **Move To** (the nine anchors), **Hide** and **Reset Position**. (Revised 2026-12-04, owner: the drag grip and its Lock option were removed. The grip read as stray chrome and its padlock looked out of place.) A hidden overlay comes back from Settings › UI › Layout, the View menu or the preview's context menu. While cropping, the Controls overlay still hides, as it does today, so it never covers crop handles.
 
 ### Collapse and hide
 
@@ -116,7 +116,7 @@ Each overlay has a grip. Dragging it snaps to the nearest of nine anchors. Its m
 | Clip lanes | A disclosure at the end of the transport row | `layout.lanes` |
 | Selector | Its size control (Hidden, Strip, Rows or Grid) | `layout.selector` |
 | Inspector sections | A shared `LuttyDisclosure`, adopted panel by panel | Settings' collapsed set (app only) |
-| Overlays | Grip menu | `layout.overlays` |
+| Overlays | Right-click menu, Settings, View menu | `layout.overlays` |
 
 The rail never hides; it is how every tab is reached. The status line already hides when it has nothing to say.
 
@@ -144,7 +144,7 @@ Proposed for the Unify thread: make the storyboard preview a Single or Multi pre
 
 ## CLI
 
-- `view selector hidden|strip|rows|grid [--fraction F]`, `view lanes on|off`, `view inspector on|off`, `view preview single|multi [--per-page 2|4|6|9] [--page N]`, `view overlay controls|info [--anchor A] [--hidden on|off] [--locked on|off]` and `view layout-reset`.
+- `view selector hidden|strip|rows|grid [--fraction F]`, `view lanes on|off`, `view inspector on|off`, `view preview single|multi [--per-page 2|4|6|9] [--page N]`, `view overlay controls|info [--anchor A] [--hidden on|off]` and `view layout-reset`.
 - `view gallery filmstrip|grid` stays as an alias for `view selector strip|rows`.
 - `view layout` reports the new fields. Every combination of selector size, lanes, inspector and arrangement is covered by core tests of `PreviewLayout` and `MultiPreviewLayout`, and the CLI scenarios check representative layouts on every tab.
 - `ui action` gains `set-selector`, `toggle-lanes`, `toggle-inspector`, `set-arrangement` and `multi-page`, so captures and tutorials can drive them.

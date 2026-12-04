@@ -119,6 +119,11 @@ struct EnhanceTests {
         #expect(Enhance.status(for: grade, source: Self.clip, options: options).map(\.state) == [.off, .ok, .off])
     }
 
+    /// Level & Frame straightens and crops, so it runs only when the user ticks it.
+    @Test func framingIsOptIn() {
+        #expect(EnhanceStep.defaultSteps == [.colour, .audio])
+    }
+
     @Test func savedDeclinesDoNotOverrideManualEdits() throws {
         let legacy = Data(#"{"off":["audio","frame","future-step"]}"#.utf8)
         var record = try JSONDecoder().decode(EnhanceRecord.self, from: legacy)
