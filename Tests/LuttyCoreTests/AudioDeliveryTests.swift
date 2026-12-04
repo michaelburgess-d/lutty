@@ -181,15 +181,18 @@ private func renderer(channels: Int = 1, output: Int? = nil,
 
 // MARK: - Preview tap
 
-/// A source of planar stereo frames that a tap pulls in slices, as an audio mix reader serves it:
-/// every pull in a callback starts at the slice, a pull may read past it, and the reader sizes each
-/// slice from the furthest frame read so far, ending once that reaches the source's end.
+/// Planar stereo source frames served the way a player serves a pre-effects tap: one slice per
+/// callback, each pull starting at the slice with its exact timeline range, silence with valid
+/// ranges after the end, and a zero-length silent slice at the target while a seek completes.
 private final class FakeTapSource {
     let left: [Float]
     let right: [Float]
     var sliceStart = 0
-    var furthest = 0
     var startOfStream = true
+    /// Set by `seek`: the next callback announces the target with a zero-length slice.
+    var announcing = false
+    /// The largest request any pull made.
+    private(set) var largestRequest = 0
 
     init(frames: Int) {
         var noise = TestNoise(seed: 11)
@@ -199,21 +202,57 @@ private final class FakeTapSource {
 
     func seek(to frame: Int) {
         sliceStart = frame
-        furthest = frame
-        startOfStream = true
+        announcing = true
     }
 
     func pull(_ count: Int, _ list: UnsafeMutableAudioBufferListPointer) -> AudioTapPull {
-        let available = max(0, min(count, left.count - sliceStart))
+        largestRequest = max(largestRequest, count)
         for (index, lane) in [left, right].enumerated() {
             let data = list[index].mData!.assumingMemoryBound(to: Float.self)
-            for frame in 0..<available { data[frame] = lane[sliceStart + frame] }
+            for frame in 0..<count {
+                let position = sliceStart + frame
+                data[frame] = !announcing && position < lane.count ? lane[position] : 0
+            }
         }
         let flags: MTAudioProcessingTapFlags = startOfStream ? MTAudioProcessingTapFlags(kMTAudioProcessingTapFlag_StartOfStream) : 0
-        furthest = max(furthest, sliceStart + available)
-        return AudioTapPull(status: noErr, frames: available, flags: flags,
+        let duration = announcing ? 0 : count
+        return AudioTapPull(status: noErr, frames: count, flags: flags,
                             timeRange: CMTimeRange(start: CMTime(value: CMTimeValue(sliceStart), timescale: 48_000),
-                                                   duration: CMTime(value: CMTimeValue(available), timescale: 48_000)))
+                                                   duration: CMTime(value: CMTimeValue(duration), timescale: 48_000)))
+    }
+
+    /// The same frames as a renderer feed: interleaved buffers of 1,000 frames from any frame.
+    var feed: AudioPreviewFeed { ArrayFeed(left: left, right: right) }
+}
+
+private final class ArrayFeed: AudioPreviewFeed {
+    let left: [Float]
+    let right: [Float]
+    init(left: [Float], right: [Float]) {
+        self.left = left
+        self.right = right
+    }
+
+    func start(at frame: Int64) throws -> AudioPreviewFeedReader { Reader(feed: self, position: Int(frame)) }
+
+    final class Reader: AudioPreviewFeedReader {
+        let feed: ArrayFeed
+        var position: Int
+        init(feed: ArrayFeed, position: Int) {
+            self.feed = feed
+            self.position = position
+        }
+
+        func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool {
+            let count = min(1_000, feed.left.count - position)
+            guard count > 0 else { return false }
+            let samples = (0..<count).flatMap { [feed.left[position + $0], feed.right[position + $0]] }
+            try samples.withUnsafeBufferPointer { try body($0, Int64(position)) }
+            position += count
+            return true
+        }
+
+        func cancel() {}
     }
 }
 
@@ -222,33 +261,34 @@ private let planarStereo = AudioStreamBasicDescription(
     mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
     mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
 
-/// Plays `client` the way the reader drives it until the source ends or `limit` slices.
+/// Plays `slices` callbacks of `client` and returns what each delivered, keyed by timeline frame.
 private func play(_ client: AudioPlayerTap, _ source: FakeTapSource, slice: Int = 512,
-                  limit: Int = 10_000) -> (left: [Float], right: [Float]) {
-    var left: [Float] = []
-    var right: [Float] = []
+                  slices: Int) -> [Int: (left: Float, right: Float)] {
+    var played: [Int: (left: Float, right: Float)] = [:]
     let storage = UnsafeMutablePointer<Float>.allocate(capacity: 2 * slice)
     defer { storage.deallocate() }
     let list = AudioBufferList.allocate(maximumBuffers: 2)
     defer { free(list.unsafeMutablePointer) }
     var flags: MTAudioProcessingTapFlags = 0
-    for _ in 0..<limit {
-        let frames = min(slice, source.left.count - source.furthest)
-        guard frames > 0 else { break }
+    for _ in 0..<slices {
         for channel in 0..<2 {
-            list[channel] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4),
+            list[channel] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(slice * 4),
                                         mData: UnsafeMutableRawPointer(storage + channel * slice))
         }
-        let produced = client.process(frames: frames, output: list, flags: &flags, pull: source.pull)
+        let announcing = source.announcing
+        let produced = client.process(frames: slice, output: list, flags: &flags, pull: source.pull)
         source.startOfStream = false
-        left += UnsafeBufferPointer(start: list[0].mData!.assumingMemoryBound(to: Float.self), count: produced)
-        right += UnsafeBufferPointer(start: list[1].mData!.assumingMemoryBound(to: Float.self), count: produced)
-        source.sliceStart += frames
+        source.announcing = false
+        guard !announcing else { continue }
+        let left = list[0].mData!.assumingMemoryBound(to: Float.self)
+        let right = list[1].mData!.assumingMemoryBound(to: Float.self)
+        for frame in 0..<produced { played[source.sliceStart + frame] = (left[frame], right[frame]) }
+        source.sliceStart += slice
     }
-    return (left, right)
+    return played
 }
 
-/// The same chain run offline over `frames` from `start`, with its latency removed.
+/// The same chain run offline over the source from `start`, its latency dropped and its tail drained.
 private func reference(_ source: FakeTapSource, from start: Int, edits: AudioEdits, voiceLatency: Int) -> (left: [Float], right: [Float]) {
     let voice = CountingVoice(channels: 2, latency: voiceLatency)
     var processor = AudioProcessor(edits: edits, rate: 48_000, channels: 2, stages: stages(voice, mode: edits.voiceMode))
@@ -266,42 +306,171 @@ private func reference(_ source: FakeTapSource, from start: Int, edits: AudioEdi
     return ((0..<frames).map { aligned[2 * $0] }, (0..<frames).map { aligned[2 * $0 + 1] })
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func previewTapReadsAheadSoEverySliceIsAligned() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func previewTapPlaysEveryProcessedFrameAtItsTimelinePosition() {
     var edits = AudioEdits()
     edits.voiceMode = .isolate
     edits.gainDB = -2
-    let source = FakeTapSource(frames: 6_000)
+    let frames = 6_000
+    let source = FakeTapSource(frames: frames)
     let voice = CountingVoice(channels: 2, latency: 300)
     let client = AudioPlayerTap.makeClient(edits: edits, gain: 1, boundaries: .empty, channelLabels: nil, channels: 2,
-                                           meterOutput: true, stages: stages(voice, mode: .isolate))
+                                           meterOutput: true, stages: stages(voice, mode: .isolate),
+                                           previewSource: AudioPreviewSource(layout: nil, layoutChannels: nil) { _, _ in source.feed },
+                                           waitsForRenderer: true)
+    client.rendererWaitLimit = 5
     client.prepare(maxFrames: 512, format: planarStereo)
+    defer { client.unprepare() }
     #expect(client.latencySeconds > 300 / 48_000)
 
-    func expectMatches(_ played: (left: [Float], right: [Float]), from start: Int, count: Int? = nil) {
+    func expectMatches(_ played: [Int: (left: Float, right: Float)], from start: Int, through end: Int) {
         let expected = reference(source, from: start, edits: edits, voiceLatency: 300)
-        let frames = count ?? played.left.count
-        #expect(played.left.count >= frames)
-        let leftError = zip(played.left.prefix(frames), expected.left.prefix(frames)).map { abs($0 - $1) }.max() ?? 1
-        let rightError = zip(played.right.prefix(frames), expected.right.prefix(frames)).map { abs($0 - $1) }.max() ?? 1
-        #expect(leftError < 1e-6 && rightError < 1e-6, "slices from \(start) differ by \(leftError), \(rightError)")
+        var worst: Float = 0
+        var missing = 0
+        for frame in start..<end {
+            guard let sample = played[frame] else { missing += 1; continue }
+            worst = max(worst, abs(sample.left - expected.left[frame - start]), abs(sample.right - expected.right[frame - start]))
+        }
+        #expect(missing == 0 && worst < 1e-6, "frames \(start)..<\(end): \(missing) missing, worst error \(worst)")
     }
 
-    // From the start through the end in one run of the chain. The reader stops once the read-ahead
-    // reaches the source's end, so the final latency of the clip is not played.
-    let latency = Int((client.latencySeconds * 48_000).rounded())
-    let whole = play(client, source)
-    #expect(whole.left.count == 6_000 - latency, "played \(whole.left.count) frames")
+    // From the start through the end in one run: the first and last frames play processed in place,
+    // the drained tail included, and the slices after the end are silent.
+    let whole = play(client, source, slices: 14)
+    expectMatches(whole, from: 0, through: frames)
+    #expect((frames..<(14 * 512)).allSatisfy { whole[$0].map { $0.left == 0 && $0.right == 0 } ?? false })
+    #expect(source.largestRequest == 512, "a pull asked for \(source.largestRequest) frames")
     #expect(client.restarts == 1)
-    expectMatches(whole, from: 0)
-    // Seek twice; each restart reads ahead again and returns the processed audio of the same frames.
+    // Seek twice: the player announces each target with an empty slice, and playback resumes there in place.
     for (index, start) in [3_333, 1_000].enumerated() {
         source.seek(to: start)
-        let after = play(client, source, limit: 3)
-        expectMatches(after, from: start, count: 3 * 512)
+        let after = play(client, source, slices: 4)
+        expectMatches(after, from: start, through: start + 3 * 512)
         #expect(client.restarts == 2 + index)
     }
     #expect(client.issue == nil)
     #expect(client.pollMeter() != nil)
+    #expect(client.previewStats?.missingFrames == 0)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func previewTapPlaysItsSourceWhileTheRendererIsNotReady() {
+    var edits = AudioEdits()
+    edits.gainDB = -6
+    let source = FakeTapSource(frames: 4_000)
+    // A feed that never delivers: every frame plays from the tap's source with the gain applied.
+    final class Stalled: AudioPreviewFeed, AudioPreviewFeedReader {
+        func start(at frame: Int64) throws -> AudioPreviewFeedReader { self }
+        func next(_ body: (UnsafeBufferPointer<Float>, Int64) throws -> Void) throws -> Bool { usleep(20_000); return true }
+        func cancel() {}
+    }
+    let client = AudioPlayerTap.makeClient(edits: edits, gain: 1, boundaries: .empty, channelLabels: nil, channels: 2,
+                                           meterOutput: true, stages: nil,
+                                           previewSource: AudioPreviewSource(layout: nil, layoutChannels: nil) { _, _ in Stalled() })
+    client.prepare(maxFrames: 512, format: planarStereo)
+    defer { client.unprepare() }
+    let played = play(client, source, slices: 4)
+    let gain = Float(pow(10, -6.0 / 20))
+    let worst = (0..<2_048).map { abs(played[$0]!.left - source.left[$0] * gain) }.max() ?? 1
+    #expect(worst < 1e-6)
+    #expect(client.previewStats?.missingFrames == 2_048)
+}
+
+private func gainEdits(_ decibels: Double) -> AudioEdits {
+    var edits = AudioEdits()
+    edits.gainDB = decibels
+    return edits
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func tapReportsOnlyFramesEveryLaneHolds() {
+    let client = AudioPlayerTap.makeClient(edits: gainEdits(-3), gain: 1, boundaries: .empty, channelLabels: nil,
+                                           channels: 2, meterOutput: false, stages: nil)
+    client.prepare(maxFrames: 512, format: planarStereo)
+    defer { client.unprepare() }
+    // The left lane has no memory; the right holds four frames followed by guard values.
+    let right = UnsafeMutablePointer<Float>.allocate(capacity: 8)
+    defer { right.deallocate() }
+    right.initialize(repeating: 99, count: 8)
+    let list = AudioBufferList.allocate(maximumBuffers: 2)
+    defer { free(list.unsafeMutablePointer) }
+    list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 0, mData: nil)
+    list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 16, mData: UnsafeMutableRawPointer(right))
+    var flags: MTAudioProcessingTapFlags = 0
+    let produced = client.process(frames: 8, output: list, flags: &flags) { count, buffers in
+        for lane in 0..<2 {
+            let data = buffers[lane].mData!.assumingMemoryBound(to: Float.self)
+            for frame in 0..<count { data[frame] = 0.5 }
+        }
+        return AudioTapPull(status: noErr, frames: count, flags: 0,
+                            timeRange: CMTimeRange(start: .zero, duration: CMTime(value: CMTimeValue(count), timescale: 48_000)))
+    }
+    #expect(produced == 4)
+    #expect(list[0].mData != nil && list[0].mDataByteSize == 16 && list[1].mDataByteSize == 16)
+    #expect((4..<8).allSatisfy { right[$0] == 99 })
+    #expect((0..<4).allSatisfy { right[$0] != 99 })
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func tapReportsAPullThePlayerRefuses() {
+    let client = AudioPlayerTap.makeClient(edits: gainEdits(-3), gain: 1, boundaries: .empty, channelLabels: nil,
+                                           channels: 2, meterOutput: true, stages: nil)
+    client.prepare(maxFrames: 512, format: planarStereo)
+    defer { client.unprepare() }
+    let storage = UnsafeMutablePointer<Float>.allocate(capacity: 1_024)
+    defer { storage.deallocate() }
+    let list = AudioBufferList.allocate(maximumBuffers: 2)
+    defer { free(list.unsafeMutablePointer) }
+    for lane in 0..<2 {
+        list[lane] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 2_048, mData: UnsafeMutableRawPointer(storage + lane * 512))
+    }
+    var flags: MTAudioProcessingTapFlags = 0
+    var requested: [Int] = []
+    let produced = client.process(frames: 512, output: list, flags: &flags) { count, _ in
+        requested.append(count)
+        return AudioTapPull(status: kAudioUnitErr_TooManyFramesToProcess, frames: 0, flags: 0, timeRange: .invalid)
+    }
+    #expect(produced == 0)
+    #expect(requested == [512])
+    #expect(client.issue?.contains("no audio") == true)
+}
+
+/// An Audio Unit that rejects the stream format is absent from the chain: no latency, the filter
+/// path shapes the voice, and the panel names the filter.
+@Test(.fastTest, .timeLimit(.minutes(1))) func voiceStageFallsBackWhenTheUnitRejectsTheFormat() {
+    var edits = AudioEdits()
+    edits.voiceMode = .isolate
+    let topology = AudioProcessor.Topology(neuralDenoise: false, voiceIsolation: true)
+    // `VoiceIsolationUnit.init` returns nil when the unit refuses the format; a unit built for
+    // another channel count is refused by the stages themselves.
+    let refusals: [(Double, Int) -> VoiceRendering?] = [{ _, _ in nil }, { _, _ in CountingVoice(channels: 1, latency: 64) }]
+    for makeVoice in refusals {
+        let rejected = AudioProcessorStages(topology: topology, sampleRate: 48_000, channels: 2, voiceMode: .isolate,
+                                            makeDenoiser: { _, _ in nil }, makeVoice: makeVoice)
+        #expect(!rejected.hasVoiceIsolation && rejected.latencyFrames == 0)
+        var processor = AudioProcessor(edits: edits, rate: 48_000, channels: 2, stages: rejected)
+        var filtered = AudioProcessor(edits: edits, rate: 48_000, channels: 2)
+        #expect(!processor.usesVoiceIsolation && processor.latencyFrames == filtered.latencyFrames)
+        var noise = TestNoise(seed: 21)
+        let input = (0..<2_048).map { _ in Float(0.1 * noise.next()) }
+        func run(_ chain: inout AudioProcessor) -> [Float] {
+            var block = input
+            block.withUnsafeMutableBytes { raw in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2,
+                    mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
+                withUnsafeMutablePointer(to: &list) { chain.process(UnsafeMutableAudioBufferListPointer($0), frames: 1_024) }
+            }
+            return block
+        }
+        #expect(run(&processor) == run(&filtered))
+        let engines = AudioCleanupEngines(neuralDenoise: processor.usesNeuralDenoise,
+                                          voiceIsolation: processor.usesVoiceIsolation)
+        #expect(engines.voiceTitle == "Voice filter")
+
+        // The preview tap reports the same: no voice engine and only the limiter's latency.
+        let client = AudioPlayerTap.makeClient(edits: edits, gain: 1, boundaries: .empty, channelLabels: nil, channels: 2,
+                                               meterOutput: true, stages: rejected)
+        client.prepare(maxFrames: 512, format: planarStereo)
+        #expect(client.preparedEngines?.voiceIsolation == false)
+        #expect(abs(client.latencySeconds - Double(filtered.latencyFrames) / 48_000) < 1e-9)
+        client.unprepare()
+    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func boundaryTapRevalidatesEveryPreparedFormat() {

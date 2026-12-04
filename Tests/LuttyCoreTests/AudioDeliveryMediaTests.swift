@@ -235,7 +235,7 @@ private func export(_ source: URL, grade: Grade, to destination: URL, preset: St
     #expect(abs(lufs + 16) < 0.15, "150 ms clip landed at \(lufs) LUFS")
 }
 
-@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func previewMixPlaysOnTimeAndExportKeepsTheTail() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func previewMixPlaysEveryFrameOfTheExportInPlace() async throws {
     let directory = try scratchDirectory("LuttyPreviewAlign")
     defer { try? FileManager.default.removeItem(at: directory) }
     let frames = 24_000
@@ -263,15 +263,13 @@ private func export(_ source: URL, grade: Grade, to destination: URL, preset: St
     let output = directory.appending(path: "clicks-export.mov")
     try await export(source, grade: grade, to: output, preset: "high-def-video")
     let exported = try await decodeAudio(output)
-    // Preview reads ahead by the chain's latency, so every frame it plays is the export's frame.
-    // The reader ends when that read-ahead reaches the end, so preview stops one latency early;
-    // export flushes the tail.
-    let latency = AudioProcessor(edits: grade.audio, rate: 48_000, channels: 1).latencyFrames
-    #expect(preview.count == frames - latency, "preview played \(preview.count) frames")
+    // Preview renders the export's chain ahead on its own reader, so it plays every frame the
+    // export writes, in place, through the chain's drained tail.
+    #expect(preview.count == frames, "preview played \(preview.count) frames")
     #expect(exported.frames == frames, "exported \(exported.frames) frames")
     let previewClicks = preview.indices.filter { abs(preview[$0]) > 0.2 }
     let exportClicks = exported.samples.indices.filter { abs(exported.samples[$0]) > 0.2 }
-    #expect(previewClicks == [0, 12_345], "preview clicks at \(previewClicks)")
+    #expect(previewClicks == [0, 12_345, frames - 1], "preview clicks at \(previewClicks)")
     #expect(exportClicks == [0, 12_345, frames - 1], "export clicks at \(exportClicks)")
     let difference = zip(preview, exported.samples).map { abs($0 - $1) }.max() ?? 1
     #expect(difference < 1e-4, "preview differed from export by \(difference)")

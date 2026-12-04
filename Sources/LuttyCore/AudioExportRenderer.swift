@@ -126,21 +126,36 @@ final class AudioExportRenderer {
     private var finished = false
     private var scratch: [Float] = []
     private var mapped: [Float] = []
+    /// Export fails on a voice block that could not render; preview plays the chain's aligned dry signal.
+    private let failsOnVoiceError: Bool
+    /// When set, each processed block is metered and its reading is kept for `takeReading`.
+    var measuresOutput = false
+    private var reading: AudioMeterReading?
 
+    /// `limitsAlways` defaults to `limits`. `stages`, built for the delivery's rate and source
+    /// channels, replaces the stages `engines` would build.
     init(edits: AudioEdits, gain: Double, delivery: AudioDeliveryFormat, channelLabels: [AudioChannelLabel]?,
-         limits: Bool = true, engines: AudioProcessor.Engines = .automatic) throws {
+         limits: Bool = true, limitsAlways: Bool? = nil, engines: AudioProcessor.Engines = .automatic,
+         stages: AudioProcessorStages? = nil, failsOnVoiceError: Bool = true) throws {
         let sampleRate = delivery.sampleRate
         guard sampleRate.isFinite, sampleRate >= 1, sampleRate <= Double(Int32.max) else {
             throw LuttyError.message("Audio sample rate is out of range.")
         }
         self.delivery = delivery
         self.sampleRate = sampleRate
+        self.failsOnVoiceError = failsOnVoiceError
         sourceChannels = delivery.sourceChannels
         outputChannels = delivery.outputChannels
-        let chain = AudioProcessor(edits: edits, rate: sampleRate, channels: delivery.sourceChannels,
-                                   normalizedGain: gain, applyLimiter: limits, limitsAlways: limits,
-                                   channelLabels: channelLabels, ceilingDB: delivery.limiterCeilingDB,
-                                   engines: engines)
+        let chain: AudioProcessor = if let stages {
+            AudioProcessor(edits: edits, rate: sampleRate, channels: delivery.sourceChannels,
+                           normalizedGain: gain, applyLimiter: limits, limitsAlways: limitsAlways ?? limits,
+                           channelLabels: channelLabels, ceilingDB: delivery.limiterCeilingDB, stages: stages)
+        } else {
+            AudioProcessor(edits: edits, rate: sampleRate, channels: delivery.sourceChannels,
+                           normalizedGain: gain, applyLimiter: limits, limitsAlways: limitsAlways ?? limits,
+                           channelLabels: channelLabels, ceilingDB: delivery.limiterCeilingDB,
+                           engines: engines)
+        }
         processor = chain
         latencyFrames = chain.latencyFrames
         framesToDrop = chain.latencyFrames
@@ -176,6 +191,29 @@ final class AudioExportRenderer {
 
     var usesNeuralDenoise: Bool { processor.usesNeuralDenoise }
     var usesVoiceIsolation: Bool { processor.usesVoiceIsolation }
+    var voiceFailures: Int { processor.voiceFailures }
+
+    /// Clears the chain and the latency accounting so the next input starts a new run.
+    func restart() {
+        processor.reset()
+        framesToDrop = latencyFrames
+        runStart = nil
+        emittedInRun = 0
+        nextInput = nil
+        finished = false
+        reading = nil
+    }
+
+    /// Changes the parameters smoothly without resetting the chain.
+    func update(edits: AudioEdits, gain: Double) {
+        processor.update(edits: edits, normalizedGain: gain)
+    }
+
+    /// The meter reading of the block processed most recently, once.
+    func takeReading() -> AudioMeterReading? {
+        defer { reading = nil }
+        return reading
+    }
 
     /// BS.1770 channel weights of the delivered layout.
     var outputWeights: [Double] {
@@ -324,10 +362,15 @@ final class AudioExportRenderer {
                                       mData: raw.baseAddress)
             )
             withUnsafeMutablePointer(to: &list) {
-                processor.process(UnsafeMutableAudioBufferListPointer($0), frames: frames)
+                let buffers = UnsafeMutableAudioBufferListPointer($0)
+                if measuresOutput {
+                    reading = processor.processWithMeter(buffers, frames: frames, timestamp: 0)
+                } else {
+                    processor.process(buffers, frames: frames)
+                }
             }
         }
-        if processor.voiceFailures > 0 {
+        if failsOnVoiceError, processor.voiceFailures > 0 {
             throw LuttyError.message("Voice isolation failed while rendering audio.")
         }
         try emit(frames: frames, into: sink)

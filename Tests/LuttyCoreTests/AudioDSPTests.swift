@@ -549,7 +549,9 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     let url = directory.appending(path: "meter.wav")
     try writeMono(tone, to: url)
     let asset = AVURLAsset(url: url)
-    let playback = try #require(try await AudioEditing.playbackSession(for: asset, edits: AudioEdits()))
+    // A reader drives the mix faster than real time, so the taps wait for their renderers.
+    let playback = try #require(try await AudioEditing.playbackSession(for: asset, edits: AudioEdits(),
+                                                                       waitsForRenderer: true))
     var edits = AudioEdits()
     edits.gainDB = 6
     playback.session.update(edits: edits)

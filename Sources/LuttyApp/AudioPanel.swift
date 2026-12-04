@@ -249,7 +249,7 @@ struct AudioPanel: View {
                     .foregroundStyle(LuttyTheme.secondary)
             }
             if let latency = workspace.audioPlaybackSession?.latencySeconds, latency >= 0.005 {
-                Text("Preview reads \(Int((latency * 1_000).rounded())) ms ahead so processed sound stays in sync.")
+                Text("Cleanup delays sound by \(Int((latency * 1_000).rounded())) ms. Preview processes it ahead of playback, so it stays in sync.")
                     .font(.system(size: 11))
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
