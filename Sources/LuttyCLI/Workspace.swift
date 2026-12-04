@@ -169,7 +169,9 @@ struct WorkspaceState: Codable {
         var zoomMode: String?
         var pan = [0.0, 0.0]
 
-        private enum CodingKeys: String, CodingKey { case page, previewMode, previewGallery, zoom, zoomMode, pan }
+        private enum CodingKeys: String, CodingKey {
+            case page, previewMode, previewGallery, layout, multiPage, zoom, zoomMode, pan
+        }
 
         init() {}
 
@@ -178,6 +180,9 @@ struct WorkspaceState: Codable {
             page = Self.page(named: try values.decode(String.self, forKey: .page))
             previewMode = try values.decodeIfPresent(PreviewMode.self, forKey: .previewMode)
             previewGallery = try values.decodeIfPresent(PreviewGallery.self, forKey: .previewGallery)
+            // Layout is a preference: an unreadable value falls back to the defaults rather than failing the workspace.
+            layout = (try? values.decodeIfPresent(LayoutPreferences.self, forKey: .layout)) ?? nil
+            multiPage = (try? values.decodeIfPresent(Int.self, forKey: .multiPage)) ?? nil
             zoom = try values.decode(Double.self, forKey: .zoom)
             zoomMode = try values.decodeIfPresent(String.self, forKey: .zoomMode)
             pan = try values.decode([Double].self, forKey: .pan)
