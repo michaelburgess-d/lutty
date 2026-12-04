@@ -45,6 +45,9 @@ struct StyleTile: View {
                 .accessibilityHidden(true)
             }
         }
+        .contextMenu {
+            if workspace.selection != nil { StyleTileMenu(workspace: workspace, look: look) }
+        }
         .disabled(workspace.selection == nil)
         .background {
             if let look, layer != nil {
@@ -79,6 +82,7 @@ struct StyleTile: View {
                         Button(enabled ? "Disable Style" : "Add Style to Stack") {
                             workspace.activateStyleTile(look, mode: .toggle)
                         }
+                        Button("Brush In Style") { workspace.brushInStyle(look) }
                     }
                 }
         }
@@ -98,7 +102,9 @@ struct StyleTile: View {
 
     private var tooltip: String {
         guard look != nil else { return "Clear the style stack. Undo restores the previous layers." }
-        return workspace.styleTooltip(title, look: look) + "\nHover to preview on the current media. Double-click to stack."
+        let use = workspace.brushEditing ? "Click to paint with this style instead." : "Click to use it alone, double-click to stack it."
+        return workspace.styleTooltip(title, look: look)
+            + "\nHover to preview it over the current stack. \(use) Right-click to brush it in or adjust it."
     }
 
     private func label(for layer: StyleLayerDecision?) -> String {

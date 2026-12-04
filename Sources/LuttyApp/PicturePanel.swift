@@ -81,7 +81,8 @@ struct PicturePanel: View {
             perspectiveAndLens
         }
 
-        InspectorSection(title: "Picture Controls", symbol: "slider.horizontal.3", expanded: $showAdjustments) {
+        // Tone and colour sliders moved to Styles as Style Controls; Picture keeps framing and the viewer zoom.
+        InspectorSection(title: "Viewer", symbol: "plus.magnifyingglass", expanded: $showAdjustments) {
             HStack {
                 Text("Zoom")
                 Spacer()
@@ -97,9 +98,17 @@ struct PicturePanel: View {
             }
             .disabled(workspace.cropEditing || workspace.selection == nil)
 
-            PictureAdjustmentControls(adjustments: $workspace.grade.picture,
-                                      onEditingChanged: workspace.automation.sliderEditing)
-                .disabled(workspace.selection == nil)
+            HStack(spacing: 6) {
+                Text("Exposure, color and detail are Style Controls in Styles.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                LuttyIconButton(title: "Open Style Controls", systemImage: "slider.horizontal.3",
+                                detail: "Open Styles to adjust exposure, color, tone and detail.") {
+                    workspace.page = .looks
+                }
+            }
         }
     }
 

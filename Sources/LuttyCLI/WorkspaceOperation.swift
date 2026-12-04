@@ -160,6 +160,8 @@ struct WorkspaceOperation {
              "picture stretch", "picture distortion", "picture lens", "picture swap-orientation",
              "picture variant", "picture geometry":
             return try await editGeometry()
+        case "style auto":
+            return try await autoStyleControls()
         case "grade analyze":
             let file = URL(fileURLWithPath: try state.item(command["file"]))
             return (try json(await GradeEngine().analyze(source: file, with: state.decision(file.path).grade(library: state.styleURLs))), nil)
@@ -387,6 +389,48 @@ struct WorkspaceOperation {
         decision.rectangle = [updated.minX, updated.minY, updated.width, updated.height]
         state.decisions[file] = decision
         return (try json(decision), state)
+    }
+
+    /// Sets Style Controls from each file's own pixels, as the Auto button in Styles does. Controls outside
+    /// `--controls`, and controls the method does not estimate, keep their values.
+    private mutating func autoStyleControls() async throws -> (Any, WorkspaceState?) {
+        guard command["file"] == nil || command["scope"] == nil else {
+            throw CLIError.usage("Choose either --file or --scope.")
+        }
+        let method: StyleAutoMethod
+        if let name = command["method"] {
+            guard let chosen = StyleAutoMethod(rawValue: name) else {
+                throw CLIError.usage("Method must be " + StyleAutoMethod.allCases.map(\.rawValue).joined(separator: ", ") + ".")
+            }
+            method = chosen
+        } else {
+            method = .standard
+        }
+        let controls: Set<StyleAutoControl>
+        do { controls = try command["controls"].map(StyleAutoControl.parse) ?? StyleAutoControl.all }
+        catch { throw CLIError.usage(error.localizedDescription) }
+        let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
+        let files: [String]
+        if let file = command["file"] { files = [try state.item(file)] }
+        else { files = try state.scope(command["scope"] ?? "current") }
+        var results: [[String: Any]] = []
+        for file in files {
+            var decision = state.decision(file)
+            let grade = try decision.grade(library: state.styleURLs)
+            let source = URL(fileURLWithPath: file)
+            let editedTime = GradeEngine.isVideo(source) ? (time ?? (file == state.current ? state.transport.time : nil)) : nil
+            let estimate = try await GradeEngine().estimateStyleControls(source: source, grade: grade, method: method,
+                                                                         editedTime: editedTime)
+            let picture = estimate.applying(to: grade.picture, controls: controls)
+            decision.picture = picture == PictureAdjustments() && decision.picture == nil ? nil : picture
+            state.decisions[file] = decision
+            results.append(["file": file, "picture": try json(picture), "estimate": try json(estimate),
+                            "applied": StyleAutoControl.allCases.filter {
+                                controls.contains($0) && estimate.controls.contains($0)
+                            }.map(\.rawValue)])
+        }
+        return (["method": method.rawValue, "files": files, "results": results],
+                command["dry-run"] == nil ? state : nil)
     }
 
     private mutating func editGeometry() async throws -> (Any, WorkspaceState?) {

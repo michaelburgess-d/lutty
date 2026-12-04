@@ -243,6 +243,13 @@ final class Workspace: ObservableObject {
     @Published var selectedStyleLayer: UUID?
     @Published var selectedTextOverlay: UUID?
     @Published var styleBrush = StyleBrushSettings()
+    /// True while Auto Style Controls measures the picture.
+    @Published var styleAutoRunning = false
+    /// The last Auto Style Controls result, kept so the panel can explain each value.
+    @Published var styleAutoReport: StyleAutoReport?
+    var styleAutoTask: Task<Void, Never>?
+    /// Set while Auto Style Controls commits, so a recording stores the method and controls, not the numbers.
+    var recordedStyleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)?
 
     var activeBrushMask: StyleMaskMode? {
         guard page == .looks, styleBrush.enabled, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
@@ -326,7 +333,7 @@ final class Workspace: ObservableObject {
         return StyleLayerDecision(id: originalStyleID, name: look.title, styleKey: key, strength: grade.strength)
     }
 
-    private func promoteLegacyStyle(in settings: inout Grade) {
+    func promoteLegacyStyle(in settings: inout Grade) {
         guard let old = settings.look, let key = styleToken(old) else { return }
         settings.styleLayers.insert(.init(name: old.title, styleKey: key, strength: settings.strength), at: 0)
         settings.look = nil
@@ -334,6 +341,16 @@ final class Workspace: ObservableObject {
 
     func activateStyleTile(_ look: Cube?, mode: StyleTileSelection = .only) {
         cancelStylePreview()
+        // While a brush layer is being painted, clicking a style paints with it instead of replacing the stack.
+        if mode == .only, let look, brushEditing, let target = selectedStyleLayer {
+            guard let key = styleToken(look) else { return }
+            var settings = grade
+            StyleStackEditing.assign(key: key, name: look.title, toLayer: target, in: &settings.styleLayers)
+            if settings.styleLayers != grade.styleLayers {
+                edit("Brush with " + look.title, scope: .styles, grade: settings)
+            }
+            return
+        }
         if styleBrush.enabled { styleBrush.enabled = false }
         var settings = grade
         if let look {
@@ -397,14 +414,15 @@ final class Workspace: ObservableObject {
         if selectedStyleLayer != id { selectedStyleLayer = id }
     }
 
+    /// Shows the hovered style over the committed stack without changing it. See `StyleStackEditing.audition`.
     func applyHoverStyle(to settings: inout Grade) {
         guard let preview = styleHoverPreview else { return }
-        settings.look = nil
-        settings.styleLayers = []
-        guard let look = preview.look, let key = styleToken(look) else { return }
-        var layer = tileStyle(look) ?? StyleLayerDecision(id: preview.id, name: look.title, styleKey: key)
-        layer.enabled = true
-        settings.styleLayers = [layer]
+        let key = styleToken(preview.look)
+        if preview.look != nil, key == nil { return }
+        promoteLegacyStyle(in: &settings)
+        settings.styleLayers = StyleStackEditing.audition(
+            key: key, name: preview.look?.title ?? "Original", previewID: preview.id,
+            brushTarget: brushEditing ? selectedStyleLayer : nil, in: settings.styleLayers)
     }
 
     var visibleStyles: [Cube] {
@@ -554,7 +572,8 @@ final class Workspace: ObservableObject {
                         automation.capture(asset: selection, before: oldValue, after: grade,
                                            title: intent.label, mergeKey: merge,
                                            resetCuts: editIntent?.resetCuts ?? false,
-                                           autoFrameMode: editIntent == nil ? nil : recordedAutoFrameMode)
+                                           autoFrameMode: editIntent == nil ? nil : recordedAutoFrameMode,
+                                           styleAuto: editIntent == nil ? nil : recordedStyleAuto)
                     }
                 }
                 updateSavedDecision()
@@ -711,7 +730,7 @@ final class Workspace: ObservableObject {
             original.customCropRatio != grade.customCropRatio || original.cropVariants != grade.cropVariants {
             return ("Change Crop", .picture)
         }
-        if original.picture != grade.picture { return ("Adjust Picture", .picture) }
+        if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
         if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id {
             return ("Change Input Style", .styles)
         }

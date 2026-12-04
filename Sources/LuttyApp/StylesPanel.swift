@@ -5,7 +5,11 @@ struct StylesPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
     @AppStorage("LuttyStylesShowPresets") private var showPresets = true
-    @AppStorage("LuttyStylesShowAdjustments") private var showAdjustments = false
+    @AppStorage("LuttyStylesShowControls") private var showControls = true
+    @AppStorage("LuttyStylesShowLayers") private var showLayers = true
+    @AppStorage("LuttyStylesShowAdjustments") private var showSource = false
+    @AppStorage("LuttyStyleAutoMethod") private var autoMethod = StyleAutoMethod.standard
+    @State private var showAutoNotes = false
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
@@ -55,7 +59,27 @@ struct StylesPanel: View {
             showPresets = true
             searchFocused = true
         }
-        InspectorSection(title: "Style Adjustments", symbol: "slider.horizontal.3", expanded: $showAdjustments) {
+
+        InspectorSection(title: "Style Controls", symbol: "slider.horizontal.3", expanded: $showControls) {
+            autoRow
+            autoNotes
+            PictureAdjustmentControls(adjustments: $workspace.grade.picture,
+                                      onEditingChanged: workspace.automation.sliderEditing,
+                                      onAuto: { workspace.runAutoStyleControls([$0]) },
+                                      autoNotes: currentAutoNotes)
+                .disabled(workspace.selection == nil)
+        }
+
+        InspectorSection(title: "Style Layers", symbol: "square.3.layers.3d", expanded: $showLayers) {
+            StyleLayerControls(layers: $workspace.grade.styleLayers, selectedID: $workspace.selectedStyleLayer,
+                               brush: $workspace.styleBrush, choices: workspace.styleLayerChoices,
+                               onEditingChanged: workspace.automation.sliderEditing,
+                               onBrushIn: { workspace.brushInStyle(key: $0.id, title: $0.title) },
+                               rowMenu: { AnyView(StyleLayerMenu(workspace: workspace, layer: $0)) })
+                .disabled(workspace.selection == nil)
+        }
+
+        InspectorSection(title: "Source & Recipes", symbol: "gearshape.2", expanded: $showSource) {
             if workspace.isVideo {
                 LuttyPicker("Input", selection: $workspace.grade.input,
                             choices: InputProfile.allCases.map { .init($0, $0.title) })
@@ -73,8 +97,10 @@ struct StylesPanel: View {
                 }
             }
             HStack {
-                LuttyPicker("Auto", selection: $workspace.grade.autoMode,
+                LuttyPicker("Source Auto", selection: $workspace.grade.autoMode,
                             choices: AutoMode.allCases.map { .init($0, $0.title) })
+                    .optionTooltip("Source Auto", detail: "Normalize the source's exposure and white balance before "
+                        + "the Style Controls. Style Controls Auto sets editable slider values instead.")
                 if workspace.currentFolder != nil {
                     LuttyIconButton(title: "Use Settings for New Media", systemImage: "folder.badge.gearshape",
                                     action: workspace.saveFolderDefaults)
@@ -82,17 +108,98 @@ struct StylesPanel: View {
             }
             if let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off {
                 let exposure = adjustment.exposureStops.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)))
-                Text("Auto exposure \(exposure) EV").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                Text("Source exposure \(exposure) EV").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .help("White balance gains: " + adjustment.whiteBalanceGains.map {
                         $0.formatted(.number.precision(.fractionLength(2)))
                     }.joined(separator: " / "))
             }
-            StyleLayerControls(layers: $workspace.grade.styleLayers, selectedID: $workspace.selectedStyleLayer,
-                               brush: $workspace.styleBrush, choices: workspace.styleLayerChoices,
-                               onEditingChanged: workspace.automation.sliderEditing)
-                .disabled(workspace.selection == nil)
             RecipeControls(workspace: workspace, batch: false)
         }
+    }
+
+    // MARK: Auto Style Controls
+
+    private var autoRow: some View {
+        HStack(spacing: 6) {
+            LuttyIconButton(title: "Auto", systemImage: "wand.and.stars",
+                            detail: "Set exposure, color temperature, brilliance and tone from this picture using "
+                                + "the \(autoMethod.title) method. The values stay editable and Undo restores the previous ones.",
+                            showsTitle: true) {
+                workspace.runAutoStyleControls(method: autoMethod)
+            }
+            LuttyIconMenu(title: "Auto Options", systemImage: "chevron.down",
+                          detail: "Run Auto for some controls, or choose the method Auto uses.") {
+                Section("Auto") {
+                    Button("All Supported Controls") { workspace.runAutoStyleControls(method: autoMethod) }
+                    Button("Exposure") { workspace.runAutoStyleControls([.exposure], method: autoMethod) }
+                    Button("Temperature (Warmth & Tint)") {
+                        workspace.runAutoStyleControls(StyleAutoControl.temperature, method: autoMethod)
+                    }
+                    Button("Brilliance") { workspace.runAutoStyleControls([.brilliance], method: autoMethod) }
+                    Button("Tone (Exposure, Contrast, Highlights, Shadows, Black Point, Brilliance)") {
+                        workspace.runAutoStyleControls(StyleAutoControl.tone, method: autoMethod)
+                    }
+                    Button("Vibrance") { workspace.runAutoStyleControls([.vibrance], method: autoMethod) }
+                }
+                Section("Method") {
+                    ForEach(StyleAutoMethod.allCases) { method in
+                        Button {
+                            autoMethod = method
+                        } label: {
+                            if autoMethod == method { Label(method.title, systemImage: "checkmark") }
+                            else { Text(method.title) }
+                        }
+                        .help(method.summary)
+                    }
+                }
+            }
+            if workspace.styleAutoRunning {
+                ProgressView().controlSize(.small).accessibilityLabel("Measuring")
+            }
+            Spacer(minLength: 0)
+            Text(autoMethod.title)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .optionTooltip("\(autoMethod.title) Method", detail: autoMethod.summary)
+        }
+        .disabled(workspace.selection == nil || workspace.styleAutoRunning)
+    }
+
+    @ViewBuilder
+    private var autoNotes: some View {
+        if let report = currentReport, !report.notes.isEmpty {
+            DisclosureGroup(isExpanded: $showAutoNotes) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(report.notes, id: \.control) { note in
+                        Text("\(note.control.title) \(Self.format(note)): \(note.reason)")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } label: {
+                Text("Why Auto chose these values (\(report.estimate.method.title))")
+                    .font(LuttyTheme.secondaryFont)
+            }
+        }
+    }
+
+    private var currentReport: StyleAutoReport? {
+        guard let report = workspace.styleAutoReport, report.asset == workspace.selection else { return nil }
+        return report
+    }
+
+    private var currentAutoNotes: [StyleAutoControl: String] {
+        guard let report = currentReport else { return [:] }
+        return Dictionary(report.notes.map { ($0.control, $0.reason) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private static func format(_ note: StyleAutoEstimate.Note) -> String {
+        if note.control == .exposure {
+            return note.value.formatted(.number.sign(strategy: .always(includingZero: false))
+                .precision(.fractionLength(1...2))) + " EV"
+        }
+        return note.value.formatted(.percent.precision(.fractionLength(0)))
     }
 
     private var tutorialStyle: Cube? {

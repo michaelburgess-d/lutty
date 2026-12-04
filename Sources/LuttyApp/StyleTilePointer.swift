@@ -21,6 +21,18 @@ struct StyleTilePointer: NSViewRepresentable {
         private var pending: Task<Void, Never>?
         private var press: (location: CGPoint, modifiers: NSEvent.ModifierFlags, toggles: Bool)?
 
+        /// Secondary clicks pass through to the tile so its SwiftUI context menu opens.
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            if let event = NSApp.currentEvent {
+                switch event.type {
+                case .rightMouseDown, .rightMouseUp, .rightMouseDragged: return nil
+                case .leftMouseDown where event.modifierFlags.contains(.control): return nil
+                default: break
+                }
+            }
+            return super.hitTest(point)
+        }
+
         override func mouseDown(with event: NSEvent) {
             press = nil
             if event.clickCount > 2 { return }

@@ -88,6 +88,11 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
                     grade = try await GradeEngine().autoFramed(grade, source: source, mode: mode)
                 }
+                if let request = step.styleAutoRequest {
+                    let estimate = try await GradeEngine().estimateStyleControls(source: source, grade: grade,
+                                                                                 method: request.method)
+                    grade.picture = estimate.applying(to: grade.picture, controls: request.controls)
+                }
             }
             return grade
         }
@@ -99,6 +104,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 do {
                     guard step.autoFrameRequest == nil else {
                         throw LuttyError.message("Auto Frame requires source media.")
+                    }
+                    guard step.styleAutoRequest == nil else {
+                        throw LuttyError.message("Auto Style Controls requires source media.")
                     }
                     try step.apply(to: &grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
                 } catch is CancellationError {
@@ -128,7 +136,30 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let text: AutomationStackChange<TextOverlay>?
     private let timeline: TimelineEdits.AutomationChange?
     private let audio: AudioEdits.Change?
+    /// Estimates Style Controls again on each target, instead of copying the recorded numbers.
+    private let styleAuto: StyleAutoRequest?
     fileprivate let dependencyNames: [String: String]
+
+    private struct StyleAutoRequest: Codable, Sendable {
+        let method: StyleAutoMethod
+        let controls: [StyleAutoControl]
+    }
+
+    public var styleAutoRequest: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)? {
+        styleAuto.map { (method: $0.method, controls: Set($0.controls)) }
+    }
+
+    /// A step that runs Auto Style Controls on each target with the given method and controls.
+    public static func autoStyleControlsStep(id: UUID = UUID(), title: String = "Auto Style Controls",
+                                             method: StyleAutoMethod = .standard,
+                                             controls: Set<StyleAutoControl> = StyleAutoControl.all) throws -> Self {
+        let request = StyleAutoRequest(method: method,
+                                       controls: StyleAutoControl.allCases.filter(controls.contains))
+        let step = try Self(id: id, before: Grade(), after: Grade(), title: title, availableStyles: [:],
+                            resetCuts: false, autoFrameMode: nil, styleAuto: request)
+        try step.validate()
+        return step
+    }
 
     private struct CropChange: Codable, Sendable {
         let aspect: String
@@ -185,9 +216,10 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     private init(id: UUID, before: Grade, after: Grade, title: String, availableStyles: [String: Cube],
-                 resetCuts: Bool, autoFrameMode: String?) throws {
+                 resetCuts: Bool, autoFrameMode: String?, styleAuto: StyleAutoRequest? = nil) throws {
         self.id = id
         self.title = title
+        self.styleAuto = styleAuto
         let changedPicture = Self.pictureFields.compactMap { field -> (String, Double)? in
             let value = after.picture[keyPath: field.keyPath]
             return before.picture[keyPath: field.keyPath] == value ? nil : (field.name, value)
@@ -258,7 +290,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     private var isEmpty: Bool {
         picture == nil && crop == nil && auto == nil && input == nil && rendering == nil && technical == nil &&
-            look == nil && strength == nil && styles == nil && text == nil && timeline == nil && audio == nil
+            look == nil && strength == nil && styles == nil && text == nil && timeline == nil && audio == nil &&
+            styleAuto == nil
     }
 
     fileprivate func validate() throws {
@@ -276,6 +309,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             !(crop.autoFrameMode.map { ["auto", "level", "frame", "compose"].contains($0) } ?? true) ||
             !(crop.geometry?.isValid ?? true) {
             throw LuttyError.message("The workflow contains an invalid crop.")
+        }
+        if let styleAuto, styleAuto.controls.isEmpty || Set(styleAuto.controls).count != styleAuto.controls.count {
+            throw LuttyError.message("The workflow contains an invalid Auto Style Controls step.")
         }
         if let picture {
             let valid = picture.allSatisfy { key, value in

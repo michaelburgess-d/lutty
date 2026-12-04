@@ -167,6 +167,14 @@ struct LuttyCLI {
             try encoder.encode(profile).write(to: output, options: .withoutOverwriting)
             return ["output": output.path, "version": profile.version]
         case "export formats": return try json(MediaFormats.capabilities)
+        case "style methods":
+            let methods: [[String: Any]] = StyleAutoMethod.allCases.map { method in
+                ["id": method.rawValue, "name": method.title, "summary": method.summary,
+                 "controls": StyleAutoControl.allCases.filter(method.controls.contains).map(\.rawValue)]
+            }
+            return ["default": StyleAutoMethod.standard.rawValue, "methods": methods,
+                    "controls": StyleAutoControl.allCases.map(\.rawValue),
+                    "groups": ["all", "tone", "color", "temperature"]] as [String: Any]
         case "automation list":
             return ["workflows": try AutomationCommands.savedWorkflows(at: command["library"]).map(AutomationCommands.describe)]
         case "automation inspect":

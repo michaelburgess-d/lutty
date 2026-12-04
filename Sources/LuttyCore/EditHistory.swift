@@ -40,7 +40,7 @@ public struct EditHistoryChange: Sendable {
                 before.technicalLook?.id == after.technicalLook?.id
             return onlyRendering ? "Change Log Rendering" : "Change Input Profile"
         case .auto: return "Change Auto"
-        case .picture: return "Adjust Picture"
+        case .picture: return "Adjust Style Controls"
         case .crop:
             let old = before.geometry.normalized, new = after.geometry.normalized
             if old == new { return "Change Crop" }
@@ -326,8 +326,9 @@ private enum Field: CaseIterable, Sendable {
 
     var scope: EditScope {
         switch self {
-        case .input, .auto, .styles: .styles
-        case .picture, .crop: .picture
+        // Style Controls (the tone and colour sliders) live on the Styles tab; crop and geometry stay on Picture.
+        case .input, .auto, .styles, .picture: .styles
+        case .crop: .picture
         case .text: .text
         case .timeline: .timeline
         case .audio: .audio

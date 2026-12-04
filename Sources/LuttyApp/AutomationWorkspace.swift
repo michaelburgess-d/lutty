@@ -11,6 +11,9 @@ final class AutomationWorkspace: ObservableObject {
         let mergeKey: String?
         let resetCuts: Bool
         var autoFrameMode: AutoFrameMode? = nil
+        /// Set when the edit was Auto Style Controls, so the step measures each target again.
+        var styleAutoMethod: StyleAutoMethod? = nil
+        var styleAutoControls: Set<StyleAutoControl> = []
     }
 
     @Published private(set) var saved: [AutomationWorkflow] = []
@@ -112,14 +115,17 @@ final class AutomationWorkspace: ObservableObject {
     /// Queues a recorded edit. With `autoFrameMode`, the step reruns Auto Frame on each target instead of
     /// copying this asset's crop and geometry.
     func capture(asset: URL, before: Grade, after: Grade, title: String, mergeKey: String?, resetCuts: Bool = false,
-                 autoFrameMode: AutoFrameMode? = nil) {
+                 autoFrameMode: AutoFrameMode? = nil,
+                 styleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)? = nil) {
         guard recordingAsset == asset else { return }
-        if autoFrameMode == nil, let mergeKey, pending?.mergeKey == mergeKey {
+        let reruns = autoFrameMode != nil || styleAuto != nil
+        if !reruns, let mergeKey, pending?.mergeKey == mergeKey {
             pending?.after = after
         } else {
             flushPending()
-            pending = Capture(before: before, after: after, title: title, mergeKey: autoFrameMode == nil ? mergeKey : nil,
-                              resetCuts: resetCuts, autoFrameMode: autoFrameMode)
+            pending = Capture(before: before, after: after, title: title, mergeKey: reruns ? nil : mergeKey,
+                              resetCuts: resetCuts, autoFrameMode: autoFrameMode,
+                              styleAutoMethod: styleAuto?.method, styleAutoControls: styleAuto?.controls ?? [])
         }
         if mergeKey == nil {
             flushPending()
@@ -160,6 +166,10 @@ final class AutomationWorkspace: ObservableObject {
                         throw LuttyError.message("This workflow has reached its step limit.")
                     }
                     let step = try await Task.detached(priority: .utility) { () throws -> AutomationStep? in
+                        if let method = capture.styleAutoMethod {
+                            return try AutomationStep.autoStyleControlsStep(title: capture.title, method: method,
+                                                                            controls: capture.styleAutoControls)
+                        }
                         if let mode = capture.autoFrameMode {
                             let aspect = capture.after.crop
                             return try AutomationStep.autoFrameStep(

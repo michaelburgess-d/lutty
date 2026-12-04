@@ -20,14 +20,32 @@ struct StyleLayerControls: View {
     @Binding var brush: StyleBrushSettings
     let choices: [StyleLayerChoice]
     var onEditingChanged: (Bool) -> Void = { _ in }
+    /// Adds a brush layer for a style above the stack and starts painting. Nil hides the menu.
+    var onBrushIn: ((StyleLayerChoice) -> Void)?
+    /// The context menu for a layer's row: the same adjustments its library tile offers.
+    var rowMenu: ((StyleLayerDecision) -> AnyView)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Style Layers").font(LuttyTheme.sectionFont)
+                Text("Layers").font(LuttyTheme.sectionFont)
                 Spacer()
+                if let onBrushIn {
+                    LuttyIconMenu(title: "Brush In a Style", systemImage: "paintbrush.pointed",
+                                  detail: "Paint another style onto part of the picture. The layers below stay as they are.") {
+                        ForEach(choices) { choice in
+                            Button(choice.title) { onBrushIn(choice) }
+                        }
+                    }
+                }
                 LuttyIconButton(title: "Add Layer", systemImage: "plus",
                                 detail: "Add another style above the current stack.", action: addLayer)
+            }
+            if layers.isEmpty {
+                Text("Click a style in the library to use it, double-click to stack it, or right-click for more.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if !layers.isEmpty {
@@ -62,6 +80,9 @@ struct StyleLayerControls: View {
                                         detail: "Remove this layer and its mask. Undo can restore it.", role: .destructive) {
                             remove(layer.id)
                         }
+                    }
+                    .contextMenu {
+                        if let rowMenu { rowMenu(layer) }
                     }
                 }
             }
