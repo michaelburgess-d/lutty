@@ -96,6 +96,7 @@ enum UnifyCommands {
             if let scope, let state { files = try state.scope(scope) }
             if let workflow {
                 // The same replay the app's "Apply to Unify" uses, from the reel these arguments describe.
+                let draft = options.draft
                 let start = UnifyCommit(files: files.map { URL(fileURLWithPath: $0) }, options: options)
                 let result: UnifyCommit
                 do { result = try workflow.applyingUnify(to: start) }
@@ -103,6 +104,8 @@ enum UnifyCommands {
                 catch { throw CLIError.failed("E_AUTOMATION", error.localizedDescription) }
                 files = result.files.map(\.path)
                 options = result.options
+                // Recipe commits omit the quality setting chosen for this invocation.
+                options.draft = draft
                 try UnifyCommands.checkSoundtrack(options)
             }
             guard !files.isEmpty else { throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.") }

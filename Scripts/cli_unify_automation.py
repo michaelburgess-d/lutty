@@ -103,7 +103,8 @@ def workflow_grades_and_render(cli, root):
                                      grades=[LIFT])))
     keep = dumps({"styling": "keep-edits", "draft": True, "motion": "none", "framing": "fit"})
     brighter, plain = root / "lifted.png", root / "plain.png"
-    cli.call("unify", "frame", brighter, dark, "--options", keep, "--workflow", lifted, without_workspace=True)
+    rendered = cli.call("unify", "frame", brighter, dark, "--options", keep, "--workflow", lifted, without_workspace=True)
+    assert (rendered["width"], rendered["height"]) == (960, 540), rendered
     cli.call("unify", "frame", plain, dark, "--options", keep, without_workspace=True)
     assert sum(rgb(brighter, 480, 270)) > sum(rgb(plain, 480, 270)) + 15, (rgb(brighter, 480, 270), rgb(plain, 480, 270))
     cli.call("workspace", "init")
