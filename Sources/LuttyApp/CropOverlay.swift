@@ -175,8 +175,9 @@ struct CropOverlay: View {
     }
 
     private func pixelSize(of crop: CGRect, framing: PictureFraming) -> (width: Int, height: Int) {
-        let canvas = framing.canvas.size
-        return (max(1, Int((crop.width * canvas.width).rounded())), max(1, Int((crop.height * canvas.height).rounded())))
+        // Rounded edge by edge, as the render rounds it, so the readout is the size that is delivered.
+        let size = framing.pixels(crop).size
+        return (max(1, Int(size.width)), max(1, Int(size.height)))
     }
 
     private func describe(_ crop: CGRect, pixels: (width: Int, height: Int)) -> String {

@@ -178,16 +178,18 @@ public struct Grade: Sendable {
         return crop.rawValue
     }
 
-    /// Look up a saved variant matching a target pixel aspect ratio within 2%.
+    /// Look up the saved variant nearest a target pixel aspect ratio, within 2%.
     public func cropVariant(matchingAspect targetAspect: Double) -> CGRect? {
         guard targetAspect.isFinite, targetAspect > 0 else { return nil }
-        for (key, rect) in cropVariants where CropGeometry.isValid(rect) {
-            let ratio = FrameCrop(rawValue: key)?.ratio ?? FrameCrop.parseRatio(key)
-            if let ratio, abs(ratio - targetAspect) / max(ratio, targetAspect) <= 0.02 {
-                return rect
-            }
+        var best: (error: Double, rect: CGRect)?
+        // Sorted, so two close ratios resolve the same way on every run.
+        for key in cropVariants.keys.sorted() {
+            guard let rect = cropVariants[key], CropGeometry.isValid(rect),
+                  let ratio = FrameCrop(rawValue: key)?.ratio ?? FrameCrop.parseRatio(key) else { continue }
+            let error = abs(ratio - targetAspect) / max(ratio, targetAspect)
+            if error <= 0.02, error < best?.error ?? .infinity { best = (error, rect) }
         }
-        return nil
+        return best?.rect
     }
 
     /// The crop in canvas pixels. The canvas is the source frame after `geometry`, and equals it when there is none.
@@ -244,13 +246,14 @@ public struct GradeEngine: Sendable {
         [.workingColorSpace: rec709, .workingFormat: CIFormat.RGBAh.rawValue, .cacheIntermediates: false]
     }
 
-    public func openStill(_ url: URL, preview: Bool = false, lensCorrection: Bool = false) throws -> CIImage {
+    /// `lensCorrection` applies the lens profile embedded in a RAW file. Core Image has it on by default.
+    public func openStill(_ url: URL, preview: Bool = false, lensCorrection: Bool = true) throws -> CIImage {
         if url.pathExtension.lowercased() == "arw" {
             guard let filter = CIRAWFilter(imageURL: url) else {
                 throw LuttyError.message("macOS could not open this Sony RAW file.")
             }
-            if lensCorrection && filter.isLensCorrectionSupported {
-                filter.isLensCorrectionEnabled = true
+            if filter.isLensCorrectionSupported, filter.isLensCorrectionEnabled != lensCorrection {
+                filter.isLensCorrectionEnabled = lensCorrection
             }
             if preview {
                 let size = filter.nativeSize
@@ -280,28 +283,31 @@ public struct GradeEngine: Sendable {
             auto = adjustment
         }
         if grade.rendersScene {
-            // Auto, exposure and warmth act on scene light, ahead of the rendering curve.
+            // Auto, exposure, warmth and tint act on scene light, ahead of the rendering curve.
             result = renderScene(image, with: grade, auto: auto)
             picture.exposure = 0
             picture.warmth = 0
+            picture.tint = 0
         } else {
             result = normalize(image, with: grade)
             if let auto { result = auto.apply(to: result) }
+        }
+        let framing = grade.framing(in: result.extent)
+        // Optical corrections describe the lens, so they act on the normalized picture, ahead of the colour
+        // edits, the look and the grain that the style layers add.
+        if grade.geometry.removeVignetting || grade.geometry.removeFringing {
+            result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
+                                                  removeFringing: grade.geometry.removeFringing)
         }
         result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.strength.isFinite, grade.strength > 0 {
             result = look.apply(to: result, strength: min(1, grade.strength))
         }
-        let framing = grade.framing(in: result.extent)
         let crop = showFullCanvas ? framing.canvas : grade.cropBounds(in: result.extent)
         result = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop) { key in
             grade.layerStyles[key] ?? StockLook.namedLayerStyles[key]
         }
-        if grade.geometry.removeVignetting || grade.geometry.removeFringing {
-            result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
-                                                  removeFringing: grade.geometry.removeFringing)
-        }
-        if !grade.geometry.isIdentity { result = framing.apply(to: result) }
+        if !grade.geometry.isSpatialIdentity { result = framing.apply(to: result) }
         result = result.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
         // Vignette applies after geometry and crop so it is centred on the delivered frame.
         result = applyVignette(result, amount: grade.picture.vignette)

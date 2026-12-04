@@ -46,12 +46,20 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         Int((100 * pow(2, Self.clamp(exposure, to: -4...4))).rounded())
     }
 
-    /// Exposure and warmth as linear gains, matching the picture kernel. A
+    /// Warmth and Tint as linear white-balance gains. Warmth trades red against blue and
+    /// Tint trades green against magenta (positive is magenta). Both hold the luminance of
+    /// a neutral to within 3%, so neither slider doubles as an exposure control.
+    var whiteBalanceGains: SIMD3<Float> {
+        let warm = Float(Self.clamp(warmth, to: -1...1))
+        let magenta = Float(Self.clamp(tint, to: -1...1))
+        return SIMD3(1 + 0.20 * warm, 1, 1 - 0.22 * warm)
+            * SIMD3(1 + 0.20 * magenta, 1 - 0.08 * magenta, 1 + 0.20 * magenta)
+    }
+
+    /// Exposure, warmth and tint as linear gains, matching the picture kernel. A
     /// scene-referred source applies them ahead of its rendering curve.
     var sceneGains: SIMD3<Float> {
-        let gain = Float(exp2(Self.clamp(exposure, to: -4...4)))
-        let warm = Float(Self.clamp(warmth, to: -1...1))
-        return SIMD3(1 + 0.20 * warm, 1, 1 - 0.22 * warm) * gain
+        whiteBalanceGains * Float(exp2(Self.clamp(exposure, to: -4...4)))
     }
 
     static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
@@ -71,7 +79,6 @@ extension GradeEngine {
         if denoise > 0 {
             image = reduceNoise(image, amount: denoise)
         }
-        let exposure = PictureAdjustments.clamp(adjustments.exposure, to: -4...4)
         let contrast = PictureAdjustments.clamp(adjustments.contrast, to: -1...1)
         let brilliance = PictureAdjustments.clamp(adjustments.brilliance, to: -1...1)
         let blackPoint = PictureAdjustments.clamp(adjustments.blackPoint, to: -1...1)
@@ -79,33 +86,22 @@ extension GradeEngine {
         let vibrance = PictureAdjustments.clamp(adjustments.vibrance, to: -1...1)
         let highlights = PictureAdjustments.clamp(adjustments.highlights, to: -1...1)
         let shadows = PictureAdjustments.clamp(adjustments.shadows, to: -1...1)
-        let warmth = PictureAdjustments.clamp(adjustments.warmth, to: -1...1)
-        let tint = PictureAdjustments.clamp(adjustments.tint, to: -1...1)
-        let hasExtra = blackPoint != 0 || vibrance != 0 || tint != 0
-        let hasBase = [exposure, contrast, brilliance, saturation, highlights, shadows, warmth].contains(where: { $0 != 0 })
-        if hasBase || hasExtra {
-            if hasExtra, let kernel = Self.extendedPictureKernel {
-                image = StyleKernels.apply(kernel, to: image, arguments: [
-                    pow(2, exposure),
-                    CIVector(x: contrast, y: brilliance, z: saturation, w: warmth),
-                    CIVector(x: highlights, y: shadows, z: blackPoint, w: vibrance),
-                    tint
-                ])
-            } else if let kernel = Self.pictureKernel {
-                image = StyleKernels.apply(kernel, to: image, arguments: [
-                    pow(2, exposure),
-                    CIVector(x: contrast, y: brilliance, z: saturation, w: warmth),
-                    CIVector(x: highlights, y: shadows)
-                ])
-            }
+        let gains = adjustments.sceneGains
+        let hasTone = [contrast, brilliance, blackPoint, saturation, vibrance, highlights, shadows]
+            .contains(where: { $0 != 0 })
+        if hasTone || gains != .one, let kernel = Self.pictureKernel {
+            image = StyleKernels.apply(kernel, to: image, arguments: [
+                StyleKernels.vector(gains),
+                CIVector(x: contrast, y: brilliance, z: saturation, w: blackPoint),
+                CIVector(x: highlights, y: shadows, z: vibrance, w: 0)
+            ])
         }
         let definition = PictureAdjustments.clamp(adjustments.definition, to: 0...1)
-        if definition > 0, !extent.isInfinite, !extent.isEmpty {
-            let radius = min(48.0, max(8.0, min(extent.width, extent.height) * 0.04))
-            image = image.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: [
-                "inputRadius": radius,
-                "inputIntensity": definition * 0.65
+        if definition > 0, !extent.isInfinite, !extent.isEmpty, let kernel = Self.definitionKernel {
+            let blurred = image.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [
+                "inputRadius": Self.definitionRadius(for: extent)
             ]).cropped(to: extent)
+            image = StyleKernels.apply(kernel, to: image, arguments: [blurred, definition * 0.65])
         }
         let sharpness = PictureAdjustments.clamp(adjustments.sharpness, to: 0...1)
         if sharpness > 0 {
@@ -142,6 +138,12 @@ extension GradeEngine {
         1.69 * min(6, max(0.5, Self.detailScale(for: extent)))
     }
 
+    /// Definition's local-contrast radius: 2% of the long edge, so a 2400 px preview and a
+    /// full-resolution export enhance the same structures.
+    static func definitionRadius(for extent: CGRect) -> Double {
+        48 * min(6, max(0.05, Self.detailScale(for: extent)))
+    }
+
     private func reduceNoise(_ image: CIImage, amount: Double) -> CIImage {
         let extent = image.extent
         func filtered(_ image: CIImage) -> CIImage {
@@ -173,6 +175,21 @@ extension GradeEngine {
         }
         """)
 
+    /// Luminance-only local contrast. The difference from the blurred surround is soft-limited
+    /// to +/-0.2 and weighted toward the midtones, so for any surround the output stays in
+    /// range, keeps black and white, and rises with the input (slope >= 0.48).
+    private static let definitionKernel = CIColorKernel(source: StyleKernels.rec709 + """
+        kernel vec4 definition(__sample pixel, __sample blurred, float amount) {
+            vec4 p = unpremultiply(pixel);
+            float y = luma(p.rgb);
+            float detail = y - luma(unpremultiply(blurred).rgb);
+            detail /= 1.0 + abs(detail) / 0.2;
+            float t = clamp(y, 0.0, 1.0);
+            float change = amount * detail * 4.0 * t * (1.0 - t);
+            return premultiply(vec4(max(vec3(0.0), p.rgb + vec3(change)), p.a));
+        }
+        """)
+
     private static let pictureKernel = CIColorKernel(source: StyleKernels.rec709 + StyleKernels.pivotContrast + """
         // Endpoint-preserving tone adjustments (vanish at 0 and 1) with strictly
         // positive derivative (>= 0.15) for every slider combination in [-1, 1]^3.
@@ -189,13 +206,53 @@ extension GradeEngine {
                 + 1.80 * brilliance * midtoneWeight;
         }
 
-        kernel vec4 picture(__sample pixel, float gain, vec4 color, vec2 tone) {
+        // Black Point reshapes the toe below encoded middle gray (0.409) and nothing above it.
+        // A positive amount deepens: the slope is >= 1 and values under the new black point
+        // (0.09 at +1) reach 0. A negative amount lifts black to 0.15 with slope >= 0.26.
+        float blackPointToe(float x, float amount) {
+            if (x >= 0.409) { return x; }
+            float weight = 1.0 - max(0.0, x) / 0.409;
+            return max(0.0, x - 0.15 * amount * weight * weight);
+        }
+
+        float cubeRoot(float x) {
+            return x > 0.0 ? pow(x, 1.0 / 3.0) : 0.0;
+        }
+
+        // Vibrance scales Oklab chroma at constant lightness and hue. The gain fades to
+        // nothing as a colour nears full saturation, so muted colours move most, saturated
+        // colours hold and neutrals stay neutral. The result is fitted back into gamut
+        // toward the neutral of equal lightness.
+        vec3 applyVibrance(vec3 rgb, float amount) {
+            float scale = 1.0 + amount * (1.0 - saturation(clamp(rgb, 0.0, 1.0)));
+            vec3 light = linearRGB(rgb);
+            vec3 lms = vec3(cubeRoot(dot(light, vec3(0.4122214708, 0.5363325363, 0.0514459929))),
+                            cubeRoot(dot(light, vec3(0.2119034982, 0.6806995451, 0.1073969566))),
+                            cubeRoot(dot(light, vec3(0.0883024619, 0.2817188376, 0.6299787005))));
+            float lightness = dot(lms, vec3(0.2104542553, 0.7936177850, -0.0040720468));
+            if (lightness <= 0.0) { return rgb; }
+            lms = mix(vec3(lightness), lms, scale);
+            lms = lms * lms * lms;
+            vec3 result = vec3(dot(lms, vec3(4.0767416621, -3.3077115913, 0.2309699292)),
+                               dot(lms, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
+                               dot(lms, vec3(-0.0041960863, -0.7034186147, 1.7076147010)));
+            float neutral = lightness * lightness * lightness;
+            float low = min(result.r, min(result.g, result.b));
+            float high = max(result.r, max(result.g, result.b));
+            float ceiling = max(1.0, max(light.r, max(light.g, light.b)));
+            float fit = 1.0;
+            if (low < 0.0) { fit = min(fit, neutral / (neutral - low)); }
+            if (high > ceiling && neutral < ceiling) { fit = min(fit, (ceiling - neutral) / (high - neutral)); }
+            return displayRGB(max(vec3(0.0), mix(vec3(neutral), result, fit)));
+        }
+
+        // color holds (contrast, brilliance, saturation, blackPoint) and
+        // tone holds (highlights, shadows, vibrance, unused).
+        kernel vec4 picture(__sample pixel, vec3 gains, vec4 color, vec4 tone) {
             vec4 p = unpremultiply(pixel);
             vec3 rgb = max(vec3(0.0), p.rgb);
-            if (gain != 1.0 || color.w != 0.0) {
-                vec3 light = linearRGB(rgb) * gain;
-                light *= vec3(1.0 + 0.20 * color.w, 1.0, 1.0 - 0.22 * color.w);
-                rgb = displayRGB(light);
+            if (gains.r != 1.0 || gains.g != 1.0 || gains.b != 1.0) {
+                rgb = displayRGB(linearRGB(rgb) * gains);
             }
 
             rgb = vec3(
@@ -209,42 +266,18 @@ extension GradeEngine {
                 pivotContrast(rgb.g, slope),
                 pivotContrast(rgb.b, slope)
             );
-            rgb = mix(vec3(luma(rgb)), rgb, 1.0 + color.z);
-            return premultiply(vec4(max(vec3(0.0), rgb), p.a));
-        }
-        """)
-
-    private static let extendedPictureKernel = CIColorKernel(source: """
-        float linearValue(float value) {
-            return value < 0.081 ? value / 4.5 : pow((value + 0.099) / 1.099, 1.0 / 0.45);
-        }
-
-        float displayValue(float value) {
-            return value < 0.018 ? 4.5 * value : 1.099 * pow(value, 0.45) - 0.099;
-        }
-
-        kernel vec4 pictureExtended(__sample pixel, float gain, vec4 color, vec4 tone, float tint) {
-            vec4 p = unpremultiply(pixel);
-            vec3 rgb = vec3(linearValue(p.r), linearValue(p.g), linearValue(p.b)) * gain;
-            rgb *= vec3(1.0 + 0.20 * color.w + 0.10 * tint, 1.0 - 0.16 * tint, 1.0 - 0.22 * color.w + 0.10 * tint);
-            rgb = max(vec3(0.0), rgb);
-            rgb = vec3(displayValue(rgb.r), displayValue(rgb.g), displayValue(rgb.b));
-
-            vec3 luma = vec3(0.2126, 0.7152, 0.0722);
-            float lightness = dot(rgb, luma);
-            float shadowWeight = 1.0 - smoothstep(0.0, 0.66, lightness);
-            float highlightWeight = smoothstep(0.34, 1.0, lightness);
-            float midtoneWeight = max(0.0, lightness * (1.0 - lightness));
-            float brilliance = color.y * (0.65 * midtoneWeight - 0.14 * highlightWeight);
-            float blackWeight = 1.0 - smoothstep(0.0, 0.55, lightness);
-            rgb += 0.20 * tone.y * shadowWeight + 0.24 * tone.x * highlightWeight + brilliance - 0.16 * tone.z * blackWeight;
-            rgb = (rgb - 0.5) * exp2(color.x * 0.85) + 0.5;
-            float mx = max(rgb.r, max(rgb.g, rgb.b));
-            float mn = min(rgb.r, min(rgb.g, rgb.b));
-            float sat = mx > 0.0001 ? (mx - mn) / mx : 0.0;
-            float vib = tone.w * (1.0 - sat);
-            rgb = mix(vec3(dot(rgb, luma)), rgb, max(0.0, 1.0 + color.z + vib));
-            return premultiply(vec4(max(vec3(0.0), rgb), p.a));
+            if (color.w != 0.0) {
+                rgb = vec3(
+                    blackPointToe(rgb.r, color.w),
+                    blackPointToe(rgb.g, color.w),
+                    blackPointToe(rgb.b, color.w)
+                );
+            }
+            rgb = max(vec3(0.0), mix(vec3(luma(rgb)), rgb, 1.0 + color.z));
+            if (tone.z != 0.0) {
+                rgb = applyVibrance(rgb, tone.z);
+            }
+            return premultiply(vec4(rgb, p.a));
         }
         """)
 }

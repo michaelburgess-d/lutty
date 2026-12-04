@@ -311,6 +311,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 decision.customCropRatio = grade.customCropRatio
                 decision.crop = grade.crop == .original && grade.cropRectangle != nil ? "free" : grade.crop.rawValue
                 decision.rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+                // Turns and flips carry the saved crops with the picture.
+                decision.cropVariants = grade.cropVariants.isEmpty ? nil
+                    : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
                 state.decisions[file] = decision
             }
         case .undo: try edits.apply(.undo, scope: nil, through: nil)

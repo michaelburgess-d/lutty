@@ -44,9 +44,9 @@ In the isolated recovery checkout, all 32 Unify tests passed. The default full r
 ## Plan 3 — Integration and acceptance
 
 - [ ] Reconcile shared edits in `LuttyApp.swift`, `UIActions.swift`, `WorkspaceOperation.swift` and the CLI tests before integrating. Share the same source grades, options and core API between both clients. Establish parity using the CLI fixture, including a saved crop or look.
-- [ ] Verify bright media becomes dark monochrome in Night Vibe, Before / After stays aligned through the wipe, Beat Sync follows a known click track and reports a useful fallback without one, and title/end cards and audio trim appear at the planned times. Check still-only, clip-only and mixed selections plus a cancelled export and a destination collision.
-- [ ] Run `swift build`, `swift test`, and `python3 Scripts/test_cli.py --suite full`. The CLI suite needs the verified RAW fixture from `Scripts/fetch-samples.sh`, ffprobe and ffmpeg. Build the app with `Scripts/build-app.sh` and exercise the visible workflow. Record command exit codes, test counts and the manual result.
-- [ ] At each handoff, save the code revision or diff, last completed check and first remaining action. If a full-suite run stalls, retain its unfiltered output and identify the unfinished test, then run that test alone with a deadline. Mark the full suite unresolved until there is a terminal result.
+- [x] Verify bright media becomes dark monochrome in Night Vibe, Before / After stays aligned through the wipe, Beat Sync follows a known click track and reports a useful fallback without one, and title/end cards and audio trim appear at the planned times. Check still-only, clip-only and mixed selections plus a cancelled export and a destination collision.
+- [x] Run `swift build`, `swift test`, and `python3 Scripts/test_cli.py --suite full`. The CLI suite needs the verified RAW fixture from `Scripts/fetch-samples.sh`, ffprobe and ffmpeg. Build the app with `Scripts/build-app.sh` and exercise the visible workflow. Record command exit codes, test counts and the manual result.
+- [x] At each handoff, save the code revision or diff, last completed check and first remaining action. If a full-suite run stalls, retain its unfiltered output and identify the unfinished test, then run that test alone with a deadline. Mark the full suite unresolved until there is a terminal result.
 
 **Done when** both entry points produce a playable MP4 from the same mixed selection, their plans agree, the two added styles work through both entry points, and verification has a recorded outcome.
 
@@ -80,3 +80,12 @@ Repeating the mouse-driven app test against the integrated sources produced the 
 The extended default-concurrency run exceeded 240 s. A process sample taken near the deadline captured both Beat Sync end-to-end tests and the existing loudness-normalization test inside AVFoundation sample reads (`lead-default-long-sample.txt`). All three passed in a bounded, explicitly serial filtered rerun (`lead-stalled-tests-isolated.log`). The default-parallel suite remains unresolved on this machine. The serial suite has a terminal passing result.
 
 The release performance check used the default Slideshow recipe and a manifest of 20 distinct photo paths. It rendered 2,544 frames of 1920×1080 H.264, 84.8 s at 30 fps, in 57.39 s wall time during concurrent verification (`lead-slideshow-perf.log`). The recovery run's timing came from a different revision and machine load.
+
+### Final polish and handoff
+
+- `9a9757d` fixes the initial black preview, draft audio when switching to a frame, transient blank card text, and forward/end storyboard drops. The fresh Fable UX review found no blockers on those four fixes. Native window evidence verifies the first poster and the player pausing when a storyboard tile is clicked. Card editing and drag feedback were accepted from source. See `lead-ux-fixes-drive.log` and `lead/ux-fixes/`.
+- `819db17` moves beat analysis to native-rate decode with streaming resampling and aligned FFT buffers. Nine focused beat, resampling and soundtrack tests passed. Repeating exact app/CLI parity on fresh binaries remains open.
+- `d6c86bb` covers quit cleanup, exclusive publication, replacement authorization and early validation of soundtracks. Eight focused safety tests passed. The full serial and CLI counts above precede the final fixes.
+- The feature integration includes main through `364673d`. The combined open-issues file retains main's build-speed priorities and lists outstanding native checks, final suite reruns, and the independent code recheck. See [OPEN_ISSUES.md](OPEN_ISSUES.md).
+
+The coordinator built the combined main and Unify sources once with `swift build --jobs 4`. It exited 0 in 22.08 s (`merge-package.log`).

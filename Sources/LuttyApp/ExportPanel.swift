@@ -195,6 +195,7 @@ struct ExportPanel: View {
             if workspace.exportAspect == .keep {
                 LuttyPicker("Fill", selection: $workspace.exportFill,
                             choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
+                Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 if workspace.exportFill == .matte {
                     HStack {
                         Text("Matte border").font(LuttyTheme.secondaryFont)
@@ -202,8 +203,13 @@ struct ExportPanel: View {
                         Text(workspace.exportMatteWidth, format: .percent.precision(.fractionLength(0)))
                             .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(.secondary)
                     }
-                    Slider(value: $workspace.exportMatteWidth, in: 0...0.2) { Text("Matte border") }
+                    Slider(value: matteWidth, in: 0...0.2) { Text("Matte border") }
                         .labelsHidden()
+                        .accessibilityValue(workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
+                        .sliderReset("Matte border", value: $workspace.exportMatteWidth,
+                                     to: ProductionExport.defaultMatteWidth)
+                    ColorPicker("Matte color", selection: matteColor, supportsOpacity: false)
+                        .help("The color of the border around the picture.")
                 }
             }
             LuttyPicker("Media scope", selection: Binding(
@@ -228,6 +234,43 @@ struct ExportPanel: View {
                     exportJobRow(job)
                 }
             }
+        }
+    }
+
+    private var fillDetail: String {
+        if workspace.exportPreviewPlan?.preservesAlpha == true {
+            return "PNG and TIFF keep empty space transparent. Fill applies to JPEG and video."
+        }
+        switch workspace.exportFill {
+        case .color: return "Pads empty space with black, or with the JPEG background of a custom still."
+        case .blur: return "Pads empty space with a blurred, darkened copy of the picture."
+        case .matte: return "Frames the picture with a border, sized as a share of the output’s short edge."
+        }
+    }
+
+    /// Whole percent steps, matching the readout and the value the export receives.
+    private var matteWidth: Binding<Double> {
+        Binding {
+            workspace.exportMatteWidth
+        } set: { proposed in
+            let next = min(0.2, max(0, (proposed * 100).rounded() / 100))
+            if next != workspace.exportMatteWidth { workspace.exportMatteWidth = next }
+        }
+    }
+
+    private var matteColor: Binding<Color> {
+        Binding {
+            let rgb = UInt32(workspace.exportMatteColor, radix: 16) ?? 0xffffff
+            return Color(red: Double((rgb >> 16) & 255) / 255,
+                         green: Double((rgb >> 8) & 255) / 255,
+                         blue: Double(rgb & 255) / 255)
+        } set: { color in
+            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            let channels = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map {
+                Int((min(1, max(0, $0)) * 255).rounded())
+            }
+            let hex = String(format: "%02x%02x%02x", channels[0], channels[1], channels[2])
+            if hex != workspace.exportMatteColor { workspace.exportMatteColor = hex }
         }
     }
 

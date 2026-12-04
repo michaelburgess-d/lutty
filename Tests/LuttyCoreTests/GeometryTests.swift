@@ -30,6 +30,29 @@ private func pixel(_ image: CIImage, x: CGFloat, y: CGFloat, engine: GradeEngine
     return value
 }
 
+/// A bitmap-backed image in the working space, from a function of pixel column and row (row 0 at the bottom).
+private func pixels(width: Int, height: Int, _ value: (Int, Int) -> (Float, Float, Float)) -> CIImage {
+    var data = [Float](repeating: 1, count: width * height * 4)
+    for row in 0..<height {
+        for column in 0..<width {
+            let colour = value(column, height - 1 - row)
+            let index = (row * width + column) * 4
+            (data[index], data[index + 1], data[index + 2]) = colour
+        }
+    }
+    return CIImage(bitmapData: Data(bytes: data, count: data.count * 4), bytesPerRow: width * 16,
+                   size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: GradeEngine.rec709)
+}
+
+/// Working-space values of a region, four floats per pixel with the top row first.
+private func values(_ image: CIImage, in rect: CGRect? = nil, engine: GradeEngine) -> [Float] {
+    let bounds = (rect ?? image.extent).integral
+    var result = [Float](repeating: 0, count: Int(bounds.width) * Int(bounds.height) * 4)
+    engine.context.render(image, toBitmap: &result, rowBytes: Int(bounds.width) * 16, bounds: bounds,
+                          format: .RGBAf, colorSpace: GradeEngine.rec709)
+    return result
+}
+
 private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometry {
     var value = PictureGeometry()
     edit(&value)
@@ -143,13 +166,18 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
 @Test func cropsNeverLeaveThePicture() {
     let engine = GradeEngine()
-    let source = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 240, height: 160))
+    // A generated colour has no edge to sample past, so use real pixels.
+    let source = pixels(width: 240, height: 160) { _, _ in (1, 0, 0) }
     let extremes: [PictureGeometry] = [
         geometry { $0.straighten = 45 }, geometry { $0.straighten = -45 }, geometry { $0.straighten = 0.3 },
         geometry { $0.vertical = 30 }, geometry { $0.horizontal = -30 },
         geometry { $0.vertical = -30; $0.horizontal = 30; $0.straighten = 31 },
         geometry { $0.stretch = 2; $0.straighten = -12; $0.quarterTurns = 1; $0.flipHorizontal = true },
         geometry { $0.stretch = 0.5; $0.vertical = 18; $0.flipVertical = true },
+        geometry { $0.stretch = 2 }, geometry { $0.stretch = 0.6 }, geometry { $0.stretch = 1.33; $0.quarterTurns = 3 },
+        geometry { $0.distortion = 1 }, geometry { $0.distortion = -1 },
+        geometry { $0.distortion = -0.6; $0.straighten = 9; $0.horizontal = 12 },
+        geometry { $0.distortion = 0.8; $0.straighten = -20; $0.stretch = 0.7 },
     ]
     for edit in extremes {
         for preset in [FrameCrop.original, .square, .vertical, .cinema] {
@@ -254,4 +282,578 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     let a = pixel(rotated, x: 2, y: rotated.extent.midY, engine: engine)[0]
     let b = pixel(rotated, x: rotated.extent.maxX - 3, y: rotated.extent.midY, engine: engine)[0]
     #expect(abs(Int(a) - Int(b)) <= 3)
+}
+
+// MARK: Resampling
+
+@Test func resamplingKeepsFineDetailAndExactQuarterTurns() {
+    let engine = GradeEngine()
+    // Stripes four and eight pixels wide per cycle. A bilinear filter loses about a fifth of the finer set
+    // at these angles; the bicubic filter must keep at least nine tenths.
+    for (period, floor) in [(4, 0.90), (8, 0.95)] {
+        let source = pixels(width: 400, height: 300) { x, _ in (x / (period / 2)) % 2 == 0 ? (0.8, 0.8, 0.8) : (0.2, 0.2, 0.2) }
+        for angle in [0.5, 2.0, -7.0] {
+            var grade = Grade()
+            grade.geometry.straighten = angle
+            let output = engine.render(source, with: grade)
+            let patch = values(output, in: CGRect(x: output.extent.midX - 50, y: output.extent.midY - 50, width: 100, height: 100),
+                               engine: engine)
+            var sum = 0.0, squares = 0.0, count = 0.0
+            for index in stride(from: 0, to: patch.count, by: 4) {
+                sum += Double(patch[index]); squares += Double(patch[index]) * Double(patch[index]); count += 1
+            }
+            let mean = sum / count
+            let contrast = (squares / count - mean * mean).squareRoot() / 0.3
+            #expect(contrast > floor, "period \(period) at \(angle)°: \(contrast)")
+            #expect(abs(mean - 0.5) < 0.01)
+        }
+    }
+
+    // Odd sizes turn about a half-pixel centre and must still land on whole pixels, with every value intact.
+    let odd = pixels(width: 121, height: 81) { x, y in (Float(x) / 121, Float(y) / 81, Float((x + y) % 2)) }
+    var grade = Grade()
+    grade.geometry.turn(clockwise: true)
+    let turned = engine.render(odd, with: grade)
+    #expect(turned.extent == CGRect(x: 0, y: 0, width: 81, height: 121))
+    let original = values(odd, engine: engine), rotated = values(turned, engine: engine)
+    var exact = true
+    for y in 0..<81 {
+        for x in 0..<121 {
+            // Source (x, y) from the top-left lands at column 80 − y, row x after a clockwise turn.
+            let from = (y * 121 + x) * 4, to = (x * 81 + (80 - y)) * 4
+            if original[from] != rotated[to] || original[from + 1] != rotated[to + 1] || original[from + 2] != rotated[to + 2] {
+                exact = false
+            }
+        }
+    }
+    #expect(exact)
+    for _ in 0..<3 { grade.geometry.turn(clockwise: true) }
+    grade.geometry.flip(horizontal: true)
+    grade.geometry.flip(horizontal: true)
+    #expect(values(engine.render(odd, with: grade), engine: engine) == original)
+}
+
+@Test func narrowingStretchFiltersDetailInsteadOfAliasing() {
+    let engine = GradeEngine()
+    // One-pixel stripes squeezed to 0.7× are finer than the narrower picture can hold. Interpolating
+    // alone turns them into broad false bands; the filtered result is close to even grey.
+    let source = pixels(width: 600, height: 60) { x, _ in x % 2 == 0 ? (0.8, 0.8, 0.8) : (0.2, 0.2, 0.2) }
+    for edit in [geometry { $0.stretch = 0.7 }, geometry { $0.stretch = 0.7; $0.straighten = 1.5 },
+                 geometry { $0.stretch = 0.7; $0.quarterTurns = 1 }] {
+        var grade = Grade()
+        grade.geometry = edit
+        let output = engine.render(source, with: grade)
+        let row = values(output, engine: engine)
+        var sum = 0.0, squares = 0.0, count = 0.0, opaque = true
+        for index in stride(from: 0, to: row.count, by: 4) {
+            sum += Double(row[index]); squares += Double(row[index]) * Double(row[index]); count += 1
+            if row[index + 3] < 0.999 { opaque = false }
+        }
+        let mean = sum / count
+        #expect(opaque)
+        #expect(abs(mean - 0.5) < 0.02, "\(mean)")
+        #expect((squares / count - mean * mean).squareRoot() < 0.06, "\(edit)")
+    }
+    let narrowed = engine.render(source, with: { var grade = Grade(); grade.geometry.stretch = 0.7; return grade }())
+    #expect(narrowed.extent == CGRect(x: 0, y: 0, width: 420, height: 60))
+}
+
+@Test func tilesOfAWarpedRenderMatchTheWholeRender() {
+    let engine = GradeEngine()
+    let source = pixels(width: 700, height: 500) { x, y in
+        (Float(x % 37) / 36, Float(y % 29) / 28, Float((x / 16 + y / 16) % 2))
+    }
+    for edit in [geometry { $0.straighten = 11; $0.vertical = 14; $0.horizontal = -9 },
+                 geometry { $0.distortion = 0.9; $0.straighten = -6 }, geometry { $0.distortion = -0.8 },
+                 geometry { $0.stretch = 0.6; $0.distortion = 0.5; $0.straighten = 3; $0.quarterTurns = 1 }] {
+        var grade = Grade()
+        grade.geometry = edit
+        let output = engine.render(source, with: grade, showFullCanvas: true)
+        let extent = output.extent
+        let whole = values(output, engine: engine)
+        let width = Int(extent.width), height = Int(extent.height)
+        // Each tile asks the kernel for its own slice of the source. A slice that is too small shows as a mismatch.
+        let midX = (extent.midX).rounded(.down), midY = (extent.midY).rounded(.down)
+        for tile in [CGRect(x: 0, y: 0, width: 96, height: 80), CGRect(x: extent.maxX - 96, y: extent.maxY - 80, width: 96, height: 80),
+                     CGRect(x: midX - 48, y: 0, width: 96, height: 80), CGRect(x: 0, y: midY - 40, width: 96, height: 80),
+                     CGRect(x: midX - 20, y: midY - 30, width: 96, height: 80)] {
+            let part = values(output, in: tile, engine: engine)
+            var worst: Float = 0
+            for row in 0..<80 {
+                for column in 0..<96 {
+                    let wholeRow = height - Int(tile.maxY) + row
+                    let a = (wholeRow * width + Int(tile.minX) + column) * 4, b = (row * 96 + column) * 4
+                    for channel in 0..<4 { worst = max(worst, abs(whole[a + channel] - part[b + channel])) }
+                }
+            }
+            #expect(worst < 0.002, "\(edit) \(tile): \(worst)")
+        }
+    }
+}
+
+// MARK: Lens distortion
+
+@Test func barrelDistortionIsStraightenedToWithinAPixel() {
+    let engine = GradeEngine()
+    let width = 600, height = 400
+    let centre = SIMD2(Double(width) / 2, Double(height) / 2)
+    let radius = (centre.x * centre.x + centre.y * centre.y).squareRoot()
+    let amount = 0.5, k1 = -0.30 * amount
+    let lines = [-250.0, -120, 0, 120, 250]
+    // Brown–Conrady, first radial term: an ideal point u (in half-diagonals) is imaged at u · (1 + k₁|u|²).
+    // The fixture is built from that model alone, by iterating for the ideal point behind each pixel.
+    let source = pixels(width: width, height: height) { x, y in
+        let seen = (SIMD2(Double(x) + 0.5, Double(y) + 0.5) - centre) / radius
+        var ideal = seen
+        for _ in 0..<40 { ideal = seen / (1 + k1 * (ideal.x * ideal.x + ideal.y * ideal.y)) }
+        let offset = ideal.x * radius
+        var light = 0.0
+        for line in lines { light += exp(-(offset - line) * (offset - line) / (2 * 1.5 * 1.5)) }
+        return (Float(light), Float(light), Float(light))
+    }
+    func bow(_ image: CIImage) -> (bow: Double, worst: Double) {
+        let data = values(image, engine: engine)
+        var bow = 0.0, worst = 0.0
+        for line in lines {
+            var found: [Double] = []
+            for y in stride(from: 30, through: height - 30, by: 34) {
+                let row = height - 1 - y
+                var weight = 0.0, moment = 0.0
+                for x in max(0, Int(centre.x + line) - 40)...min(width - 1, Int(centre.x + line) + 40) {
+                    let value = Double(data[(row * width + x) * 4])
+                    weight += value; moment += value * (Double(x) + 0.5)
+                }
+                if weight > 0.5 { found.append(moment / weight) }
+            }
+            guard let low = found.min(), let high = found.max() else { continue }
+            bow = max(bow, high - low)
+            worst = max(worst, found.map { abs($0 - (centre.x + line)) }.max() ?? 0)
+        }
+        return (bow, worst)
+    }
+    #expect(bow(source).bow > 5)
+
+    var grade = Grade()
+    grade.geometry.distortion = amount
+    let corrected = engine.render(source, with: grade)
+    // Barrel correction pushes the corners outward, so the whole frame stays picture.
+    #expect(corrected.extent == source.extent)
+    #expect(grade.framing(in: source.extent).isRectilinear)
+    let result = bow(corrected)
+    #expect(result.bow < 1, "\(result)")
+    #expect(result.worst < 1, "\(result)")
+
+    // The point maps agree with the pixels and invert each other wherever the picture is shown.
+    let framing = grade.framing(in: source.extent)
+    for point in [CGPoint(x: 300, y: 200), CGPoint(x: 80, y: 60), CGPoint(x: 599, y: 399), CGPoint(x: 0, y: 200)] {
+        let back = framing.point(framing.sourcePoint(point))
+        #expect(abs(back.x - point.x) < 1e-6 && abs(back.y - point.y) < 1e-6)
+    }
+}
+
+@Test func fullCanvasShowsNothingPastTheFoldOfAStrongCorrection() {
+    let engine = GradeEngine()
+    let source = pixels(width: 300, height: 200) { _, _ in (1, 0, 0) }
+    var grade = Grade()
+    grade.geometry.distortion = 1
+    grade.geometry.straighten = 45
+    let framing = grade.framing(in: source.extent)
+    let output = engine.render(source, with: grade, showFullCanvas: true)
+    #expect(output.extent == framing.canvas)
+    // Far outside the picture the radial term turns back on itself. Nothing may be drawn there.
+    #expect(values(output, in: CGRect(x: 2, y: 2, width: 1, height: 1), engine: engine)[3] == 0)
+    #expect(values(output, in: CGRect(x: framing.canvas.maxX - 3, y: framing.canvas.maxY - 3, width: 1, height: 1), engine: engine)[3] == 0)
+    let middle = values(output, in: CGRect(x: framing.canvas.midX, y: framing.canvas.midY, width: 1, height: 1), engine: engine)
+    #expect(middle[0] > 0.999 && middle[3] > 0.999)
+    // Source pixels the correction pushes out of view map to the edge of what is shown, never to nonsense.
+    let corner = framing.point(CGPoint(x: 0, y: 0))
+    #expect(corner.x.isFinite && corner.y.isFinite)
+
+    // Pincushion correction pulls the corners in, so the crop has to shrink inside the curved outline.
+    grade.geometry = geometry { $0.distortion = -1 }
+    let pulled = grade.framing(in: source.extent)
+    #expect(!pulled.isRectilinear)
+    let crop = grade.normalizedCrop(in: pulled)
+    #expect(crop.width < 0.9 && pulled.contains(crop, tolerance: 0))
+    #expect(!pulled.contains(CropGeometry.full))
+}
+
+// MARK: Optical corrections
+
+@Test func vignettingRemovalFollowsTheCosineFourthLawInLinearLight() {
+    let engine = GradeEngine()
+    let width = 300, height = 200
+    let centre = SIMD2(Double(width) / 2, Double(height) / 2)
+    let radius = (centre.x * centre.x + centre.y * centre.y).squareRoot()
+    func encode(_ light: Double) -> Float { Float(light < 0.018 ? 4.5 * light : 1.099 * pow(light, 0.45) - 0.099) }
+    func decode(_ value: Float) -> Double { value < 0.081 ? Double(value) / 4.5 : pow((Double(value) + 0.099) / 1.099, 1 / 0.45) }
+    // An evenly lit wall of linear value 0.3, darkened by cos⁴ falloff that reaches one stop at the corners.
+    let source = pixels(width: width, height: height) { x, y in
+        let offset = (SIMD2(Double(x) + 0.5, Double(y) + 0.5) - centre) / radius
+        let falloff = 1 + 0.414 * (offset.x * offset.x + offset.y * offset.y)
+        let value = encode(0.3 / (falloff * falloff))
+        return (value, value, value)
+    }
+    var grade = Grade()
+    grade.geometry.removeVignetting = true
+    let output = values(engine.render(source, with: grade), engine: engine)
+    let before = values(source, engine: engine)
+    #expect(decode(before[0]) < 0.155)
+    for (x, y) in [(0, 0), (width - 1, height - 1), (width / 2, 0), (0, height / 2), (width / 2, height / 2), (70, 150)] {
+        let light = decode(output[(y * width + x) * 4])
+        #expect(abs(light - 0.3) < 0.006, "(\(x), \(y)): \(light)")
+    }
+
+    // A bright coloured corner is lifted only until its strongest channel reaches white, keeping its hue.
+    let sky = pixels(width: width, height: height) { _, _ in (0.5, 0.65, 0.8) }
+    let lifted = values(engine.render(sky, with: grade), engine: engine)
+    let corner = (decode(lifted[0]), decode(lifted[1]), decode(lifted[2]))
+    #expect(lifted[2] <= 1.0001 && lifted[2] > 0.99)
+    #expect(abs(corner.0 / corner.2 - decode(0.5) / decode(0.8)) < 0.01)
+    #expect(abs(corner.1 / corner.2 - decode(0.65) / decode(0.8)) < 0.01)
+    let middle = (height / 2 * width + width / 2) * 4
+    #expect(abs(lifted[middle] - 0.5) < 0.002 && abs(lifted[middle + 2] - 0.8) < 0.002)
+}
+
+@Test func fringingRemovalLeavesCleanPicturesAloneAndCalmsColouredEdges() {
+    let engine = GradeEngine()
+    let width = 1200, height = 800
+    func scene(_ x: Double, _ y: Double) -> Float {
+        (Int(floor(x / 40)) + Int(floor(y / 40))) % 2 == 0 ? 0.9 : 0.1
+    }
+    var grade = Grade()
+    grade.geometry.removeFringing = true
+
+    // No fringes in, none out: neutral edges, flat colour, a soft gradient, and coloured objects with hard
+    // edges against white, black and a dark neutral are all untouched.
+    func disc(_ inside: (Float, Float, Float), on outside: (Float, Float, Float)) -> CIImage {
+        pixels(width: width, height: height) { x, y in
+            (x - 600) * (x - 600) + (y - 400) * (y - 400) < 200 * 200 ? inside : outside
+        }
+    }
+    for clean in [pixels(width: width, height: height) { x, y in let v = scene(Double(x), Double(y)); return (v, v, v) },
+                  pixels(width: width, height: height) { _, _ in (0.9, 0.2, 0.1) },
+                  pixels(width: width, height: height) { x, y in (Float(x) / 1200, 0.5, Float(y) / 800) },
+                  disc((0.8, 0.15, 0.1), on: (0.9, 0.9, 0.9)), disc((0.8, 0.15, 0.1), on: (0.05, 0.05, 0.05)),
+                  disc((0.45, 0.6, 0.9), on: (0.08, 0.07, 0.06))] {
+        let before = values(clean, engine: engine), after = values(engine.render(clean, with: grade), engine: engine)
+        var worst: Float = 0
+        for index in before.indices { worst = max(worst, abs(before[index] - after[index])) }
+        #expect(worst < 0.004, "\(worst)")
+    }
+
+    // Lateral chromatic aberration: red drawn slightly larger than green, blue slightly smaller.
+    let fringed = pixels(width: width, height: height) { x, y in
+        // 0.2% of the radius, about a pixel and a half at these corners.
+        let dx = Double(x) + 0.5 - 600, dy = Double(y) + 0.5 - 400
+        return (scene(600 + dx / 1.002, 400 + dy / 1.002), scene(600 + dx, 400 + dy), scene(600 + dx / 0.998, 400 + dy / 0.998))
+    }
+    func colour(_ data: [Float]) -> Double {
+        var total = 0.0
+        for index in stride(from: 0, to: data.count, by: 4) {
+            let luma = 0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2]
+            total += Double(abs(data[index] - luma) + abs(data[index + 1] - luma) + abs(data[index + 2] - luma))
+        }
+        return total
+    }
+    let before = values(fringed, engine: engine), after = values(engine.render(fringed, with: grade), engine: engine)
+    #expect(colour(after) < 0.25 * colour(before), "\(colour(after) / colour(before))")
+    // Brightness is kept: only colour moves.
+    var worstLuma: Float = 0
+    for index in stride(from: 0, to: before.count, by: 4) {
+        let a = 0.2126 * before[index] + 0.7152 * before[index + 1] + 0.0722 * before[index + 2]
+        let b = 0.2126 * after[index] + 0.7152 * after[index + 1] + 0.0722 * after[index + 2]
+        worstLuma = max(worstLuma, abs(a - b))
+    }
+    #expect(worstLuma < 0.004)
+}
+
+@Test func rawLensProfileIsOnByDefaultAndCanBeTurnedOff() throws {
+    // Core Image applies the embedded profile unless told otherwise, so "on" has to be the stored default.
+    #expect(PictureGeometry().rawLensCorrection)
+    #expect(PictureGeometry().isIdentity)
+    let off = geometry { $0.rawLensCorrection = false }
+    #expect(!off.isIdentity && off.isSpatialIdentity)
+    #expect(String(data: try JSONEncoder().encode(off), encoding: .utf8) == #"{"rawLensCorrection":false}"#)
+    #expect(try JSONDecoder().decode(PictureGeometry.self, from: JSONEncoder().encode(off)) == off)
+    #expect(try JSONDecoder().decode(PictureGeometry.self, from: Data(#"{"rawLensCorrection":true}"#.utf8)) == PictureGeometry())
+    // Turning the profile off changes no pixel positions, so the crop is the same as with it on.
+    var grade = Grade()
+    grade.crop = .square
+    let bounds = CGRect(x: 0, y: 0, width: 300, height: 200)
+    let expected = grade.cropBounds(in: bounds)
+    grade.geometry = off
+    #expect(grade.cropBounds(in: bounds) == expected)
+
+    let raw = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "Samples/Extra/Sony-RX100V-Flower.ARW")
+    guard FileManager.default.fileExists(atPath: raw.path) else { return }
+    let engine = GradeEngine()
+    func corner(_ image: CIImage) -> [Float] {
+        let rect = CGRect(x: 0, y: 0, width: 96, height: 96)
+        let mean = image.cropped(to: rect).applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: rect)])
+        return values(mean, in: CGRect(x: 0, y: 0, width: 1, height: 1), engine: engine)
+    }
+    let standard = try engine.openStill(raw, preview: true)
+    let profiled = try engine.openStill(raw, preview: true, lensCorrection: true)
+    let bare = try engine.openStill(raw, preview: true, lensCorrection: false)
+    #expect(standard.extent == bare.extent)
+    #expect(corner(standard) == corner(profiled))
+    let a = corner(profiled), b = corner(bare)
+    #expect(abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) > 0.01)
+    // The preview cache keeps the two developments apart and matches the direct development for each.
+    let cache = PreviewMedia.RawPreviewCache()
+    #expect(corner(try cache.openStill(raw, using: engine, lensCorrection: false)) != corner(try cache.openStill(raw, using: engine)))
+    let cachedBare = corner(try cache.openStill(raw, using: engine, lensCorrection: false))
+    #expect(abs(cachedBare[0] - b[0]) < 0.004 && abs(cachedBare[1] - b[1]) < 0.004 && abs(cachedBare[2] - b[2]) < 0.004)
+}
+
+// MARK: Carrying the crop
+
+@Test func carryingACropKeepsItsSubjectAndIsReversible() {
+    let source = CGRect(x: 0, y: 0, width: 1200, height: 800)
+    let reference = PictureFraming(source: source, geometry: PictureGeometry())
+    let crop = CGRect(x: 0.55, y: 0.5, width: 0.3, height: 0.3)
+    for edit in [geometry { $0.straighten = 10 }, geometry { $0.straighten = -31; $0.vertical = 8 },
+                 geometry { $0.horizontal = 14 }, geometry { $0.distortion = -0.6 }] {
+        let framing = PictureFraming(source: source, geometry: edit)
+        let carried = framing.carry(crop, from: reference)
+        #expect(framing.contains(carried, tolerance: 0))
+        // The centre stays on the same source pixel.
+        let anchor = framing.normalizedSourcePoint(for: CGPoint(x: carried.midX, y: carried.midY))
+        #expect(abs(anchor.x - crop.midX) * 1200 < 1 && abs(anchor.y - crop.midY) * 800 < 1, "\(edit)")
+        // The shape is kept.
+        let before = crop.width * 1200 / (crop.height * 800)
+        let after = carried.width * framing.canvas.width / (carried.height * framing.canvas.height)
+        #expect(abs(after - before) < 0.01 * before)
+        // Back at the reference value the crop is exactly what it was, however far the slider travelled.
+        #expect(reference.carry(crop, from: reference) == crop)
+        #expect(PictureFraming(source: source, geometry: PictureGeometry()).carry(crop, from: reference) == crop)
+        // Carrying from the reference at each step never accumulates shrinkage.
+        let further = PictureFraming(source: source, geometry: geometry { $0 = edit; $0.straighten += 5 })
+        let direct = further.carry(crop, from: reference)
+        #expect(direct.width > 0.02)
+    }
+
+    // A full-frame crop that is free to change shape follows a de-squeeze and stays the whole frame.
+    let squeezed = PictureFraming(source: source, geometry: geometry { $0.stretch = 2 })
+    let whole = squeezed.carry(CropGeometry.full, from: reference, keepingAspect: false)
+    #expect(abs(whole.minX) < 1e-9 && abs(whole.minY) < 1e-9 && abs(whole.width - 1) < 1e-9 && abs(whole.height - 1) < 1e-9)
+    // A locked shape keeps its shape instead.
+    let locked = squeezed.carry(CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), from: reference)
+    #expect(abs(locked.width * 2400 / (locked.height * 800) - 1.5) < 0.01)
+
+    // A stored crop that has drifted off the picture moves back onto it instead of collapsing to a sliver.
+    let rotated = PictureFraming(source: source, geometry: geometry { $0.straighten = 20 })
+    let adrift = rotated.fit(CGRect(x: 0.0, y: 0.0, width: 0.3, height: 0.3))
+    #expect(rotated.contains(adrift, tolerance: 0))
+    #expect(adrift.width >= 0.15 - 1e-9)
+}
+
+@Test func draggingACropSlidesAlongThePictureEdge() {
+    let framing = PictureFraming(source: CGRect(x: 0, y: 0, width: 1200, height: 800), geometry: geometry { $0.straighten = 12 })
+    let start = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
+    // Pushed hard to the left and a little upward: the leftward travel stops at the edge, the upward travel carries on.
+    let target = CGRect(x: -0.2 + 0.2, y: 0.46, width: 0.2, height: 0.2).offsetBy(dx: -0.0, dy: 0)
+    let slid = framing.constrain(from: start, to: CGRect(x: 0.0, y: target.minY, width: 0.2, height: 0.2))
+    #expect(framing.contains(slid, tolerance: 0))
+    #expect(slid.minX < start.minX)
+    #expect(slid.minY > start.minY + 0.03, "\(slid)")
+    // A resize that keeps its shape still stops as one.
+    let grown = framing.constrain(from: start, to: CGRect(x: 0.0, y: 0.0, width: 1, height: 1))
+    #expect(framing.contains(grown, tolerance: 0))
+    #expect(abs(grown.width / grown.height - 1) < 1e-6)
+}
+
+@Test func turnsAndSwapsCarryCropsTilesAndSavedCrops() {
+    let size = CGSize(width: 1200, height: 800)
+    var grade = Grade()
+    grade.crop = .portrait5x7
+    grade.cropRectangle = CGRect(x: 0.1, y: 0.05, width: 0.375, height: 0.7875)
+    grade.cropVariants = ["16:9": CGRect(x: 0.1, y: 0.2, width: 0.8, height: 0.675),
+                          "2.39:1": CGRect(x: 0, y: 0.3, width: 1, height: 0.6276)]
+    let start = grade
+    grade.turnPicture(clockwise: true, sourceSize: size)
+    // 5:7 has no named counterpart, so it becomes a 7:5 custom ratio. The saved crops turn with the picture.
+    #expect(grade.crop == .custom && abs((grade.customCropRatio ?? 0) - 1.4) < 1e-9)
+    #expect(Set(grade.cropVariants.keys) == ["9:16", "5:12"])
+    let turnedVariant = grade.cropVariants["9:16"]!
+    #expect(abs(turnedVariant.width * 800 / (turnedVariant.height * 1200) - 9.0 / 16) < 0.001)
+    grade.turnPicture(clockwise: true, sourceSize: size)
+    #expect(grade.crop == .portrait5x7 && grade.customCropRatio == nil)
+    for _ in 0..<2 { grade.turnPicture(clockwise: true, sourceSize: size) }
+    #expect(grade.geometry == start.geometry && grade.crop == start.crop)
+    #expect(Set(grade.cropVariants.keys) == Set(start.cropVariants.keys))
+    func close(_ a: CGRect?, _ b: CGRect?) -> Bool {
+        guard let a, let b else { return false }
+        return abs(a.minX - b.minX) < 1e-9 && abs(a.minY - b.minY) < 1e-9 && abs(a.width - b.width) < 1e-9 && abs(a.height - b.height) < 1e-9
+    }
+    #expect(close(grade.cropRectangle, start.cropRectangle))
+    for key in start.cropVariants.keys { #expect(close(grade.cropVariants[key], start.cropVariants[key]), "\(key)") }
+    grade.flipPicture(horizontal: true)
+    #expect(close(grade.cropVariants["16:9"], CGRect(x: 0.1, y: 0.2, width: 0.8, height: 0.675)))
+    #expect(close(grade.cropVariants["2.39:1"], CGRect(x: 0, y: 0.3, width: 1, height: 0.6276)))
+    #expect(close(grade.cropRectangle, CGRect(x: 0.525, y: 0.05, width: 0.375, height: 0.7875)))
+
+    // Swapping a full-frame crop gives the largest crop of the other orientation, and swapping back restores it.
+    for edit in [PictureGeometry(), geometry { $0.straighten = 8 }, geometry { $0.quarterTurns = 1 }] {
+        for tile in [FrameCrop.photo, .original, .cinema, .portrait5x7] {
+            var swapped = Grade()
+            swapped.geometry = edit
+            swapped.crop = tile
+            let framing = swapped.framing(in: CGRect(origin: .zero, size: size))
+            let before = swapped.normalizedCrop(in: framing)
+            let aspect = before.width * framing.canvas.width / (before.height * framing.canvas.height)
+            swapped.swapCropOrientation(sourceSize: size)
+            let middle = swapped.normalizedCrop(in: framing)
+            let turned = middle.width * framing.canvas.width / (middle.height * framing.canvas.height)
+            #expect(abs(turned - 1 / aspect) < 0.02 / aspect, "\(tile) \(edit)")
+            #expect(framing.contains(middle))
+            // Nothing noticeably larger of that shape fits about the same centre.
+            let largest = framing.largest(aspect: turned, centre: CGPoint(x: middle.midX, y: middle.midY))
+            #expect(middle.width > largest.width * 0.98)
+            swapped.swapCropOrientation(sourceSize: size)
+            let after = swapped.normalizedCrop(in: framing)
+            #expect(swapped.crop == tile)
+            #expect(abs(after.minX - before.minX) * framing.canvas.width < 1.5 && abs(after.width - before.width) * framing.canvas.width < 1.5 &&
+                abs(after.minY - before.minY) * framing.canvas.height < 1.5 && abs(after.height - before.height) * framing.canvas.height < 1.5,
+                    "\(tile) \(edit): \(before) → \(after)")
+        }
+    }
+    // A smaller crop keeps its share of what fits, so two swaps return it too.
+    var partial = Grade()
+    partial.crop = .wide
+    partial.cropRectangle = CGRect(x: 0.2, y: 0.3, width: 0.4, height: 0.3375)
+    partial.swapCropOrientation(sourceSize: size)
+    #expect(partial.crop == .vertical)
+    partial.swapCropOrientation(sourceSize: size)
+    #expect(partial.crop == .wide && close(partial.cropRectangle, CGRect(x: 0.2, y: 0.3, width: 0.4, height: 0.3375)))
+}
+
+// MARK: Export framing
+
+@Test func exportFramingKeepsItsRulesUnderGeometry() throws {
+    let video = try ProductionExport.Configuration(source: URL(fileURLWithPath: "/tmp/clip.mov"), preset: "custom", settings: [:])
+    let story = try ProductionExport.Configuration(source: URL(fileURLWithPath: "/tmp/clip.mov"), preset: "instagram-story", settings: [:])
+    let engine = GradeEngine()
+    // Odd source sizes, with every kind of geometry: an unscaled video plan is even, lies on picture,
+    // and renders the plan's own size without a transparent or dark pixel.
+    for bounds in [CGRect(x: 0, y: 0, width: 1921, height: 1081), CGRect(x: 0, y: 0, width: 1081, height: 1921)] {
+        let source = pixels(width: Int(bounds.width), height: Int(bounds.height)) { _, _ in (1, 1, 1) }
+        for edit in [geometry { $0.quarterTurns = 1 }, geometry { $0.straighten = 3.7 }, geometry { $0.stretch = 1.33 },
+                     geometry { $0.vertical = 9; $0.straighten = -2 }, geometry { $0.distortion = -0.4 },
+                     geometry { $0.quarterTurns = 3; $0.flipHorizontal = true; $0.straighten = 12 }] {
+            var grade = Grade()
+            grade.geometry = edit
+            let framing = grade.framing(in: bounds)
+            let plan = try video.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4")
+            #expect(plan.width % 2 == 0 && plan.height % 2 == 0)
+            #expect(CGFloat(plan.width) == plan.crop.width && CGFloat(plan.height) == plan.crop.height, "\(edit)")
+            #expect(framing.contains(plan.normalizedCrop, tolerance: 0.01), "\(edit)")
+            let rendered = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true)
+            #expect(rendered.extent == CGRect(x: 0, y: 0, width: plan.width, height: plan.height))
+            let data = bitmap(rendered, engine: engine)
+            var clean = true
+            for index in stride(from: 0, to: data.count, by: 4) where data[index] < 254 || data[index + 3] < 255 { clean = false; break }
+            #expect(clean, "\(edit) \(bounds.size)")
+        }
+    }
+
+    // A saved crop is used for its ratio; one whose shape has drifted a little is trimmed to the ratio;
+    // one that no longer resembles the ratio, because the picture was turned under it, is passed over.
+    let bounds = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+    var grade = Grade()
+    grade.cropVariants = ["9:16": CGRect(x: 0.6, y: 0, width: 0.31640625, height: 1)]
+    let saved = try story.resolve(bounds: bounds, grade: grade, aspect: "set", ext: "mp4")
+    #expect(saved.crop == CGRect(x: 2304, y: 0, width: 1215, height: 2160))
+    let centred = try story.resolve(bounds: bounds, grade: Grade(), aspect: "set", ext: "mp4")
+    #expect(abs(centred.crop.midX - 1920) <= 1)
+
+    grade.geometry.straighten = 2
+    let drifted = try story.resolve(bounds: bounds, grade: grade, aspect: "set", ext: "mp4")
+    #expect(abs(drifted.crop.width / drifted.crop.height - 9.0 / 16) < 0.002)
+    #expect(drifted.crop.midX > 2100)
+    #expect(grade.framing(in: bounds).contains(drifted.normalizedCrop, tolerance: 0.01))
+
+    grade.geometry = geometry { $0.quarterTurns = 1 }
+    let stale = try story.resolve(bounds: bounds, grade: grade, aspect: "set", ext: "mp4")
+    let fallback = try story.resolve(bounds: bounds, grade: { var plain = Grade(); plain.geometry = grade.geometry; return plain }(),
+                                     aspect: "set", ext: "mp4")
+    #expect(stale.crop == fallback.crop)
+
+    // Two saved crops close to the target resolve to the nearer one, on every run.
+    var close = Grade()
+    close.cropVariants = ["16:9": CGRect(x: 0, y: 0, width: 0.5, height: 0.5), "1.8:1": CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.49)]
+    for _ in 0..<20 { #expect(close.cropVariant(matchingAspect: 16.0 / 9) == CGRect(x: 0, y: 0, width: 0.5, height: 0.5)) }
+}
+
+@Test func fringingRemovalTurnsAPurpleFringeTowardTheSkyBehindIt() {
+    let engine = GradeEngine()
+    // A dark twig against blue sky with a two-pixel purple fringe on each side.
+    let image = pixels(width: 1200, height: 800) { x, _ in
+        abs(x - 600) <= 1 ? (0.08, 0.07, 0.06) : (abs(x - 600) <= 3 ? (0.6, 0.3, 0.8) : (0.45, 0.6, 0.9))
+    }
+    var grade = Grade()
+    grade.geometry.removeFringing = true
+    let before = values(image, engine: engine), after = values(engine.render(image, with: grade), engine: engine)
+    let row = 400 * 1200
+    for x in [597, 598, 602, 603] {
+        let index = (row + x) * 4
+        // Purple has more red than green. Sky, and every mixture of sky and twig, has less.
+        #expect(before[index] > before[index + 1] + 0.2)
+        #expect(after[index] < after[index + 1] + 0.1, "x \(x): \(after[index]) \(after[index + 1]) \(after[index + 2])")
+        let lumaBefore = 0.2126 * before[index] + 0.7152 * before[index + 1] + 0.0722 * before[index + 2]
+        let lumaAfter = 0.2126 * after[index] + 0.7152 * after[index + 1] + 0.0722 * after[index + 2]
+        #expect(abs(lumaBefore - lumaAfter) < 0.004)
+    }
+    // Open sky and the middle of the twig are as they were.
+    for x in [300, 590, 600, 610, 900] {
+        let index = (row + x) * 4
+        #expect(abs(before[index] - after[index]) < 0.004 && abs(before[index + 2] - after[index + 2]) < 0.004, "x \(x)")
+    }
+}
+
+// MARK: Brush masks and text
+
+@Test func brushStrokesStayOnThePixelsTheyWerePaintedOn() {
+    let engine = GradeEngine()
+    let source = pixels(width: 400, height: 300) { _, _ in (0.8, 0.2, 0.12) }
+    for edit in [PictureGeometry(), geometry { $0.quarterTurns = 1 }, geometry { $0.flipHorizontal = true; $0.straighten = 14 },
+                 geometry { $0.vertical = 12; $0.horizontal = -8; $0.straighten = -6 }, geometry { $0.stretch = 1.5; $0.quarterTurns = 3 },
+                 geometry { $0.distortion = -0.5; $0.straighten = 4 }, geometry { $0.distortion = 0.7 }] {
+        var grade = Grade()
+        grade.geometry = edit
+        let framing = grade.framing(in: source.extent)
+        // The brush canvas sits over the full canvas and sends each pointer position back through the geometry.
+        let pointer = CGPoint(x: framing.centre.x + 0.08, y: framing.centre.y - 0.06)
+        let onSource = framing.normalizedSourcePoint(for: pointer)
+        grade.styleLayers = [StyleLayerDecision(styleKey: "mono", mask: .brush, strokes: [
+            StyleBrushStroke(points: [StyleMaskPoint(x: onSource.x, y: onSource.y)], radius: 0.06, hardness: 1),
+        ])]
+        let output = engine.render(source, with: grade, showFullCanvas: true)
+        #expect(output.extent.size == framing.canvas.size)
+        func sample(_ normalized: CGPoint) -> [Float] {
+            values(output, in: CGRect(x: (normalized.x * framing.canvas.width).rounded(.down),
+                                      y: (normalized.y * framing.canvas.height).rounded(.down), width: 1, height: 1), engine: engine)
+        }
+        let painted = sample(pointer)
+        #expect(abs(painted[0] - painted[1]) < 0.02 && painted[3] > 0.99, "\(edit): \(painted)")
+        // The same distance the other way from the centre is outside the dab and keeps its colour.
+        let untouched = sample(CGPoint(x: framing.centre.x - 0.08, y: framing.centre.y + 0.06))
+        #expect(untouched[0] > untouched[1] + 0.4, "\(edit): \(untouched)")
+        // A point on the source lands where the forward map says, to within a pixel.
+        let forward = framing.normalizedPoint(forSource: onSource)
+        #expect(abs(forward.x - pointer.x) * framing.canvas.width < 1 && abs(forward.y - pointer.y) * framing.canvas.height < 1)
+
+        // The delivered crop shows the same dab at the same place on the picture.
+        let crop = grade.normalizedCrop(in: framing)
+        if crop.contains(pointer) {
+            let delivered = engine.render(source, with: grade)
+            let pixels = framing.pixels(crop)
+            let inside = values(delivered, in: CGRect(x: (pointer.x * framing.canvas.width - (pixels.minX - framing.canvas.minX)).rounded(.down),
+                                                      y: (pointer.y * framing.canvas.height - (pixels.minY - framing.canvas.minY)).rounded(.down),
+                                                      width: 1, height: 1), engine: engine)
+            #expect(abs(inside[0] - inside[1]) < 0.02, "\(edit)")
+        }
+    }
 }
