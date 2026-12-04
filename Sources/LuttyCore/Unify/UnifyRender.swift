@@ -55,22 +55,22 @@ extension Unify {
         } : nil
         try Task.checkCancellation()
 
-        // Stage on the destination volume in an owner-only folder. Cleanup deletes only this render's movie,
-        // by identity once it is known, and removes the folder only if that leaves it empty.
-        let folder = try UnifyPrivateFolder(in: destination.deletingLastPathComponent(), prefix: ".lutty-")
-        let movieName = "movie.mp4"
-        var written: UnifyFileIdentity?
+        let folder = try UnifyPrivateFolder(in: UnifyPrivateFolder.stagingParent(beside: destination),
+                                            prefix: ".lutty-")
+        let movieName = UnifyStaging.movieName
+        let staging = folder.url.appending(path: movieName)
+        var owned = [String: UnifyFileIdentity]()
         defer {
-            if let written { folder.remove(movieName, ifIdentity: written) } else { folder.removeUnfinished(movieName) }
+            for (name, identity) in owned { folder.remove(name, ifIdentity: identity) }
             folder.removeIfEmpty()
         }
-        let staging = folder.url.appending(path: movieName)
         try await UnifyWriter(plan: plan, options: options, compositor: compositor, mixer: mixer)
-            .write(to: staging, on: queue) { await progress?(preparation + $0 * (0.99 - preparation)) }
-        guard let movie = UnifyObservedFile.regularFile(at: staging) else {
-            throw LuttyError.message("The encoded video is missing from its staging folder.")
+            .write(in: folder, owned: &owned, on: queue) {
+                await progress?(preparation + $0 * (0.99 - preparation))
+            }
+        guard let movie = folder.regularFile(movieName), movie.identity == owned[movieName] else {
+            throw LuttyError.message("The encoded video changed in its staging folder.")
         }
-        written = movie.identity
         try Task.checkCancellation()
         // Never replaces anything at the destination, and confirms the name holds this movie before
         // reporting it finished. A copy made on volumes without exclusive rename leaves the original here
@@ -120,12 +120,15 @@ private struct UnifyWriter {
 
     private static let timeScale: CMTimeScale = 600
 
-    func write(to url: URL, on queue: isolated MediaReaderQueue,
+    func write(in folder: UnifyPrivateFolder, owned: inout [String: UnifyFileIdentity],
+               on queue: isolated MediaReaderQueue,
                progress: @Sendable (Double) async -> Void) async throws {
         try Task.checkCancellation()
+        let movieName = UnifyStaging.movieName
+        let url = folder.url.appending(path: movieName)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
-        writer.directoryForTemporaryFiles = url.deletingLastPathComponent()
+        writer.directoryForTemporaryFiles = folder.url
         let settings = videoSettings()
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw LuttyError.message("The video encoder cannot use the requested format.")
@@ -154,10 +157,32 @@ private struct UnifyWriter {
             soundInput = input
         }
 
+        let files = FileManager.default
+        let beforeStart = try Set(files.contentsOfDirectory(atPath: folder.url.path))
+        guard folder.isIntact, !beforeStart.contains(movieName) else {
+            throw LuttyError.message("The video staging folder changed before encoding started.")
+        }
         guard writer.startWriting() else {
             throw writer.error ?? LuttyError.message("Could not start video encoding.")
         }
-        defer { if writer.status == .writing { writer.cancelWriting() } }
+        // With network optimization the macOS writer creates one Remaker-XXXXXX scratch file
+        // synchronously at startup. Track only the new writer entry, before calling user progress.
+        guard let movie = folder.regularFile(movieName) else {
+            throw LuttyError.message("The video staging folder changed while encoding started.")
+        }
+        owned[movieName] = movie.identity
+        let started = try Set(files.contentsOfDirectory(atPath: folder.url.path))
+        let remakers = started.subtracting(beforeStart).filter { name in
+            let prefix = "Remaker-"
+            guard name.hasPrefix(prefix) else { return false }
+            let suffix = name.dropFirst(prefix.count)
+            return suffix.count == 6 && suffix.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        }
+        if remakers.count == 1, let name = remakers.first {
+            owned[name] = folder.regularFile(name)?.identity
+        }
+        // Unwind the writer before the caller cleans its recorded files. AVAssetWriter.cancelWriting()
+        // deletes its output by path, which can belong to a different writer by then.
         writer.startSession(atSourceTime: .zero)
 
         let canvas = CGRect(x: 0, y: 0, width: plan.width, height: plan.height)
@@ -225,6 +250,9 @@ private struct UnifyWriter {
         }
         compositor.removeLayers()
         try Task.checkCancellation()
+        guard folder.regularFile(movieName)?.identity == movie.identity else {
+            throw LuttyError.message("The encoded video changed in its staging folder.")
+        }
         writer.endSession(atSourceTime: CMTime(value: CMTimeValue(plan.frameCount), timescale: CMTimeScale(plan.fps)))
         // Let AVFoundation settle before releasing the writer or removing its staging directory.
         await writer.finishWriting()

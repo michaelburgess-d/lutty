@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import Darwin
 import Foundation
 import ImageIO
 import Testing
@@ -67,7 +68,10 @@ private struct Fixture {
     }
 
     var leftovers: [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { $0.hasPrefix(".lutty") }
+        stagingFolders(in: directory).flatMap { folder in
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            return [folder.lastPathComponent] + names.map { "\(folder.lastPathComponent)/\($0)" }
+        }
     }
 
     func sentinelIntact() -> Bool {
@@ -224,20 +228,21 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let (sources, plan, options, target, directory) = (fixture.sources, fixture.plan, fixture.options, fixture.target,
                                                         fixture.directory)
-    // A new-path render stages in one owner-only folder. A file someone leaves in it survives cleanup.
+    // A new-path render stages in one owner-only folder. An unrelated file with a writer-style name
+    // planted after AVFoundation has started must survive cleanup.
     let seen = Log()
     _ = try await Unify.export(sources: sources, plan: plan, options: options, to: target, authorized: nil) { fraction in
         guard fraction < 1, seen.claim() else { return }
         for folder in stagingFolders(in: directory) {
             seen.modes.append(mode(of: folder))
-            try? Data("stranger".utf8).write(to: folder.appending(path: "stranger.txt"))
+            try? Data("stranger".utf8).write(to: folder.appending(path: "Remaker-ABC123"))
         }
     }
     #expect(seen.modes.count == 1 && seen.modes.allSatisfy { $0 == 0o700 })
     #expect(await isMovie(target))
     let kept = stagingFolders(in: directory)
     #expect(kept.count == 1)
-    #expect(kept.allSatisfy { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) == ["stranger.txt"] })
+    #expect(kept.allSatisfy { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) == ["Remaker-ABC123"] })
     for folder in kept { try FileManager.default.removeItem(at: folder) }
 
     // A replacement stages in an owner-only folder holding the render's own owner-only folder.
@@ -254,6 +259,65 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     #expect(outcome.replaced)
     #expect(nested.modes.count == 2 && nested.modes.allSatisfy { $0 == 0o700 })
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
+}
+
+// Run with LUTTY_UNIFY_EXFAT_PROBE set to the root of a disposable mounted ExFAT volume.
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)),
+      .enabled(if: ProcessInfo.processInfo.environment["LUTTY_UNIFY_EXFAT_PROBE"] != nil))
+func unifyExFATPublishesNewAndRedirectsAuthorizedReplacement() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["LUTTY_UNIFY_EXFAT_PROBE"])
+    var volume = statfs()
+    try #require(statfs(path, &volume) == 0)
+    let fileSystem = withUnsafeBytes(of: volume.f_fstypename) {
+        String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+    }
+    try #require(fileSystem == "exfat")
+    let output = URL(fileURLWithPath: path, isDirectory: true).appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: output) }
+    let fixture = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let target = output.appending(path: "Reel.mp4")
+    let taken = output.appending(path: "Reel-1.mp4")
+    let occupant = Data("keep the taken sibling".utf8)
+    try occupant.write(to: taken)
+
+    let fresh = try await Unify.export(sources: fixture.sources, plan: fixture.plan, options: fixture.options,
+                                       to: target, authorized: nil)
+    #expect(fresh.result.url == target && !fresh.replaced && !fresh.isRedirected)
+    #expect(await isMovie(target))
+    let original = try Data(contentsOf: target)
+    let authorized = try #require(UnifyFileIdentity.regularFile(at: target))
+    let replacement = try await Unify.export(sources: fixture.sources, plan: fixture.plan, options: fixture.options,
+                                             to: target, authorized: authorized)
+    let sibling = output.appending(path: "Reel-2.mp4")
+    #expect(replacement.result.url == sibling && !replacement.replaced && replacement.isRedirected)
+    #expect(await isMovie(sibling))
+    #expect(UnifyFileIdentity.regularFile(at: target) == authorized)
+    #expect(try Data(contentsOf: target) == original)
+    #expect(try Data(contentsOf: taken) == occupant)
+
+    let expected: Set<String> = ["Reel.mp4", "Reel-1.mp4", "Reel-2.mp4"]
+    // Foundation can hide AppleDouble entries, so inspect ExFAT names through readdir.
+    let directory = try #require(opendir(output.path))
+    defer { closedir(directory) }
+    var entries: Set<String> = []
+    while let entry = readdir(directory) {
+        let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
+            String(decoding: bytes.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+        }
+        if name != "." && name != ".." { entries.insert(name) }
+    }
+    #expect(expected.isSubset(of: entries))
+    // macOS can attach a provenance AppleDouble to each published file even with a POSIX data copy.
+    for name in entries.subtracting(expected) {
+        guard name.hasPrefix("._"), expected.contains(String(name.dropFirst(2))) else {
+            Issue.record("Unexpected ExFAT entry \(name) in \(entries)")
+            continue
+        }
+        let sidecar = try Data(contentsOf: output.appending(path: name))
+        #expect(sidecar.prefix(4).elementsEqual([0, 5, 0x16, 7]))
+    }
 }
 
 // MARK: Cancellation
@@ -283,6 +347,35 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     await #expect(throws: CancellationError.self) { try await fresh.value }
     #expect(!FileManager.default.fileExists(atPath: target.path))
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)))
+func unifyCancellationPreservesAnotherWritersStagingMovie() async throws {
+    let fixture = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let directory = fixture.directory
+    let seen = Log()
+    let newcomer = Data("another writer".utf8)
+    let job = Task {
+        try await Unify.export(sources: fixture.sources, plan: fixture.plan, options: fixture.options,
+                               to: fixture.target, authorized: nil) { fraction in
+            guard fraction < 1, seen.claim(), let staging = stagingFolders(in: directory).first else { return }
+            let movie = staging.appending(path: "movie.mp4")
+            do {
+                try FileManager.default.moveItem(at: movie, to: staging.appending(path: "moved.mp4"))
+                try newcomer.write(to: movie, options: .withoutOverwriting)
+            } catch {
+                Issue.record("Could not replace the staged movie during encoding: \(error)")
+            }
+            cancelCurrentTask()
+        }
+    }
+    await #expect(throws: CancellationError.self) { try await job.value }
+    let staging = try #require(stagingFolders(in: directory).first)
+    #expect(try Data(contentsOf: staging.appending(path: "movie.mp4")) == newcomer)
+    let remaining = try Set(FileManager.default.contentsOfDirectory(atPath: staging.path))
+    #expect(remaining == ["movie.mp4", "moved.mp4"])
+    #expect(!FileManager.default.fileExists(atPath: fixture.target.path) && fixture.sentinelIntact())
 }
 
 @Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyCancellationAfterPublishingStillReportsSuccess() async throws {
@@ -680,13 +773,14 @@ func unifyPublicationWithoutAtomicSwapNeverOverwrites(code: Int32) throws {
     #expect(stage.hidden.isEmpty && stage.recoveries.isEmpty && stage.sentinelIntact())
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPublicationCopiesExclusivelyWhereExclusiveRenameIsUnsupported() throws {
+@Test(.fastTest, .timeLimit(.minutes(1)), arguments: [ENOTSUP, EXDEV])
+func unifyPublicationCopiesExclusivelyWhereExclusiveRenameIsUnsupported(code: Int32) throws {
     // Like ExFAT: neither atomic swap nor exclusive rename. The movie is copied into a newly created file
     // under a new name; nothing is replaced and the staged original is removed by cleanup.
     do {
         let stage = try Stage()
         defer { try? FileManager.default.removeItem(at: stage.directory) }
-        let script = RenameScript { _, _, _ in ENOTSUP }
+        let script = RenameScript { _, _, _ in code }
         #expect(try stage.publish(script) == UnifyPublication(
             url: stage.sibling, replaced: false,
             redirected: "Saved as Reel-2.mp4 because this volume cannot replace Reel.mp4 atomically."))
@@ -706,7 +800,7 @@ func unifyPublicationWithoutAtomicSwapNeverOverwrites(code: Int32) throws {
         var racer: UnifyFileIdentity?
         let script = RenameScript { index, _, _ in
             if index == 1 { racer = try? plant("racer", at: stage.sibling) }
-            return ENOTSUP
+            return code
         }
         #expect(try stage.publish(script).url == stage.named("Reel-3.mp4"))
         #expect(script.flags == [swapFlag, exclusiveFlag, exclusiveFlag])
@@ -721,7 +815,7 @@ func unifyPublicationWithoutAtomicSwapNeverOverwrites(code: Int32) throws {
         defer { try? FileManager.default.removeItem(at: stage.directory) }
         let script = RenameScript { index, _, _ in
             if index == 0 { try? FileManager.default.removeItem(at: stage.target) }
-            return ENOTSUP
+            return code
         }
         #expect(try stage.publish(script) == UnifyPublication(url: stage.target, replaced: false))
         #expect(script.flags == [swapFlag, exclusiveFlag])
@@ -733,7 +827,7 @@ func unifyPublicationWithoutAtomicSwapNeverOverwrites(code: Int32) throws {
     do {
         let stage = try Stage()
         defer { try? FileManager.default.removeItem(at: stage.directory) }
-        let script = RenameScript(copy: { _, _, _ in .failure(UnifyErrno(EIO)) }) { _, _, _ in ENOTSUP }
+        let script = RenameScript(copy: { _, _, _ in .failure(UnifyErrno(EIO)) }) { _, _, _ in code }
         let error = try #require(throws: LuttyError.self) { try stage.publish(script) }
         #expect(error.localizedDescription.contains(String(cString: strerror(EIO))))
         #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && !stage.exists(stage.sibling))

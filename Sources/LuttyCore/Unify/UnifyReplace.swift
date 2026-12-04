@@ -195,26 +195,31 @@ struct UnifyFileSystem: Sendable {
     /// name still holds the file created here.
     static func copyExclusively(_ source: URL, expected: UnifyFileIdentity,
                                 to destination: URL) -> Result<UnifyFileIdentity, UnifyErrno> {
-        let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard input >= 0 else { return .failure(UnifyErrno(errno)) }
         defer { close(input) }
         var info = stat()
-        guard fstat(input, &info) == 0, UnifyFileIdentity(info) == expected else { return .failure(UnifyErrno(ESTALE)) }
+        guard fstat(input, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              UnifyFileIdentity(info) == expected else { return .failure(UnifyErrno(ESTALE)) }
         let output = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard output >= 0 else { return .failure(UnifyErrno(errno)) }
-        guard fstat(output, &info) == 0 else {
-            let code = errno
+
+        var code: Int32 = 0
+        if fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) != 0 || fsync(output) != 0 { code = errno }
+        // On ExFAT an empty file can share a sentinel inode with other files. The first data allocation
+        // assigns the inode seen at publication. Read it from our descriptor while it is still open.
+        let measured = fstat(output, &info) == 0
+        if !measured, code == 0 { code = errno }
+        let created = UnifyFileIdentity(info)
+        if code != 0 {
+            // An empty file may still have an ambiguous identity. Leave it for inspection on failure.
+            if measured, info.st_size > 0, UnifyFileIdentity.regularFile(at: destination) == created {
+                unlink(destination.path)
+            }
             close(output)
             return .failure(UnifyErrno(code))
         }
-        let created = UnifyFileIdentity(info)
-        var code: Int32 = 0
-        if fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) != 0 || fsync(output) != 0 { code = errno }
-        if close(output) != 0, code == 0 { code = errno }
-        guard code == 0 else {
-            if UnifyFileIdentity.regularFile(at: destination) == created { unlink(destination.path) }
-            return .failure(UnifyErrno(code))
-        }
+        guard close(output) == 0 else { return .failure(UnifyErrno(errno)) }
         return .success(created)
     }
 }
@@ -259,7 +264,6 @@ final class UnifyPrivateFolder: @unchecked Sendable {
         let enforces = Self.volumeEnforcesOwnership(url)
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
               !enforces || (info.st_uid == geteuid() && info.st_mode & 0o077 == 0) else {
-            rmdir(url.path)
             throw LuttyError.message("Could not create a private staging folder in \(parent.path).")
         }
         self.name = name
@@ -273,10 +277,24 @@ final class UnifyPrivateFolder: @unchecked Sendable {
         var volume = statfs()
         guard statfs(url.path, &volume) == 0 else { return true }
         if volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 { return false }
-        let type = withUnsafeBytes(of: volume.f_fstypename) { bytes in
+        return !["msdos", "exfat"].contains(Self.fileSystemType(volume))
+    }
+
+    /// ExFAT publication already needs an exclusive copy. Keep the encoder and replacement scratch
+    /// files on the local volume, where staging can be private and writer identities stay stable.
+    static func stagingParent(beside destination: URL) -> URL {
+        let parent = destination.deletingLastPathComponent()
+        var volume = statfs()
+        if statfs(parent.path, &volume) == 0, fileSystemType(volume) == "exfat" {
+            return FileManager.default.temporaryDirectory
+        }
+        return parent
+    }
+
+    private static func fileSystemType(_ volume: statfs) -> String {
+        withUnsafeBytes(of: volume.f_fstypename) { bytes in
             String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
         }
-        return !["msdos", "exfat"].contains(type)
     }
 
     /// True while the original path is still this folder.
@@ -292,15 +310,15 @@ final class UnifyPrivateFolder: @unchecked Sendable {
         } ?? false
     }
 
-    /// Delete `entry` when it is an unfinished output whose identity was never recorded: a regular file
-    /// owned by this user (where the volume records owners) with no other links.
-    @discardableResult func removeUnfinished(_ entry: String) -> Bool {
-        withFolder { folder in
+    /// Observe a regular file only within the original staging folder.
+    func regularFile(_ entry: String) -> UnifyObservedFile? {
+        withFolder { folder -> UnifyObservedFile? in
             var info = stat()
-            guard fstatat(folder, entry, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
-                  !enforcesOwnership || info.st_uid == geteuid(), info.st_nlink == 1 else { return false }
-            return unlinkat(folder, entry, 0) == 0
-        } ?? false
+            guard fstatat(folder, entry, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG else {
+                return nil
+            }
+            return UnifyObservedFile(info)
+        } ?? nil
     }
 
     /// Remove the folder when it is still this folder and empty. Never recursive.
@@ -324,7 +342,7 @@ final class UnifyPrivateFolder: @unchecked Sendable {
     }
 }
 
-/// The private staging folder beside a replaced destination. It owns only the movie rendered into it,
+/// The private staging folder for a replacement. It owns only the movie rendered into it,
 /// until that movie is published, and the authorized file a verified swap displaced. Cleanup deletes
 /// those by identity at `movie.mp4` and removes the folder only when that leaves it empty. A preserved
 /// folder is never touched again.
@@ -340,7 +358,8 @@ final class UnifyStaging {
     var movie: URL { folder.appending(path: Self.movieName) }
 
     init(beside destination: URL) throws {
-        directory = try UnifyPrivateFolder(in: destination.deletingLastPathComponent(), prefix: ".lutty-replace-")
+        directory = try UnifyPrivateFolder(in: UnifyPrivateFolder.stagingParent(beside: destination),
+                                           prefix: ".lutty-replace-")
         folder = directory.url
     }
 
@@ -363,7 +382,7 @@ final class UnifyStaging {
         owned.removeAll { $0 == movieIdentity }
     }
 
-    /// Keep everything for the user to inspect, under a visible name beside the destination when possible.
+    /// Keep everything for the user to inspect, under a visible name in the staging parent when possible.
     func preserve(for destination: URL) -> URL {
         guard !preserved else { return folder }
         preserved = true
@@ -415,8 +434,8 @@ public enum UnifyExportHistory {
 
 public extension Unify {
     /// Render to `destination`. With `authorized` nil the destination must be new and is published exclusively.
-    /// With an identity, the movie is rendered in a private staging folder beside the destination and then
-    /// atomically swapped with only that exact file. If another item has the name, the name cannot be
+    /// With an identity, the movie is rendered in a private staging folder and then atomically swapped with
+    /// only that exact file. If another item has the name, the name cannot be
     /// checked, the volume cannot swap atomically, or a swap took anything else, the movie is published
     /// exclusively under a new sibling name and the other item is put back and verified, or kept in a
     /// recovery folder. Inputs and the soundtrack are never replaced. Cancellation is honored until the
@@ -510,7 +529,7 @@ extension Unify {
                 }
                 // A failed swap moves nothing; retry only when the authorized file is now simply gone.
                 if UnifyPathState.at(destination) == .missing, UnifyFileIdentity.item(at: staged) == movie { continue }
-                let reason = code == ENOTSUP || code == EINVAL
+                let reason = code == ENOTSUP || code == EINVAL || code == EXDEV
                     ? "this volume cannot replace \(name) atomically"
                     : "\(name) could not be replaced (\(describe(code)))"
                 return try sibling(staging, destination, because: reason, using: fileSystem)
@@ -573,12 +592,13 @@ extension Unify {
     /// get an exclusive copy instead. `.failed(EEXIST)` means the name is taken.
     static func publishExclusively(_ staged: URL, movie: UnifyFileIdentity, to url: URL,
                                    using fileSystem: UnifyFileSystem) throws -> UnifyExclusivePublication {
+        guard UnifyFileIdentity.regularFile(at: staged) == movie else { return .failed(ESTALE) }
         let code = fileSystem.rename(staged, url, UInt32(RENAME_EXCL))
         if code == 0 {
             try confirmPublished(movie, at: url)
             return .published(movie, copied: false)
         }
-        guard code == ENOTSUP || code == EINVAL else { return .failed(code) }
+        guard code == ENOTSUP || code == EINVAL || code == EXDEV else { return .failed(code) }
         switch fileSystem.copy(staged, movie, url) {
         case let .success(copy):
             try confirmPublished(copy, at: url)
