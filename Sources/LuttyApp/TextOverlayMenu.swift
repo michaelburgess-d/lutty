@@ -303,11 +303,13 @@ struct TextOverlayEditor: View {
             ColorPicker("Text color", selection: colorBinding(overlay, \.color), supportsOpacity: false)
             editSlider("Horizontal", value: position(overlay, axis: \.x), in: 0...1, defaultValue: defaults.position.x)
             editSlider("Vertical", value: position(overlay, axis: \.y), in: 0...1, defaultValue: defaults.position.y)
-            DisclosureGroup("Canvas Scale") {
-                editSlider("Width", value: axisScale(overlay, key: \.scaleX), in: TextOverlay.canvasScaleRange,
-                           defaultValue: 1)
-                editSlider("Height", value: axisScale(overlay, key: \.scaleY), in: TextOverlay.canvasScaleRange,
-                           defaultValue: 1)
+            LuttyDisclosure("Canvas Scale", id: "text.canvasScale", defaultExpanded: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    editSlider("Width", value: axisScale(overlay, key: \.scaleX), in: TextOverlay.canvasScaleRange,
+                               defaultValue: 1)
+                    editSlider("Height", value: axisScale(overlay, key: \.scaleY), in: TextOverlay.canvasScaleRange,
+                               defaultValue: 1)
+                }
             }
             if overlay.kind == .title {
                 Toggle("Solid background", isOn: Binding(get: { overlay.background != nil }, set: { enabled in

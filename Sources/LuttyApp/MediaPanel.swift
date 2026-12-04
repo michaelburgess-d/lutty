@@ -103,7 +103,8 @@ struct MediaPanel: View {
         let examples = guidedExample.map { wanted in [wanted.url] + visibleExamples.filter { $0 != wanted.url } }
             ?? visibleExamples
         if !examples.isEmpty {
-            DisclosureGroup("Examples", isExpanded: Binding(
+            // `showExamples` also decides whether Unify and the palette list the examples, so it drives this one.
+            LuttyDisclosure("Examples", id: "media.examples", expanded: Binding(
                 get: { guidedExample != nil || workspace.showExamples },
                 set: { workspace.showExamples = $0 }
             )) {

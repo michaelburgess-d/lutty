@@ -569,7 +569,8 @@ struct AutomationRunReport: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         if !automation.report.isEmpty {
-            DisclosureGroup("Results (\(automation.report.count))") {
+            LuttyDisclosure("Results", id: "workflows.results", detail: "\(automation.report.count)",
+                            defaultExpanded: false) {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(automation.report) { item in
                         HStack {

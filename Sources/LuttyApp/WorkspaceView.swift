@@ -88,15 +88,17 @@ struct WorkspaceView: View {
     /// Every tab has the same left-hand column: its own content on top and one shared tray at the bottom. The tray
     /// is created here, once, outside the per-tab content, so it is the same view on every tab and keeps its
     /// place, scroll position and the playhead. Each tab's `LuttyWorkspaceSplit` leaves the tray's space empty
-    /// under its content; the inspector keeps the full height.
+    /// under its content; the inspector keeps the full height. Hiding the inspector (`LayoutPreferences.inspector`)
+    /// gives its width to the column on every tab, the full pages included; the rail stays.
     private func workspaceContent(inspectorWidth: CGFloat) -> some View {
         GeometryReader { geometry in
-            let showsInspector = !workspace.previewFullscreen
+            let showsInspector = !workspace.previewFullscreen && workspace.layout.inspector
             let columnWidth = max(1, geometry.size.width - (showsInspector ? inspectorWidth + 1 : 0))
             let layout = workspace.previewLayout(in: CGSize(width: columnWidth, height: geometry.size.height))
             ZStack(alignment: .bottomLeading) {
                 tabContent(inspectorWidth: inspectorWidth, showsInspector: showsInspector)
                     .environment(\.workspaceTrayInset, layout.trayHeight)
+                    .environment(\.workspaceShowsInspector, showsInspector)
                     .environment(\.workspaceStyleShelfHeight, layout.styleCarouselHeight)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 if layout.trayHeight > 0 {
@@ -207,6 +209,8 @@ struct NavigationRail: View {
 
     var body: some View {
         VStack(spacing: 6) {
+            inspectorButton
+            Divider().padding(.horizontal, 5)
             GeometryReader { geometry in
                 ScrollViewReader { scroll in
                     ScrollView {
@@ -244,6 +248,25 @@ struct NavigationRail: View {
         .padding(.vertical, 9)
         .frame(width: LuttyTheme.railWidth)
         .background(LuttyTheme.rail)
+    }
+
+    /// Hides or shows the inspector on every tab (`LayoutPreferences.inspector`), as View ▸ Hide Inspector and
+    /// the Hide or Show Inspector shortcut do.
+    private var inspectorButton: some View {
+        let shown = workspace.layout.inspector
+        let title = shown ? "Hide Inspector" : "Show Inspector"
+        return Button {
+            workspace.layout.inspector.toggle()
+        } label: {
+            RailIcon(symbol: "sidebar.right", selected: false, compact: true)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
+        .optionTooltip(title, detail: shown ? "Give the preview the inspector's width. The rail stays."
+                       : "Show the current tab's controls beside the preview.", placement: .left,
+                       action: .toggleInspector)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("lutty.rail.inspectorToggle")
     }
 
     private var backgroundJobsButton: some View {

@@ -187,10 +187,12 @@ struct StyleLayerControls: View {
             .font(LuttyTheme.secondaryFont)
 
             if layer.styleKey != nil {
-                DisclosureGroup("Texture") {
-                    brushSlider("Glow", value: texture(layer, \.glow), range: 0...1)
-                    brushSlider("Halation", value: texture(layer, \.halation), range: 0...1)
-                    brushSlider("Film Grain", value: texture(layer, \.grain), range: 0...1)
+                LuttyDisclosure("Texture", id: "styles.layer.texture", defaultExpanded: false) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        brushSlider("Glow", value: texture(layer, \.glow), range: 0...1)
+                        brushSlider("Halation", value: texture(layer, \.halation), range: 0...1)
+                        brushSlider("Film Grain", value: texture(layer, \.grain), range: 0...1)
+                    }
                 }
             }
 

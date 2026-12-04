@@ -79,43 +79,9 @@ struct WorkspaceStage: View {
                 }
             }
         }
-        .overlay(alignment: .topTrailing) {
-            // Hidden while cropping: the crop's corner handles reach the picture's corners, where these buttons
-            // sit. Apply or Cancel in the inspector, Return or Escape end the crop and bring them back.
-            if workspace.selection != nil || multi, !workspace.cropEditing {
-                VStack(alignment: .trailing, spacing: 6) {
-                    HStack(spacing: 6) {
-                        // Temporary Single | Multi control until the controls overlay arrives (plan 56, stage 4).
-                        LuttyIconButton(title: workspace.layout.arrangement == .multi ? "Single Preview" : "Multi Preview",
-                                        systemImage: workspace.layout.arrangement == .multi ? "rectangle" : "square.grid.2x2",
-                                        detail: workspace.layout.arrangement == .multi
-                                            ? "Show only the current file."
-                                            : "Show the selected files side by side, with their edits.") {
-                            workspace.layout.arrangement = workspace.layout.arrangement == .multi ? .single : .multi
-                        }
-                        if workspace.selection != nil, !workspace.previewFullscreen {
-                            LuttyIconButton(title: "Clean Up", systemImage: "wand.and.stars",
-                                            detail: "Open AI cleanup for the selected media.",
-                                            action: workspace.openCleanup)
-                        }
-                        if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                            PreviewFullscreenButton(workspace: workspace)
-                        }
-                    }
-                    if workspace.layout.arrangement == .multi, !multi {
-                        Text(workspace.batchSelection.count < 2 ? "Select two or more files for Multi"
-                             : "Single while editing on one canvas")
-                            .font(.caption)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.6), in: Capsule())
-                            .accessibilityIdentifier("lutty.stage.multiPreview.note")
-                    }
-                }
-                .padding(9)
-            }
-        }
+        // Controls (Single | Multi, Clean Up, Full Screen, Show Media and Multi's pages) and Info, each at the
+        // anchor the person chose. Both hide while cropping, so they never cover the crop's corner handles.
+        .previewOverlays(workspace)
     }
 
     /// The canvas before anything is selected, the same on every stage tab and Batch: what to do, and labelled

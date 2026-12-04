@@ -17,33 +17,37 @@ struct WorkspaceTray: View {
                 HStack(spacing: 4) {
                     TransportView(workspace: workspace)
                         .devLabel("TransportView", row: 1)
-                    VideoFrameActions(workspace: workspace).padding(.trailing, 8)
+                    VideoFrameActions(workspace: workspace)
+                    lanesDisclosure.padding(.trailing, 6)
                 }
                 .frame(height: LuttyCore.PreviewLayout.transportHeight)
                 .background(LuttyTheme.rail)
                 .accessibilityIdentifier("lutty.tray.transport")
-                VStack(spacing: 0) {
-                    if layout.momentsLaneHeight > 0 {
-                        MomentsLane(entries: workspace.momentLaneEntries, selectedID: workspace.selectedMomentID,
-                                    duration: workspace.duration, playhead: workspace.playhead,
-                                    actions: .init(select: workspace.selectMoment,
-                                                   seek: { workspace.scrub(to: $0, precise: true) },
-                                                   add: workspace.addMoment, setBounds: workspace.setMomentBounds,
-                                                   remove: workspace.removeMoment, dismiss: workspace.dismissMoment,
-                                                   markerFocusChanged: { workspace.momentMarkerFocused = $0 }),
-                                    addShortcut: .addMoment, previousShortcut: .previousMoment, nextShortcut: .nextMoment,
-                                    allowsAdd: workspace.canAddMoment)
-                        .devLabel("MomentsLane")
+                // Collapsed lanes leave the transport row alone; `PreviewLayout` gives the canvas their height.
+                if layout.showsLanes {
+                    VStack(spacing: 0) {
+                        if layout.momentsLaneHeight > 0 {
+                            MomentsLane(entries: workspace.momentLaneEntries, selectedID: workspace.selectedMomentID,
+                                        duration: workspace.duration, playhead: workspace.playhead,
+                                        actions: .init(select: workspace.selectMoment,
+                                                       seek: { workspace.scrub(to: $0, precise: true) },
+                                                       add: workspace.addMoment, setBounds: workspace.setMomentBounds,
+                                                       remove: workspace.removeMoment, dismiss: workspace.dismissMoment,
+                                                       markerFocusChanged: { workspace.momentMarkerFocused = $0 }),
+                                        addShortcut: .addMoment, previousShortcut: .previousMoment, nextShortcut: .nextMoment,
+                                        allowsAdd: workspace.canAddMoment)
+                            .devLabel("MomentsLane")
+                        }
+                        TimelineEditor(workspace: workspace)
+                            .devLabel("TimelineEditor")
+                        AudioTimeline(workspace: workspace)
+                            .devLabel("AudioTimeline")
                     }
-                    TimelineEditor(workspace: workspace)
-                        .devLabel("TimelineEditor")
-                    AudioTimeline(workspace: workspace)
-                        .devLabel("AudioTimeline")
+                    .frame(height: layout.videoControlsHeight - LuttyCore.PreviewLayout.transportHeight, alignment: .top)
+                    .clipped()
+                    .background(LuttyTheme.rail)
+                    .accessibilityIdentifier("lutty.tray.timeline")
                 }
-                .frame(height: layout.videoControlsHeight - LuttyCore.PreviewLayout.transportHeight, alignment: .top)
-                .clipped()
-                .background(LuttyTheme.rail)
-                .accessibilityIdentifier("lutty.tray.timeline")
             case .storyboard:
                 UnifyTransport(unify: workspace.unify)
                     .accessibilityIdentifier("lutty.tray.transport")
@@ -67,5 +71,29 @@ struct WorkspaceTray: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Transport and media")
         .accessibilityIdentifier("lutty.tray")
+    }
+
+    /// The disclosure at the end of the transport row: collapses or expands the clip's moments, video and audio
+    /// lanes (`LayoutPreferences.lanes`), as View ▸ Hide Timeline Lanes and its shortcut do.
+    private var lanesDisclosure: some View {
+        let shown = layout.showsLanes
+        let title = shown ? "Hide Timeline Lanes" : "Show Timeline Lanes"
+        return Button {
+            workspace.layout.lanes.toggle()
+        } label: {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+                .rotationEffect(.degrees(shown ? 90 : 0))
+                .frame(width: 22, height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .optionTooltip(title, detail: shown ? "Leave only the transport row, so the preview grows."
+                       : "Show the moments, video and audio lanes under the transport row.",
+                       action: .toggleTimelineLanes)
+        .accessibilityLabel("Timeline Lanes")
+        .accessibilityValue(shown ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("lutty.tray.lanesToggle")
     }
 }

@@ -56,12 +56,7 @@ struct MultiPreview: View {
             .focused($focused)
             .onKeyPress(.pageUp) { turnPage(by: -1, of: grid) }
             .onKeyPress(.pageDown) { turnPage(by: 1, of: grid) }
-            .overlay(alignment: .bottom) {
-                if grid.pageCount > 1 || (model.pageHasVideo && !workspace.isVideo) {
-                    pageControls(grid)
-                        .padding(.bottom, 10)
-                }
-            }
+            // The page arrows and Play Page are in the preview's controls overlay (`PreviewControlsOverlay`).
             .onAppear { model.update(files: shown, cellSize: cellSize) }
             .onChange(of: PageKey(files: shown, size: cellSize)) { _, key in
                 model.update(files: key.files, cellSize: key.size)
@@ -84,51 +79,6 @@ struct MultiPreview: View {
         guard next != grid.page else { return .ignored }
         workspace.multiPreviewPage = next
         return .handled
-    }
-
-    private func pageControls(_ grid: MultiPreviewLayout) -> some View {
-        HStack(spacing: 8) {
-            if model.pageHasVideo && !workspace.isVideo {
-                // With a still current, the tray has no transport; this plays every clip on the page.
-                Button {
-                    model.togglePagePlayback()
-                } label: {
-                    Image(systemName: model.pagePlaying ? "pause.fill" : "play.fill")
-                        .frame(width: 18, height: 18)
-                }
-                .buttonStyle(.borderless)
-                .help(model.pagePlaying ? "Pause every clip on this page" : "Play every clip on this page")
-                .accessibilityLabel(model.pagePlaying ? "Pause Page" : "Play Page")
-            }
-            if grid.pageCount > 1 {
-                Button {
-                    workspace.multiPreviewPage = max(0, grid.page - 1)
-                } label: {
-                    Image(systemName: "chevron.left").frame(width: 18, height: 18)
-                }
-                .buttonStyle(.borderless)
-                .disabled(grid.page == 0)
-                .help("Previous page (Page Up)")
-                .accessibilityLabel("Previous Page")
-                Text("Page \(grid.page + 1) of \(grid.pageCount)")
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .accessibilityIdentifier("lutty.stage.multiPreview.page")
-                Button {
-                    workspace.multiPreviewPage = min(grid.pageCount - 1, grid.page + 1)
-                } label: {
-                    Image(systemName: "chevron.right").frame(width: 18, height: 18)
-                }
-                .buttonStyle(.borderless)
-                .disabled(grid.page >= grid.pageCount - 1)
-                .help("Next page (Page Down)")
-                .accessibilityLabel("Next Page")
-            }
-        }
-        .foregroundStyle(LuttyTheme.primary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(.black.opacity(0.62), in: Capsule())
-        .overlay(Capsule().strokeBorder(LuttyTheme.divider))
     }
 }
 

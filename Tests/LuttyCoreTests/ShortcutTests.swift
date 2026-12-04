@@ -146,3 +146,30 @@ import Testing
     #expect(SelectorSize.grid.toggledVisibility == .hidden)
     #expect(SelectorSize.hidden.toggledVisibility == .strip)
 }
+
+/// Hide or Show Inspector (⌥⌘I) and Hide or Show Timeline Lanes (⌥⌘L) work on every tab, take free chords and
+/// yield to a saved binding that already uses one.
+@Test(.fastTest, .timeLimit(.minutes(1))) func layoutToggleShortcutsAreGlobalAndYieldToCustomBindings() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    #expect(ShortcutAction.toggleInspector.defaults == [ShortcutChord("i", [.command, .option])])
+    #expect(ShortcutAction.toggleTimelineLanes.defaults == [ShortcutChord("l", [.command, .option])])
+    #expect(ShortcutAction.toggleInspector.group == .navigation)
+    #expect(ShortcutAction.toggleTimelineLanes.group == .timeline)
+    for action in [ShortcutAction.toggleInspector, .toggleTimelineLanes] {
+        #expect(action.scope == .global)
+        for chord in action.defaults {
+            #expect(chord.isValid && !chord.isReserved)
+            #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
+            #expect(profile.matching(chord, in: [.browser, .video, .asset, .media, .text, .picture]) == action)
+        }
+    }
+    let inspectorDefault = ShortcutChord("i", [.command, .option])
+    var previous = ShortcutProfile()
+    previous.set(inspectorDefault, for: .addText)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .addText) == [inspectorDefault])
+    #expect(migrated.bindings(for: .toggleInspector).isEmpty)
+    #expect(migrated.bindings(for: .toggleTimelineLanes) == ShortcutAction.toggleTimelineLanes.defaults)
+}

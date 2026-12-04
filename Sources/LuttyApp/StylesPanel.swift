@@ -203,7 +203,8 @@ struct StylesPanel: View {
     @ViewBuilder
     private var autoNotes: some View {
         if let report = currentReport, !report.notes.isEmpty {
-            DisclosureGroup {
+            LuttyDisclosure("Why Auto Chose These Values", id: "styles.autoNotes",
+                            detail: report.estimate.method.title, defaultExpanded: false) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(report.notes, id: \.control) { note in
                         Text("\(note.control.title) \(Self.format(note)): \(note.reason)")
@@ -212,9 +213,6 @@ struct StylesPanel: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-            } label: {
-                Text("Why Auto chose these values (\(report.estimate.method.title))")
-                    .font(LuttyTheme.secondaryFont)
             }
         }
     }

@@ -474,6 +474,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             state.view.updateLayout { $0.selector = $0.selector.cycled }
         case .toggleMediaSelector:
             state.view.updateLayout { $0.selector = $0.selector.toggledVisibility }
+        // Layout preferences, as `toggle-inspector` and `toggle-lanes` and the app's View menu set them.
+        case .toggleInspector:
+            state.view.updateLayout { $0.inspector.toggle() }
+        case .toggleTimelineLanes:
+            state.view.updateLayout { $0.lanes.toggle() }
         default: break
         }
     }
@@ -538,7 +543,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
             return state.current == nil ? "Select media first" : nil
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop, .undo, .redo, .addMoment, .dismissMoment,
-             .cycleMediaSelector, .toggleMediaSelector:
+             .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes:
             return nil
         case .previousMoment, .nextMoment:
             guard let current = state.current, edits.moments(for: URL(fileURLWithPath: current), in: state)

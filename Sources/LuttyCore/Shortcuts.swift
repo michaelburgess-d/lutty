@@ -123,6 +123,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case commandPalette, enhance
     case addMoment, previousMoment, nextMoment, dismissMoment
     case cycleMediaSelector, toggleMediaSelector
+    case toggleInspector, toggleTimelineLanes
 
     public var id: Self { self }
 
@@ -142,7 +143,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var group: Group {
         switch self {
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .commandPalette:
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .commandPalette, .toggleInspector:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
              .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector:
@@ -150,7 +151,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized:
             .viewer
-        case .split, .deleteSection, .rippleDelete, .resetCuts, .addMoment, .previousMoment, .nextMoment, .dismissMoment:
+        case .split, .deleteSection, .rippleDelete, .resetCuts, .addMoment, .previousMoment, .nextMoment, .dismissMoment,
+             .toggleTimelineLanes:
             .timeline
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
              .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
@@ -268,6 +270,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .dismissMoment: "Dismiss Selected Moment"
         case .cycleMediaSelector: "Cycle Media Selector Size"
         case .toggleMediaSelector: "Hide or Show Media Selector"
+        case .toggleInspector: "Hide or Show Inspector"
+        case .toggleTimelineLanes: "Hide or Show Timeline Lanes"
         }
     }
 
@@ -298,7 +302,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
-             .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector:
+             .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
+             .toggleInspector, .toggleTimelineLanes:
             .global
         }
     }
@@ -382,6 +387,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nextMoment: [.init(".", .option)]
         case .cycleMediaSelector: [.init("m", [.command, .shift])]
         case .toggleMediaSelector: [.init("m", [.command, .control])]
+        case .toggleInspector: [.init("i", [.command, .option])]
+        case .toggleTimelineLanes: [.init("l", [.command, .option])]
         default: []
         }
     }
@@ -428,7 +435,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab,
                        .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .commandPalette,
                        .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance,
-                       .cycleMediaSelector, .toggleMediaSelector]
+                       .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

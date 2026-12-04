@@ -12,7 +12,18 @@ private struct WorkspaceStyleShelfKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
 
+/// Whether the tabs draw their inspector: off when the person hides it (`LayoutPreferences.inspector`) or the
+/// preview is full screen. `WorkspaceView` sets it, so the full pages, which build their own split, follow it too.
+private struct WorkspaceShowsInspectorKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
+    var workspaceShowsInspector: Bool {
+        get { self[WorkspaceShowsInspectorKey.self] }
+        set { self[WorkspaceShowsInspectorKey.self] = newValue }
+    }
+
     var workspaceTrayInset: CGFloat {
         get { self[WorkspaceTrayInsetKey.self] }
         set { self[WorkspaceTrayInsetKey.self] = newValue }
@@ -27,6 +38,7 @@ extension EnvironmentValues {
 struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
     @Environment(\.guidedTutorials) private var tutorials
     @Environment(\.workspaceTrayInset) private var trayInset
+    @Environment(\.workspaceShowsInspector) private var inspectorShown
     let width: CGFloat
     let page: Page
     var inspectorTitle: String?
@@ -43,7 +55,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
                 // The shared tray is drawn over this space by WorkspaceView, so it is the same view on every tab.
                 Color.clear.frame(height: trayInset).accessibilityHidden(true)
             }
-            if showsInspector {
+            if showsInspector && inspectorShown {
                 Rectangle().fill(LuttyTheme.divider).frame(width: 1)
                 inspectorPane
             }

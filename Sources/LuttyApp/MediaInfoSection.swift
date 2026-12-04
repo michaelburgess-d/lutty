@@ -40,7 +40,8 @@ struct MediaInfoSection: View {
 
     var body: some View {
         let key = key
-        DisclosureGroup("Info", isExpanded: $presentation.expanded) {
+        // Opens closed for each new view, as before: metadata is read only while it is open.
+        LuttyDisclosure("Info", id: "media.info", expanded: $presentation.expanded) {
             VStack(alignment: .leading, spacing: 4) {
                 if let loaded = presentation.loaded, loaded.key == key {
                     switch loaded.outcome {

@@ -240,6 +240,8 @@ extension Workspace {
         case .enhance: enhanceCurrent()
         case .cycleMediaSelector: layout.selector = layout.selector.cycled
         case .toggleMediaSelector: layout.selector = layout.selector.toggledVisibility
+        case .toggleInspector: layout.inspector.toggle()
+        case .toggleTimelineLanes: layout.lanes.toggle()
         }
     }
 
