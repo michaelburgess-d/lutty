@@ -49,6 +49,12 @@ The packaged ordinary CLI queue exported twice to mounted ExFAT, preserved the f
 
 Style reload and the corrected lightness regression passed the 61-test run at `d1b697b` (`style-reload-integrated.log`). It covers technical and creative LUT replacement in decoded exports and preserves the loaded revision when a file disappears or becomes unreadable. Native app refresh remains under verification. The near-blue extreme-control ramp still shows an abrupt green-channel change between adjacent samples (`visual-luminance-lut-hot-reload-report.md`).
 
+All four additional geometry regressions at `33d98df` passed in 8.196 s. The generated clip showed a face in one sampled frame across a cut and refused a crop that lost it. The 1280×720 single-GOP analysis took 1.366 s. Five in-process cancellations returned within 15 ms. Both decoded ProRes geometry variants kept the brush, reference marker and caption within the test tolerances. The reduced RAW fringe test also passed. Small style thumbnail and Unify still corrections remain under investigation (`geometry-evidence-integrated.log`).
+
+The packaged CLI encountered real ENOSPC on ExFAT with 49,152 bytes free. The volume paused, the original 145,256-byte movie decoded and retained its SHA-256, and the failed job named its zero-length destination. Sixteen focused checks passed following `4fc6c56`, including partial writes that retained bytes. Receipts are in `verified-disk-full-al8ycg0w/` and `partial-errno-focused.log`.
+
+The native editor driver v2 launched a key window, clicked two tabs and selected a file using the shared selector. Eight smoke assertions passed in 5.2 s (`native-driver-v2/runs/debug-20261204-044647/`). This establishes native event delivery and app state changes. The later populated all-tab run found a locator that matched the entire filmstrip when selecting a clip, so that sequence needs a rerun.
+
 ## 1. Build and test speed (top priority)
 
 Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.
