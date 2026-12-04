@@ -189,9 +189,23 @@ struct ExportPanel: View {
             LuttyPicker("Framing", selection: $workspace.exportAspect,
                         choices: [.init(.keep, "Keep Crop"), .init(.set, "Crop to Preset")])
             Text(workspace.exportAspect == .keep
-                 ? "Keeps your crop inside the output frame. Bars fill any remaining space."
-                 : "Trims the image to fill the output frame.")
+                 ? "Keeps your crop inside the output frame. Fill pads any remaining space."
+                 : "Trims the image to fill the output frame (reusing a saved crop variant if one matches).")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+            if workspace.exportAspect == .keep {
+                LuttyPicker("Fill", selection: $workspace.exportFill,
+                            choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
+                if workspace.exportFill == .matte {
+                    HStack {
+                        Text("Matte border").font(LuttyTheme.secondaryFont)
+                        Spacer()
+                        Text(workspace.exportMatteWidth, format: .percent.precision(.fractionLength(0)))
+                            .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Slider(value: $workspace.exportMatteWidth, in: 0...0.2) { Text("Matte border") }
+                        .labelsHidden()
+                }
+            }
             LuttyPicker("Media scope", selection: Binding(
                 get: { workspace.exportScope },
                 set: { scope in

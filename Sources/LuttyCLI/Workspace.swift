@@ -9,6 +9,9 @@ struct Decision: Codable {
     var strength = 1.0
     var crop = "original"
     var rectangle: [Double]?
+    var customCropRatio: Double?
+    var cropVariants: [String: [Double]]?
+    var geometry: PictureGeometry?
     var auto = "default"
     var inputLut: String?
     var picture: PictureAdjustments?
@@ -40,10 +43,25 @@ struct Decision: Codable {
         grade.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
         grade.input = InputProfile(rawValue: input) ?? .display
         grade.strength = strength
-        grade.crop = FrameCrop(rawValue: crop == "original" ? "Original" : crop) ?? .original
+        if let named = FrameCrop(rawValue: crop == "original" ? "Original" : crop) {
+            grade.crop = named
+        } else if let ratio = FrameCrop.parseRatio(crop) {
+            grade.crop = .custom
+            grade.customCropRatio = ratio
+        } else {
+            grade.crop = .original
+        }
+        if let customCropRatio { grade.customCropRatio = customCropRatio }
         if let rectangle, rectangle.count == 4 {
             grade.cropRectangle = CGRect(x: rectangle[0], y: rectangle[1], width: rectangle[2], height: rectangle[3])
         }
+        if let cropVariants {
+            for (key, values) in cropVariants where values.count == 4 {
+                let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+                if CropGeometry.isValid(rect) { grade.cropVariants[key] = rect }
+            }
+        }
+        grade.geometry = geometry ?? PictureGeometry()
         grade.picture = picture ?? PictureAdjustments()
         grade.styleLayers = styleLayers ?? []
         for key in Set(grade.styleLayers.compactMap(\.styleKey))

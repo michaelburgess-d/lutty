@@ -291,7 +291,8 @@ struct WorkspaceView: View {
             if workspace.cropEditing { CropOverlay(workspace: workspace) }
             if let mask = workspace.activeBrushMask {
                 GeometryReader { proxy in
-                    StyleBrushCanvas(pictureFrame: workspace.fittedSourceFrame(in: proxy.size),
+                    StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size),
+                                     framing: workspace.currentFraming,
                                      brush: workspace.styleBrush, mask: mask, onStroke: workspace.addStroke)
                 }
             }
@@ -501,8 +502,10 @@ final class Workspace: ObservableObject {
         let displaySize: CGSize
         if page == .export, let plan = exportPreviewPlan {
             displaySize = CGSize(width: plan.width, height: plan.height)
-        } else if cropEditing || brushEditing {
-            displaySize = sourceSize
+        } else if cropEditing {
+            displaySize = activeFraming.canvas.size
+        } else if brushEditing {
+            displaySize = currentFraming.canvas.size
         } else {
             displaySize = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
         }
@@ -659,10 +662,27 @@ final class Workspace: ObservableObject {
         })
     }
 
+    var currentFraming: PictureFraming {
+        PictureFraming(source: CGRect(origin: .zero, size: sourceSize), geometry: grade.geometry)
+    }
+
+    var activeFraming: PictureFraming {
+        PictureFraming(source: CGRect(origin: .zero, size: sourceSize), geometry: activeGeometry)
+    }
+
     func fittedSourceFrame(in size: CGSize) -> CGRect {
         guard sourceSize.width > 0, sourceSize.height > 0 else { return .zero }
         let scale = min(size.width / sourceSize.width, size.height / sourceSize.height)
         let fitted = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+        return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2,
+                      width: fitted.width, height: fitted.height)
+    }
+
+    func fittedCanvasFrame(in size: CGSize) -> CGRect {
+        let canvas = (cropEditing ? activeFraming : currentFraming).canvas.size
+        guard canvas.width > 0, canvas.height > 0 else { return .zero }
+        let scale = min(size.width / canvas.width, size.height / canvas.height)
+        let fitted = CGSize(width: canvas.width * scale, height: canvas.height * scale)
         return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2,
                       width: fitted.width, height: fitted.height)
     }
@@ -785,8 +805,11 @@ final class Workspace: ObservableObject {
     }
     var exportPreviewKey: String {
         guard page == .export, let selection else { return "" }
-        return [selection.path, exportTarget.rawValue, exportAspect.rawValue, grade.crop.rawValue,
-                String(describing: grade.cropRectangle), String(duration), String(describing: grade.timeline),
+        return [selection.path, exportTarget.rawValue, exportAspect.rawValue, exportFill.rawValue,
+                String(exportMatteWidth), exportMatteColor, grade.crop.rawValue,
+                String(describing: grade.cropRectangle), String(describing: grade.customCropRatio),
+                String(describing: grade.cropVariants), String(describing: grade.geometry),
+                String(duration), String(describing: grade.timeline),
                 exportSettings(for: selection).sorted { $0.key < $1.key }.description]
             .joined(separator: "|")
     }
@@ -799,6 +822,9 @@ final class Workspace: ObservableObject {
         didSet { exportLocation = [.highDefImage, .highDefVideo].contains(exportTarget) }
     }
     @Published var exportAspect = ExportAspect.keep
+    @Published var exportFill = ProductionExport.FillMode.color
+    @Published var exportMatteWidth = 0.04
+    @Published var exportMatteColor = "ffffff"
     @Published var exportDirectory: URL?
     @Published var deliveryBudget = DeliveryBudget()
     @Published var batchSelection: Set<URL> = []
@@ -907,6 +933,8 @@ final class Workspace: ObservableObject {
         var result = Grade()
         result.crop = grade.crop
         result.cropRectangle = grade.cropRectangle
+        result.customCropRatio = grade.customCropRatio
+        result.geometry = grade.geometry
         result.textOverlays = grade.textOverlays
         return result
     }
@@ -1092,9 +1120,15 @@ final class Workspace: ObservableObject {
         didSet {
             if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
             if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
+            if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
+               !switchingMedia, !isVideo, let selection, selection.pathExtension.lowercased() == "arw" {
+                loadStill(selection)
+            }
             if oldValue.input != grade.input || oldValue.look?.id != grade.look?.id ||
                 oldValue.technicalLook?.id != grade.technicalLook?.id || oldValue.strength != grade.strength ||
                 oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
+                oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
+                oldValue.geometry != grade.geometry ||
                 oldValue.autoMode != grade.autoMode || oldValue.picture != grade.picture ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio {
@@ -1125,9 +1159,16 @@ final class Workspace: ObservableObject {
     }
     @Published private(set) var cropEditing = false
     @Published private(set) var cropPreset = FrameCrop.original
+    @Published var cropGuide = CropGuideOverlay(rawValue: UserDefaults.standard.string(forKey: "LuttyCropGuide") ?? "") ?? .thirds {
+        didSet { UserDefaults.standard.set(cropGuide.rawValue, forKey: "LuttyCropGuide") }
+    }
+    @Published var geometryDragging = false
     let cropRegion = CropDraft()
     var activeCropPreset: FrameCrop { cropEditing ? cropPreset : grade.crop }
+    var activeGeometry: PictureGeometry { cropEditing ? cropRegion.geometry : grade.geometry }
+    var activeCustomCropRatio: Double? { cropEditing ? cropRegion.customRatio : grade.customCropRatio }
     var cropDragStart: CGRect?
+    private var detectedFocalLength35: Double?
     @Published var speed = 1.0 {
         didSet {
             updatePlayerMute()
@@ -1332,7 +1373,9 @@ final class Workspace: ObservableObject {
     func isEdited(_ url: URL) -> Bool {
         guard let settings = url == selection ? grade : decisions[url] else { return false }
         return settings.look != nil || settings.styleLayers.contains(where: { $0.enabled && $0.styleKey != nil }) ||
-            settings.crop != .original || settings.cropRectangle != nil || settings.picture != PictureAdjustments() ||
+            settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
+            !settings.cropVariants.isEmpty || !settings.geometry.isIdentity ||
+            settings.picture != PictureAdjustments() ||
             !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
     }
 
@@ -1503,6 +1546,7 @@ final class Workspace: ObservableObject {
         lastPixels = nil
         lastFrameTime = nil
         stillImage = nil
+        detectedFocalLength35 = nil
         orientation = .identity
         playing = false
         duration = 0
@@ -1523,13 +1567,18 @@ final class Workspace: ObservableObject {
     private func loadStill(_ url: URL) {
         let profile = LuttyProfiler.active
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "still")
+        let lensCorrection = grade.geometry.rawLensCorrection
         loadTask = Task {
             var outcome = "cancelled"
             defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
             do {
                 let engine = previewEngine
-                let image = try await Task.detached { try engine.openStill(url, preview: true) }.value
+                let (image, focal) = try await Task.detached {
+                    let opened = try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
+                    return (opened, PictureMetadata.focalLength35(for: url))
+                }.value
                 try Task.checkCancellation()
+                detectedFocalLength35 = focal
                 stillImage = image
                 frameRevision += 1
                 sourceSize = image.extent.size
@@ -1923,29 +1972,84 @@ final class Workspace: ObservableObject {
         guard !cropEditing, sourceSize.width > 0, sourceSize.height > 0 else { return }
         let rectangle = grade.normalizedCrop(for: sourceSize)
         if cropPreset != grade.crop { cropPreset = grade.crop }
+        cropRegion.geometry = grade.geometry
+        cropRegion.customRatio = grade.customCropRatio
         if cropRegion.rect != rectangle { cropRegion.rect = rectangle }
+        cropDragStart = nil
+        cropRegion.endInteraction()
+        autoFrameUndo = nil
         if playing { togglePlayback() }
         cropEditing = true
+    }
+
+    /// Whether the draft differs from the saved framing in a way Apply would record.
+    private var cropDraftChanged: Bool {
+        guard cropEditing else { return false }
+        let draftRatio = cropPreset == .custom ? cropRegion.customRatio : nil
+        let savedRatio = grade.crop == .custom ? grade.customCropRatio : nil
+        return cropPreset != grade.crop || draftRatio != savedRatio ||
+            cropRegion.rect != grade.normalizedCrop(for: sourceSize) ||
+            cropRegion.geometry.normalized != grade.geometry.normalized
+    }
+
+    /// Whether resizing the draft keeps its aspect ratio.
+    var cropAspectLocked: Bool {
+        cropPreset != .original && (cropPreset != .custom || cropRegion.customRatio != nil)
     }
 
     func setCropPreset(_ preset: FrameCrop) {
         if !cropEditing { beginCrop() }
         if cropEditing {
             cropPreset = preset
-            var centered = Grade()
-            centered.crop = preset
-            cropRegion.rect = centered.normalizedCrop(for: sourceSize)
+            if preset == .custom, cropRegion.customRatio == nil {
+                cropRegion.customRatio = grade.customCropRatio ?? 1.6
+            }
+            let variantKey = preset == .custom
+                ? cropRegion.customRatio.map(FrameCrop.formatRatio) : preset.rawValue
+            if let key = variantKey, let saved = grade.cropVariants[key], CropGeometry.isValid(saved) {
+                cropRegion.rect = activeFraming.fit(saved)
+            } else {
+                var centered = Grade()
+                centered.crop = preset
+                centered.customCropRatio = preset == .custom ? cropRegion.customRatio : nil
+                centered.geometry = cropRegion.geometry
+                cropRegion.rect = centered.normalizedCrop(for: sourceSize)
+            }
         } else {
             grade.crop = preset
+            if preset == .custom, grade.customCropRatio == nil { grade.customCropRatio = 1.6 }
             grade.cropRectangle = nil
+        }
+    }
+
+    func setCustomCropRatio(_ ratio: Double) {
+        guard ratio.isFinite, FrameCrop.customRatioRange.contains(ratio) else { return }
+        if !cropEditing { beginCrop() }
+        if cropEditing {
+            cropPreset = .custom
+            cropRegion.customRatio = ratio
+            var centered = Grade()
+            centered.crop = .custom
+            centered.customCropRatio = ratio
+            centered.geometry = cropRegion.geometry
+            cropRegion.rect = centered.normalizedCrop(for: sourceSize)
+        } else {
+            var settings = grade
+            settings.crop = .custom
+            settings.customCropRatio = ratio
+            settings.cropRectangle = nil
+            grade = settings
         }
     }
 
     func finishCrop() {
         guard cropEditing else { return }
-        if cropPreset != grade.crop || cropRegion.rect != grade.normalizedCrop(for: sourceSize) {
+        let normalizedGeometry = cropRegion.geometry.normalized
+        if cropDraftChanged {
             var settings = grade
             settings.crop = cropPreset
+            settings.customCropRatio = cropPreset == .custom ? cropRegion.customRatio : nil
+            settings.geometry = normalizedGeometry
             settings.cropRectangle = cropRegion.rect
             grade = settings
         }
@@ -1953,8 +2057,249 @@ final class Workspace: ObservableObject {
     }
 
     func cancelCrop() {
+        stopAutoFrame()
+        autoFrameUndo = nil
         cropDragStart = nil
+        cropRegion.endInteraction()
+        geometryDragging = false
         cropEditing = false
+    }
+
+    func saveCurrentCropVariant() {
+        guard selection != nil else { return }
+        let preset = activeCropPreset
+        guard preset != .original else { return }
+        let key: String
+        if preset == .custom, let ratio = activeCustomCropRatio {
+            key = FrameCrop.formatRatio(ratio)
+        } else {
+            key = preset.rawValue
+        }
+        let rect = cropEditing ? cropRegion.rect : grade.normalizedCrop(for: sourceSize)
+        guard CropGeometry.isValid(rect) else { return }
+        var settings = grade
+        settings.cropVariants[key] = rect
+        edit("Save \(key) Crop Variant", scope: .picture, grade: settings)
+    }
+
+    func selectCropVariant(_ key: String) {
+        guard let rect = grade.cropVariants[key], CropGeometry.isValid(rect) else { return }
+        if !cropEditing { beginCrop() }
+        if let preset = FrameCrop(rawValue: key) {
+            cropPreset = preset
+            cropRegion.customRatio = nil
+        } else if let ratio = FrameCrop.parseRatio(key) {
+            cropPreset = .custom
+            cropRegion.customRatio = ratio
+        }
+        cropRegion.rect = activeFraming.fit(rect)
+    }
+
+    func turnPicture(clockwise: Bool) {
+        guard selection != nil, sourceSize.width > 0, sourceSize.height > 0 else { return }
+        var settings = currentDraftGrade()
+        settings.turnPicture(clockwise: clockwise, sourceSize: sourceSize)
+        applyFramingMutation(settings, label: clockwise ? "Rotate Right" : "Rotate Left")
+    }
+
+    func flipPicture(horizontal: Bool) {
+        guard selection != nil else { return }
+        var settings = currentDraftGrade()
+        settings.flipPicture(horizontal: horizontal)
+        applyFramingMutation(settings, label: horizontal ? "Flip Horizontal" : "Flip Vertical")
+    }
+
+    func swapCropOrientation() {
+        guard selection != nil, sourceSize.width > 0, sourceSize.height > 0 else { return }
+        var settings = currentDraftGrade()
+        settings.swapCropOrientation(sourceSize: sourceSize)
+        applyFramingMutation(settings, label: "Swap Crop Orientation")
+    }
+
+    func resetGeometry() {
+        guard selection != nil else { return }
+        var settings = currentDraftGrade()
+        guard !settings.geometry.isIdentity else { return }
+        settings.geometry = PictureGeometry()
+        settings.cropRectangle = nil
+        applyFramingMutation(settings, label: "Reset Geometry")
+    }
+
+    private var scaleReference: CGRect {
+        let rect = cropEditing ? cropRegion.rect : grade.normalizedCrop(for: sourceSize)
+        let canvas = activeFraming.canvas
+        let aspect = rect.width * canvas.width / max(1e-9, rect.height * canvas.height)
+        return activeFraming.largest(aspect: aspect)
+    }
+
+    var cropScale: Double {
+        let rect = cropEditing ? cropRegion.rect : grade.normalizedCrop(for: sourceSize)
+        return max(1, scaleReference.width / max(1e-9, rect.width))
+    }
+
+    func setCropScale(_ scale: Double) {
+        beginCrop()
+        guard cropEditing, scale >= 1 else { return }
+        let rect = cropRegion.rect
+        let reference = scaleReference
+        cropRegion.rect = activeFraming.place(size: CGSize(width: reference.width / scale, height: reference.height / scale),
+                                              near: CGPoint(x: rect.midX, y: rect.midY))
+    }
+
+    func geometryBinding(_ keyPath: WritableKeyPath<PictureGeometry, Double>) -> Binding<Double> {
+        Binding(
+            get: { self.activeGeometry[keyPath: keyPath] },
+            set: { self.setGeometryField(keyPath, to: $0) }
+        )
+    }
+
+    func geometryBoolBinding(_ keyPath: WritableKeyPath<PictureGeometry, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { self.activeGeometry[keyPath: keyPath] },
+            set: { value in
+                var settings = self.currentDraftGrade()
+                settings.geometry[keyPath: keyPath] = value
+                self.applyFramingMutation(settings, label: "Adjust Lens Correction")
+            }
+        )
+    }
+
+    func setGeometryField(_ keyPath: WritableKeyPath<PictureGeometry, Double>, to value: Double) {
+        guard selection != nil else { return }
+        var settings = currentDraftGrade()
+        settings.geometry[keyPath: keyPath] = value
+        if settings.geometry.hasPerspective, settings.geometry.focalLength35 == nil, let detectedFocalLength35 {
+            settings.geometry.focalLength35 = detectedFocalLength35
+        }
+        settings.geometry = settings.geometry.normalized
+        if sourceSize.width > 0, sourceSize.height > 0 {
+            let framing = settings.framing(in: CGRect(origin: .zero, size: sourceSize))
+            if let existing = settings.cropRectangle {
+                settings.cropRectangle = framing.fit(existing)
+            } else if !framing.isRectilinear {
+                settings.cropRectangle = framing.largest(aspect: settings.effectiveCropRatio ?? framing.baseAspect)
+            }
+        }
+        if cropEditing {
+            objectWillChange.send()
+            cropRegion.geometry = settings.geometry
+            if let rect = settings.cropRectangle { cropRegion.rect = rect }
+        } else {
+            grade = settings
+        }
+    }
+
+    private var autoFrameTask: Task<Void, Never>?
+    private var autoFrameRequest = 0
+    /// The draft from before the last applied suggestion, so Undo can step back without discarding the whole crop.
+    private var autoFrameUndo: Grade?
+    @Published private(set) var autoFraming = false
+    private static let autoFrameSearching = "Looking for a frame…"
+
+    func runAutoFrame(mode: AutoFrameMode = .auto) {
+        guard let asset = selection, sourceSize != .zero else {
+            status = "Waiting for a picture to frame."
+            return
+        }
+        beginCrop()
+        guard cropEditing else { return }
+        stopAutoFrame()
+        let settings = currentDraftGrade()
+        let engine = previewEngine
+        autoFrameRequest += 1
+        let request = autoFrameRequest
+        autoFraming = true
+        status = Self.autoFrameSearching
+        autoFrameTask = Task {
+            let analysis = Task.detached(priority: .userInitiated) {
+                try await engine.suggestFrame(for: asset, grade: settings, mode: mode)
+            }
+            let outcome: Result<FrameSuggestion?, Error>
+            do {
+                outcome = .success(try await withTaskCancellationHandler { try await analysis.value } onCancel: { analysis.cancel() })
+            } catch {
+                outcome = .failure(error)
+            }
+            // A newer request or a cancel already cleaned up; this result belongs to nobody.
+            guard autoFrameRequest == request, autoFraming, !Task.isCancelled else { return }
+            autoFrameTask = nil
+            autoFraming = false
+            guard selection == asset, cropEditing else {
+                if status == Self.autoFrameSearching { status = selection?.lastPathComponent ?? "" }
+                return
+            }
+            let suggestion: FrameSuggestion?
+            switch outcome {
+            case .success(let value): suggestion = value
+            case .failure(let error):
+                reportCrop(error.localizedDescription)
+                return
+            }
+            // A held handle, pinch or slider is an edit in progress even before it has moved anything.
+            guard cropDragStart == nil, cropRegion.pinchStart == nil, !geometryDragging,
+                  settings.geometry == activeGeometry, settings.cropRectangle == cropRegion.rect,
+                  settings.crop == cropPreset, settings.customCropRatio == currentDraftGrade().customCropRatio else {
+                reportCrop("Kept your newer crop edit.")
+                return
+            }
+            guard let suggestion else { reportCrop("Framing already looks good."); return }
+            autoFrameUndo = settings
+            cropRegion.geometry = suggestion.geometry
+            cropRegion.rect = activeFraming.fit(suggestion.rectangle)
+            reportCrop("\(suggestion.reason). Apply to keep it, or Undo to go back.")
+        }
+    }
+
+    /// Cancels a pending Auto Frame and clears its progress state so nothing reads as still working.
+    private func stopAutoFrame() {
+        guard autoFraming || autoFrameTask != nil else { return }
+        autoFrameTask?.cancel()
+        autoFrameTask = nil
+        autoFrameRequest += 1
+        autoFraming = false
+        if status == Self.autoFrameSearching { status = selection?.lastPathComponent ?? "" }
+    }
+
+    /// Steps the draft back to how it was before the last Auto Frame suggestion.
+    private func revertAutoFrameSuggestion() -> Bool {
+        guard cropEditing, let before = autoFrameUndo else { return false }
+        autoFrameUndo = nil
+        stopAutoFrame()
+        cropDragStart = nil
+        cropRegion.endInteraction()
+        cropPreset = before.crop
+        cropRegion.customRatio = before.customCropRatio
+        cropRegion.geometry = before.geometry
+        cropRegion.rect = activeFraming.fit(before.cropRectangle ?? before.normalizedCrop(for: sourceSize))
+        reportCrop("Restored the crop from before Auto Frame.")
+        return true
+    }
+
+    private func reportCrop(_ message: String) {
+        status = message
+        AccessibilityNotification.Announcement(message).post()
+    }
+
+    private func currentDraftGrade() -> Grade {
+        var settings = grade
+        if cropEditing {
+            settings.crop = cropPreset
+            settings.customCropRatio = cropPreset == .custom ? cropRegion.customRatio : nil
+            settings.geometry = cropRegion.geometry
+            settings.cropRectangle = cropRegion.rect
+        }
+        return settings
+    }
+
+    private func applyFramingMutation(_ settings: Grade, label: String) {
+        if cropEditing {
+            cropPreset = settings.crop
+            cropRegion.customRatio = settings.customCropRatio
+            cropRegion.geometry = settings.geometry
+            cropRegion.rect = settings.normalizedCrop(for: sourceSize)
+            return
+        }
+        edit(label, scope: .picture, grade: settings)
     }
 
     private func installKeyboardControls() {
@@ -2025,9 +2370,10 @@ final class Workspace: ObservableObject {
         case .deleteSection: canDeleteTimelineSegment
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
             grade.styleLayers.contains { $0.id == selectedStyleLayer }
-        case .addTitle, .addText, .addWatermark, .crop, .resetPicture, .resetEdits: selection != nil
-        case .undo: editHistory.availability(.undo).canApply || (cropEditing &&
-            (cropPreset != grade.crop || cropRegion.rect != grade.normalizedCrop(for: sourceSize)))
+        case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
+             .resetGeometry, .autoFrame, .resetPicture, .resetEdits:
+            selection != nil
+        case .undo: editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
         case .redo: editHistory.availability(.redo).canApply
         case .revealOutput: exportJobs.contains { $0.status == .done }
         case .addGenerationReference: selection.map(GradeEngine.isStill) == true
@@ -2100,6 +2446,12 @@ final class Workspace: ObservableObject {
         case .nudgeRight: nudgeCrop(x: 10, y: 0)
         case .nudgeUp: nudgeCrop(x: 0, y: 10)
         case .nudgeDown: nudgeCrop(x: 0, y: -10)
+        case .rotateLeft: turnPicture(clockwise: false)
+        case .rotateRight: turnPicture(clockwise: true)
+        case .flipHorizontal: flipPicture(horizontal: true)
+        case .flipVertical: flipPicture(horizontal: false)
+        case .resetGeometry: resetGeometry()
+        case .autoFrame: runAutoFrame()
         case .resetPicture: grade.picture = PictureAdjustments()
         case .disableStyle: changeSelectedLayer { $0.enabled = false }; styleBrush.enabled = false
         case .toggleBrush:
@@ -2152,10 +2504,18 @@ final class Workspace: ObservableObject {
     }
 
     private func nudgeCrop(x: Double, y: Double) {
-        guard sourceSize.width > 0, sourceSize.height > 0 else { return }
-        cropRegion.rect = CropGeometry.adjust(cropRegion.rect, edges: [],
-            delta: CGSize(width: x / sourceSize.width, height: y / sourceSize.height),
-            minimum: CGSize(width: 1 / sourceSize.width, height: 1 / sourceSize.height))
+        // A held drag or pinch keeps its own starting rectangle and would snap a nudge straight back.
+        guard cropEditing, cropDragStart == nil, cropRegion.pinchStart == nil else { return }
+        let framing = activeFraming
+        let canvas = framing.canvas.size
+        guard canvas.width > 0, canvas.height > 0 else { return }
+        let start = cropRegion.rect
+        let proposed = CropGeometry.adjust(start, edges: [],
+            delta: CGSize(width: x / canvas.width, height: y / canvas.height),
+            minimum: CGSize(width: 1 / canvas.width, height: 1 / canvas.height))
+        let moved = framing.constrain(from: start, to: proposed)
+        if moved != start { cropRegion.rect = moved }
+        cropRegion.noteEdit(blocked: moved == start, holding: false)
     }
 
     private func changeSelectedLayer(_ modify: (inout StyleLayerDecision) -> Void) {
@@ -2218,7 +2578,19 @@ final class Workspace: ObservableObject {
         if original.timeline != grade.timeline { return ("Edit Timeline", .timeline) }
         if original.audio != grade.audio { return ("Adjust Audio", .audio) }
         if original.textOverlays != grade.textOverlays { return ("Edit Text Overlays", .text) }
-        if original.crop != grade.crop || original.cropRectangle != grade.cropRectangle { return ("Change Crop", .picture) }
+        if original.geometry.normalized != grade.geometry.normalized {
+            if original.geometry.straighten != grade.geometry.straighten { return ("Straighten", .picture) }
+            if original.geometry.vertical != grade.geometry.vertical || original.geometry.horizontal != grade.geometry.horizontal {
+                return ("Adjust Perspective", .picture)
+            }
+            if original.geometry.distortion != grade.geometry.distortion { return ("Adjust Lens Distortion", .picture) }
+            if original.geometry.stretch != grade.geometry.stretch { return ("Adjust Stretch", .picture) }
+            return ("Change Geometry", .picture)
+        }
+        if original.crop != grade.crop || original.cropRectangle != grade.cropRectangle ||
+            original.customCropRatio != grade.customCropRatio || original.cropVariants != grade.cropVariants {
+            return ("Change Crop", .picture)
+        }
         if original.picture != grade.picture { return ("Adjust Picture", .picture) }
         if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id {
             return ("Change Input Style", .styles)
@@ -2228,6 +2600,19 @@ final class Workspace: ObservableObject {
     }
 
     private func continuousEditKey(from original: Grade) -> String? {
+        if original.geometry.normalized != grade.geometry.normalized {
+            let before = original.geometry.normalized
+            let after = grade.geometry.normalized
+            let controls: [(String, KeyPath<PictureGeometry, Double>)] = [
+                ("straighten", \.straighten), ("vertical", \.vertical),
+                ("horizontal", \.horizontal), ("stretch", \.stretch), ("distortion", \.distortion),
+            ]
+            let changed = controls.filter { before[keyPath: $0.1] != after[keyPath: $0.1] }
+            if changed.count == 1, before.quarterTurns == after.quarterTurns,
+               before.flipHorizontal == after.flipHorizontal, before.flipVertical == after.flipVertical {
+                return "geometry." + changed[0].0
+            }
+        }
         if original.audio != grade.audio {
             let before = original.audio
             let after = grade.audio
@@ -2243,8 +2628,10 @@ final class Workspace: ObservableObject {
         if original.picture != grade.picture {
             let controls: [(String, KeyPath<PictureAdjustments, Double>)] = [
                 ("exposure", \.exposure), ("contrast", \.contrast), ("brilliance", \.brilliance),
-                ("saturation", \.saturation), ("highlights", \.highlights), ("shadows", \.shadows),
-                ("warmth", \.warmth), ("noise", \.noiseReduction), ("sharpness", \.sharpness), ("vignette", \.vignette),
+                ("blackPoint", \.blackPoint), ("saturation", \.saturation), ("vibrance", \.vibrance),
+                ("highlights", \.highlights), ("shadows", \.shadows), ("warmth", \.warmth),
+                ("tint", \.tint), ("definition", \.definition), ("noise", \.noiseReduction),
+                ("sharpness", \.sharpness), ("vignette", \.vignette),
             ]
             let changed = controls.filter { original.picture[keyPath: $0.1] != grade.picture[keyPath: $0.1] }
             return changed.count == 1 ? "picture." + changed[0].0 : nil
@@ -2296,6 +2683,7 @@ final class Workspace: ObservableObject {
     }
 
     func applyHistory(_ direction: EditDirection, scope: EditScope? = nil, through target: UUID? = nil) {
+        if direction == .undo, scope == nil, target == nil, revertAutoFrameSuggestion() { return }
         let resumeCrop = cropEditing
         if resumeCrop { finishCrop() }
         defer { if resumeCrop, page == .picture { beginCrop() } }
@@ -2386,16 +2774,24 @@ final class Workspace: ObservableObject {
         status = "Applied the current style to \(grades.count) files."
     }
 
-    func applySavedRecipe(_ recipe: PortableEditRecipe, groups: Set<RecipeGroup>, targets: Set<URL>) {
+    func applySavedRecipe(_ recipe: PortableEditRecipe, groups: Set<RecipeGroup>, targets: Set<URL>) async {
         do {
             let prepared = try recipe.prepared(groups: groups, availableStyles: importedLayerStyles)
             var changes: [EditHistoryChange] = []
             var grades: [URL: Grade] = [:]
             for url in targets {
                 let original = resolvedGrade(for: url)
-                let next = prepared.applying(to: original)
+                var next = prepared.applying(to: original)
+                if prepared.runsAutoFrame { next = try await GradeEngine().autoFramed(next, source: url) }
                 changes.append(.init(media: url, before: original, after: next))
                 grades[url] = next
+            }
+            for change in changes {
+                guard media.contains(change.media),
+                      EditHistoryChange(media: change.media, before: change.before,
+                                        after: resolvedGrade(for: change.media)).inferredScope == nil else {
+                    throw LuttyError.message("An asset changed while the recipe was running.")
+                }
             }
             applyGradeChanges(changes, grades: grades, label: "Apply " + recipe.name, scope: .batch)
             status = "Applied \(recipe.name) to \(grades.count) files."
@@ -2439,7 +2835,7 @@ final class Workspace: ObservableObject {
                     let duration: Double? = if workflow.requiresSourceDuration && video {
                         try await GradeEngine.videoInfo(url).duration
                     } else { nil }
-                    grades[url] = try prepared.apply(to: grade, isVideo: video, sourceDuration: duration)
+                    grades[url] = try await prepared.apply(to: grade, source: url, sourceDuration: duration)
                     assessments.append(.init(id: url, error: nil))
                 } catch is CancellationError {
                     throw CancellationError()
@@ -2572,6 +2968,9 @@ final class Workspace: ObservableObject {
         restored.strength = edit.strength
         restored.crop = FrameCrop(rawValue: edit.crop) ?? .original
         restored.cropRectangle = edit.rectangle
+        restored.customCropRatio = edit.customCropRatio
+        restored.cropVariants = edit.cropVariants ?? [:]
+        restored.geometry = edit.geometry ?? PictureGeometry()
         restored.autoMode = AutoMode(rawValue: edit.auto) ?? .folderDefault
         restored.picture = edit.picture ?? PictureAdjustments()
         restored.styleLayers = edit.styleLayers ?? []
@@ -2592,7 +2991,10 @@ final class Workspace: ObservableObject {
         let bookmark = snapshot.edits[file.path]?.bookmark ?? (try? file.bookmarkData(options: .minimalBookmark))
         snapshot.edits[file.path] = .init(bookmark: bookmark, input: decision.input.rawValue, look: styleToken(decision.look),
             technical: styleToken(decision.technicalLook), strength: decision.strength, crop: decision.crop.rawValue,
-            rectangle: decision.cropRectangle, auto: decision.autoMode.rawValue, picture: decision.picture,
+            rectangle: decision.cropRectangle, customCropRatio: decision.customCropRatio,
+            cropVariants: decision.cropVariants.isEmpty ? nil : decision.cropVariants,
+            geometry: decision.geometry.isIdentity ? nil : decision.geometry.normalized,
+            auto: decision.autoMode.rawValue, picture: decision.picture,
             styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
             audio: decision.audio.isNeutral ? nil : decision.audio)
     }
@@ -2805,6 +3207,20 @@ final class Workspace: ObservableObject {
             status = error.localizedDescription
             return false
         }
+        if let batchRecipe, batchRecipe.runsAutoFrame {
+            let inputs = sources.map { ($0, batchRecipe.applying(to: resolvedGrade(for: $0))) }
+            Task {
+                do {
+                    var framed = [URL: Grade]()
+                    for (url, input) in inputs {
+                        framed[url] = try await GradeEngine().autoFramed(input, source: url)
+                    }
+                    enqueueExports(sources, preset: preset, aspect: aspect, location: location,
+                                   batch: true, workflowGrades: framed, workflowExportSettings: workflowExportSettings)
+                } catch { status = error.localizedDescription }
+            }
+            return true
+        }
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
         var pending: [AppExportJob] = []
         var skipped: [String] = []
@@ -2875,6 +3291,13 @@ final class Workspace: ObservableObject {
 
     private func exportSettings(video: Bool) -> [String: String] {
         var settings = deliveryBudget.settings(forVideo: video)
+        if exportAspect == .keep && exportFill != .color {
+            settings["fill"] = exportFill.rawValue
+            if exportFill == .matte {
+                settings["matteWidth"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), exportMatteWidth)
+                settings["matteColor"] = exportMatteColor
+            }
+        }
         if exportTarget == .highDefVideo && highDefCodec != "prores" { settings["codec"] = highDefCodec }
         guard exportTarget == .custom else { return settings }
         settings.merge(customExport.settings(video: video, targetSize: deliveryBudget.enabled)) { _, custom in custom }

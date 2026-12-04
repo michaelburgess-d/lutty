@@ -9,6 +9,8 @@ public extension GradeEngine {
             var gap = Grade()
             gap.crop = grade.crop
             gap.cropRectangle = grade.cropRectangle
+            gap.customCropRatio = grade.customCropRatio
+            gap.geometry = grade.geometry
             gap.textOverlays = grade.textOverlays
             decision = gap
         } else {

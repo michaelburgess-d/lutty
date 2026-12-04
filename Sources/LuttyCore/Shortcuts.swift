@@ -104,6 +104,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case zoomFit, zoomActual, toggleZoom, compareCreative, compareNormalized
     case split, deleteSection, rippleDelete, resetCuts
     case crop, commitCrop, cancelCrop, cropLeft, cropRight, cropUp, cropDown, nudgeLeft, nudgeRight, nudgeUp, nudgeDown
+    case rotateLeft, rotateRight, flipHorizontal, flipVertical, resetGeometry, autoFrame
     case resetPicture, disableStyle, toggleBrush, undoStroke, moveStyleUp, moveStyleDown
     case addTitle, addText, addWatermark, deleteOverlay
     case quickExport, exportBatch, grabFrame, copyFrame, revealOutput
@@ -148,7 +149,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .split, .deleteSection, .rippleDelete, .resetCuts:
             .timeline
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
-             .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown, .resetPicture:
+             .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
+             .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture:
             .picture
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
             .styles
@@ -220,6 +222,12 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nudgeRight: "Move Crop Right by 10 Pixels"
         case .nudgeUp: "Move Crop Up by 10 Pixels"
         case .nudgeDown: "Move Crop Down by 10 Pixels"
+        case .rotateLeft: "Rotate Left"
+        case .rotateRight: "Rotate Right"
+        case .flipHorizontal: "Flip Horizontal"
+        case .flipVertical: "Flip Vertical"
+        case .resetGeometry: "Reset Geometry"
+        case .autoFrame: "Auto Frame"
         case .resetPicture: "Reset Picture Adjustments"
         case .disableStyle: "Disable Selected Style"
         case .toggleBrush: "Toggle Brush"
@@ -258,7 +266,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .fastReverse, .fastForward, .split, .rippleDelete, .resetCuts, .grabFrame, .copyFrame:
             .video
         case .deleteSection: .timelineSelection
-        case .crop, .resetPicture: .picture
+        case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture:
+            .picture
         case .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft,
              .nudgeRight, .nudgeUp, .nudgeDown:
             .crop
@@ -325,6 +334,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .split: [.init("b")]
         case .deleteSection, .deleteOverlay: [.init("delete"), .init("forward-delete")]
         case .crop: [.init("c")]
+        case .autoFrame: [.init("c", .shift)]
+        case .rotateLeft: [.init("r", .command)]
+        case .rotateRight: [.init("r", [.command, .option])]
         case .commitCrop: [.init("return")]
         case .cancelCrop: [.init("escape")]
         case .cropLeft: [.init("left")]
@@ -365,7 +377,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         overrides = try container.decode([String: Override].self, forKey: .overrides)
         // These actions were added after editable profiles shipped. Older mappings
         // win when they already use one of the newly introduced defaults.
-        for action in [ShortcutAction.importMedia, .workflowsTab] where overrides[action.rawValue] == nil {
+        for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame]
+            where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)
             }

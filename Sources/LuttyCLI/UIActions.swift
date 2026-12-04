@@ -161,7 +161,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             previewLook = nil
             try state.add(paths, drop: true)
         case .key(let key):
-            try handleKey(key)
+            try await handleKey(key)
         case .hoverLook(let name):
             try hoverLook(name)
         case .hoverScrub:
@@ -232,7 +232,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         }
     }
 
-    private mutating func handleKey(_ event: WorkspaceInteraction.Key) throws {
+    private mutating func handleKey(_ event: WorkspaceInteraction.Key) async throws {
         shortcutAction = nil
         if event.phase == .up {
             if event.chords.contains(where: { $0.key == compareKey }) ||
@@ -287,6 +287,31 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if let current = state.current {
                 let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
                 state.setMark(mark, files: [current])
+            }
+        case .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame:
+            if let file = state.current {
+                var decision = state.decision(file)
+                var grade = try decision.grade(library: state.styleURLs)
+                switch matched {
+                case .autoFrame:
+                    guard let proposal = try await GradeEngine().suggestFrame(for: URL(fileURLWithPath: file), grade: grade) else { return }
+                    grade.geometry = proposal.geometry
+                    grade.cropRectangle = proposal.rectangle
+                case .rotateLeft, .rotateRight:
+                    let source = try await Render().frame(file, at: nil, grade: grade)
+                    grade.turnPicture(clockwise: matched == .rotateRight, sourceSize: source.image.extent.size)
+                case .flipHorizontal: grade.flipPicture(horizontal: true)
+                case .flipVertical: grade.flipPicture(horizontal: false)
+                case .resetGeometry:
+                    grade.geometry = PictureGeometry()
+                    grade.cropRectangle = nil
+                default: break
+                }
+                decision.geometry = grade.geometry.isIdentity ? nil : grade.geometry.normalized
+                decision.customCropRatio = grade.customCropRatio
+                decision.crop = grade.crop == .original && grade.cropRectangle != nil ? "free" : grade.crop.rawValue
+                decision.rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+                state.decisions[file] = decision
             }
         case .undo: try edits.apply(.undo, scope: nil, through: nil)
         case .redo: try edits.apply(.redo, scope: nil, through: nil)

@@ -33,6 +33,7 @@ struct Viewer: NSViewRepresentable {
     }
 
     func updateNSView(_ view: CanvasView, context: Context) {
+        _ = workspace.activeGeometry // Observe draft-only geometry while the canvas is open.
         context.coordinator.controlsChanged = true
         let onDemand = !workspace.isVideo
         if view.isPaused != onDemand {
@@ -264,9 +265,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         let strength: Double
         let crop: FrameCrop
         let area: CGRect?
+        let customCropRatio: Double?
+        let showFullCanvas: Bool
+        let geometry: PictureGeometry
         let exportSize: CGSize?
         let exportPreservesAlpha: Bool?
         let exportJPEGBackground: String?
+        let exportFill: ProductionExport.FillMode?
+        let exportMatteWidth: Double?
+        let exportMatteColor: String?
         let picture: PictureAdjustments
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
@@ -336,6 +343,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         var zoom = workspace.zoom
         var pan = workspace.pan
         if workspace.cropEditing || workspace.brushEditing {
+            if workspace.cropEditing { grade.geometry = workspace.activeGeometry }
             grade.crop = .original
             grade.cropRectangle = nil
             zoom = 1
@@ -364,9 +372,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, autoMode: grade.autoMode, auto: grade.autoAdjustment, technical: grade.technicalLook?.id,
                             look: grade.look?.id, strength: grade.strength, crop: grade.crop,
-                            area: grade.cropRectangle, exportSize: exportSize,
+                            area: grade.cropRectangle, customCropRatio: grade.customCropRatio,
+                            showFullCanvas: workspace.cropEditing, geometry: grade.geometry.normalized, exportSize: exportSize,
                             exportPreservesAlpha: exportPlan?.preservesAlpha,
-                            exportJPEGBackground: exportPlan?.jpegBackground, picture: grade.picture,
+                            exportJPEGBackground: exportPlan?.jpegBackground,
+                            exportFill: exportPlan?.fill, exportMatteWidth: exportPlan?.matteWidth,
+                            exportMatteColor: exportPlan?.matteColor, picture: grade.picture,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, overlays: overlays)
@@ -406,7 +417,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let submission = Submission(drawable: drawable, commands: commands)
         let frame = ViewerRenderFrame(source: source,
                                       grade: workspace.showingTimelineGap ? workspace.gapGrade(from: grade) : grade,
-                                      time: time, bounds: bounds, zoom: zoom, pan: pan, exportPlan: exportPlan)
+                                      time: time, bounds: bounds, zoom: zoom, pan: pan, exportPlan: exportPlan, showFullCanvas: workspace.cropEditing)
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {
@@ -511,10 +522,12 @@ struct ViewerRenderFrame: Sendable {
     let pan: CGSize
     let exportPlan: ProductionExport.Plan?
 
+    var showFullCanvas = false
+
     func image(using engine: GradeEngine) -> CIImage {
         guard let source else { return CIImage(color: .black).cropped(to: bounds) }
         guard let exportPlan else {
-            let graded = engine.render(source, with: grade, at: time)
+            let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas)
             return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan)
         }
         let ratio = Double(exportPlan.width) / Double(exportPlan.height)

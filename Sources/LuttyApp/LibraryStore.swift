@@ -16,6 +16,9 @@ struct LibrarySnapshot: Codable {
         var strength: Double
         var crop: String
         var rectangle: CGRect?
+        var customCropRatio: Double? = nil
+        var cropVariants: [String: CGRect]? = nil
+        var geometry: PictureGeometry? = nil
         var auto: String
         var picture: PictureAdjustments? = nil
         var styleLayers: [StyleLayerDecision]? = nil

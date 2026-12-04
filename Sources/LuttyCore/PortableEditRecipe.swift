@@ -36,7 +36,15 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private struct Crop: Codable, Sendable {
         let aspect: String
         let rectangle: CGRect?
+        var customRatio: Double?
+        var variants: [String: CGRect]?
+        /// Absent in recipes written before geometry existed, which leave the picture unrotated.
+        var geometry: PictureGeometry?
+        /// When true, re-run Auto Frame per asset instead of stamping saved geometry numbers.
+        var autoFrame: Bool?
     }
+
+    public var usesAutoFrame: Bool { crop?.autoFrame == true }
 
     public var usesImportedStyles: Bool {
         styleLayers?.contains { layer in
@@ -54,7 +62,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         return groups
     }
 
-    public init(name: String, grade: Grade, groups: Set<RecipeGroup>) throws {
+    public init(name: String, grade: Grade, groups: Set<RecipeGroup>, autoFrame: Bool = false) throws {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, !groups.isEmpty else {
             throw LuttyError.message("Name the recipe and select at least one edit group.")
@@ -63,7 +71,14 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         self.name = title
         version = 1
         if groups.contains(.picture) { picture = grade.picture }
-        if groups.contains(.crop) { crop = Crop(aspect: grade.crop.rawValue, rectangle: grade.cropRectangle) }
+        if groups.contains(.crop) {
+            crop = Crop(aspect: grade.crop.rawValue,
+                        rectangle: autoFrame ? nil : grade.cropRectangle,
+                        customRatio: grade.crop == .custom ? grade.effectiveCropRatio : nil,
+                        variants: grade.cropVariants.isEmpty ? nil : grade.cropVariants,
+                        geometry: (autoFrame || grade.geometry.isIdentity) ? nil : grade.geometry.normalized,
+                        autoFrame: autoFrame ? true : nil)
+        }
         if groups.contains(.auto) { auto = grade.autoMode }
         if groups.contains(.audio) { audio = grade.audio }
         guard groups.contains(.styles) else { return }
@@ -136,13 +151,18 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 layers = styleLayers
             }
         }
-        var framing: (aspect: FrameCrop, rectangle: CGRect?)?
+        var framing: Prepared.Framing?
         if groups.contains(.crop), let crop {
             guard let aspect = FrameCrop(rawValue: crop.aspect),
-                  crop.rectangle.map(CropGeometry.isValid) ?? true else {
+                  crop.rectangle.map(CropGeometry.isValid) ?? true,
+                  crop.customRatio.map({ $0.isFinite && FrameCrop.customRatioRange.contains($0) }) ?? true,
+                  crop.variants?.values.allSatisfy(CropGeometry.isValid) ?? true,
+                  crop.geometry?.isValid ?? true else {
                 throw LuttyError.message("The recipe's crop is invalid.")
             }
-            framing = (aspect, crop.rectangle)
+            framing = .init(aspect: aspect, rectangle: crop.rectangle, customRatio: crop.customRatio,
+                            variants: crop.variants ?? [:], geometry: crop.geometry ?? PictureGeometry(),
+                            autoFrame: crop.autoFrame == true)
         }
         let sound = groups.contains(.audio) ? audio : nil
         guard sound?.isValid ?? true else { throw LuttyError.message("The recipe's audio adjustments are out of range.") }
@@ -155,12 +175,23 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     }
 
     public struct Prepared: Sendable {
+        fileprivate struct Framing: Sendable {
+            let aspect: FrameCrop
+            let rectangle: CGRect?
+            let customRatio: Double?
+            let variants: [String: CGRect]
+            let geometry: PictureGeometry
+            let autoFrame: Bool
+        }
+
         fileprivate let layers: [StyleLayerDecision]?
         fileprivate let styles: [String: Cube]
         fileprivate let picture: PictureAdjustments?
-        fileprivate let framing: (aspect: FrameCrop, rectangle: CGRect?)?
+        fileprivate let framing: Framing?
         fileprivate let auto: AutoMode?
         fileprivate let audio: AudioEdits?
+
+        public var runsAutoFrame: Bool { framing?.autoFrame == true }
 
         public func applying(to existing: Grade) -> Grade {
             var grade = existing
@@ -174,7 +205,14 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             if let audio { grade.audio = audio }
             if let framing {
                 grade.crop = framing.aspect
-                grade.cropRectangle = framing.rectangle
+                grade.customCropRatio = framing.customRatio
+                if !framing.autoFrame {
+                    grade.cropRectangle = framing.rectangle
+                    grade.geometry = framing.geometry
+                }
+                if !framing.variants.isEmpty {
+                    grade.cropVariants = framing.variants
+                }
             }
             if let auto, auto != grade.autoMode {
                 grade.autoMode = auto

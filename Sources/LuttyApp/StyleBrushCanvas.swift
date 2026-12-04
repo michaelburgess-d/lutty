@@ -3,15 +3,17 @@ import SwiftUI
 
 struct StyleBrushCanvas: View {
     let pictureFrame: CGRect
+    let framing: PictureFraming?
     let brush: StyleBrushSettings
     let mask: StyleMaskMode
     let onStroke: (StyleBrushStroke) -> Void
 
     @StateObject private var interaction = Interaction()
 
-    init(pictureFrame: CGRect, brush: StyleBrushSettings, mask: StyleMaskMode,
+    init(pictureFrame: CGRect, framing: PictureFraming? = nil, brush: StyleBrushSettings, mask: StyleMaskMode,
          onStroke: @escaping (StyleBrushStroke) -> Void) {
         self.pictureFrame = pictureFrame
+        self.framing = framing
         self.brush = brush
         self.mask = mask
         self.onStroke = onStroke
@@ -68,10 +70,19 @@ struct StyleBrushCanvas: View {
                     let settings = interaction.activeBrush ?? brush
                     if interaction.points.isEmpty { addPoint(value.startLocation) }
                     addPoint(value.location)
-                    let points = interaction.points
+                    let canvasPoints = interaction.points
                     interaction.clearStroke()
-                    guard !points.isEmpty else { return }
-                    onStroke(StyleBrushStroke(points: points, radius: settings.radius,
+                    guard !canvasPoints.isEmpty else { return }
+                    let sourcePoints: [StyleMaskPoint]
+                    if let framing {
+                        sourcePoints = canvasPoints.map { pt in
+                            let src = framing.normalizedSourcePoint(for: CGPoint(x: pt.x, y: pt.y))
+                            return StyleMaskPoint(x: max(0, min(1, src.x)), y: max(0, min(1, src.y)))
+                        }
+                    } else {
+                        sourcePoints = canvasPoints
+                    }
+                    onStroke(StyleBrushStroke(points: sourcePoints, radius: settings.radius,
                                               hardness: settings.hardness, erases: settings.erases,
                                               feather: settings.feather > 0 ? settings.feather : nil))
                 })
