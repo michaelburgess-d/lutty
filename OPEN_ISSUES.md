@@ -37,6 +37,8 @@ The full CLI run before the latest repairs had 107 passes and six failures. Five
 
 The December 4 debug and signed-release CLI checkpoints reproduced all three canonical reference plans across four fresh processes per style. Their decoded RGBA frames at 2 s matched exactly for Night Vibe, Before / After and Beat Sync. The evidence is in `debug-release-unify-parity.log`. A host capability check found no mounted network filesystem and Intel execution returned “Bad CPU type in executable”. The universal package can still be checked for its Intel slice on this host.
 
+The full integrated CLI suite then passed **113 scenarios with zero pending and zero failures** against the binary built at `5e5a697`. It covers the two YouTube presets, the new Unify workflow grades and rendering, missing and cancelled outputs, global layout, and style aliases. See `post-workflow-full-cli.log`. The native source revision has since advanced, so this checkpoint still needs a final-candidate rerun.
+
 ## 1. Build and test speed (top priority)
 
 Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.
