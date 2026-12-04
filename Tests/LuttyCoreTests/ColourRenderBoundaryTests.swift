@@ -318,6 +318,21 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
 
 // MARK: - CD-08 Viewport of a translated extent
 
+/// A picture shorter than the viewer sits on its bottom edge, on the transport below it; a narrower one is centred
+/// across. Overlays use `Workspace.fittedCanvasFrame`, which places it the same way in flipped coordinates.
+@Test(.fastTest, .timeLimit(.minutes(1))) func viewportSitsAShortPictureOnTheBottomEdgeAndCentresANarrowOne() {
+    let wide = GradeEngine.viewportTransform(for: CGRect(x: 0, y: 0, width: 160, height: 90),
+                                             in: CGSize(width: 320, height: 400), zoom: 1, pan: .zero)
+    #expect(wide?.a == 2 && wide?.tx == 0 && wide?.ty == 0)
+    let tall = GradeEngine.viewportTransform(for: CGRect(x: 0, y: 0, width: 90, height: 160),
+                                             in: CGSize(width: 400, height: 320), zoom: 1, pan: .zero)
+    #expect(tall?.a == 2 && tall?.tx == 110 && tall?.ty == 0)
+    // Zoomed past the view, the picture is centred and pans as before.
+    let zoomed = GradeEngine.viewportTransform(for: CGRect(x: 0, y: 0, width: 160, height: 90),
+                                               in: CGSize(width: 160, height: 90), zoom: 2, pan: .zero)
+    #expect(zoomed?.tx == -80 && zoomed?.ty == -45)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func viewportPlacesATranslatedExtentLikeItsZeroOriginCopy() {
     let engine = GradeEngine()
     func patch(at origin: CGPoint) -> CIImage {

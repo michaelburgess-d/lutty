@@ -13,8 +13,8 @@ import SwiftUI
 /// top edge drags to resize it).
 ///
 /// One narrow column at its left edge (`edgeColumn`) holds its controls, all one width and on one axis: a vertical
-/// icon toggle for the size, with Hide at its top where the timeline lanes' hide icon is too, then the library
-/// filter. The filter's fields are in the grid's header, or in a popover in the strip and rows. While the filter
+/// icon toggle for the size (Strip, Rows, Grid), then the library filter. Hiding the selector is the Media toggle
+/// in the status line, beside the Timeline toggle. The filter's fields are in the grid's header, or in a popover in the strip and rows. While the filter
 /// hides files its icon is filled and accented, and its popover and right-click menu clear it.
 struct MediaSelector: View {
     @ObservedObject var workspace: Workspace
@@ -216,15 +216,12 @@ struct MediaSelector: View {
 
     // MARK: - Edge column
 
-    /// The selector's controls, in one column flush with its left edge: the size toggle with Hide at its top, then
-    /// the filter. Every cell is one width, so the icons share one axis with the lanes' hide icon and the
-    /// transport's Play button above (`WorkspaceTray.edgeColumnWidth`). The strip, the rows and the grid all use it.
+    /// The selector's controls, in one column flush with its left edge: the size toggle, then the filter. Every cell
+    /// is one width (`WorkspaceTray.edgeColumnWidth`). The strip, the rows and the grid all use it.
     private func edgeColumn(_ role: TraySelectorRole, topInset: CGFloat) -> some View {
         let current = workspace.layout.selector
         return VStack(spacing: 0) {
             VStack(spacing: 0) {
-                sizeButton(.hidden, current: current)
-                    .padding(.bottom, 2)
                 ForEach([SelectorSize.strip, .rows, .grid], id: \.self) { sizeButton($0, current: current) }
             }
             .accessibilityElement(children: .contain)
@@ -624,8 +621,8 @@ struct MediaSelector: View {
     /// What each choice of the size toggle does, for its tooltip. The same choice applies on every tab.
     static func detail(_ size: SelectorSize) -> String {
         switch size {
-        case .hidden: "Hide the media selector on every tab, so the preview grows. Show Media in the status line "
-            + "brings it back."
+        case .hidden: "Hide the media selector on every tab, so the preview grows. The Media toggle in the status "
+            + "line brings it back."
         case .strip: "One row of thumbnails with file names. Applies on every tab."
         case .rows: "Two compact rows of thumbnails. Applies on every tab."
         case .grid: "A grid that shows more files at once. Drag its top edge to resize it. Applies on every tab."
@@ -635,7 +632,7 @@ struct MediaSelector: View {
     /// Not the grid or film glyphs: those mean All and Video in the media kind filter.
     static func symbol(_ size: SelectorSize) -> String {
         switch size {
-        case .hidden: WorkspaceTray.hideSymbol
+        case .hidden: "eye.slash"
         case .strip: "rectangle.split.3x1"
         case .rows: "rectangle.grid.1x2"
         case .grid: "rectangle.split.3x3"

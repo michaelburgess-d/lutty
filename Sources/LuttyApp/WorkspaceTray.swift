@@ -9,21 +9,18 @@ import SwiftUI
 /// On the tabs that show the preview, the clip's transport row ends with the preview's controls
 /// (`PreviewControls`), next to Grab Frame. A still's controls have a row of their own in `WorkspaceStage`.
 ///
-/// The lanes and the media selector hide the same way: each has a narrow column at its left edge
-/// (`edgeColumnWidth`) with the same hide icon at its top, a hidden region takes no room, and both come back from
-/// the window's status line (`Workspace.statusRestores`): Show Timeline and Show Media.
+/// The lanes and the media selector hide and show the same way, from one place: the Timeline and Media toggles at
+/// the left end of the window's status line (`Workspace.statusToggles`). A hidden region takes no room, and the
+/// lanes keep the column's full width.
 @MainActor
 struct WorkspaceTray: View {
     @ObservedObject var workspace: Workspace
     let layout: LuttyCore.PreviewLayout
 
-    /// Width of the column at the left edge of the lanes and of the media selector. The transport's Play button is
-    /// centred on it too, so the tray's left-edge controls share one axis.
-    static let edgeColumnWidth: CGFloat = 28
-    /// A cell in an edge column: one icon, short enough for the selector's five to fit its strip.
-    static let edgeCellSize = CGSize(width: edgeColumnWidth, height: 20)
-    /// The symbol that hides a tray region, at the top of its edge column.
-    static let hideSymbol = "eye.slash"
+    /// Width of the media selector's control column at its left edge.
+    static let edgeColumnWidth: CGFloat = 30
+    /// A cell in that column: one icon, short enough for its four to fit the strip.
+    static let edgeCellSize = CGSize(width: edgeColumnWidth, height: 24)
     /// Space between the last control of a row and the column's right edge.
     static let rowTrailingInset: CGFloat = 6
 
@@ -45,10 +42,6 @@ struct WorkspaceTray: View {
                 // Hidden lanes leave the transport row alone; `PreviewLayout` gives the canvas their height.
                 if layout.showsLanes {
                     HStack(alignment: .top, spacing: 0) {
-                        // The lanes' edge column. Its hide icon lines up with the first lane's row.
-                        hideLanesButton
-                            .padding(.top, layout.momentsLaneHeight > 0 ? 2 : 10)
-                            .frame(width: Self.edgeColumnWidth)
                         VStack(spacing: 0) {
                             if layout.momentsLaneHeight > 0 {
                                 MomentsLane(entries: workspace.momentLaneEntries, selectedID: workspace.selectedMomentID,
@@ -113,18 +106,5 @@ struct WorkspaceTray: View {
         }
         .padding(.trailing, Self.rowTrailingInset)
         .frame(height: LuttyCore.PreviewLayout.transportHeight)
-    }
-
-    /// Hides the clip's moments, video and audio lanes (`LayoutPreferences.lanes`), as View ▸ Hide Timeline Lanes
-    /// and its shortcut do. It is the same icon, in the same place, as the media selector's hide control; the
-    /// status line's Show Timeline brings the lanes back.
-    private var hideLanesButton: some View {
-        TrayIconButton(title: "Hide Timeline Lanes", systemImage: Self.hideSymbol,
-                       detail: "Leave only the transport row, so the preview grows. Show Timeline in the status "
-                           + "line brings the moments, video and audio lanes back.",
-                       shortcut: .toggleTimelineLanes, size: Self.edgeCellSize) {
-            workspace.layout.lanes = false
-        }
-        .accessibilityIdentifier("lutty.tray.lanesToggle")
     }
 }

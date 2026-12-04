@@ -324,8 +324,8 @@ public struct ViewerRenderFrame: Sendable {
         let ratio = Double(exportPlan.width) / Double(exportPlan.height)
         let width = min(bounds.width, bounds.height * ratio)
         let height = width / ratio
-        let frame = CGRect(x: (bounds.width - width) / 2, y: (bounds.height - height) / 2,
-                           width: width, height: height)
+        // Centred across, on the bottom edge (y is up), as `GradeEngine.viewportTransform` places the picture.
+        let frame = CGRect(x: (bounds.width - width) / 2, y: 0, width: width, height: height)
         let workspaceFill = CIImage(color: CIColor(red: 0.11, green: 0.11, blue: 0.12)).cropped(to: bounds)
         let outline = CIImage(color: CIColor(red: 0.46, green: 0.46, blue: 0.48))
             .cropped(to: frame.insetBy(dx: -2, dy: -2).intersection(bounds))

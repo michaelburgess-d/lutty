@@ -9,10 +9,7 @@ struct TransportView: View {
     /// the preview's controls keep their room.
     var compact = false
 
-    /// The Play button's width. With `leadingInset` it centres Play on the tray's edge column
-    /// (`WorkspaceTray.edgeColumnWidth`), above the lanes' and the media selector's hide icons.
     static let playWidth: CGFloat = 26
-    static let leadingInset = (WorkspaceTray.edgeColumnWidth - playWidth) / 2
 
     var body: some View {
         HStack(spacing: 6) {
@@ -44,7 +41,7 @@ struct TransportView: View {
                     .frame(height: 27)
             }
         }
-        .padding(.leading, Self.leadingInset)
+        .padding(.leading, 8)
         .padding(.trailing, compact ? 2 : 8)
         .frame(height: PreviewLayout.transportHeight)
     }

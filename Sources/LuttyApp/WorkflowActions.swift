@@ -102,11 +102,22 @@ struct VideoFrameActions: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        LuttyIconMenu(title: "Grab Frame", systemImage: "camera",
-                      detail: "Save or copy the current video frame at full resolution.") {
+        // A plain icon, like Play and the preview's controls on the same row (`TrayIconButton`).
+        Menu {
             Button("Save Frame…", systemImage: "square.and.arrow.down", action: workspace.saveCurrentFrame)
             Button("Copy Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
+        } label: {
+            Image(systemName: "camera")
+                .font(.system(size: TrayIconButton.glyphSize, weight: .medium))
+                .foregroundStyle(LuttyTheme.primary)
+                .frame(width: TrayIconButton.rowSize.width, height: TrayIconButton.rowSize.height)
+                .contentShape(Rectangle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .disabled(workspace.duration <= 0)
+        .accessibilityLabel("Grab Frame")
+        .optionTooltip("Grab Frame", detail: "Save or copy the current video frame at full resolution.")
     }
 }

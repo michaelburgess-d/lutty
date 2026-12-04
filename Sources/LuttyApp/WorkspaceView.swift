@@ -57,13 +57,12 @@ struct WorkspaceView: View {
             }
             let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
                             workspace.libraryWriteError].compactMap { $0 }
-            // Hidden parts of the layout come back from the status line, so it stays while any is hidden.
-            let restores = workspace.statusRestores
-            if !workspace.previewFullscreen && (!recovery.isEmpty || workspace.exporting || !restores.isEmpty ||
-                                                workspace.status != workspace.selection?.lastPathComponent) {
+            // The status line always shows outside full screen: its left end is where the tray's regions hide and
+            // show, so that place never moves. The status text is left out when it only repeats the file name.
+            if !workspace.previewFullscreen {
                 Divider()
-                StatusLine(status: workspace.status, recovery: recovery, exporting: workspace.exporting,
-                           restores: restores)
+                StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
+                           recovery: recovery, exporting: workspace.exporting, toggles: workspace.statusToggles)
                     .devLabel("StatusLine")
             }
         }
@@ -298,65 +297,100 @@ struct NavigationRail: View {
     }
 }
 
-/// Something hidden by a layout preference that the status line brings back: the timeline lanes, the media
-/// selector or, on the tabs with no preview controls, the inspector.
-struct StatusRestore: Identifiable {
+/// A tray region the status line hides and shows: the timeline lanes, the media selector or, on the tabs with no
+/// preview controls, the inspector. Its eye shows whether the region is on screen.
+struct StatusToggle: Identifiable {
     let id: String
     let title: String
-    /// What comes back, such as the selector's file count. Shown after the title.
+    /// Extra detail after the title, such as the selector's file count.
     var note = ""
+    let shown: Bool
+    /// False where the region has nothing to show, such as the lanes for a still. The toggle keeps its place.
+    var enabled = true
     let detail: String
     let shortcut: ShortcutAction
-    let action: () -> Void
+    let toggle: () -> Void
 }
 
 extension Workspace {
-    /// What the status line offers to show again. The timeline lanes and the media selector hide from the same
-    /// place (the hide icon at the top of each one's edge column in the tray) and both come back from here, so
-    /// there is one way to hide and one way to show. A hidden region takes no room of its own.
-    ///
-    /// The inspector comes back from Expand Preview below the preview. Unify and the full pages have no preview
-    /// controls, so there the status line offers Show Inspector as well.
-    var statusRestores: [StatusRestore] {
+    /// The status line's toggles, always in the same order at its left end, so the place to hide or show a region
+    /// never moves: Timeline, then Media, then Inspector on the tabs that have no preview controls (elsewhere
+    /// Expand Preview, beside Full Screen, does that). A hidden region takes no room of its own.
+    var statusToggles: [StatusToggle] {
         guard !previewFullscreen else { return [] }
-        var restores: [StatusRestore] = []
-        if trayTransport == .clip, !layout.lanes {
-            restores.append(StatusRestore(id: "showTimeline", title: "Show Timeline",
-                                          detail: "Show the clip's moments, video and audio lanes under the "
-                                              + "transport row again.",
-                                          shortcut: .toggleTimelineLanes) { [weak self] in self?.layout.lanes = true })
-        }
-        if layout.selector == .hidden, showsTraySelector {
-            let count = trayMedia.count
-            let files = count == 1 ? "1 file" : "\(count.formatted()) files"
-            restores.append(StatusRestore(id: "showMedia", title: "Show Media",
-                                          note: files + (libraryFiltersActive ? ", filtered" : ""),
-                                          detail: "Bring back the media selector as one row of thumbnails. Its size "
-                                              + "toggle also offers two rows or a grid. Applies on every tab.",
-                                          shortcut: .toggleMediaSelector) { [weak self] in
-                self?.layout.selector = .strip
+        let lanes = layout.lanes
+        let clip = trayTransport == .clip
+        var toggles = [
+            StatusToggle(id: "timeline", title: "Timeline", shown: lanes, enabled: clip,
+                         detail: clip ? (lanes ? "Hide the clip's moments, video and audio lanes, so the preview grows."
+                                         : "Show the clip's moments, video and audio lanes under the transport row.")
+                             : "The moments, video and audio lanes show for a video clip.",
+                         shortcut: .toggleTimelineLanes) { [weak self] in self?.layout.lanes.toggle() },
+        ]
+        let selectorShown = layout.selector != .hidden
+        let count = trayMedia.count
+        let files = count == 1 ? "1 file" : "\(count.formatted()) files"
+        toggles.append(StatusToggle(
+            id: "media", title: "Media", note: showsTraySelector ? files + (libraryFiltersActive ? ", filtered" : "") : "",
+            shown: selectorShown && showsTraySelector, enabled: showsTraySelector,
+            detail: selectorShown ? "Hide the media selector on every tab, so the preview grows."
+                : "Show the media selector again, as one row of thumbnails. Its icon column also offers two rows "
+                    + "or a grid.",
+            shortcut: .toggleMediaSelector) { [weak self] in
+                guard let self else { return }
+                layout.selector = layout.selector == .hidden ? .strip : .hidden
             })
+        if !page.surface.showsStage {
+            let inspector = layout.inspector
+            toggles.append(StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
+                                        detail: inspector ? "Hide this tab's controls, so its content takes the width."
+                                            : "Show this tab's controls beside its content again.",
+                                        shortcut: .toggleInspector) { [weak self] in self?.layout.inspector.toggle() })
         }
-        if !layout.inspector, !page.surface.showsStage {
-            restores.append(StatusRestore(id: "showInspector", title: "Show Inspector",
-                                          detail: "Show this tab's controls beside its content again.",
-                                          shortcut: .toggleInspector) { [weak self] in self?.layout.inspector = true })
-        }
-        return restores
+        return toggles
     }
 }
 
-/// The line under the window that reports what the workspace is doing, any recovery messages and export progress.
-/// It shows when there is something to say beyond the selected file's name, and while part of the layout is hidden:
-/// its trailing end then offers Show Timeline and Show Media (`Workspace.statusRestores`), each in the same style.
+/// The line under the window. Its left end always holds the Timeline and Media toggles
+/// (`Workspace.statusToggles`), in the same place on every tab; after them it reports what the workspace is
+/// doing, any recovery messages and export progress.
 struct StatusLine: View {
     let status: String
     let recovery: [String]
     let exporting: Bool
-    var restores: [StatusRestore] = []
+    var toggles: [StatusToggle] = []
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            ForEach(toggles) { toggle in
+                Button(action: toggle.toggle) {
+                    HStack(spacing: 5) {
+                        Image(systemName: toggle.shown ? "eye" : "eye.slash")
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(width: 18)
+                        Text(toggle.title).fontWeight(.medium)
+                        if !toggle.note.isEmpty {
+                            Text("· " + toggle.note).foregroundStyle(LuttyTheme.secondary)
+                        }
+                    }
+                    .foregroundStyle(toggle.shown ? LuttyTheme.primary : LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!toggle.enabled)
+                .opacity(toggle.enabled ? 1 : 0.4)
+                .optionTooltip((toggle.shown ? "Hide " : "Show ") + toggle.title, detail: toggle.detail,
+                               action: toggle.shortcut)
+                .accessibilityLabel(toggle.title)
+                .accessibilityValue(toggle.shown ? "Shown" : "Hidden")
+                .accessibilityHint(toggle.detail)
+                .accessibilityIdentifier("lutty.status.\(toggle.id)")
+            }
+            if !toggles.isEmpty {
+                Rectangle().fill(LuttyTheme.divider).frame(width: 1, height: 14).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(status).lineLimit(2)
                 ForEach(recovery, id: \.self) { message in
@@ -366,26 +400,6 @@ struct StatusLine: View {
             .textSelection(.enabled)
             Spacer(minLength: 0)
             if exporting { ProgressView().controlSize(.small) }
-            ForEach(restores) { restore in
-                Button(action: restore.action) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "eye").font(.system(size: 11, weight: .medium))
-                        Text(restore.title).fontWeight(.medium)
-                        if !restore.note.isEmpty {
-                            Text("· " + restore.note).foregroundStyle(LuttyTheme.secondary)
-                        }
-                    }
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .optionTooltip(restore.title, detail: restore.detail, action: restore.shortcut)
-                .accessibilityLabel(restore.title)
-                .accessibilityValue(restore.note)
-                .accessibilityIdentifier("lutty.status.\(restore.id)")
-            }
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(.secondary)

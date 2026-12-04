@@ -66,7 +66,7 @@ Layout is a **setting, not an edit**. It is not undoable, not recorded by Automa
 
 The tray's selector has four sizes, chosen from a size control at its left edge, the View menu, shortcuts and the CLI:
 
-- **Hidden.** No selector. **Show Media · N files** at the right of the status line, or the shortcut, brings the strip back. The lanes hide and come back the same way, with **Show Timeline**. (Revised 2026-12-04, owner: first a separate Show Media bar, then moved into the status line so there is one status bar. The selector's size, hide and filter controls are one vertical icon column at its left edge, not a menu.)
+- **Hidden.** No selector. The **Media** toggle at the left of the status line, or the shortcut, hides it and brings the strip back. The lanes hide and show the same way with the **Timeline** toggle beside it. (Revised 2026-12-04, owner: first a separate Show Media bar, then moved into the status line so there is one status bar. The selector's size, hide and filter controls are one vertical icon column at its left edge, not a menu.)
 - **Strip.** One row (today's filmstrip).
 - **Rows.** Two compact rows (today's "grid").
 - **Grid.** A vertical grid that takes `gridFraction` of the column. Drag its top edge to resize it. The preview shrinks but keeps at least 120 pt.

@@ -440,7 +440,8 @@ final class Workspace: ObservableObject {
         guard sourceSize.width > 0, sourceSize.height > 0 else { return .zero }
         let scale = min(size.width / sourceSize.width, size.height / sourceSize.height)
         let fitted = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
-        return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2,
+        // Centred across and on the bottom edge (y is down here), as the viewer draws it.
+        return CGRect(x: (size.width - fitted.width) / 2, y: size.height - fitted.height,
                       width: fitted.width, height: fitted.height)
     }
 
@@ -449,7 +450,8 @@ final class Workspace: ObservableObject {
         guard canvas.width > 0, canvas.height > 0 else { return .zero }
         let scale = min(size.width / canvas.width, size.height / canvas.height)
         let fitted = CGSize(width: canvas.width * scale, height: canvas.height * scale)
-        return CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2,
+        // Centred across and on the bottom edge (y is down here), as the viewer draws it.
+        return CGRect(x: (size.width - fitted.width) / 2, y: size.height - fitted.height,
                       width: fitted.width, height: fitted.height)
     }
 

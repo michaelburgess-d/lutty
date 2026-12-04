@@ -470,9 +470,12 @@ public struct GradeEngine: Sendable {
         let maximumY = max(0, (extent.height * fit - size.height) / 2)
         let panX = min(maximumX, max(-maximumX, pan.width))
         let panY = min(maximumY, max(-maximumY, pan.height))
-        // The scaled extent's corner lands at (x, y), wherever the extent's origin is.
+        // The scaled extent's corner lands at (x, y), wherever the extent's origin is. A picture narrower than the
+        // view is centred; one shorter than the view sits on its bottom edge (y is up), directly on the transport
+        // or the preview controls below it, so the spare height is above the picture rather than split around it.
+        let slackY = size.height - extent.height * fit
         let x = (size.width - extent.width * fit) / 2 + panX - extent.minX * fit
-        let y = (size.height - extent.height * fit) / 2 + panY - extent.minY * fit
+        let y = (slackY > 0 ? 0 : slackY / 2) + panY - extent.minY * fit
         return CGAffineTransform(a: fit, b: 0, c: 0, d: fit, tx: x, ty: y)
     }
 

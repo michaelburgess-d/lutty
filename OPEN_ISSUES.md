@@ -239,7 +239,8 @@ Owner decisions on 2026-12-04, in two rounds:
 - **Surfaces.** Option surfaces are flat and dark: a hairline when unselected, an accent outline when selected.
 - **Preview controls.** The controls left the overlay system. Single | Multi, Enhance, Clean Up, Expand Preview (the inspector toggle, moved off the rail) and Full Screen sit as plain icons below the preview, on the right.
 - **Lock.** The overlay grip and Lock are gone. The Info overlay moves from its right-click menu.
-- **Hide and show.** The media selector's size, hide and filter controls are one vertical icon column at its left edge. The lanes hide with the same icon at the top of their own column. Hidden regions take no room and come back from the status line: Show Media, Show Timeline, and Show Inspector where there are no preview controls.
+- **Hide and show.** Fixed Timeline and Media toggles (and Inspector on tabs without preview controls) at the left end of the always-visible status line hide and show those regions. Their eye shows the state. The lanes have no gutter. The selector's left column holds only Strip/Rows/Grid and the filter.
+- **Picture placement.** A picture shorter than the preview sits on the canvas's bottom edge, against the transport. Transport-row icons are 15 pt, and Grab Frame is a plain icon like the rest.
 - **Enhance.** Its corrections are chosen in Settings › Editing › Enhance. Level & Frame, which crops, is off by default in the app and the CLI.
 - **Build output.** The build shows no compiler or linker warnings. The deprecated Core Image kernel language is kept on purpose and silenced with `CI_SILENCE_GL_DEPRECATION` for LuttyCore only. The build wrapper drops only the two linker lines about missing `$(PLATFORM_DIR)/Developer` search paths, which the Command Line Tools cause.
 
@@ -265,11 +266,10 @@ Owner decisions on 2026-12-04, in two rounds:
   - Enhance: its borderless look, spinner, popover and chips.
   - Expand Preview's state.
 - **Hide and show.**
-  - The selector's icon column fits in 112 pt and lines up with Play and the lanes' hide icon.
-  - The Grid resize handle.
+  - The status line's Timeline and Media toggles on a clip, a still and with no media, and Inspector on Unify and Help.
+  - The selector's icon column in Strip, Rows and Grid, and the Grid resize handle.
   - The filter popover, Clear from the right-click menu, and Grid's filter icon focusing search.
-  - The lanes' 28 pt gutter with and without moments.
-  - Show Timeline, Show Media and Show Inspector in the status line.
+- **Picture placement.** A letterboxed clip and still sit on the transport or controls row. Check crop handles, the style brush and text overlays line up with the picture, and the Export tab's frame.
 - **Info overlay.** Its right-click menu.
 - **Enhance steps.** The one-time migration that removes Level & Frame from step choices saved before this change.
 
