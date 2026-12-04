@@ -310,6 +310,8 @@ The first playback/recovery implementation builds in the whole package (19.07 s)
 
 **Filesystem evidence.** A disposable 64 MiB ExFAT disk image was mounted for the arm64 checkpoint. Exclusive rename rejected an occupied name with EEXIST, and both exclusive rename to a free name and atomic swap returned ENOTSUP. Hard links also returned ENOTSUP. The end-to-end CLI movie export to a free name failed with an unsupported-operation error. Ordinary APFS results do not qualify ExFAT; verification on a network share is also still pending. Evidence is in `exfat-new-name.log`, `exfat-probe.log` and `exfat-exclusive.json` in the verification backup.
 
+On the packaged December 4 checkpoint, an ordinary production render and two queue publications succeeded on ExFAT, including decoded video and preservation of the first output. A separate mounted loopback SMB2 share reproduced a genuine failure: the encoder reported that its staging movie had changed, and a hidden staging directory survived. Its backing files and mounted CLI receipt are in `loopback-smb-u1ul9H/`. A saved file on a same-host network share exercises SMB semantics. Hardware disconnection and a separate NAS remain unverified.
+
 ### Final review follow-up
 
 - Exercise clearing and retyping both card titles in a native window, including whitespace and a narrow inspector. Confirm the inline warning wraps and the last valid plan and draft remain usable. Test what happens if the underlying title changes while a field is blank.
