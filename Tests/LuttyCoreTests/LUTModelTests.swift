@@ -249,6 +249,54 @@ private func sCurve(_ x: Float) -> Float {
         #expect(third.parses == 1)
     }
 
+    @Test func parseCacheRejectsUnboundedDescriptorLengthsAndReparses() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let data = Data(cubeText(size: 2) { $0 }.utf8)
+        let cache = LUTParseCache(directory: folder)
+        let valid = try cache.content(data, ext: "cube")
+        let key = LUTParseCache.key(for: data, ext: "cube")
+        let entry = try #require(cache.fileURL(for: key))
+        let file = try Data(contentsOf: entry)
+        let prefix = LUTParseCache.magic.count + 8
+        let headerLength = file.withUnsafeBytes {
+            Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: prefix - 4, as: UInt32.self)))
+        }
+        let decoded = try JSONSerialization.jsonObject(with: file.subdata(in: prefix ..< prefix + headerLength))
+        var header = try #require(decoded as? [String: Any])
+        let tables = try #require(header["tables"] as? [[String: Any]])
+        let table = try #require(tables.first)
+        let length = try #require(table["byteCount"] as? Int)
+        let payload = file.suffix(from: prefix + headerLength)
+
+        // Preserve the valid payload digest. One header overflows checked addition, the other
+        // balances an oversized first table with a negative second length.
+        var overflow = table
+        overflow["byteCount"] = Int.max
+        var oversized = table
+        oversized["dimension"] = 3
+        oversized["byteCount"] = StyleTable.valueCount(dimension: 3, isCurve: false) * MemoryLayout<Float>.size
+        var negative = table
+        negative["byteCount"] = length - (try #require(oversized["byteCount"] as? Int))
+        var short = table
+        short["isCurve"] = true
+        short["byteCount"] = StyleTable.valueCount(dimension: 2, isCurve: true) * MemoryLayout<Float>.size
+        for descriptors in [[table, overflow], [oversized, negative], [short]] {
+            header["tables"] = descriptors
+            let json = try JSONSerialization.data(withJSONObject: header)
+            var malformed = Data(file.prefix(prefix - 4))
+            withUnsafeBytes(of: UInt32(json.count).littleEndian) { malformed.append(contentsOf: $0) }
+            malformed.append(json)
+            malformed.append(payload)
+            #expect(LUTParseCache.decode(malformed, key: key) == nil)
+            try malformed.write(to: entry, options: .atomic)
+            cache.clearMemory()
+            let reparsed = try cache.content(data, ext: "cube")
+            #expect(reparsed.tables.first?.storage == valid.tables.first?.storage)
+        }
+        #expect(cache.diskHits == 0 && cache.parses == 4)
+    }
+
     // MARK: - darktable scene-referred exposure
 
     @Test func darktableExposureActsOnSceneLightBeforeTheLogRendering() throws {

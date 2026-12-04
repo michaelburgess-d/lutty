@@ -190,14 +190,22 @@ enum MatroskaMedia {
         return inspection
     }
 
-    static func prepare(_ source: URL, tools: FFmpegTools) async throws -> MediaFormats.PreparedVideo {
+    static func prepare(_ source: URL, tools: FFmpegTools,
+                        diskCache isolatedCache: MatroskaDiskCache? = nil) async throws -> MediaFormats.PreparedVideo {
         let canonical = try localFile(source)
         let identity = try cacheKey(canonical, tools: tools)
-        let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
-                                                    appropriateFor: nil, create: true)
-            .appending(path: "com.michaelburgess-d.lutty/matroska")
-        let diskCache = MatroskaDiskCache(directory: directory)
-        return try await cache.value(for: identity, onHit: {
+        let diskCache: MatroskaDiskCache
+        if let isolatedCache {
+            diskCache = isolatedCache
+        } else {
+            let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                        appropriateFor: nil, create: true)
+                .appending(path: "com.michaelburgess-d.lutty/matroska")
+            diskCache = MatroskaDiskCache(directory: directory)
+        }
+        let directory = diskCache.directory
+        let preparationCache = isolatedCache == nil ? cache : MatroskaPreparationCache()
+        return try await preparationCache.value(for: identity, onHit: {
             diskCache.lease(key: identity, source: canonical)
         }) {
             let inspection = try await inspect(canonical, ffprobe: tools.ffprobe)
@@ -334,16 +342,10 @@ private actor MatroskaPreparationCache {
     /// Results without their leases, so remembering a result never keeps its file from eviction.
     private var completed: [String: Prepared] = [:]
     private var flights: [String: Flight] = [:]
-    /// The most recently returned entry stays leased in this process, so callers that keep only
-    /// the URL can open it before another entry is prepared. Callers that read for longer hold
-    /// the returned value.
-    private var current: MatroskaCacheLease?
-
     func value(for key: String, onHit: @Sendable () -> MatroskaCacheLease?,
                prepare: @escaping @Sendable () async throws -> Prepared) async throws -> Prepared {
         try Task.checkCancellation()
         if let cached = completed[key], let lease = onHit() {
-            current = lease
             return Prepared(url: cached.url, warnings: cached.warnings, lease: lease)
         }
         completed[key] = nil
@@ -387,7 +389,6 @@ private actor MatroskaPreparationCache {
         if case let .success(value) = result {
             if completed.count >= 128 { completed.removeAll(keepingCapacity: true) }
             completed[key] = Prepared(url: value.url, warnings: value.warnings)
-            if let lease = value.lease { current = lease }
         }
         for waiter in flight.waiters.values { waiter.resume(with: result) }
     }

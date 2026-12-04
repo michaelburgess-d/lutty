@@ -636,8 +636,7 @@ extension Workspace {
             do {
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
-                let playable = prepared.url
-                let asset = AVURLAsset(url: playable)
+                let asset = prepared.makeAsset()
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                     throw LuttyError.message("This file has no video track.")
                 }
@@ -647,7 +646,7 @@ extension Workspace {
                 let length = sourceLength.seconds
                 let rate = Double(try await track.load(.nominalFrameRate))
                 let timeline = grade.timeline
-                let editedAsset = try await timeline.asset(from: playable)
+                let editedAsset = try await timeline.asset(from: asset)
                 let playbackEnd = if startingAt != nil, timeline.changesPlayback {
                     try await editedAsset.load(.duration)
                 } else {

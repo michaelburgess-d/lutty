@@ -30,7 +30,7 @@ struct ExportVideoSource {
 
     init(_ url: URL, timeline: TimelineEdits = TimelineEdits()) async throws {
         let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
-        let original = AVURLAsset(url: prepared.url)
+        let original = prepared.makeAsset()
         guard let originalTrack = try await original.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("This file has no video track.")
         }

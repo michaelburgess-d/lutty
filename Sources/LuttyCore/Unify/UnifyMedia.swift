@@ -18,7 +18,7 @@ struct UnifyClip {
     let audioFades: [[AudioEditing.BoundaryFade]]
 
     init(_ url: URL, timeline: TimelineEdits) async throws {
-        let original = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
+        let original = try await MediaFormats.prepareVideoAsset(url)
         guard let originalTrack = try await original.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("This file has no video track.")
         }

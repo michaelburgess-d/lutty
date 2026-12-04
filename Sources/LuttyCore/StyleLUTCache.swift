@@ -154,8 +154,7 @@ final class LUTParseCache: @unchecked Sendable {
                 ..< (file.startIndex + prefix + headerLength))),
               header.key == key, !header.tables.isEmpty, header.tables.count <= 4 else { return nil }
         let payload = file.subdata(in: (file.startIndex + prefix + headerLength) ..< file.endIndex)
-        guard payload.count == header.tables.reduce(0, { $0 + $1.byteCount }),
-              digest(payload) == header.payloadDigest else { return nil }
+        guard digest(payload) == header.payloadDigest else { return nil }
         var tables: [StyleTable] = []
         var offset = payload.startIndex
         for descriptor in header.tables {
@@ -163,6 +162,7 @@ final class LUTParseCache: @unchecked Sendable {
             guard (2...limit).contains(descriptor.dimension),
                   descriptor.byteCount == StyleTable.valueCount(dimension: descriptor.dimension,
                                                                 isCurve: descriptor.isCurve) * MemoryLayout<Float>.size,
+                  descriptor.byteCount <= payload.endIndex - offset,
                   validSpan(descriptor.low, descriptor.high) else { return nil }
             let bytes = payload.subdata(in: offset ..< offset + descriptor.byteCount)
             offset += descriptor.byteCount
@@ -173,6 +173,7 @@ final class LUTParseCache: @unchecked Sendable {
             tables.append(StyleTable(dimension: descriptor.dimension, isCurve: descriptor.isCurve, storage: bytes,
                                      low: descriptor.low, high: descriptor.high, extrapolates: descriptor.extrapolates))
         }
+        guard offset == payload.endIndex else { return nil }
         return LUTContent(fileTitle: header.fileTitle, kind: header.kind, tables: tables, metadata: header.metadata)
     }
 

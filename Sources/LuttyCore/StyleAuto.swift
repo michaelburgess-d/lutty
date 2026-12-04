@@ -156,7 +156,7 @@ public extension GradeEngine {
             return measureAuto(still, with: inputGrade, mode: mode, scope: scope)
         }
 
-        let clip = try await MediaFormats.prepareVideo(source)
+        let clip = try await MediaFormats.prepareVideoAsset(source)
         let info = try await Self.videoInfo(clip)
         let count = Int(min(5, max(1, (info.fps * info.duration * 0.8).rounded(.up))))
         let positions = (0..<count).map { index in
@@ -180,7 +180,7 @@ public extension GradeEngine {
         }
         if frameSamples.isEmpty {
             do {
-                let first = try await firstVideoFrame(from: clip, input: inputGrade.input)
+                let first = try await videoFrame(from: clip, at: 0, input: inputGrade.input).image
                 let samples = measureFrameSamples(first, with: inputGrade)
                 if !samples.isEmpty { frameSamples.append(samples) }
             } catch {

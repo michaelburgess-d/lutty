@@ -32,7 +32,7 @@ public extension Unify {
         let asset: AVURLAsset
         let duration: CMTime
         do {
-            asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
+            asset = try await MediaFormats.prepareVideoAsset(url)
             tracks = try await asset.loadTracks(withMediaType: .audio)
             duration = try await asset.load(.duration)
         } catch {

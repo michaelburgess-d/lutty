@@ -7,6 +7,8 @@ struct StoredGenerationJob: Codable {
     var pollURL: URL?
     var generationID: String?
     var stagedExtension: String?
+    /// Authenticates the publication receipt against this job's trusted local ledger.
+    var publicationKey: Data?
 }
 
 /// Accessed by one GenerationService actor. SQLite arbitrates concurrent app and CLI processes.
@@ -102,10 +104,10 @@ final class GenerationLedger {
     }
 
     @discardableResult
-    func update(_ id: UUID, _ change: (inout StoredGenerationJob) -> Void) throws -> StoredGenerationJob {
+    func update(_ id: UUID, _ change: (inout StoredGenerationJob) throws -> Void) throws -> StoredGenerationJob {
         try transaction {
             var record = try read(id)
-            change(&record)
+            try change(&record)
             try withStatement("UPDATE jobs SET reserving = ?, record = ? WHERE id = ?") { statement in
                 try bind(record, to: statement, startingAt: 1)
                 try bind(id.uuidString, to: statement, at: 3)

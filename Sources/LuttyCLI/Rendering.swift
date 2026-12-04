@@ -186,7 +186,7 @@ enum Playback {
     private static func native(_ source: URL, from start: Double, rate: Double, seconds: Double,
                                boundary: Double, timeline: VideoFrameTimeline, times: inout [Double],
                                position: inout Double) async throws -> Double {
-        let asset = AVURLAsset(url: try await MediaFormats.prepareVideo(source))
+        let asset = try await MediaFormats.prepareVideoAsset(source)
         let item = AVPlayerItem(asset: asset)
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: try await GradeEngine.videoPixelSettings(for: asset))
         item.add(output)

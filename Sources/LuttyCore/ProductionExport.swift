@@ -388,6 +388,7 @@ public enum ProductionExport {
         if configuration.isVideo {
             let video = try await ExportVideoSource(source, timeline: grade.timeline)
             let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
+            try Task.checkCancellation()
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                     duration: video.duration.seconds, fps: video.fps,
                                                     audioTrackCount: grade.audio.removed ? 0 : video.audio.count,
@@ -432,6 +433,7 @@ public enum ProductionExport {
             let video = try await ExportVideoSource(source, timeline: grade.timeline)
             let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
             let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
+            try Task.checkCancellation()
             var loudness: AudioEditing.LoudnessAnalysis?
             var planningBytes = configuration.delivery.targetBytes
             for attempt in 0..<3 {

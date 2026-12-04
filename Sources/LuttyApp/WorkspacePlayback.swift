@@ -393,7 +393,7 @@ extension Workspace {
     /// the newest decoded frame at or before the clock's position. The next window decodes while the
     /// current one plays, and `ReverseFrameBuffer` bounds the memory both use.
     private func startBufferedReverse(rate: Double, item: AVPlayerItem) {
-        guard let pixelSettings = videoPixelSettings, let playable = preparedVideo?.url else {
+        guard let pixelSettings = videoPixelSettings, let prepared = preparedVideo else {
             startSeekLoop(rate: rate)
             return
         }
@@ -406,7 +406,8 @@ extension Workspace {
             var pending: Task<ReverseFrameBuffer.Window, Error>?
             defer { pending?.cancel() }
             do {
-                let buffer = try await ReverseFrameBuffer.open(playable, timeline: timeline, pixelSettings: pixelSettings)
+                let asset = try await timeline.asset(from: prepared.makeAsset())
+                let buffer = try await ReverseFrameBuffer(asset: asset, pixelSettings: pixelSettings)
                 pending = Task { try await buffer.window(endingAt: end) }
                 var queue: [ReverseFrameBuffer.Frame] = []
                 var shown: CMTime?

@@ -508,6 +508,92 @@ private var imageRequest: GenerationRequest {
     #expect(try Data(contentsOf: #require(result.resultFiles.first)) == Fixture.gif)
 }
 
+private func stagedResult(in directory: URL, bytes: Data, ext: String) throws -> (StoredGenerationJob, URL) {
+    let id = UUID()
+    let job = GenerationJob(id: id, createdAt: Date(), kind: .image, modelID: "test/image", provider: nil,
+                            state: .ready, reservedUSD: 0, actualUSD: cost("0.01"))
+    let stored = StoredGenerationJob(job: job, destination: directory, stagedExtension: ext,
+                                     publicationKey: Data(repeating: 0x1C, count: 32))
+    let ledger = try GenerationLedger(url: directory.appending(path: "jobs.sqlite"))
+    try ledger.reserve(stored, narrowedBy: GenerationBudget())
+    let staging = directory.appending(path: "staging")
+    try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+    let staged = staging.appending(path: "\(id.uuidString).media")
+    try bytes.write(to: staged)
+    #expect(try GenerationMedia.imageExtension(at: staged, expected: .image) == ext)
+    return (stored, staged)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1)), arguments: [false, true])
+func generationPublicationPreservesStageOnOccupiedResult(fileIsDirectory: Bool) async throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let (record, staged) = try stagedResult(in: directory, bytes: Fixture.png, ext: "png")
+    let final = directory.appending(path: "generated-" + record.job.id.uuidString.lowercased())
+    let result = final.appending(path: "result.png")
+    let otherBytes = Data("different output".utf8)
+    try FileManager.default.createDirectory(at: final, withIntermediateDirectories: false)
+    if fileIsDirectory {
+        try FileManager.default.createDirectory(at: result, withIntermediateDirectories: false)
+    } else {
+        try otherBytes.write(to: result)
+    }
+    let router = RouterFixture()
+    let service = try GenerationService(apiKey: nil, directory: directory, transport: router)
+    await #expect(throws: GenerationError.publicationConflict(final.path)) {
+        try await service.download(record.job.id)
+    }
+    let current = try await service.job(record.job.id)
+    #expect(current.state == .ready && current.resultFiles.isEmpty)
+    #expect(try Data(contentsOf: staged) == Fixture.png)
+    if fileIsDirectory {
+        #expect(try result.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+    } else {
+        #expect(try Data(contentsOf: result) == otherBytes)
+    }
+    try FileManager.default.moveItem(at: final, to: directory.appending(path: "saved-conflict"))
+    let published = try await service.download(record.job.id)
+    #expect(published.state == .completed)
+    #expect(try Data(contentsOf: #require(published.resultFiles.first)) == Fixture.png)
+    #expect(!FileManager.default.fileExists(atPath: staged.path))
+    #expect(await router.observations().posts == 0)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1)))
+func generationPublicationAuthenticatesConcurrentResultAndRecoversAfterRestart() async throws {
+    let directory = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let (record, staged) = try stagedResult(in: directory, bytes: Fixture.gif, ext: "gif")
+    // Publish twice with the ledger still in its pre-commit state, as if a process exited after rename.
+    async let first = GenerationMedia.publish(staged: staged, record: record)
+    async let second = GenerationMedia.publish(staged: staged, record: record)
+    let (urls, repeated) = try await (first, second)
+    #expect(urls == repeated)
+    #expect(urls.map(\.pathExtension) == ["gif", "png"])
+    let preview = try #require(urls.last)
+    let authentic = try Data(contentsOf: preview)
+    try Fixture.png.write(to: preview, options: .atomic)
+    let router = RouterFixture()
+    let resumed = try GenerationService(apiKey: nil, directory: directory, transport: router)
+    await #expect(throws: GenerationError.publicationConflict(preview.deletingLastPathComponent().path)) {
+        try await resumed.download(record.job.id)
+    }
+    #expect(try Data(contentsOf: staged) == Fixture.gif)
+    try authentic.write(to: preview, options: .atomic)
+    // A directory at an authenticated filename also fails despite a valid neighboring receipt.
+    try FileManager.default.removeItem(at: preview)
+    try FileManager.default.createDirectory(at: preview, withIntermediateDirectories: false)
+    await #expect(throws: GenerationError.publicationConflict(preview.deletingLastPathComponent().path)) {
+        try await resumed.download(record.job.id)
+    }
+    try FileManager.default.removeItem(at: preview)
+    try authentic.write(to: preview, options: .withoutOverwriting)
+    let completed = try await resumed.download(record.job.id)
+    #expect(completed.state == .completed && completed.resultFiles == urls)
+    #expect(!FileManager.default.fileExists(atPath: staged.path))
+    #expect(await router.observations().posts == 0)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func openRouterPriceBoundsRequireKnownDimensionsAndDuration() throws {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase

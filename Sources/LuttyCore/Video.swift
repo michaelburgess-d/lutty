@@ -85,8 +85,13 @@ public extension GradeEngine {
 
     func videoFrame(from url: URL, at seconds: Double, input: InputProfile) async throws
         -> (image: CIImage, time: Double) {
-        let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
-        return try await videoFrame(asset, at: seconds, input: input, on: MediaReaderQueue("video.frame"))
+        let asset = try await MediaFormats.prepareVideoAsset(url)
+        return try await videoFrame(from: asset, at: seconds, input: input)
+    }
+
+    func videoFrame(from asset: AVURLAsset, at seconds: Double, input: InputProfile) async throws
+        -> (image: CIImage, time: Double) {
+        try await videoFrame(asset, at: seconds, input: input, on: MediaReaderQueue("video.frame"))
     }
 
     private func videoFrame(_ asset: AVURLAsset, at seconds: Double, input: InputProfile,
@@ -108,7 +113,10 @@ public extension GradeEngine {
     }
 
     static func videoInfo(_ url: URL) async throws -> (duration: Double, fps: Double) {
-        let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
+        try await videoInfo(MediaFormats.prepareVideoAsset(url))
+    }
+
+    static func videoInfo(_ asset: AVURLAsset) async throws -> (duration: Double, fps: Double) {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("This file has no video track.")
         }
@@ -125,7 +133,7 @@ public extension GradeEngine {
 
     package func exportVideoVerified(from source: URL, with grade: Grade, to destination: URL,
                                      maximumDuration: Double = 3) async throws -> UnifyFileIdentity {
-        let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(source))
+        let asset = try await MediaFormats.prepareVideoAsset(source)
         return try await exportVideo(asset, with: grade, to: destination, maximumDuration: maximumDuration,
                                      on: MediaReaderQueue("video.export"))
     }

@@ -524,10 +524,10 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     }
 
     public func asset(from url: URL) async throws -> AVAsset {
-        try await asset(from: AVURLAsset(url: MediaFormats.prepareVideo(url)))
+        try await asset(from: MediaFormats.prepareVideoAsset(url))
     }
 
-    func asset(from original: AVURLAsset) async throws -> AVAsset {
+    package func asset(from original: AVURLAsset) async throws -> AVAsset {
         guard changesPlayback else { return original }
         let sourceDuration = try await original.load(.duration)
         let videoTracks = try await original.loadTracks(withMediaType: .video)
@@ -592,6 +592,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             try track.validateSegments(trackSegments)
             track.segments = trackSegments
         }
+        MediaFormats.retainVideoLease(from: original, in: composition)
         return composition
     }
 

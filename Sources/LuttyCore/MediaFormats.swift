@@ -3,6 +3,8 @@ import AVFoundation
 import CoreMedia
 import Foundation
 import ImageIO
+import ObjectiveC
+import os
 import UniformTypeIdentifiers
 import VideoToolbox
 
@@ -118,6 +120,32 @@ public enum MediaFormats {
         /// Keeps a prepared MKV remux from being evicted while any copy of this value is alive.
         /// Hold the value, not only `url`, for as long as the file is read.
         var lease: MatroskaCacheLease? = nil
+
+        /// The asset carries the lease even when a reader keeps it beyond the caller's scope.
+        package func makeAsset(preciseTiming: Bool = false) -> AVURLAsset {
+            let options: [String: Any]? = preciseTiming ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil
+            let asset = AVURLAsset(url: url, options: options)
+            if let lease {
+                objc_setAssociatedObject(asset, MediaFormats.leaseAssociation, lease, .OBJC_ASSOCIATION_RETAIN)
+            }
+            return asset
+        }
+    }
+
+    private final class LeaseKey: Sendable {}
+    private static let leaseKey = LeaseKey()
+    private static var leaseAssociation: UnsafeRawPointer {
+        UnsafeRawPointer(Unmanaged.passUnretained(leaseKey).toOpaque())
+    }
+
+    static func retainVideoLease(from source: AVURLAsset, in composition: AVComposition) {
+        if let lease = objc_getAssociatedObject(source, leaseAssociation) as? MatroskaCacheLease {
+            objc_setAssociatedObject(composition, leaseAssociation, lease, .OBJC_ASSOCIATION_RETAIN)
+        }
+    }
+
+    package static func prepareVideoAsset(_ source: URL, preciseTiming: Bool = false) async throws -> AVURLAsset {
+        try await prepareVideoWithWarnings(source).makeAsset(preciseTiming: preciseTiming)
     }
 
     public static let videoExtensions: Set<String> = Set(VideoContainer.allCases.map(\.rawValue)).union(["m4v"])
@@ -169,10 +197,16 @@ public enum MediaFormats {
         }
     )
 
-    /// Resolve Matroska to an AVFoundation-readable local file. Keep the original URL for edit identity.
+    /// Resolve Matroska to an AVFoundation-readable local file. The bare URL does not carry a cache lease.
+    /// Use `prepareVideoWithWarnings` to hold the remux for the entire read.
     public static func prepareVideo(_ source: URL) async throws -> URL {
-        try await prepareVideoWithWarnings(source).url
+        let prepared = try await prepareVideoWithWarnings(source)
+        if let lease = prepared.lease { lastBareURLLease.withLock { $0 = lease } }
+        return prepared.url
     }
+
+    // Preserve the short handoff window for legacy callers that request only a URL.
+    private static let lastBareURLLease = OSAllocatedUnfairLock<MatroskaCacheLease?>(initialState: nil)
 
     public static func prepareVideoWithWarnings(_ source: URL) async throws -> PreparedVideo {
         guard isMatroska(source) else { return PreparedVideo(url: source, warnings: []) }

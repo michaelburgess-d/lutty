@@ -8,6 +8,40 @@ import UniformTypeIdentifiers
 import simd
 @testable import LuttyCore
 
+@Test(.fastTest, .timeLimit(.minutes(1)))
+func complexityProbeDeadlineCleansUpStalledWriter() async throws {
+    let directory = try scratchDirectory("LuttyComplexityDeadline")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let started = directory.appending(path: "writer-started")
+    let exited = directory.appending(path: "worker-exited")
+    let start = ContinuousClock.now
+    let estimate = try await ContentComplexity.withProbeStaging(in: directory) { output in
+        await ContentComplexity.withinDeadline(.milliseconds(250)) {
+            defer { try? Data([1]).write(to: exited) }
+            do {
+                try Data([1]).write(to: output)
+                try Data([1]).write(to: started)
+                try await ContentComplexity.waitForWriterCompletion { _ in
+                    // Model an AVAssetWriter that never invokes its finalization callback.
+                }
+                return 1
+            } catch {
+                return nil
+            }
+        }
+    }
+    #expect(estimate == nil)
+    #expect(ContinuousClock.now - start < .seconds(1))
+    #expect(FileManager.default.fileExists(atPath: started.path))
+    let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+    #expect(!remaining.contains { $0.hasPrefix("lutty-complexity-") })
+    let exitDeadline = ContinuousClock.now.advanced(by: .seconds(1))
+    while !FileManager.default.fileExists(atPath: exited.path), ContinuousClock.now < exitDeadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(FileManager.default.fileExists(atPath: exited.path))
+}
+
 // HDR and wide-gamut delivery: BT.2100 HLG/PQ input and HLG output transforms, Apple Log,
 // still colour spaces and gamut mapping, BT.1886 viewing, preset policy and the complexity probe.
 

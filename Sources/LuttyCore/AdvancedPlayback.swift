@@ -18,9 +18,7 @@ public actor VideoFrameTimeline {
     // Keep cursor selection and the corresponding decode in one serialized operation.
     public nonisolated var unownedExecutor: UnownedSerialExecutor { readerQueue.asUnownedSerialExecutor() }
 
-    private init(source: URL) async throws {
-        let prepared = try await MediaFormats.prepareVideo(source)
-        let asset = AVURLAsset(url: prepared, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+    init(asset: AVURLAsset) async throws {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("This file has no video track.")
         }
@@ -46,7 +44,8 @@ public actor VideoFrameTimeline {
     }
 
     public static func load(from source: URL) async throws -> VideoFrameTimeline {
-        try await VideoFrameTimeline(source: source)
+        let asset = try await MediaFormats.prepareVideoAsset(source, preciseTiming: true)
+        return try await VideoFrameTimeline(asset: asset)
     }
 
     /// Steps from the sample displayed at the supplied time, pinning at the first or last frame.

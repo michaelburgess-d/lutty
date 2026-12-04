@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public actor GenerationService {
@@ -160,10 +161,13 @@ public actor GenerationService {
     public func download(_ id: UUID) async throws -> GenerationJob {
         try Task.checkCancellation()
         var record = try ledger.read(id)
-        if record.job.state == .completed { return record.job }
         let staged = stageFile(id)
-        if let ext = record.stagedExtension, files.fileExists(atPath: staged.path) {
-            return try await publish(record, stage: staged, ext: ext)
+        if record.job.state == .completed {
+            try? files.removeItem(at: staged)
+            return record.job
+        }
+        if record.stagedExtension != nil, files.fileExists(atPath: staged.path) {
+            return try await publish(record, stage: staged)
         }
         guard record.job.kind == .video else { throw GenerationError.downloadUnavailable }
         let remote = try await poll(record)
@@ -193,7 +197,7 @@ public actor GenerationService {
         try Task.checkCancellation()
         let ext = try await GenerationMedia.videoExtension(at: temporary)
         try stage(temporary, as: ext, for: id)
-        return try await publish(ledger.read(id), stage: staged, ext: ext)
+        return try await publish(ledger.read(id), stage: staged)
     }
 
     private func quote(_ source: GenerationRequest, force: Bool) async throws -> GenerationQuote {
@@ -470,7 +474,7 @@ public actor GenerationService {
             }
             let ext = try extensionFromDownload ?? GenerationMedia.imageExtension(at: temporary, expected: record.job.kind)
             try stage(temporary, as: ext, for: id)
-            return try await publish(ledger.read(id), stage: stageFile(id), ext: ext)
+            return try await publish(ledger.read(id), stage: stageFile(id))
         } catch {
             return try ledger.update(id) {
                 guard $0.job.state != .completed else { return }
@@ -479,7 +483,11 @@ public actor GenerationService {
                     $0.job.message = "OpenRouter returned an image, but Lutty could not securely retrieve or validate it."
                 } else {
                     $0.job.state = .ready
-                    $0.job.message = "The validated image is staged. Retry Download to save it locally."
+                    if let generationError = error as? GenerationError, case .publicationConflict = generationError {
+                        $0.job.message = generationError.localizedDescription
+                    } else {
+                        $0.job.message = "The validated image is staged. Retry Download to save it locally."
+                    }
                 }
             }.job
         }
@@ -588,33 +596,41 @@ public actor GenerationService {
     }
 
     private func stage(_ temporary: URL, as ext: String, for id: UUID) throws {
-        if try ledger.read(id).job.state == .completed { return }
         let file = stageFile(id)
-        if !files.fileExists(atPath: file.path) {
-            do { try files.moveItem(at: temporary, to: file) }
-            catch { if !files.fileExists(atPath: file.path) { throw error } }
+        try ledger.update(id) {
+            guard $0.job.state != .completed else { return }
+            if $0.stagedExtension != nil, files.fileExists(atPath: file.path) { return }
+            try GenerationMedia.installStage(temporary, at: file, kind: $0.job.kind)
+            $0.stagedExtension = ext
+            $0.publicationKey = nil
+            $0.job.state = .ready
+        }
+    }
+
+    private func publish(_ stored: StoredGenerationJob, stage: URL) async throws -> GenerationJob {
+        if stored.job.state == .completed { return stored.job }
+        let id = stored.job.id
+        let prepared = try ledger.update(id) {
+            guard $0.job.state != .completed, $0.publicationKey == nil else { return }
+            $0.publicationKey = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        }
+        if prepared.job.state == .completed { return prepared.job }
+        let urls: [URL]
+        do { urls = try await GenerationMedia.publish(staged: stage, record: prepared) }
+        catch {
+            if let latest = try? ledger.read(id), latest.job.state == .completed { return latest.job }
+            throw error
         }
         let updated = try ledger.update(id) {
             guard $0.job.state != .completed else { return }
-            $0.stagedExtension = ext
-            $0.job.state = .ready
-        }
-        if updated.job.state == .completed { try? files.removeItem(at: file) }
-    }
-
-    private func publish(_ stored: StoredGenerationJob, stage: URL, ext: String) async throws -> GenerationJob {
-        if stored.job.state == .completed { return stored.job }
-        let urls: [URL]
-        do { urls = try await GenerationMedia.publish(staged: stage, ext: ext, record: stored) }
-        catch {
-            if let latest = try? ledger.read(stored.job.id), latest.job.state == .completed { return latest.job }
-            throw error
-        }
-        let updated = try ledger.update(stored.job.id) {
+            guard $0.publicationKey == prepared.publicationKey, $0.stagedExtension == prepared.stagedExtension else {
+                throw GenerationError.storage
+            }
             $0.job.resultFiles = urls
             $0.job.state = .completed
             $0.job.message = nil
             $0.stagedExtension = nil
+            $0.publicationKey = nil
         }
         try? files.removeItem(at: stage)
         return updated.job

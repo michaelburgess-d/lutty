@@ -215,6 +215,7 @@ public enum GenerationError: LocalizedError, Equatable {
     case invalidMedia
     case unsupportedSVG
     case storage
+    case publicationConflict(String)
     case keychain(Int32)
 
     public var errorDescription: String? {
@@ -239,6 +240,8 @@ public enum GenerationError: LocalizedError, Equatable {
         case .downloadUnavailable: "The result is unavailable for download."
         case .invalidMedia: "The generated file or reference was invalid or exceeded its size limit."
         case .unsupportedSVG: "The SVG could not be rendered safely."
+        case let .publicationConflict(folder):
+            "The result folder is already occupied at \(folder). Move it aside and retry Download."
         case .storage: "Could not read or update local generation storage."
         case let .keychain(code): "Could not access the OpenRouter key in Keychain (\(code))."
         }

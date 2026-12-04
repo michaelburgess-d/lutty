@@ -759,7 +759,7 @@ final class Workspace: ObservableObject {
     var captureTargetTime: Double?
     var lastFrameTime: Double?
     var overlayTime: Double? { isVideo ? (playing ? lastFrameTime ?? playhead : playhead) : nil }
-    var captureComplete = false
+    var captureState = CaptureState.pending
     @Published var captureImage: NSImage?
     var decisions: [URL: Grade] = [:]
     var importedLooks: Set<URL> = []

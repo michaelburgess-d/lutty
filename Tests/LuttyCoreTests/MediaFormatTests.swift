@@ -155,6 +155,61 @@ func matroskaPreparationKeepsPictureAndAudioAndExportsSelectedContainer() async 
     await #expect(throws: LuttyError.self) { try await MediaFormats.prepareVideo(source) }
 }
 
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)),
+      .enabled(if: MediaFormats.capabilities.ffmpegAvailable), arguments: [false, true])
+func matroskaReadersHoldRemuxThroughDelayedSeeksAndReleaseIt(edited: Bool) async throws {
+    let tools = try FFmpegTools()
+    let directory = try makeMediaFormatScratch()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let cache = MatroskaDiskCache(directory: directory.appending(path: "cache"), byteLimit: 1)
+    let a = directory.appending(path: "a.mkv")
+    let b = directory.appending(path: "b.mkv")
+    let c = directory.appending(path: "c.mkv")
+    _ = try await FFmpegCall.run(tools.ffmpeg, arguments: [
+        "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=24:duration=1",
+        "-c:v", "libx264", "-threads:v", "1", "-f", "matroska", a.path,
+    ], title: "make tiny lease fixture")
+    try FileManager.default.copyItem(at: a, to: b)
+    try FileManager.default.copyItem(at: a, to: c)
+
+    func openReader() async throws -> (URL, () async throws -> Void) {
+        let prepared = try await MatroskaMedia.prepare(a, tools: tools, diskCache: cache)
+        let original = prepared.makeAsset(preciseTiming: true)
+        if edited {
+            var edits = TimelineEdits()
+            let tail = try #require(edits.split(at: 0.75, sourceDuration: 1))
+            try #require(edits.delete(segmentID: tail, sourceDuration: 1))
+            let pixelSettings = try await GradeEngine.videoPixelSettings(for: original)
+            let composition = try await edits.asset(from: original)
+            try #require(composition is AVComposition)
+            let reverse = try await ReverseFrameBuffer(asset: composition, pixelSettings: pixelSettings)
+            return (prepared.url, {
+                let window = try await reverse.window(endingAt: CMTime(value: 1, timescale: 2))
+                #expect(!window.frames.isEmpty)
+            })
+        }
+        let frames = try await VideoFrameTimeline(asset: original)
+        return (prepared.url, {
+            let frame = try await frames.frame(at: 0.5, input: .display)
+            #expect(frame.image.extent.size == CGSize(width: 64, height: 36))
+        })
+    }
+
+    func delayedRead() async throws -> URL {
+        let (url, read) = try await openReader()
+        let second = try await MatroskaMedia.prepare(b, tools: tools, diskCache: cache).url
+        _ = try await MatroskaMedia.prepare(c, tools: tools, diskCache: cache)
+        #expect(!FileManager.default.fileExists(atPath: second.path))
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        try await read()
+        return url
+    }
+
+    let url = try await delayedRead()
+    _ = try await MatroskaMedia.prepare(c, tools: tools, diskCache: cache)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func cancellingFFmpegStopsWaitingForProcess() async throws {
     let child = Task {
         try await FFmpegCall.run(URL(fileURLWithPath: "/bin/sleep"), arguments: ["10"], title: "test cancellation")

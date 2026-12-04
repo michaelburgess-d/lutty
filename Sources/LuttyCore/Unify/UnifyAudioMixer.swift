@@ -342,7 +342,7 @@ private final class LoopingStream {
     private static let outputRate = Int32(UnifyAudioMixer.rate)
 
     init(_ url: URL, isolation: isolated (any Actor)? = #isolation) async throws {
-        let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
+        let asset = try await MediaFormats.prepareVideoAsset(url)
         let tracks: [AVAssetTrack]
         let duration: CMTime
         do {

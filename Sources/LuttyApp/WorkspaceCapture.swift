@@ -7,13 +7,19 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum CaptureState {
+    case pending, inFlight, succeeded, failed
+
+    var isTerminal: Bool { self == .succeeded || self == .failed }
+}
+
 /// Automation UI capture: deciding when the window is ready and writing the receipt.
 @MainActor
 extension Workspace {
     var isCaptureSession: Bool { captureReceipt != nil }
 
     var awaitingCapture: Bool {
-        guard captureReceipt != nil, !captureComplete else { return false }
+        guard isCaptureSession, captureState == .pending else { return false }
         // Visible style tiles show their previews in the capture, or the capture fails (`styleTileRendered`).
         if StyleThumbnailReadiness.shared.isRendering { return false }
         if page == .export && exportPreviewPlan == nil { return false }
@@ -47,58 +53,73 @@ extension Workspace {
                 if page == .batch { requestViewerRedraw() }
                 return
             }
-            captureComplete = true
+            captureState = .inFlight
             if let image {
                 // Replace the Metal surface before AppKit captures the hosting view.
                 captureImage = NSImage(cgImage: image, size: .zero)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180)) { [weak self, weak window] in
-                guard let self, let window, let content = window.contentView else { return }
+                guard let self, self.captureState == .inFlight else { return }
+                guard let window, window.windowNumber > 0, let content = window.contentView else {
+                    self.failCapture("The capture window lost its content view.")
+                    return
+                }
                 content.layoutSubtreeIfNeeded()
                 let bounds = content.bounds
-                guard let bitmap = content.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+                guard let bitmap = content.bitmapImageRepForCachingDisplay(in: bounds) else {
+                    self.failCapture("Could not create a bitmap for the capture view.")
+                    return
+                }
                 content.cacheDisplay(in: bounds, to: bitmap)
-                guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
+                guard let data = bitmap.representation(using: .png, properties: [:]), !data.isEmpty else {
+                    self.failCapture("Could not encode the captured view as PNG.")
+                    return
+                }
                 do {
                     try Self.writeCaptureOutput(data, to: captureContent)
-                    try Self.writeCaptureOutput(Data(String(window.windowNumber).utf8), to: captureReceipt)
                 } catch {
-                    self.status = error.localizedDescription
+                    self.failCapture("Could not write the capture PNG. \(error.localizedDescription)")
+                    return
                 }
+                self.finishCapture(windowNumber: window.windowNumber, receipt: captureReceipt)
             }
         } else {
-            do {
-                try Self.writeCaptureOutput(Data(String(window.windowNumber).utf8), to: captureReceipt)
-                captureComplete = true
-            } catch {
-                status = error.localizedDescription
-            }
+            finishCapture(windowNumber: window.windowNumber, receipt: captureReceipt)
+        }
+    }
+
+    private func finishCapture(windowNumber: Int, receipt: URL) {
+        do {
+            try Self.writeCaptureOutput(Data(String(windowNumber).utf8), to: receipt)
+            captureState = .succeeded
+        } catch {
+            failCapture("Could not write the capture receipt. \(error.localizedDescription)")
         }
     }
 
     /// Ends a capture session that cannot produce a faithful picture. The receipt carries the reason instead of a
     /// window number, and the app quits, so `lutty screenshot` stops early instead of saving a misleading PNG.
     func failCapture(_ reason: String) {
-        guard let captureReceipt, !captureComplete else { return }
-        captureComplete = true
+        guard let captureReceipt, !captureState.isTerminal else { return }
+        captureState = .failed
         status = reason
         do {
             try Self.writeCaptureOutput(Data("error: \(reason)".utf8), to: captureReceipt)
         } catch {
-            status = error.localizedDescription
+            status = "\(reason) Could not save the error receipt. \(error.localizedDescription)"
         }
         NSApp.terminate(nil)
     }
 
     /// A style tile in view started rendering its preview. Capture waits until every one has finished.
     func styleTileRendering(_ tile: UUID) {
-        guard isCaptureSession, !captureComplete else { return }
+        guard isCaptureSession, !captureState.isTerminal else { return }
         let readiness = StyleThumbnailReadiness.shared
         readiness.rendering.insert(tile)
         guard readiness.deadline == nil else { return }
         readiness.deadline = Task { [weak self] in
             try? await Task.sleep(for: StyleThumbnailReadiness.limit)
-            guard !Task.isCancelled, let self, !self.captureComplete else { return }
+            guard !Task.isCancelled, let self, !self.captureState.isTerminal else { return }
             let late = StyleThumbnailReadiness.shared.rendering.count
             if late > 0 {
                 self.failCapture("\(late) style preview\(late == 1 ? "" : "s") did not render within "
@@ -109,7 +130,7 @@ extension Workspace {
 
     /// A style tile finished rendering. A tile without a preview fails the capture rather than showing a blank card.
     func styleTileRendered(_ tile: UUID, title: String, succeeded: Bool) {
-        guard isCaptureSession, !captureComplete else { return }
+        guard isCaptureSession, !captureState.isTerminal else { return }
         let readiness = StyleThumbnailReadiness.shared
         readiness.rendering.remove(tile)
         guard succeeded else {
@@ -124,7 +145,7 @@ extension Workspace {
     func styleTileDisappeared(_ tile: UUID) {
         guard isCaptureSession else { return }
         let readiness = StyleThumbnailReadiness.shared
-        guard readiness.rendering.remove(tile) != nil, !readiness.isRendering, !captureComplete else { return }
+        guard readiness.rendering.remove(tile) != nil, !readiness.isRendering, !captureState.isTerminal else { return }
         requestViewerRedraw()
     }
 

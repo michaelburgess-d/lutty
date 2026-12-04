@@ -18,12 +18,19 @@ public enum ContentComplexity {
     static let windowPositions: [Double] = [0.2, 0.5, 0.8]
     static let probeLongEdge: CGFloat = 480
     static let quality: Double = 0.55
+    static let probeBudget: Duration = .seconds(5)
     /// Typical-footage bits per pixel at `quality` and `probeLongEdge` for a 30-frame GOP, keyed by
     /// HEVC. The geometric mean of two real Rec.709 samples measured on Apple silicon (December 2026):
     /// Lavender-Rec709 0.241 (H.264) / 0.177 (HEVC) and Pacific-Arena-Cove 0.135 / 0.088. The flat
     /// S-Log3 Lavender measured 0.083 / 0.051 and the synthetic chart 0.008 / 0.006.
     static let referenceBitsPerPixel: [Bool: Double] = [false: 0.18, true: 0.125]
     public static let range: ClosedRange<Double> = 0.5...2.5
+
+    // The export has finished building the asset before borrowing it to the read-only probe.
+    // The worker creates and owns its own AVAssetReader and AVAssetWriter.
+    private struct ProbeSource: @unchecked Sendable {
+        let asset: AVAsset
+    }
 
     private struct Key: Hashable {
         let path: String
@@ -43,8 +50,13 @@ public enum ContentComplexity {
         let key = Key(path: source.standardizedFileURL.path, modified: values?.contentModificationDate,
                       size: values?.fileSize, timeline: String(describing: timeline), efficient: efficientCodec)
         if let cached = cache.withLock({ $0[key] }) { return cached }
-        guard let bitsPerPixel = try? await measure(asset, efficientCodec: efficientCodec),
-              let reference = referenceBitsPerPixel[efficientCodec] else { return nil }
+        let probe = ProbeSource(asset: asset)
+        let bits = try? await withProbeStaging { output in
+            await withinDeadline(probeBudget) {
+                try? await measure(probe.asset, efficientCodec: efficientCodec, output: output)
+            }
+        }
+        guard let bitsPerPixel = bits, let reference = referenceBitsPerPixel[efficientCodec] else { return nil }
         let value = min(range.upperBound, max(range.lowerBound, bitsPerPixel / reference))
         cache.withLock { cache in
             if cache.count > 32 { cache.removeAll() }
@@ -53,8 +65,51 @@ public enum ContentComplexity {
         return value
     }
 
+    // A structured task group would wait for its cancelled child even if a codec call never returned.
+    // The caller cleans the disposable staging while the worker unwinds its own reader and writer.
+    static func withinDeadline(_ budget: Duration,
+                               operation: @escaping @Sendable () async -> Double?) async -> Double? {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: budget)
+        let (results, continuation) = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let worker = Task.detached(priority: .utility) {
+            defer { continuation.finish() }
+            guard !Task.isCancelled, clock.now < deadline,
+                  let result = await operation(), clock.now < deadline else { return }
+            continuation.yield(result)
+        }
+        let timer = Task {
+            try await clock.sleep(until: deadline)
+            continuation.finish()
+        }
+        defer {
+            continuation.finish()
+            worker.cancel()
+            timer.cancel()
+        }
+        var iterator = results.makeAsyncIterator()
+        let result = await iterator.next()
+        return Task.isCancelled ? nil : result
+    }
+
+    static func withProbeStaging(in root: URL = FileManager.default.temporaryDirectory,
+                                 _ operation: (URL) async throws -> Double?) async throws -> Double? {
+        try Task.checkCancellation()
+        let directory = root.appending(path: "lutty-complexity-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        return try await operation(directory.appending(path: "probe.mp4"))
+    }
+
     /// Estimated bits per pixel for a 30-frame GOP at the probe quality and size.
     static func measure(_ asset: AVAsset, efficientCodec: Bool) async throws -> Double? {
+        try await withProbeStaging { output in
+            try await measure(asset, efficientCodec: efficientCodec, output: output)
+        }
+    }
+
+    private static func measure(_ asset: AVAsset, efficientCodec: Bool, output: URL) async throws -> Double? {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
         let (natural, transform, nominal, timeRange) = try await track.load(.naturalSize, .preferredTransform,
                                                                             .nominalFrameRate, .timeRange)
@@ -66,10 +121,9 @@ public enum ContentComplexity {
         let fps = nominal.isFinite && nominal > 0 ? Double(nominal) : 30
         let settings = try await GradeEngine.videoPixelSettings(for: track)
 
-        let directory = FileManager.default.temporaryDirectory
-        let output = directory.appending(path: "lutty-complexity-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: output) }
+        try Task.checkCancellation()
         let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        writer.directoryForTemporaryFiles = output.deletingLastPathComponent()
         let compression: [String: Any] = [
             AVVideoQualityKey: quality,
             AVVideoMaxKeyFrameIntervalKey: windowFrames,
@@ -109,7 +163,9 @@ public enum ContentComplexity {
             guard reader.startReading() else { return nil }
             defer { reader.cancelReading() }
             var read = 0
-            while read < windowFrames, let sample = trackOutput.copyNextSampleBuffer() {
+            while read < windowFrames {
+                try Task.checkCancellation()
+                guard let sample = trackOutput.copyNextSampleBuffer() else { break }
                 guard let pixels = sample.imageBuffer else { continue }
                 read += 1
                 let image = CIImage(cvPixelBuffer: pixels).transformed(by: transform)
@@ -126,6 +182,7 @@ public enum ContentComplexity {
                     guard writer.status == .writing else { return nil }
                     try await Task.sleep(for: .milliseconds(2))
                 }
+                try Task.checkCancellation()
                 guard let pool = adaptor.pixelBufferPool,
                       CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
                       let buffer else { return nil }
@@ -137,10 +194,23 @@ public enum ContentComplexity {
             }
         }
         guard index > 0 else { return nil }
+        try Task.checkCancellation()
         input.markAsFinished()
-        await writer.finishWriting()
+        try await waitForWriterCompletion { completion in
+            writer.finishWriting(completionHandler: completion)
+        }
         guard writer.status == .completed else { return nil }
         return try await gopBitsPerPixel(output, pixels: Double(width * height))
+    }
+
+    // Cancellation must release the worker even if AVFoundation never calls the completion handler.
+    static func waitForWriterCompletion(_ start: (@escaping @Sendable () -> Void) -> Void) async throws {
+        try Task.checkCancellation()
+        let (finished, continuation) = AsyncStream<Void>.makeStream()
+        start { continuation.finish() }
+        var iterator = finished.makeAsyncIterator()
+        _ = await iterator.next()
+        try Task.checkCancellation()
     }
 
     /// Combines keyframe and inter-frame sizes as a 30-frame GOP would.
@@ -155,7 +225,9 @@ public enum ContentComplexity {
         defer { reader.cancelReading() }
         var keyBytes: [Int] = []
         var interBytes: [Int] = []
-        while let sample = output.copyNextSampleBuffer() {
+        while true {
+            try Task.checkCancellation()
+            guard let sample = output.copyNextSampleBuffer() else { break }
             let size = CMSampleBufferGetTotalSampleSize(sample)
             guard size > 0 else { continue }
             let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]

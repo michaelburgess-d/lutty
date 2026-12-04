@@ -7,7 +7,7 @@ public extension Unify {
     /// pulse returns an empty beat list rather than throwing.
     static func analyzeSoundtrack(_ url: URL) async throws -> UnifySoundtrack {
         try Task.checkCancellation()
-        let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
+        let asset = try await MediaFormats.prepareVideoAsset(url)
         let duration: CMTime
         let tracks: [AVAssetTrack]
         do {

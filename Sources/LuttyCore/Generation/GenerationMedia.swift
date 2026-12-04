@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
@@ -163,19 +164,70 @@ enum GenerationMedia {
         return isQuickTime ? "mov" : "mp4"
     }
 
-    static func publish(staged: URL, ext: String, record: StoredGenerationJob) async throws -> [URL] {
+    /// Install a transfer or authenticate an identical stage left by an interrupted ledger update.
+    static func installStage(_ transfer: URL, at staged: URL, kind: GenerationKind) throws {
+        if renamex_np(transfer.path, staged.path, UInt32(RENAME_EXCL)) == 0 { return }
+        guard errno == EEXIST else { throw GenerationError.storage }
+        let directory = try openDirectory(staged.deletingLastPathComponent())
+        defer { close(directory) }
+        let limit = kind == .video ? videoLimit : imageLimit
+        guard try digest(transfer.lastPathComponent, in: directory, limit: limit)
+            == digest(staged.lastPathComponent, in: directory, limit: limit) else { throw GenerationError.storage }
+    }
+
+    static func publish(staged: URL, record: StoredGenerationJob) async throws -> [URL] {
+        guard let ext = record.stagedExtension,
+              ["png", "jpg", "webp", "gif", "svg", "mov", "mp4"].contains(ext),
+              let key = record.publicationKey, key.count == 32 else { throw GenerationError.storage }
         let files = FileManager.default
         let base = record.destination
         let stem = "generated-" + record.job.id.uuidString.lowercased()
-        let final = base.appending(path: stem, directoryHint: .isDirectory)
+        let final = base.appending(path: stem, directoryHint: .notDirectory)
         let originalName = "result." + ext
-        let derivativeName = "result-preview.png"
-        let needsDerivative = ["svg", "webp", "gif"].contains(ext)
-        let names = needsDerivative ? [originalName, derivativeName] : [originalName]
-        if names.allSatisfy({ files.fileExists(atPath: final.appending(path: $0).path) }) {
-            return names.map { final.appending(path: $0) }
+        let derivativeName = ["svg", "webp", "gif"].contains(ext) ? "result-preview.png" : nil
+        let names = [originalName] + (derivativeName.map { [$0] } ?? [])
+        let urls = names.map { final.appending(path: $0) }
+        let originalLimit = record.job.kind == .video ? videoLimit : imageLimit
+        let previewLimit = 272 * 1024 * 1024 // A lossless 8192² 8-bit RGBA preview plus PNG overhead.
+        let receiptName = ".lutty-result"
+        let authKey = SymmetricKey(data: key)
+        let stageDirectory = try openDirectory(staged.deletingLastPathComponent())
+        defer { close(stageDirectory) }
+        let stagedDigest = try digest(staged.lastPathComponent, in: stageDirectory, limit: originalLimit)
+        let identity = Data("Lutty.Generation.Result.v1:\(stem)/\(originalName)".utf8)
+
+        func receiptPayload(in directory: Int32) throws -> Data {
+            guard try digest(originalName, in: directory, limit: originalLimit) == stagedDigest else {
+                throw GenerationError.storage
+            }
+            var payload = identity
+            payload.append(stagedDigest)
+            if let derivativeName {
+                payload.append(try digest(derivativeName, in: directory, limit: previewLimit))
+            }
+            return payload
         }
 
+        func recoverPublished() throws -> [URL] {
+            do {
+                let directory = try openDirectory(final)
+                defer { close(directory) }
+                let receipt = try openRegular(receiptName, in: directory, limit: 32)
+                guard let mac = try receipt.read(upToCount: 33), mac.count == 32,
+                      try HMAC<SHA256>.isValidAuthenticationCode(mac, authenticating: receiptPayload(in: directory),
+                                                                using: authKey) else {
+                    throw GenerationError.storage
+                }
+                return urls
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw GenerationError.publicationConflict(final.path)
+            }
+        }
+
+        var occupied = stat()
+        if lstat(final.path, &occupied) == 0 { return try recoverPublished() }
         let temporary = base.appending(path: ".lutty-\(UUID().uuidString)", directoryHint: .isDirectory)
         try files.createDirectory(at: base, withIntermediateDirectories: true)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false,
@@ -183,17 +235,55 @@ enum GenerationMedia {
         defer { try? files.removeItem(at: temporary) }
         let original = temporary.appending(path: originalName)
         try files.copyItem(at: staged, to: original)
-        if needsDerivative {
+        if let derivativeName {
             let output = temporary.appending(path: derivativeName)
             if ext == "svg" { try await SafeGeneratedSVG.writePreview(for: original, to: output) }
             else { try writeRasterPreview(for: original, to: output) }
         }
+        let directory = try openDirectory(temporary)
+        defer { close(directory) }
+        let payload = try receiptPayload(in: directory)
+        let mac = HMAC<SHA256>.authenticationCode(for: payload, using: authKey)
+        try Data(mac).write(to: temporary.appending(path: receiptName), options: .withoutOverwriting)
         try Task.checkCancellation()
-        if renamex_np(temporary.path, final.path, UInt32(RENAME_EXCL)) != 0,
-           !names.allSatisfy({ files.fileExists(atPath: final.appending(path: $0).path) }) {
+        guard renamex_np(temporary.path, final.path, UInt32(RENAME_EXCL)) != 0 else { return urls }
+        switch errno {
+        case EEXIST, ENOTEMPTY: return try recoverPublished()
+        default: throw GenerationError.storage
+        }
+    }
+
+    private static func openDirectory(_ url: URL) throws -> Int32 {
+        let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw GenerationError.storage }
+        return descriptor
+    }
+
+    private static func openRegular(_ name: String, in directory: Int32, limit: Int) throws -> FileHandle {
+        // Nonblocking open keeps an occupied FIFO from stalling recovery before fstat rejects it.
+        let descriptor = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { throw GenerationError.storage }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= off_t(limit) else {
+            close(descriptor)
             throw GenerationError.storage
         }
-        return names.map { final.appending(path: $0) }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    private static func digest(_ name: String, in directory: Int32, limit: Int) throws -> Data {
+        let file = try openRegular(name, in: directory, limit: limit)
+        var hash = SHA256()
+        var bytes = 0
+        while let chunk = try file.read(upToCount: 256 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            bytes += chunk.count
+            guard bytes <= limit else { throw GenerationError.storage }
+            hash.update(data: chunk)
+        }
+        guard bytes > 0 else { throw GenerationError.storage }
+        return Data(hash.finalize())
     }
 
     private static func writeRasterPreview(for original: URL, to output: URL) throws {
