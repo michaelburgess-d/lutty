@@ -158,6 +158,10 @@ Proposed for the Unify thread: make the storyboard preview a Single or Multi pre
 5. **Multi-preview.** A bounded cell renderer, cell players under the shared transport, solo audio and paging.
 6. **Docs and checks.** README, DESIGN, CLI.md and `Plans/README.md`, with unverified GUI checks recorded in `OPEN_ISSUES.md`.
 
+## Status
+
+All six stages are implemented on `feature/lutty-more`. They are built, unit-tested and covered by the CLI suite. The hands-on GUI checks are listed in `OPEN_ISSUES.md`. Two decisions were made during review: Picture with a current file shows Single, because it crops one file, and a current file that is not selected is shown alone, so the file being edited is always visible.
+
 ## Owner decisions
 
 - The selector size and the Single | Multi arrangement are **global**, not remembered per tab (owner, 2026-12-04). The selector never moves when switching tabs. On Batch the user expands it with one click or a shortcut.

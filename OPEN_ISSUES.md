@@ -161,6 +161,47 @@ Open follow-ups:
 - **Dimmed Batch grid.** During the select step the grid is dimmed because the target is the tray. Mark the grid as the target on Batch.
 - **Enhance steps unticked.** If every Enhance step is unticked, Apply is disabled with a reason the callout doesn't repeat.
 
+### One preview area and a custom layout (plan 56)
+
+[Plan 56](Plans/56-one-preview-area-and-custom-layout.md) is implemented on `feature/lutty-more`:
+
+- Settings is an inspector tab with Shortcuts, UI, Editing and AI sections and saved collapsible subsections.
+- Developer mode labels each major component with its type name.
+- The selector is `MediaSelector`, with Hidden, Strip, Rows and Grid sizes and the library filter on it. Batch's separate grid and toolbar are gone, and Unify uses the shared filter.
+- The inspector and lanes can be hidden (⌥⌘I, ⌥⌘L). The selector shortcuts are ⇧⌘M (cycle sizes) and ⌃⌘M (hide or show).
+- The preview's Controls and Info overlays snap to nine anchors and can be locked or hidden.
+- The Multi preview shows graded cells driven by the tray's transport.
+
+A read-only review found ten issues, and nine were fixed. The tenth, a repeated missing-style warning, cannot happen, because `StyleFileRevisions` reports each disappearance once.
+
+**Verified.**
+- The debug app, CLI and core build.
+- The fast tier ran 858 tests, and only `LUTModelTests.gradeWarnsAboutDoubledAndMismatchedLogTransforms` failed. That test expects the warning text "input is display", which `Grade.lutWarnings` never produces. Neither file changed on this branch, so the failure predates this work.
+- New suites: `LayoutPreferencesTests`, `MultiPreviewCellTests` (a paused cell matches `ProductionExport.render` within 2/255), and new shortcut tests.
+- `Scripts/test_cli.py --suite full` passed 138 scenarios, including `custom_layout`.
+
+**Needs hands-on checks.** Agents could not launch the app, so none of the following has been tried in the GUI:
+
+- **Selector.** Sizes from the menu, ⇧⌘M, ⌃⌘M and the View menu. Dragging the Grid edge, including the 120 pt preview floor and persistence after relaunch. ⌘F in Strip, Grid, Hidden, on Unify, and on Media and Styles with the inspector hidden.
+- **Tiles and tutorials.** Grid tile badges, context menu, and Command- and Shift-click. Tutorial sample highlights and the tray spotlight in Strip and Grid, including Unify's reel-add step.
+- **Inspector and lanes.** The inspector toggle on every tab, including AI Generation, Workflows and Help. Tutorials that bring back a hidden inspector, lanes or selector.
+- **Overlays.** Dragging and snapping, after a window resize as well. Lock, Hide and Reset Position. Clicks beside the overlays still reaching the canvas (play and pause, text editing, crop handles).
+- **Multi preview.**
+  - Performance and drift with 4 and with 9 4K clips.
+  - Joining a page or Multi during playback; play pressed during a seek; reverse play and 3×.
+  - Audio: solo, Option-click mix, and audio edits heard in cells (EQ, Denoise, Normalize Loudness).
+  - Live edits appearing in the current cell, Play Page, Page Up and Page Down.
+  - Switching back to Single.
+  - `ui screenshot` with Multi on and with a non-default saved layout. Captures should show the default layout and leave preferences unchanged.
+- **Settings.** Every section at the 340–378 pt inspector width, shortcut recording and conflicts in the one-column list, and Settings › UI › Layout including Reset Layout.
+
+**Known gaps.**
+- Multi cells show HDR as SDR. While playing, a cell grades a reduced copy of its source; paused frames are exact. MKV cells remux each file.
+- The preview's right-click menu has no "Show Overlays" item, because the Viewer's `menu(for:)` already handles right-click for text. Hidden overlays come back from the View menu and Settings.
+- An inspector width the user can drag is not implemented (see the plan's Open questions).
+- Media's inspector catalogue still duplicates the selector grid. Removing it waits for the grid to group by day, event and camera.
+- For the Unify thread: Unify's browser lost its own search and kind fields. `unify.browserQuery` and `browserKind` remain in `UnifyWorkspace` but nothing uses them. The reel browser now follows the shared filter, including mark and metadata filters, and the library's sort order. The storyboard preview could become a Single or Multi preview of the reel's sources.
+
 ## v0.3.0 execution record
 
 The release worktree starts at fetched `origin/main` revision `2f27d598`. Use the signed universal app, checksum and installer produced from the verified main commit for v0.3.0.
