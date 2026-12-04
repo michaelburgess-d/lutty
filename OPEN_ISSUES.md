@@ -29,6 +29,8 @@ The signed arm64 package captured all 13 tabs with a video selected. Each page i
 
 Colour, LUT and workflow checkpoints `201c8eb`, `beaed3d` and `aeec7ad` build together. In the 91-test selection, 90 passed and four luminance-order assertions failed in the remaining test (`colour-preset-workflow-tests.log`). The integrated CLI selected the expected 4,500-second start for a 600-second highlight in a two-hour source in 35.08 seconds end to end (`integrated-two-hour-window.log`). The measured search alone took 1.40 ms. Unify publication revision `958c8dc` incorporates the separate APFS writer-ownership and ExFAT descriptor-identity fixes. The standalone probe confirmed replacement and redirection. Packaged verification is in progress.
 
+The serial `aeec7ad` build ran 470 Swift tests in 199.465 seconds, reporting 21 assertions across 12 cases. Six cases concerned staging cleanup before the `958c8dc` fix. The other six covered audio peaks and loudness, the HDR white anchor, clean-aperture pixels, colour-ramp luminance and the YouTube codec expectation. The YouTube test now explicitly requests H.264 for its compatibility path, and CLI acceptance checks require HEVC for the default. Per-case results are in `wave3-test-outcomes.json` with the full transcript in `integrated-wave3-full.log`.
+
 ## 1. Build and test speed (top priority)
 
 Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.
