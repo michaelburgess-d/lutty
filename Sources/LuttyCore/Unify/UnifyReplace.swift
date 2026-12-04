@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -229,6 +230,12 @@ struct UnifyFileSystem: Sendable {
         }
     })
 
+    static func localVolume(at url: URL) -> statfs? {
+        var volume = statfs()
+        guard statfs(url.path, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else { return nil }
+        return volume
+    }
+
     /// The operations that tests can interrupt or make fail deterministically.
     struct CopyIO {
         var write: (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }
@@ -255,7 +262,12 @@ struct UnifyFileSystem: Sendable {
         let output = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard output >= 0 else { return .failure(UnifyErrno(errno)) }
 
-        let transferFailure = transfer(input, to: output, io: io)
+        // A network client can derive its inode from the path, so different bytes may be served
+        // under the same inode and coarse birth time. Verify the written bytes on those volumes.
+        var volume = statfs()
+        let remote = fstatfs(output, &volume) != 0 || volume.f_flags & UInt32(MNT_LOCAL) == 0
+        var digest = remote ? SHA256() : nil
+        let transferFailure = transfer(input, to: output, io: io, digest: &digest)
         // ExFAT may change the inode on first allocation. Measure the descriptor after transfer and
         // before closing it. On failure, a known zero link count proves that this file has been removed.
         let measured = fstat(output, &info) == 0
@@ -264,10 +276,55 @@ struct UnifyFileSystem: Sendable {
         if let error = transferFailure ?? measureFailure ?? closeFailure ?? (Task.isCancelled ? .cancelled : nil) {
             return .failure(measured && info.st_nlink == 0 ? error : error.retaining(at: destination))
         }
-        return .success(UnifyFileIdentity(info))
+        let identity = UnifyFileIdentity(info)
+        if let digest {
+            return verifyRemoteCopy(at: destination, written: identity, size: info.st_size, digest: digest.finalize())
+                .mapError { $0.retaining(at: destination) }
+        }
+        return .success(identity)
     }
 
-    private static func transfer(_ input: Int32, to output: Int32, io: CopyIO) -> UnifyErrno? {
+    private static func verifyRemoteCopy(at url: URL, written: UnifyFileIdentity, size: Int64,
+                                         digest: SHA256.Digest) -> Result<UnifyFileIdentity, UnifyErrno> {
+        guard written.inode != 0, size >= 0 else { return .failure(UnifyErrno(ESTALE)) }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return .failure(UnifyErrno(errno)) }
+        defer { Darwin.close(fd) }
+
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { return .failure(UnifyErrno(errno)) }
+        let reopened = UnifyFileIdentity(info)
+        // Some servers report a change time as birth time. Closing and reopening can refresh it.
+        // Require the same device and inode across close, then verify the bytes and the reopened identity.
+        guard info.st_mode & S_IFMT == S_IFREG, reopened.device == written.device, reopened.inode == written.inode,
+              info.st_size == size else { return .failure(UnifyErrno(ESTALE)) }
+
+        var received = SHA256()
+        var remaining = size
+        var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        while remaining > 0 {
+            guard !Task.isCancelled else { return .failure(.cancelled) }
+            let bytes = Int(min(Int64(buffer.count), remaining))
+            let count = read(fd, &buffer, bytes)
+            if count < 0 {
+                let code = errno
+                if code == EINTR { continue }
+                return .failure(UnifyErrno(code))
+            }
+            guard count > 0 else { return .failure(UnifyErrno(ESTALE)) }
+            buffer.withUnsafeBytes { received.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[..<count])) }
+            remaining -= Int64(count)
+        }
+
+        guard !Task.isCancelled else { return .failure(.cancelled) }
+        guard fstat(fd, &info) == 0 else { return .failure(UnifyErrno(errno)) }
+        guard UnifyFileIdentity(info) == reopened, info.st_size == size,
+              received.finalize() == digest, let published = UnifyObservedFile.regularFile(at: url),
+              published.identity == reopened, published.size == size else { return .failure(UnifyErrno(ESTALE)) }
+        return .success(reopened)
+    }
+
+    private static func transfer(_ input: Int32, to output: Int32, io: CopyIO, digest: inout SHA256?) -> UnifyErrno? {
         var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
         return buffer.withUnsafeMutableBytes { bytes in
             let base = bytes.baseAddress!
@@ -290,6 +347,7 @@ struct UnifyFileSystem: Sendable {
                     }
                     offset += written
                 }
+                digest?.update(bufferPointer: UnsafeRawBufferPointer(start: base, count: count))
             }
 
             // A single device call may still block. Check again before each flush attempt and check
@@ -341,9 +399,6 @@ enum UnifyExclusivePublication: Equatable {
 /// exists. It is only ever cleaned at its original path, and only while that path is still this folder:
 /// entries are deleted one by one by name and identity, never recursively, and the folder is removed only
 /// when that leaves it empty. Anything else inside is left in place.
-///
-/// Volumes that do not store ownership (exFAT, FAT, and others mounted ignoring ownership) report a fixed
-/// owner and mode for every item and cannot restrict access, so there the folder is used as created.
 final class UnifyPrivateFolder: @unchecked Sendable {
     let url: URL
     let identity: UnifyFileIdentity
@@ -373,22 +428,25 @@ final class UnifyPrivateFolder: @unchecked Sendable {
         identity = UnifyFileIdentity(info)
     }
 
-    static func volumeEnforcesOwnership(_ url: URL) -> Bool {
-        var volume = statfs()
-        guard statfs(url.path, &volume) == 0 else { return true }
-        if volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 { return false }
-        return !["msdos", "exfat"].contains(Self.fileSystemType(volume))
+    /// Remote volumes can synthesize file identities or report permissions they cannot enforce.
+    /// Keep writer scratch local. ExFAT and other volumes ignoring ownership also need local staging.
+    convenience init(beside destination: URL, prefix: String) throws {
+        let parent = destination.deletingLastPathComponent()
+        let stagingParent = Self.volumeEnforcesOwnership(parent) ? parent : FileManager.default.temporaryDirectory
+        guard Self.volumeEnforcesOwnership(stagingParent) else {
+            throw ExportPublication.error(ENOTSUP, at: stagingParent)
+        }
+        try self.init(in: stagingParent, prefix: prefix)
+        guard enforcesOwnership else {
+            removeIfEmpty()
+            throw ExportPublication.error(ENOTSUP, at: stagingParent)
+        }
     }
 
-    /// ExFAT publication already needs an exclusive copy. Keep the encoder and replacement scratch
-    /// files on the local volume, where staging can be private and writer identities stay stable.
-    static func stagingParent(beside destination: URL) -> URL {
-        let parent = destination.deletingLastPathComponent()
-        var volume = statfs()
-        if statfs(parent.path, &volume) == 0, fileSystemType(volume) == "exfat" {
-            return FileManager.default.temporaryDirectory
-        }
-        return parent
+    private static func volumeEnforcesOwnership(_ url: URL) -> Bool {
+        guard let volume = UnifyFileSystem.localVolume(at: url),
+              volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) == 0 else { return false }
+        return !["msdos", "exfat"].contains(fileSystemType(volume))
     }
 
     private static func fileSystemType(_ volume: statfs) -> String {
@@ -458,8 +516,7 @@ final class UnifyStaging {
     var movie: URL { folder.appending(path: Self.movieName) }
 
     init(beside destination: URL) throws {
-        directory = try UnifyPrivateFolder(in: UnifyPrivateFolder.stagingParent(beside: destination),
-                                           prefix: ".lutty-replace-")
+        directory = try UnifyPrivateFolder(beside: destination, prefix: ".lutty-replace-")
         folder = directory.url
     }
 

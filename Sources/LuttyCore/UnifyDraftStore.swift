@@ -11,8 +11,8 @@ import Foundation
 ///
 /// Each instance holds an exclusive lock on its `.owner` file from the moment the file exists until it closes
 /// or exits. `removeAbandoned` cleans only folders whose lock it can take, so a running instance's drafts are
-/// never touched. Folders from earlier versions have no `.owner`; they are cleaned only once their process
-/// has exited, and only of files named like an earlier draft.
+/// never touched. Keep the ledger with every folder that still holds entries. Folders from earlier versions
+/// have no `.owner`; they are cleaned only once their process has exited, and only of earlier draft names.
 public final class UnifyDraftStore: @unchecked Sendable {
     /// A draft movie this store confirmed by identity.
     public struct Draft: Equatable, Sendable {
@@ -108,13 +108,13 @@ public final class UnifyDraftStore: @unchecked Sendable {
         guard owner >= 0 else { return }
         _ = withFolder { directory in
             for (name, identity) in drafts { Self.unlink(name, ifIdentity: identity, in: directory) }
-            var info = stat()
-            if fstat(owner, &info) == 0 { Self.unlink(Self.ownerName, ifIdentity: UnifyFileIdentity(info), in: directory) }
+            if Self.removeLedgerIfAlone(owner, in: directory) {
+                Self.removeFolderIfEmpty(name, identity: identity, under: root)
+            }
         }
         drafts = [:]
         Darwin.close(owner)
         owner = -1
-        Self.removeFolderIfEmpty(name, identity: identity, under: root)
     }
 
     /// Simulates a crash in tests: releases the lock and leaves every file in place.
@@ -145,7 +145,7 @@ public final class UnifyDraftStore: @unchecked Sendable {
         guard let parent = try? openRoot(root) else { return 0 }
         defer { Darwin.close(parent) }
         var removed = 0
-        for name in entries(in: parent) {
+        for name in entries(in: parent) ?? [] {
             var info = stat()
             guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_uid == geteuid() else { continue }
             let kind = info.st_mode & S_IFMT
@@ -173,7 +173,6 @@ public final class UnifyDraftStore: @unchecked Sendable {
             // The owner exited: its lock was released. Holding the lock keeps other instances out meanwhile.
             defer { Darwin.close(owner) }
             guard fstat(owner, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return 0 }
-            let ownerIdentity = UnifyFileIdentity(info)
             var recorded = Data()
             var buffer = [UInt8](repeating: 0, count: 4096)
             while recorded.count < 1 << 20 {
@@ -188,20 +187,22 @@ public final class UnifyDraftStore: @unchecked Sendable {
                       unlink(fields[0], ifIdentity: found, in: directory) else { continue }
                 removed += 1
             }
-            unlink(ownerName, ifIdentity: ownerIdentity, in: directory)
+            if removeLedgerIfAlone(owner, in: directory) {
+                removeFolderIfEmpty(name, identity: identity, in: parent)
+            }
         } else {
             let code = errno
             // Locked by a running instance, or unreadable: leave it.
             guard code == ENOENT else { return 0 }
             // No lock file: an earlier version's folder, or one still being created. Wait for its process.
             if kill(pid, 0) == 0 || errno == EPERM { return 0 }
-            for entry in entries(in: directory) where isDraftName(entry) {
+            for entry in entries(in: directory) ?? [] where isDraftName(entry) {
                 guard let found = regularFile(entry, in: directory), unlink(entry, ifIdentity: found, in: directory)
                 else { continue }
                 removed += 1
             }
+            removeFolderIfEmpty(name, identity: identity, in: parent)
         }
-        removeFolderIfEmpty(name, identity: identity, in: parent)
         return removed
     }
 
@@ -220,23 +221,31 @@ public final class UnifyDraftStore: @unchecked Sendable {
     }
 
     /// The names in an open folder, read through a duplicate descriptor so the path is never reopened.
-    private static func entries(in directory: Int32) -> [String] {
+    private static func entries(in directory: Int32) -> [String]? {
         let copy = dup(directory)
-        guard copy >= 0 else { return [] }
+        guard copy >= 0 else { return nil }
         guard let stream = fdopendir(copy) else {
             Darwin.close(copy)
-            return []
+            return nil
         }
         defer { closedir(stream) }
         rewinddir(stream)
         var names: [String] = []
-        while let entry = readdir(stream) {
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else { return errno == 0 ? names : nil }
             let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
                 String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
             }
             if name != ".", name != ".." { names.append(name) }
         }
-        return names
+    }
+
+    /// Keep the ledger whenever there are survivors, so the next startup still uses identity checks.
+    private static func removeLedgerIfAlone(_ owner: Int32, in directory: Int32) -> Bool {
+        var info = stat()
+        guard entries(in: directory) == [ownerName], fstat(owner, &info) == 0 else { return false }
+        return unlink(ownerName, ifIdentity: UnifyFileIdentity(info), in: directory)
     }
 
     private static func key(_ identity: UnifyFileIdentity) -> String {

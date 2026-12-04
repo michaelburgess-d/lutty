@@ -47,17 +47,7 @@ package final class ExportStaging: Sendable {
     package var url: URL { folder.url }
 
     package init(beside destination: URL, prefix: String = ".lutty-") throws {
-        let parent = destination.deletingLastPathComponent()
-        let stagingParent = UnifyPrivateFolder.volumeEnforcesOwnership(parent)
-            ? parent : FileManager.default.temporaryDirectory
-        guard UnifyPrivateFolder.volumeEnforcesOwnership(stagingParent) else {
-            throw ExportPublication.error(ENOTSUP, at: stagingParent)
-        }
-        folder = try UnifyPrivateFolder(in: stagingParent, prefix: prefix)
-        guard folder.enforcesOwnership else {
-            folder.removeIfEmpty()
-            throw ExportPublication.error(ENOTSUP, at: stagingParent)
-        }
+        folder = try UnifyPrivateFolder(beside: destination, prefix: prefix)
     }
 
     package func requireUnused(_ file: URL) throws {

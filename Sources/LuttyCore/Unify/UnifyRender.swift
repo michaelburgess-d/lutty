@@ -57,8 +57,7 @@ extension Unify {
         } : nil
         try Task.checkCancellation()
 
-        let folder = try UnifyPrivateFolder(in: UnifyPrivateFolder.stagingParent(beside: destination),
-                                            prefix: ".lutty-")
+        let folder = try UnifyPrivateFolder(beside: destination, prefix: ".lutty-")
         let movieName = UnifyStaging.movieName
         let staging = folder.url.appending(path: movieName)
         var owned = [String: UnifyFileIdentity]()

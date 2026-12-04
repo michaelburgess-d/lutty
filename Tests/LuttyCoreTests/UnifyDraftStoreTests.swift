@@ -71,7 +71,7 @@ struct UnifyDraftStoreTests {
         store.close()
         store.close()
         #expect(exists(other) && exists(replaced) && exists(marker) && exists(outside))
-        #expect(!exists(store.folder.appending(path: UnifyDraftStore.ownerName)))
+        #expect(exists(store.folder.appending(path: UnifyDraftStore.ownerName)))
         #expect(exists(store.folder), "A folder that still holds unknown entries is never removed")
     }
 
@@ -113,35 +113,69 @@ struct UnifyDraftStoreTests {
         let root = try draftRoot()
         defer { try? FileManager.default.removeItem(at: root) }
 
-        // Exited with a confirmed draft, a file it never confirmed and an unknown entry.
         let crashed = try UnifyDraftStore(root: root)
         let recorded = crashed.newDraftURL()
         #expect(crashed.adopt(recorded, identity: try file(recorded)) != nil)
         let unconfirmed = crashed.newDraftURL()
-        try file(unconfirmed)
+        let unconfirmedIdentity = try file(unconfirmed, "unconfirmed")
         let marker = crashed.folder.appending(path: "marker.txt")
-        try file(marker)
+        let markerIdentity = try file(marker, "marker")
+        let replaced = crashed.newDraftURL()
+        #expect(crashed.adopt(replaced, identity: try file(replaced)) != nil)
         crashed.releaseWithoutCleanup()
+        try FileManager.default.removeItem(at: replaced)
+        let replacementIdentity = try file(replaced, "replacement")
+        let folder = try moveToExitedInstance(crashed.folder, in: root)
 
-        // Exited with only a confirmed draft.
         let clean = try UnifyDraftStore(root: root)
         let only = clean.newDraftURL()
         #expect(clean.adopt(only, identity: try file(only)) != nil)
         clean.releaseWithoutCleanup()
 
-        // A recorded draft replaced by another file after the instance exited.
-        let swapped = try UnifyDraftStore(root: root)
-        let swappedDraft = swapped.newDraftURL()
-        #expect(swapped.adopt(swappedDraft, identity: try file(swappedDraft)) != nil)
-        swapped.releaseWithoutCleanup()
-        try FileManager.default.removeItem(at: swappedDraft)
-        try file(swappedDraft, "replacement")
-
         #expect(UnifyDraftStore.removeAbandoned(in: root) == 2)
-        #expect(!exists(recorded) && !exists(only))
-        #expect(exists(unconfirmed) && exists(marker) && exists(swappedDraft))
-        #expect(exists(crashed.folder) && !exists(clean.folder) && exists(swapped.folder))
-        #expect(!exists(crashed.folder.appending(path: UnifyDraftStore.ownerName)))
+        #expect(!exists(folder.appending(path: recorded.lastPathComponent)) && !exists(clean.folder))
+        #expect(UnifyDraftStore.removeAbandoned(in: root) == 0)
+        #expect(exists(folder.appending(path: UnifyDraftStore.ownerName)))
+        try expectSurvivor(unconfirmed, in: folder, identity: unconfirmedIdentity, bytes: "unconfirmed")
+        try expectSurvivor(replaced, in: folder, identity: replacementIdentity, bytes: "replacement")
+        try expectSurvivor(marker, in: folder, identity: markerIdentity, bytes: "marker")
+    }
+
+    @Test func unifyDraftCleanupAfterClosePreservesSurvivingIdentities() throws {
+        let root = try draftRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try UnifyDraftStore(root: root)
+        let recorded = store.newDraftURL()
+        #expect(store.adopt(recorded, identity: try file(recorded)) != nil)
+        let unconfirmed = store.newDraftURL()
+        let unconfirmedIdentity = try file(unconfirmed, "unconfirmed")
+        let replaced = store.newDraftURL()
+        #expect(store.adopt(replaced, identity: try file(replaced)) != nil)
+        try FileManager.default.removeItem(at: replaced)
+        let replacementIdentity = try file(replaced, "replacement")
+        let marker = store.folder.appending(path: "marker.txt")
+        let markerIdentity = try file(marker, "marker")
+
+        store.close()
+        let folder = try moveToExitedInstance(store.folder, in: root)
+        #expect(UnifyDraftStore.removeAbandoned(in: root) == 0)
+        #expect(!exists(folder.appending(path: recorded.lastPathComponent)))
+        #expect(exists(folder.appending(path: UnifyDraftStore.ownerName)))
+        try expectSurvivor(unconfirmed, in: folder, identity: unconfirmedIdentity, bytes: "unconfirmed")
+        try expectSurvivor(replaced, in: folder, identity: replacementIdentity, bytes: "replacement")
+        try expectSurvivor(marker, in: folder, identity: markerIdentity, bytes: "marker")
+    }
+
+    private func moveToExitedInstance(_ folder: URL, in root: URL) throws -> URL {
+        let exited = root.appending(path: "\(try exitedPID())-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: folder, to: exited)
+        return exited
+    }
+
+    private func expectSurvivor(_ original: URL, in folder: URL, identity: UnifyFileIdentity, bytes: String) throws {
+        let url = folder.appending(path: original.lastPathComponent)
+        #expect(UnifyFileIdentity.regularFile(at: url) == identity)
+        #expect(try Data(contentsOf: url) == Data(bytes.utf8))
     }
 
     @Test func unifyDraftCleanupLimitsEarlierVersionsToDraftNames() throws {
