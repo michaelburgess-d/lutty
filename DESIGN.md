@@ -557,7 +557,7 @@ Each PR is mergeable on its own and leaves the app building. Later PRs depend on
 
 The Rec.709 working and display space matches the CoreMedia709 profile used by AVFoundation. The S-Log3 inverse uses normalized camera code values (10-bit code divided by 1023). Limited-range IRE uses a different scale, (code − 64) / 876. Scene exposure, warmth and tint precede the rendering curve. Its finite shoulder rolls off highlights, and luminance scaling preserves hue. The combined Picture colour kernel includes a Black Point toe and Oklab Vibrance. Sharpening, spatial denoise and Definition scale their radii against a 2400-pixel detail reference.
 
-Posters use the shared preview decode path. Paused playback renders on demand, and the resident developed-RAW preview can be reused for subsequent grade changes. Prepared MOV files for MKV playback share a 10 GiB cache budget. An oversized active entry is eligible for eviction when another entry is requested.
+Posters use the shared preview decode path. Paused playback renders on demand, and the resident developed-RAW preview can be reused for subsequent grade changes. Prepared MOV files for MKV playback share a 10 GiB cache budget. Shared file locks protect active prepared movies. Once released, an oversized movie is the first candidate for eviction.
 
 The video export watchdog reports the stalled phase when progress stops. The delivery path applies triangular dither immediately before 8-bit quantization, with a repeatable still seed and a changing video frame seed. Higher-bit-depth output bypasses this 8-bit dither.
 
@@ -569,7 +569,7 @@ Style Controls use Oklab chroma for Saturation and Vibrance. Positive Vibrance r
 
 The table parser caches results by file contents, extension and parser version. Disk entries have an integrity digest and a 512 MB budget. Set `LUTTY_LUT_CACHE` to a directory to use a separate cache, or to `off` to bypass it. Imported preset reports distinguish applied, approximated and skipped operations. RawTherapee Contrast uses a fixed pivot, and Lightroom absolute RAW white balance requires development data that a preset alone cannot supply.
 
-HLG and PQ input use BT.2020 primaries and an SDR shoulder anchored near 203 cd/m² reference white. Supported video presets can write HLG through a 10-bit HEVC or ProRes path. YouTube presets default to HEVC 10-bit. Stills can use Display P3, 16-bit PNG or BT.1886 viewing. A matte reserves its border even when the image already fits. PNG and TIFF preserve picture transparency inside the matte.
+HLG and PQ input use BT.2020 primaries. The SDR curve maps 203 cd/m² reference white to 0.8 linear and reaches white at 1000 cd/m². On a capable display the viewer presents HDR in extended linear light and scales highlights to the available headroom. The `LuttyViewingTransform` preference selects standard or BT.1886 SDR viewing. A still-export preview uses the delivery plan’s transform. Supported video presets can write HLG through a 10-bit HEVC or ProRes path. YouTube presets default to HEVC 10-bit. Stills can use Display P3, 16-bit PNG or BT.1886 viewing. A matte reserves its border even when the image already fits. PNG and TIFF preserve picture transparency inside the matte.
 
 ## Timeline, layers, text, and delivery
 

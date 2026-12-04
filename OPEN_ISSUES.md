@@ -39,6 +39,10 @@ The December 4 debug and signed-release CLI checkpoints reproduced all three can
 
 The full integrated CLI suite then passed **113 scenarios with zero pending and zero failures** against the binary built at `5e5a697`. It covers the two YouTube presets, the new Unify workflow grades and rendering, missing and cancelled outputs, global layout, and style aliases. See `post-workflow-full-cli.log`. The native source revision has since advanced, so this checkpoint still needs a final-candidate rerun.
 
+Draft ownership and interrupted-copy reporting are integrated at `e8ac8c0`. The standalone filesystems checks exercised APFS and ExFAT, including a competing file at the destination. An interrupted exclusive copy identifies the path to inspect. The ordinary export and queue adopted exclusive publication in `66daab6`. The shared package tests and another independent review are pending.
+
+The HDR fix in `dda75da` keeps the original 0.0001 reference-white tolerance. A decoded off-centre aperture with a neutral border distinguishes framing errors from subsampled colour bleed. In `3271ea1`, the cached RAW preview develops at twice the preview size before a Lanczos reduction. The standalone a7 IV comparison went from 0.0229 mean error to 0.0088, at an additional 30–60 ms per cold open. The fixture manifest identifies both original Sony RAW files and the graded-video derivative by checksum. A cleared Sony camera-original video and a photographed reference chart are outstanding. Integrated measurements follow below when available.
+
 ## 1. Build and test speed (top priority)
 
 Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.
@@ -331,7 +335,7 @@ The first playback/recovery implementation builds in the whole package (19.07 s)
 
 These items require implementation, native evidence and independent UX review before closeout.
 
-**Native capture recheck.** The independent UX reviewer confirmed five fixes on the signed December 4 editor package: the scroller clears filmstrip labels, all eight crop handles are clear of preview buttons, duplicate style names show their origin, Generation has one connection action, and the disconnected mode rows explain how to load models. The common tray aligns on the ten captured clip pages. A few frames of text can truncate more often in the narrower tiles, and Review Cost requires scrolling when a clip is selected. Text selection chrome, Batch video, style thumbnail readiness and connected Generation remain native acceptance checks. The review and crops are in `fable-ux-recheck/REVIEW.md`.
+**Native capture recheck.** The independent UX reviewer confirmed five fixes on the signed December 4 editor package: the scroller clears filmstrip labels, all eight crop handles are clear of preview buttons, duplicate style names show their origin, Generation has one connection action, and the disconnected mode rows explain how to load models. The common tray aligns on the ten captured clip pages. Filmstrip filenames truncate more often in the narrower tiles, and Review Cost requires scrolling when a clip is selected. Text selection chrome, Batch video, style thumbnail readiness and connected Generation remain native acceptance checks. The review and crops are in `fable-ux-recheck/REVIEW.md`.
 
 ## 9. Final whole-codebase quality sweeps
 

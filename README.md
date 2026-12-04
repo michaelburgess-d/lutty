@@ -72,6 +72,8 @@ Use `frame` with a JPEG or PNG destination to save a graded frame. The direct `e
 - **Lavender videos and Sony RX100 V RAW** — three extra CC0 fixtures in the Examples tray. The 10-bit lavender log sample is derived from SDR footage. [Sources and license details](Samples/Extra/README.md)
 - **Warm and Cool** — generated CC0 creative 3D LUTs.
 
+Compare the preview and export on the two original Sony RAWs and the Arena Cove clip with `LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json Scripts/test.sh media --filter referenceFixturesMatchViewerAndExport`. The manifest includes each source, licence and checksum.
+
 Regenerate the chart and LUTs with `python3 Scripts/generate-samples.py`. This requires FFmpeg with libx265. The macOS app ships without FFmpeg. The generated fixtures are dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 
 ## CLI integration testing
