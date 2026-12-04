@@ -22,6 +22,7 @@ struct WorkspaceStage: View {
             VStack(spacing: 0) {
                 if browsing {
                     BatchToolbar(workspace: workspace, compact: geometry.size.width < BatchToolbar.compactWidth)
+                        .devLabel("BatchToolbar", row: 1)
                 }
                 // The canvas keeps its place in the hierarchy on every tab, so the Viewer survives tab switches.
                 // Batch shows it only for a current asset, at a height that leaves the browser most of the room.
@@ -35,11 +36,13 @@ struct WorkspaceStage: View {
                     Rectangle().fill(LuttyTheme.divider).frame(height: 1).accessibilityHidden(true)
                     BatchBrowser(workspace: workspace)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .devLabel("BatchBrowser")
                 }
                 if styleShelfHeight > 0 {
                     // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
                     PhotoStyleCarousel(workspace: workspace)
                         .frame(height: styleShelfHeight)
+                        .devLabel("PhotoStyleCarousel")
                         .accessibilityIdentifier("lutty.stage.styleShelf")
                 }
             }
@@ -62,6 +65,7 @@ struct WorkspaceStage: View {
                 // A content capture keeps the live Viewer: it paints the rendered frame inside the canvas, under
                 // the AppKit text selection, so the capture shows the same outline and handles as the window.
                 Viewer(workspace: workspace)
+                    .devLabel("Viewer", row: 1)
             } else {
                 GeometryReader { geometry in
                     if settings.showArt, let artwork = Self.backdrop {
@@ -156,6 +160,7 @@ struct WorkspaceTray: View {
             case .clip:
                 HStack(spacing: 4) {
                     TransportView(workspace: workspace)
+                        .devLabel("TransportView", row: 1)
                     VideoFrameActions(workspace: workspace).padding(.trailing, 8)
                 }
                 .frame(height: LuttyCore.PreviewLayout.transportHeight)
@@ -172,9 +177,12 @@ struct WorkspaceTray: View {
                                                    markerFocusChanged: { workspace.momentMarkerFocused = $0 }),
                                     addShortcut: .addMoment, previousShortcut: .previousMoment, nextShortcut: .nextMoment,
                                     allowsAdd: workspace.canAddMoment)
+                        .devLabel("MomentsLane")
                     }
                     TimelineEditor(workspace: workspace)
+                        .devLabel("TimelineEditor")
                     AudioTimeline(workspace: workspace)
+                        .devLabel("AudioTimeline")
                 }
                 .frame(height: layout.videoControlsHeight - LuttyCore.PreviewLayout.transportHeight, alignment: .top)
                 .clipped()
@@ -183,6 +191,7 @@ struct WorkspaceTray: View {
             case .storyboard:
                 UnifyTransport(unify: workspace.unify)
                     .accessibilityIdentifier("lutty.tray.transport")
+                    .devLabel("UnifyTransport", row: 1)
             case .none:
                 EmptyView()
             }
@@ -191,6 +200,7 @@ struct WorkspaceTray: View {
                     .frame(height: layout.filmstripHeight)
                     .background(LuttyTheme.rail)
                     .accessibilityIdentifier("lutty.tray.mediaSelector")
+                    .devLabel("Filmstrip", row: 1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .top)

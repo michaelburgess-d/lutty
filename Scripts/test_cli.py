@@ -476,7 +476,7 @@ def media_preview_layout(cli, root):
         tab = cli.call("view", "layout", "--width", 840, "--height", 700)
         assert tab["trayTransport"] == "clip" and tab["previewGallery"] == "grid", page
         assert tab["traySelector"] == "choose", page
-        assert tab["surface"] == ("page" if page in ("generation", "automation", "settings", "help")
+        assert tab["surface"] == ("page" if page in ("generation", "automation", "help")
                                   else "stage"), page
         for key in tray_keys:
             assert tab[key] == video_grid[key], (page, key)
@@ -506,6 +506,207 @@ def media_preview_layout(cli, root):
     cli.call("view", "fullscreen", "on")
     focused = cli.call("view", "layout", "--height", 700)
     assert focused["canvasHeight"] == 700 and not focused["showsStyleCarousel"] and not focused["showsFilmstrip"]
+
+
+def custom_layout(cli, root):
+    """Layout preferences: selector sizes, lanes, inspector, Single and Multi, overlays, reset and the gallery alias."""
+    pages = ("media", "looks", "picture", "audio", "text", "export", "unify", "batch", "generation", "automation",
+             "settings", "help")
+    default_overlays = {"controls": {"anchor": "topTrailing", "hidden": False, "locked": False},
+                        "info": {"anchor": "bottomLeading", "hidden": True, "locked": False}}
+
+    def layout():
+        return cli.call("view", "layout", "--width", 840, "--height", 700)
+
+    def stored_view():
+        return json.loads(cli.workspace.read_text())["state"]["view"]
+
+    def rewrite_view(change):
+        stored = json.loads(cli.workspace.read_text())
+        change(stored["state"]["view"])
+        cli.workspace.write_text(json.dumps(stored))
+
+    cli.call("workspace", "init")
+    # No media: Multi has nothing to show.
+    assert cli.call("view", "preview", "multi")["layout"]["arrangement"] == "multi"
+    empty = layout()
+    assert empty["previewArrangement"] == "multi" and "multiColumns" not in empty and not empty["showsFilmstrip"]
+    cli.call("view", "layout-reset")
+
+    photo = SAMPLES / "Extra/Sony-RX100V-Flower.ARW"
+    clips = [Path(shutil.copy(CHART, root / f"clip{index}.mp4")) for index in range(4)]
+    cli.call("media", "add", photo, *clips)
+    cli.call("media", "select", clips[0])
+    default = layout()
+    assert default["selector"] == "strip" and default["lanes"] and default["previewArrangement"] == "single"
+    assert default["previewGallery"] == "filmstrip" and default["galleryRows"] == 1
+    assert default["multiPerPage"] == 4 and default["overlays"] == default_overlays
+    assert default["showsInspector"] and "gridFraction" not in default and "multiColumns" not in default
+    assert default["filmstripHeight"] == 112 and default["timelineTop"] - default["transportTop"] == 34
+
+    # The selector keeps its place on every tab, at every size. The grid takes its share of the column and the
+    # canvas keeps at least 120 points.
+    for size in ("hidden", "strip", "rows", "grid"):
+        assert cli.call("view", "selector", size)["layout"]["selector"] == size
+        reference = None
+        for page in pages:
+            cli.call("view", "page", page)
+            tab = layout()
+            assert tab["selector"] == size, (size, page)
+            if size == "hidden":
+                assert not tab["showsFilmstrip"] and tab["filmstripHeight"] == 0, page
+                assert "mediaSelectorTop" not in tab and "galleryRows" not in tab, page
+            else:
+                assert tab["mediaSelectorTop"] + tab["filmstripHeight"] == 700, (size, page)
+            if size in ("strip", "rows"):
+                assert tab["filmstripHeight"] == 112 and tab["galleryRows"] == (1 if size == "strip" else 2), page
+            if size == "grid":
+                assert abs(tab["filmstripHeight"] - 0.45 * 700) < 0.01 and tab["gridFraction"] == 0.45, page
+                assert tab["canvasHeight"] >= 120 and "galleryRows" not in tab, page
+            reference = reference or tab
+            assert tab["filmstripHeight"] == reference["filmstripHeight"], (size, page)
+            assert abs(tab["trayTop"] + tab["trayHeight"] - 700) < 0.01, (size, page)
+            if page != "unify":
+                for key in ("canvasHeight", "trayTop", "trayHeight", "transportTop", "timelineTop"):
+                    assert tab[key] == reference[key], (size, page, key)
+        cli.call("view", "page", "media")
+    hidden_selector = cli.call("view", "selector", "hidden")
+    assert hidden_selector["layout"]["selector"] == "hidden"
+    hidden = layout()
+    assert hidden["canvasHeight"] == 700 - 132 and hidden["trayHeight"] == 132
+    tall = cli.call("view", "selector", "grid", "--fraction", 0.8)
+    assert tall["layout"]["gridFraction"] == 0.8
+    squeezed = layout()
+    assert squeezed["canvasHeight"] == 120 and squeezed["filmstripHeight"] == 700 - 132 - 120
+    cli.call("view", "selector", "grid", "--fraction", 0.9, expected=("E_USAGE", 2))
+    cli.call("view", "selector", "huge", expected=("E_USAGE", 2))
+    cli.call("view", "selector", "strip")
+
+    # Lanes off keeps the transport row and drops the moments, video and audio lanes.
+    assert not cli.call("view", "lanes", "off")["layout"]["lanes"]
+    lanes_off = layout()
+    assert not lanes_off["lanes"] and lanes_off["showsTransport"] and lanes_off["trayHeight"] == 34 + 112
+    assert lanes_off["transportTop"] == lanes_off["mediaSelectorTop"] - 34
+    assert lanes_off["mediaSelectorTop"] == default["mediaSelectorTop"]
+    for key in ("timelineTop", "audioLaneTop", "momentsLaneTop"):
+        assert key not in lanes_off, key
+    cli.call("view", "page", "unify")
+    assert layout()["transportTop"] == lanes_off["transportTop"]
+    cli.call("view", "page", "media")
+    assert cli.call("view", "lanes", "toggle")["layout"]["lanes"]
+    assert layout()["timelineTop"] == default["timelineTop"]
+    cli.call("view", "lanes", "maybe", expected=("E_USAGE", 2))
+
+    # The inspector hides; the rail stays.
+    assert not cli.call("view", "inspector", "off")["layout"]["inspector"]
+    no_inspector = layout()
+    assert not no_inspector["showsInspector"] and no_inspector["showsRail"]
+    assert no_inspector["canvasHeight"] == default["canvasHeight"]
+    assert cli.call("view", "inspector", "toggle")["layout"]["inspector"]
+    assert layout()["showsInspector"]
+
+    # Multi shows the selection in library order, a page at a time, on the stage tabs only.
+    cli.call("view", "preview", "multi")
+    one = layout()
+    assert one["previewArrangement"] == "multi" and "multiColumns" not in one
+    cli.call("media", "select", clips[3], clips[1])
+    two = layout()
+    assert two["multiColumns"] == 2 and two["multiRows"] == 1 and two["multiPages"] == 1 and two["multiPage"] == 1
+    assert two["multiFiles"] == [str(clips[1]), str(clips[3])]
+    cli.call("media", "select", photo, *clips)
+    five = layout()
+    assert five["multiColumns"] == 2 and five["multiRows"] == 2 and five["multiPages"] == 2
+    assert len(five["multiFiles"]) == 4 and len(five["multiCells"]) == 4
+    for x, y, width, height in five["multiCells"]:
+        assert x >= 0 and y >= 0 and x + width <= 840.01 and y + height <= five["canvasHeight"] + 0.01
+    assert cli.call("view", "preview", "multi", "--page", 2)["multiPage"] == 2
+    second = layout()
+    assert second["multiPage"] == 2 and len(second["multiFiles"]) == 1 and len(second["multiCells"]) == 1
+    assert set(five["multiFiles"] + second["multiFiles"]) == {str(photo), *map(str, clips)}
+    assert second["multiCells"][0] == five["multiCells"][0]
+    cli.call("view", "preview", "multi", "--page", 9)
+    assert layout()["multiPage"] == 2
+    six = cli.call("view", "preview", "multi", "--per-page", 6)
+    assert six["layout"]["multiPerPage"] == 6 and "multiPage" not in six
+    six = layout()
+    assert six["multiColumns"] == 3 and six["multiRows"] == 2 and six["multiPages"] == 1 and len(six["multiFiles"]) == 5
+    cli.call("view", "preview", "multi", "--per-page", 5, expected=("E_USAGE", 2))
+    cli.call("view", "preview", "multi", "--page", 0, expected=("E_USAGE", 2))
+    cli.call("view", "preview", "multi", "--per-page", 4)
+    for page in ("batch", "settings", "picture"):
+        cli.call("view", "page", page)
+        assert layout()["multiPages"] == 2, page
+    for page in ("unify", "generation", "help"):
+        cli.call("view", "page", page)
+        assert "multiColumns" not in layout(), page
+    cli.call("view", "page", "media")
+
+    # UI actions drive the same preferences. They report state and do not save it.
+    before = digest(cli.workspace)
+    paging = cli.call("ui", "action", "multi-page", "--value", '"next"')["state"]
+    assert paging["previewArrangement"] == "multi" and paging["multiPage"] == 2 and paging["multiPages"] == 2
+    assert cli.call("ui", "action", "multi-page", "--value", '"previous"')["state"]["multiPage"] == 1
+    assert cli.call("ui", "action", "multi-page", "--value", "7")["state"]["multiPage"] == 2
+    cli.call("ui", "action", "multi-page", "--value", '"sideways"', expected=("E_USAGE", 2))
+    cropping = cli.call("ui", "action", "drag-crop", "--value", "[0.1, 0.1, 0.5, 0.5]")["state"]
+    assert cropping["previewArrangement"] == "multi" and "multiPage" not in cropping
+    single = cli.call("ui", "action", "set-arrangement", "--value", '"single"')["state"]
+    assert single["previewArrangement"] == "single" and "multiPage" not in single
+    grid = cli.call("ui", "action", "set-selector", "--value", '"grid"')["state"]
+    assert grid["selector"] == "grid"
+    cli.call("ui", "action", "set-selector", "--value", '"huge"', expected=("E_USAGE", 2))
+    steps = [dict(action="set-selector", value="grid"), dict(action="toggle-media-grid", value=None)]
+    toggled = cli.call("ui", "action", "sequence", "--value", json.dumps(steps))["state"]
+    assert toggled["selector"] == "rows" and toggled["previewGallery"] == "grid"
+    toggled = cli.call("ui", "action", "toggle-media-grid")["state"]
+    assert toggled["selector"] == "rows" and toggled["previewGallery"] == "grid"
+    assert not cli.call("ui", "action", "toggle-lanes")["state"]["lanes"]
+    assert not cli.call("ui", "action", "toggle-inspector")["state"]["inspector"]
+    assert digest(cli.workspace) == before
+
+    # Overlays: anchor, hidden and locked round-trip.
+    info = {"anchor": "top", "hidden": False, "locked": True}
+    placed = cli.call("view", "overlay", "info", "--anchor", "top", "--hidden", "off", "--locked", "on")
+    assert placed["layout"]["overlays"]["info"] == info
+    cli.call("view", "overlay", "controls", "--anchor", "bottomLeading", "--hidden", "on")
+    overlays = layout()["overlays"]
+    assert overlays["info"] == info
+    assert overlays["controls"] == {"anchor": "bottomLeading", "hidden": True, "locked": False}
+    cli.call("view", "overlay", "info", "--anchor", "nowhere", expected=("E_USAGE", 2))
+    cli.call("view", "overlay", "scopes", expected=("E_USAGE", 2))
+    cli.call("view", "overlay", "info", "--locked", "maybe", expected=("E_USAGE", 2))
+
+    # The gallery is an alias for the strip and rows, in both directions.
+    alias = cli.call("view", "gallery", "grid")
+    assert alias["previewGallery"] == "grid" and alias["layout"]["selector"] == "rows"
+    rows = layout()
+    assert rows["selector"] == "rows" and rows["previewGallery"] == "grid"
+    assert rows["galleryRows"] == 2 and rows["galleryThumbnailScale"] == 0.5
+    assert cli.call("view", "selector", "strip")["previewGallery"] == "filmstrip"
+    assert layout()["previewGallery"] == "filmstrip"
+
+    # Reset restores every default.
+    cli.call("view", "lanes", "off")
+    cli.call("view", "inspector", "off")
+    cli.call("view", "selector", "grid", "--fraction", 0.3)
+    reset = cli.call("view", "layout-reset")
+    assert reset["layout"]["selector"] == "strip" and reset["layout"]["overlays"] == default_overlays
+    assert reset["layout"]["lanes"] and reset["layout"]["inspector"] and reset["layout"]["arrangement"] == "single"
+    assert "multiPage" not in reset and "previewGallery" not in reset
+    cli.call("media", "select", clips[0])
+    restored = layout()
+    for key, value in default.items():
+        assert restored[key] == value, key
+
+    # A workspace from before layout preferences keeps its gallery; invalid stored values fall back to defaults.
+    rewrite_view(lambda view: (view.pop("layout", None), view.update(previewGallery="grid")))
+    assert layout()["selector"] == "rows"
+    rewrite_view(lambda view: view.update(layout={"selector": "huge", "gridFraction": 5, "lanes": "no",
+                                                  "overlays": {"info": {"anchor": "top"}}}))
+    tolerant = layout()
+    assert tolerant["selector"] == "strip" and tolerant["lanes"]
+    assert tolerant["overlays"]["info"] == {"anchor": "top", "hidden": True, "locked": False}
+    assert stored_view()["layout"]["selector"] == "huge"
 
 
 def generation_contract(cli, root):
@@ -1024,7 +1225,8 @@ def automation_enhance(cli, root):
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
-             generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, cleanup_quotes, hardening,
+             generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
+             hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              automation_enhance]
 

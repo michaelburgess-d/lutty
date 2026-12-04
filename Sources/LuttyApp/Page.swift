@@ -84,7 +84,7 @@ enum Page: String, CaseIterable {
         case .generation: "Generate and clean up images and videos with OpenRouter."
         case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection "
             + "or the Unify reel."
-        case .settings: "Configure keyboard shortcuts, tooltips and appearance."
+        case .settings: "Configure shortcuts, the interface, editing tools and AI models."
         case .help: "Learn Lutty with step-by-step tutorials."
         }
     }

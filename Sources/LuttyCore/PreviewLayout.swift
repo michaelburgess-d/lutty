@@ -41,6 +41,12 @@ public struct PreviewLayout {
     /// Height of the tray's transport slot: lanes for a clip, one row for the storyboard, zero otherwise.
     public let videoControlsHeight: CGFloat
     public let momentsLaneHeight: CGFloat
+    /// The selector size the layout was made for. `filmstripHeight` is 0 when the selector does not show
+    /// (hidden, no media, or full-screen preview).
+    public let selector: SelectorSize
+    /// The clip's moments, video and audio lanes show below the transport row. False for every transport but
+    /// `.clip`, and for a clip whose lanes the user collapsed.
+    public let showsLanes: Bool
 
     /// Top of the shared tray, measured from the top of the column.
     public var trayTop: CGFloat { canvasHeight + styleCarouselHeight }
@@ -69,16 +75,57 @@ public struct PreviewLayout {
     public init(in bounds: CGSize, transport: TrayTransport, mode: PreviewMode,
                 hasFilmstrip: Bool, hasPhotoStyles: Bool = false, mediaGallery: PreviewGallery? = nil,
                 hasMoments: Bool = false) {
+        self.init(in: bounds, preferences: LayoutPreferences(gallery: mediaGallery), transport: transport, mode: mode,
+                  hasFilmstrip: hasFilmstrip, hasPhotoStyles: hasPhotoStyles, hasMoments: hasMoments)
+    }
+
+    /// Smallest height of the grid selector.
+    public static let minimumGridSelectorHeight: CGFloat = 160
+    /// Height the primary content keeps when the grid selector grows.
+    public static let minimumCanvasHeightWithGrid: CGFloat = 120
+
+    /// The column for the user's layout preferences.
+    ///
+    /// - The selector is 0 when hidden, `mediaSelectorHeight` for the strip and rows, and `gridFraction` of the
+    ///   column for the grid: at least `minimumGridSelectorHeight`, leaving the canvas (and any Media style shelf)
+    ///   at least `minimumCanvasHeightWithGrid`, and never smaller than the strip would be. The grid keeps its
+    ///   place across tabs and media types unless the canvas minimum shrinks it in a short window.
+    /// - Lanes off leaves only the transport row for a clip.
+    /// - Full-screen preview hides the selector and the style shelf, whatever the preferences.
+    public init(in bounds: CGSize, preferences: LayoutPreferences, transport: TrayTransport, mode: PreviewMode,
+                hasFilmstrip: Bool, hasPhotoStyles: Bool = false, hasMoments: Bool = false) {
+        let preferences = preferences.normalized()
         self.transport = transport
-        momentsLaneHeight = transport == .clip && hasMoments ? Self.momentLaneHeight : 0
-        videoControlsHeight = transport.height + momentsLaneHeight
+        selector = preferences.selector
+        showsLanes = transport == .clip && preferences.lanes
+        momentsLaneHeight = showsLanes && hasMoments ? Self.momentLaneHeight : 0
+        videoControlsHeight = transport == .clip && !showsLanes ? Self.transportHeight
+            : transport.height + momentsLaneHeight
         let usable = max(1, bounds.height - videoControlsHeight)
-        let showsFilmstrip = mode.showsEditorChrome && hasFilmstrip
+        let showsFilmstrip = mode.showsEditorChrome && hasFilmstrip && preferences.selector != .hidden
         let carousel = mode.showsEditorChrome && hasPhotoStyles && transport == .none
         let reserve = carousel ? Self.videoShelfHeight : 0
-        let strip = showsFilmstrip ? min(Self.mediaSelectorHeight, max(0, usable - reserve - 1)) : 0
+        let fixed = min(Self.mediaSelectorHeight, max(0, usable - reserve - 1))
+        let strip: CGFloat
+        if !showsFilmstrip {
+            strip = 0
+        } else if preferences.selector == .grid {
+            // A share of the whole column, not of the room left by the transport slot, so the grid's top edge
+            // stays put between stills and clips and on Unify, as the strip's does.
+            let share = max(Self.minimumGridSelectorHeight, CGFloat(preferences.gridFraction) * bounds.height)
+            strip = max(fixed, min(share, usable - reserve - Self.minimumCanvasHeightWithGrid))
+        } else {
+            strip = fixed
+        }
         styleCarouselHeight = carousel ? max(0, min(Self.videoShelfHeight, usable - strip - 1)) : 0
         canvasHeight = max(1, usable - strip - styleCarouselHeight)
         filmstripHeight = strip
     }
+
+    /// The media selector is on screen.
+    public var showsSelector: Bool { filmstripHeight > 0 }
+    /// Top of the clip's lanes (moments, then video, then audio), when they show.
+    public var lanesTop: CGFloat? { showsLanes ? transportTop + Self.transportHeight : nil }
 }
+
+extension PreviewLayout: Equatable {}

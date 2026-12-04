@@ -133,7 +133,13 @@ struct PersonalAutoReviewSheet: View {
 
 /// Settings › Tools › My Auto: each saved offset with its input and kind, a strength slider and Remove.
 struct PersonalAutoSettings: View {
+    /// False where a surrounding disclosure already says My Auto.
+    var showsTitle = true
     @StateObject private var model = Model()
+
+    init(showsTitle: Bool = true) {
+        self.showsTitle = showsTitle
+    }
 
     @MainActor
     private final class Model: ObservableObject {
@@ -227,7 +233,7 @@ struct PersonalAutoSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("My Auto").font(LuttyTheme.sectionFont)
+                if showsTitle { Text("My Auto").font(LuttyTheme.sectionFont) }
                 Spacer()
                 LuttyIconButton(title: "Import My Auto", systemImage: "square.and.arrow.down",
                                 detail: "Import offsets and replace matching profile and kind preferences.",

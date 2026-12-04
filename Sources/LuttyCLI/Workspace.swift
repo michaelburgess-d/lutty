@@ -157,6 +157,11 @@ struct WorkspaceState: Codable {
         var page = "media"
         var previewMode: PreviewMode?
         var previewGallery: PreviewGallery?
+        /// The layout preferences the CLI reports and tests set. Absent means the defaults, with the selector the
+        /// legacy `previewGallery` stands for. Read it through `layoutPreferences`.
+        var layout: LayoutPreferences?
+        /// The Multi preview's page, one-based. Clamped to the selection when reported.
+        var multiPage: Int?
         var zoom = 1.0
         var zoomMode: String?
         var pan = [0.0, 0.0]
@@ -177,6 +182,32 @@ struct WorkspaceState: Codable {
         mutating func setFullscreen(_ show: Bool) {
             if show && !Self.editorPages.contains(page) { navigate(to: "media") }
             previewMode = show ? .fullscreen : nil
+        }
+
+        /// The effective layout preferences. A workspace from before layout preferences keeps its gallery.
+        var layoutPreferences: LayoutPreferences {
+            guard let layout else { return LayoutPreferences(gallery: previewGallery) }
+            return layout.normalized()
+        }
+
+        /// The legacy gallery the selector stands for: the selector's own for the strip and rows, otherwise the
+        /// last gallery chosen.
+        var gallery: PreviewGallery {
+            layoutPreferences.selector.gallery ?? previewGallery ?? .filmstrip
+        }
+
+        /// Changes the layout preferences and keeps the legacy gallery in step with a strip or rows selector.
+        mutating func updateLayout(_ change: (inout LayoutPreferences) -> Void) {
+            var preferences = layoutPreferences
+            change(&preferences)
+            layout = preferences.normalized()
+            if let gallery = preferences.selector.gallery { previewGallery = gallery }
+        }
+
+        mutating func resetLayout() {
+            layout = .defaults
+            previewGallery = nil
+            multiPage = nil
         }
     }
 
@@ -394,6 +425,25 @@ struct WorkspaceState: Codable {
             throw CLIError.failed("E_LOOK", item.reason ?? "Choose a creative style.")
         }
         return item.path
+    }
+
+    /// The files the Multi preview shows: the selection, in library order (the current sort, ignoring filters).
+    var multiPreviewFiles: [String] {
+        let chosen = Set(selected)
+        let library = Filter(kind: "all", search: "", sort: filter.sort, mark: nil)
+        return filtered(using: library).filter(chosen.contains)
+    }
+
+    /// The Multi preview's grid for an area, or nil when the preview shows Single.
+    func multiPreview(in size: CGSize, singleCanvasToolActive: Bool = false) -> (MultiPreviewLayout, [String])? {
+        let preferences = view.layoutPreferences
+        let files = multiPreviewFiles
+        guard WorkspaceSurface(page: view.page) == .stage,
+              MultiPreviewLayout.isEffective(arrangement: preferences.arrangement, fileCount: files.count,
+                                             singleCanvasToolActive: singleCanvasToolActive) else { return nil }
+        let layout = MultiPreviewLayout(in: size, fileCount: files.count, perPage: preferences.multiPerPage,
+                                        page: (view.multiPage ?? 1) - 1)
+        return (layout, Array(files[layout.visibleRange]))
     }
 
     func scope(_ name: String) throws -> [String] {

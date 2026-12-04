@@ -10,11 +10,12 @@ struct WorkspaceStageTests {
         #expect(Set(pages).count == pages.count)
         #expect(pages.count == 12)
         // Workflows and Repeat are one page, named `automation`; the CLI accepts `workflows` as an alias for it.
-        #expect(WorkspaceSurface.fullPages == ["generation", "automation", "settings", "help"])
+        #expect(WorkspaceSurface.fullPages == ["generation", "automation", "help"])
         #expect(WorkspaceSurface(page: "workflows") == nil)
         #expect(WorkspaceSurface.stagePages == ["media", "looks", "picture", "audio", "text", "export"])
         for page in WorkspaceSurface.previewPages { #expect(WorkspaceSurface(page: page) == .stage) }
         #expect(WorkspaceSurface(page: "batch") == .stage)
+        #expect(WorkspaceSurface(page: "settings") == .stage)
         #expect(WorkspaceSurface(page: "unify") == .storyboard)
         for page in WorkspaceSurface.fullPages { #expect(WorkspaceSurface(page: page) == .page) }
         #expect(WorkspaceSurface(page: "styles") == nil)

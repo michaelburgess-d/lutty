@@ -241,7 +241,8 @@ struct WorkspaceOperation {
             return (try await exportPreview(), nil)
         case "look preview", "look compare", "view render":
             return (try await renderFrame(), nil)
-        case "view page", "view zoom", "view pan", "view status", "view fullscreen", "view gallery":
+        case "view page", "view zoom", "view pan", "view status", "view fullscreen", "view gallery",
+             "view selector", "view lanes", "view inspector", "view preview", "view overlay", "view layout-reset":
             return try changeView()
         case "view layout":
             return (try await previewLayout(), nil)
@@ -951,8 +952,58 @@ struct WorkspaceOperation {
             state.view.setFullscreen(show)
             return (["previewMode": (state.view.previewMode ?? .editor).rawValue, "page": state.view.page], state)
         case "view gallery":
+            // An alias for `view selector strip|rows`.
             let mode = try command.choice(args[0], from: PreviewGallery.allCases.map(\.rawValue), label: "media gallery")
-            state.view.previewGallery = PreviewGallery(rawValue: mode)
+            let gallery = PreviewGallery(rawValue: mode) ?? .filmstrip
+            state.view.updateLayout { $0.selector = SelectorSize(gallery: gallery) }
+        case "view selector":
+            let size = try command.choice(args[0], from: SelectorSize.allCases.map(\.rawValue), label: "selector size")
+            let range = LayoutPreferences.gridFractionRange
+            let fraction = try command["fraction"].map { try command.number($0, in: range, label: "grid fraction") }
+            state.view.updateLayout { preferences in
+                preferences.selector = SelectorSize(rawValue: size) ?? .strip
+                if let fraction { preferences.gridFraction = fraction }
+            }
+        case "view lanes", "view inspector":
+            let lanes = id == "view lanes"
+            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: lanes ? "lanes" : "inspector")
+            state.view.updateLayout { preferences in
+                let current = lanes ? preferences.lanes : preferences.inspector
+                let show = choice == "on" || (choice == "toggle" && !current)
+                if lanes { preferences.lanes = show } else { preferences.inspector = show }
+            }
+        case "view preview":
+            let mode = try command.choice(args[0], from: PreviewArrangement.allCases.map(\.rawValue), label: "preview arrangement")
+            let choices = LayoutPreferences.multiPerPageChoices.map(String.init)
+            let perPage = try command["per-page"].map { Int(try command.choice($0, from: choices, label: "cells per page"))! }
+            let page = try command["page"].map { try command.integer($0, in: 1...10_000, label: "page") }
+            let previous = state.view.layoutPreferences.multiPerPage
+            state.view.updateLayout { preferences in
+                preferences.arrangement = PreviewArrangement(rawValue: mode) ?? .single
+                if let perPage { preferences.multiPerPage = perPage }
+            }
+            if let page {
+                state.view.multiPage = page
+            } else if let perPage, perPage != previous {
+                state.view.multiPage = nil
+            }
+        case "view overlay":
+            let name = try command.choice(args[0], from: PreviewOverlay.allCases.map(\.rawValue), label: "overlay")
+            let overlay = PreviewOverlay(rawValue: name) ?? .controls
+            let anchor = try command["anchor"].map {
+                OverlayAnchor(rawValue: try command.choice($0, from: OverlayAnchor.allCases.map(\.rawValue), label: "anchor"))!
+            }
+            let hidden = try command["hidden"].map { try command.choice($0, from: ["on", "off"], label: "hidden") == "on" }
+            let locked = try command["locked"].map { try command.choice($0, from: ["on", "off"], label: "locked") == "on" }
+            state.view.updateLayout { preferences in
+                var placement = preferences.placement(for: overlay)
+                if let anchor { placement.anchor = anchor }
+                if let hidden { placement.hidden = hidden }
+                if let locked { placement.locked = locked }
+                preferences.setPlacement(placement, for: overlay)
+            }
+        case "view layout-reset":
+            state.view.resetLayout()
         case "view zoom":
             switch args[0] {
             case "fit", "actual", "toggle":
@@ -982,14 +1033,15 @@ struct WorkspaceOperation {
         // Every tab shares one left-hand column: its content above one tray. The selector depends on the library,
         // not the tab's filters, so it keeps its place on every tab. Only the Media tab adds the still style shelf.
         let filmstrip = !state.files.isEmpty
-        let gallery = state.view.previewGallery ?? .filmstrip
+        let preferences = state.view.layoutPreferences
+        let gallery = state.view.gallery
         let hasMoments = state.current.map { state.moments(for: $0).moments.contains { $0.state != .dismissed } } ?? false
-        let preview = PreviewLayout(in: CGSize(width: width, height: height), transport: transport,
-                                    mode: mode, hasFilmstrip: filmstrip,
-                                    hasPhotoStyles: photoStyles, mediaGallery: gallery, hasMoments: hasMoments)
+        let preview = PreviewLayout(in: CGSize(width: width, height: height), preferences: preferences,
+                                    transport: transport, mode: mode, hasFilmstrip: filmstrip,
+                                    hasPhotoStyles: photoStyles, hasMoments: hasMoments)
         var layout: [String: Any] = [
             "page": state.view.page, "surface": surface.rawValue, "previewMode": mode.rawValue,
-            "showsInspector": mode.showsEditorChrome,
+            "showsInspector": mode.showsEditorChrome && preferences.inspector,
             "showsRail": mode.showsEditorChrome, "showsFilmstrip": preview.filmstripHeight > 0,
             "showsTransport": transport != .none, "trayTransport": transport.rawValue,
             "traySelector": TraySelectorRole(page: state.view.page).rawValue,
@@ -1001,15 +1053,35 @@ struct WorkspaceOperation {
             "styleCarouselHeight": preview.styleCarouselHeight,
             "trayTop": preview.trayTop, "trayHeight": preview.trayHeight,
         ]
+        layout["selector"] = preferences.selector.rawValue
+        if preferences.selector == .grid { layout["gridFraction"] = preferences.gridFraction }
+        layout["lanes"] = preferences.lanes
+        layout["previewArrangement"] = preferences.arrangement.rawValue
+        layout["multiPerPage"] = preferences.multiPerPage
+        layout["overlays"] = Dictionary(uniqueKeysWithValues: PreviewOverlay.allCases.map { overlay in
+            let placement = preferences.placement(for: overlay)
+            return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden,
+                                       "locked": placement.locked] as [String: Any])
+        })
         if preview.filmstripHeight > 0 {
             layout["mediaSelectorTop"] = preview.mediaSelectorTop
-            layout["galleryRows"] = gallery.rowCount
-            layout["galleryThumbnailScale"] = gallery.thumbnailScale
+            if let rows = preferences.selector.rowCount {
+                layout["galleryRows"] = rows
+            }
+            layout["galleryThumbnailScale"] = preferences.selector.thumbnailScale
+        }
+        if let shown = state.multiPreview(in: CGSize(width: width, height: preview.canvasHeight)) {
+            let (multi, files) = shown
+            layout["multiColumns"] = multi.columns
+            layout["multiRows"] = multi.rows
+            layout["multiCells"] = multi.cells.map { [$0.minX, $0.minY, $0.width, $0.height] }
+            layout["multiPage"] = multi.page + 1
+            layout["multiPages"] = multi.pageCount
+            layout["multiFiles"] = files
         }
         if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.canvasHeight }
         if transport != .none { layout["transportTop"] = preview.transportTop }
-        if transport == .clip {
-            let lanesTop = preview.transportTop + PreviewLayout.transportHeight
+        if transport == .clip, let lanesTop = preview.lanesTop {
             if preview.momentsLaneHeight > 0 {
                 layout["momentsLaneTop"] = lanesTop
                 layout["momentsLaneHeight"] = preview.momentsLaneHeight

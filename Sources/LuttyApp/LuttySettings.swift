@@ -44,6 +44,10 @@ final class LuttySettings: ObservableObject {
         var tooltipTimingVersion: Int? = nil
         var ffmpegPath: String? = nil
         var ffprobePath: String? = nil
+        /// Disclosure ids the person collapsed or expanded (`LuttyDisclosure`). Missing keys read as empty.
+        var collapsedSections: Set<String>? = nil
+        var expandedSections: Set<String>? = nil
+        var developerMode: Bool? = nil
     }
 
     private let defaults: UserDefaults
@@ -55,6 +59,11 @@ final class LuttySettings: ObservableObject {
     @Published var stylePreviewDelay: Double { didSet { save() } }
     @Published private(set) var ffmpegPath: String?
     @Published private(set) var ffprobePath: String?
+    /// Shows each major component's Swift type name at its corner (`DeveloperLabels.swift`). Off by default.
+    @Published var developerMode: Bool { didSet { save() } }
+    /// Sections the person collapsed or expanded. An id in neither set uses its disclosure's default.
+    @Published private(set) var collapsedSections: Set<String>
+    @Published private(set) var expandedSections: Set<String>
     var isRecordingShortcut = false
 
     init(defaults: UserDefaults = .standard) {
@@ -72,6 +81,9 @@ final class LuttySettings: ObservableObject {
         showArt = stored.showArt ?? true
         ffmpegPath = stored.ffmpegPath
         ffprobePath = stored.ffprobePath
+        developerMode = stored.developerMode ?? false
+        collapsedSections = stored.collapsedSections ?? []
+        expandedSections = stored.expandedSections ?? []
         shortcuts = stored.shortcuts.validationProblems().isEmpty ? stored.shortcuts : ShortcutProfile()
         MediaFormats.setToolPaths(ffmpeg: ffmpegPath, ffprobe: ffprobePath)
     }
@@ -85,10 +97,39 @@ final class LuttySettings: ObservableObject {
         save()
     }
 
+    /// Whether a disclosure is open: the person's last choice for this id, or `defaultExpanded`.
+    func isSectionExpanded(_ id: String, default defaultExpanded: Bool) -> Bool {
+        if collapsedSections.contains(id) { return false }
+        if expandedSections.contains(id) { return true }
+        return defaultExpanded
+    }
+
+    /// Records the open or closed state of one or more disclosures, saving once.
+    func setSections<S: Sequence>(_ ids: S, expanded: Bool) where S.Element == String {
+        var collapsed = collapsedSections
+        var opened = expandedSections
+        for id in ids {
+            if expanded {
+                collapsed.remove(id)
+                opened.insert(id)
+            } else {
+                opened.remove(id)
+                collapsed.insert(id)
+            }
+        }
+        guard collapsed != collapsedSections || opened != expandedSections else { return }
+        collapsedSections = collapsed
+        expandedSections = opened
+        save()
+    }
+
     private func save() {
         let stored = StoredSettings(tooltips: tooltips, appearance: appearance, shortcuts: shortcuts, showArt: showArt,
                                     stylePreviewDelay: stylePreviewDelay, tooltipTimingVersion: 1,
-                                    ffmpegPath: ffmpegPath, ffprobePath: ffprobePath)
+                                    ffmpegPath: ffmpegPath, ffprobePath: ffprobePath,
+                                    collapsedSections: collapsedSections.isEmpty ? nil : collapsedSections,
+                                    expandedSections: expandedSections.isEmpty ? nil : expandedSections,
+                                    developerMode: developerMode)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: storageKey)
         }

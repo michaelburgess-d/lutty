@@ -207,31 +207,49 @@ extension GenerationShelf {
     }
 }
 
-// MARK: - Settings ▸ AI Generation
+// MARK: - Settings ▸ AI
 
-/// The page side of Settings ▸ AI Generation: one list per group with a checkbox for each listed model.
-struct GenerationModelSettingsPage: View {
+/// Settings ▸ AI: one collapsible list per group, with a checkbox for each listed model. It fits the inspector, so
+/// each row stacks the model's name over its ID. A search opens every group with a match.
+struct GenerationModelSettingsGroups: View {
     @ObservedObject var generation: GenerationWorkspace
     let search: String
     /// False in capture sessions, which never reach the network.
     let loadsModels: Bool
+    @StateObject private var model = Model()
+
+    /// Groups closed during the current search. A search opens each group with a match until the person closes it.
+    @MainActor
+    private final class Model: ObservableObject {
+        @Published var searchCollapsed: Set<GenerationShelf> = []
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            Text("Choose up to six models for each group. AI Generation shows only these. A group left on Automatic "
-                 + "shows the first six models Lutty lists for it.")
-                .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 16) {
             GenerationShelfSettingsGroup(generation: generation, shelf: .video, first: generation.draft(.video),
-                                         second: generation.draft(.video), search: search)
+                                         second: generation.draft(.video), search: search,
+                                         expanded: searchExpansion(.video))
             GenerationShelfSettingsGroup(generation: generation, shelf: .image, first: generation.draft(.image),
-                                         second: generation.draft(.image), search: search)
+                                         second: generation.draft(.image), search: search,
+                                         expanded: searchExpansion(.image))
             GenerationShelfSettingsGroup(generation: generation, shelf: .cleanup,
                                          first: generation.cleanupDraft(for: .image),
-                                         second: generation.cleanupDraft(for: .clip), search: search)
+                                         second: generation.cleanupDraft(for: .clip), search: search,
+                                         expanded: searchExpansion(.cleanup))
         }
+        .onChange(of: search) { _, _ in model.searchCollapsed = [] }
         .task(id: generation.catalogRevision) {
             if loadsModels { await generation.loadShelfCatalogs() }
+        }
+    }
+
+    private func searchExpansion(_ shelf: GenerationShelf) -> Binding<Bool>? {
+        guard !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !generation.shelfCatalog(shelf).matching(search).isEmpty else { return nil }
+        return Binding {
+            !model.searchCollapsed.contains(shelf)
+        } set: { open in
+            if open { model.searchCollapsed.remove(shelf) } else { model.searchCollapsed.insert(shelf) }
         }
     }
 }
@@ -244,6 +262,8 @@ private struct GenerationShelfSettingsGroup: View {
     /// The clip editor draft for Clean Up; the same draft as `first` for the other groups.
     @ObservedObject var second: GenerationDraft
     let search: String
+    /// Set while a search opens this group.
+    let expanded: Binding<Bool>?
 
     var body: some View {
         let chosen = generation.shelves.chosen(shelf)
@@ -254,56 +274,57 @@ private struct GenerationShelfSettingsGroup: View {
         let loading = first.loading || second.loading
         let full = effective.count >= GenerationShelf.limit
         let matches = catalog.matching(search)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: shelf.symbol).foregroundStyle(LuttyTheme.accent).accessibilityHidden(true)
-                Text(shelf.title).font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
-                Text(chosen == nil ? "Automatic · \(effective.count) shown" : "\(effective.count) of \(GenerationShelf.limit) chosen")
-                    .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
-                if loading { ProgressView().controlSize(.small) }
-                Spacer(minLength: 8)
-                if chosen != nil {
-                    LuttyIconButton(title: "Use Automatic", systemImage: "arrow.counterclockwise",
-                                    detail: "Show the first six \(shelf.title) models Lutty lists.", showsTitle: true) {
-                        generation.setShelf(shelf, models: nil)
-                    }
-                }
-            }
-            Text(shelf.detail)
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            ForEach(unlisted, id: \.self) { id in
-                HStack(spacing: 8) {
-                    Image(systemName: "questionmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(id).font(LuttyTheme.bodyFont).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                        Text(catalog.isEmpty ? "Saved. The catalog is not listed yet." : "Not listed now. It stays hidden until it returns.")
-                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    LuttyIconButton(title: "Remove \(id)", systemImage: "minus.circle") {
-                        generation.setShelf(shelf, models: effective.filter { $0 != id })
-                    }
-                }
-                .accessibilityElement(children: .contain)
-            }
-            if catalog.isEmpty {
-                Text(loading ? "Listing models…" : "No models are listed. Check the connection, then Refresh Models.")
+        LuttyDisclosure("\(shelf.title) Models", id: "settings.ai.\(shelf.rawValue)", systemImage: shelf.symbol,
+                        detail: chosen == nil ? "Automatic" : "\(effective.count) of \(GenerationShelf.limit)",
+                        busy: loading, expanded: expanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(shelf.detail)
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            } else if matches.isEmpty {
-                Text("No matching models.").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(matches) { entry in
-                        row(entry, on: effective.contains(entry.id), full: full, effective: effective)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Text(chosen == nil ? "Automatic · \(effective.count) shown"
+                         : "\(effective.count) of \(GenerationShelf.limit) chosen")
+                        .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
+                    Spacer(minLength: 4)
+                    if chosen != nil {
+                        LuttyIconButton(title: "Use Automatic", systemImage: "arrow.counterclockwise",
+                                        detail: "Show the first six \(shelf.title) models Lutty lists.", showsTitle: true) {
+                            generation.setShelf(shelf, models: nil)
+                        }
+                    }
+                }
+                ForEach(unlisted, id: \.self) { id in
+                    HStack(spacing: 8) {
+                        Image(systemName: "questionmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(id).font(LuttyTheme.bodyFont).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                            Text(catalog.isEmpty ? "Saved. The catalog is not listed yet."
+                                 : "Not listed now. It stays hidden until it returns.")
+                                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        LuttyIconButton(title: "Remove \(id)", systemImage: "minus.circle") {
+                            generation.setShelf(shelf, models: effective.filter { $0 != id })
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                }
+                if catalog.isEmpty {
+                    Text(loading ? "Listing models…" : "No models are listed. Check the connection, then Refresh Models.")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if matches.isEmpty {
+                    Text("No matching models.").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(matches) { entry in
+                            row(entry, on: effective.contains(entry.id), full: full, effective: effective)
+                        }
                     }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(LuttyTheme.raised.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .contain)
         .accessibilityLabel("\(shelf.title) models")
     }
 
@@ -313,20 +334,17 @@ private struct GenerationShelfSettingsGroup: View {
             if value { if !ids.contains(entry.id) { ids.append(entry.id) } } else { ids.removeAll { $0 == entry.id } }
             generation.setShelf(shelf, models: ids)
         })
+        // Clean Up mixes image and clip editors, so its rows say which target each one serves.
+        let kind = shelf == .cleanup ? (entry.kind == .video ? "Full Clip · " : "Photo or Frame · ") : ""
         return Toggle(isOn: binding) {
-            HStack(spacing: 8) {
-                Image(systemName: entry.symbol).foregroundStyle(LuttyTheme.secondary).frame(width: 18)
+            HStack(alignment: .top, spacing: 7) {
+                Image(systemName: entry.symbol).foregroundStyle(LuttyTheme.secondary).frame(width: 16)
+                    .padding(.top, 1)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.name).font(LuttyTheme.bodyFont).lineLimit(1)
-                    Text(entry.id).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                    Text(entry.name).font(LuttyTheme.bodyFont).lineLimit(1).truncationMode(.tail)
+                    Text(kind + entry.id).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1).truncationMode(.middle)
-                }
-                if shelf == .cleanup {
-                    Text(entry.kind == .video ? "Full Clip" : "Photo or Frame")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(LuttyTheme.raised, in: Capsule())
                 }
             }
         }
@@ -339,16 +357,17 @@ private struct GenerationShelfSettingsGroup: View {
     }
 }
 
-/// The inspector side of Settings ▸ AI Generation.
+/// The top of Settings ▸ AI: model search, Refresh Models and Use Automatic for All.
 struct GenerationModelSettingsControls: View {
     @ObservedObject var generation: GenerationWorkspace
     @Binding var search: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             TextField("Search models", text: $search)
-            Text("AI Generation shows up to six models for Video, Image and Clean Up. The catalog comes from "
-                 + "OpenRouter and is listed without a key.")
+            Text("Choose up to six models for each group. AI Generation shows only these. A group left on Automatic "
+                 + "shows the first six models Lutty lists for it. The catalog comes from OpenRouter and is listed "
+                 + "without a key.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
@@ -360,6 +379,7 @@ struct GenerationModelSettingsControls: View {
                     for shelf in GenerationShelf.allCases { generation.setShelf(shelf, models: nil) }
                 }
                 .disabled(GenerationShelf.allCases.allSatisfy { generation.shelves.chosen($0) == nil })
+                Spacer(minLength: 0)
             }
             if let message = generation.message {
                 Label(message, systemImage: "info.circle")

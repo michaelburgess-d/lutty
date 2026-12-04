@@ -23,7 +23,10 @@ extension Workspace {
         // Visible style tiles show their previews in the capture, or the capture fails (`styleTileRendered`).
         if StyleThumbnailReadiness.shared.isRendering { return false }
         if page == .export && exportPreviewPlan == nil { return false }
-        if page == .settings || page == .generation { return true }
+        if page == .generation { return true }
+        // Settings shows the shared canvas beside its inspector. With nothing selected it is ready at once; with
+        // media selected it waits for the Viewer's frame, like the editing tabs.
+        if page == .settings && selection == nil { return true }
         if page == .unify {
             // A populated tab waits for the first picker posters and, once the tab exists, a settled preview
             // and storyboard (or the errors that replace them).
@@ -46,11 +49,12 @@ extension Workspace {
         if page == .audio, isVideo, audioChannelCount == 0, audioLaneStatus == "Reading audio…" { return }
         if let captureContent {
             // A canvas showing media needs its rendered frame: AppKit's view capture reads the Metal layer as black.
-            let needsFrame = page == .batch ? selection != nil
-                : ![.unify, .settings, .generation, .automation, .help].contains(page)
+            // Batch and Settings show the canvas only with media selected; their probes report the rest.
+            let needsFrame = page == .batch || page == .settings ? selection != nil
+                : ![.unify, .generation, .automation, .help].contains(page)
             guard image != nil || !needsFrame else {
                 // A probe noticed the window is ready; render again so the Viewer delivers the frame.
-                if page == .batch { requestViewerRedraw() }
+                if page == .batch || page == .settings { requestViewerRedraw() }
                 return
             }
             captureState = .inFlight

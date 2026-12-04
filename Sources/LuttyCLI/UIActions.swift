@@ -57,6 +57,13 @@ enum WorkspaceInteraction {
         let ripple: Bool?
     }
 
+    /// A Multi page to show: a one-based page number, or the next or previous page.
+    enum MultiPageRequest {
+        case number(Int)
+        case next
+        case previous
+    }
+
     struct History: Decodable {
         let direction: String
         let scope: String?
@@ -92,6 +99,11 @@ enum WorkspaceInteraction {
     case previewDoubleClick
     case previewSingleClick
     case toggleMediaGrid
+    case setSelector(SelectorSize)
+    case toggleLanes
+    case toggleInspector
+    case setArrangement(PreviewArrangement)
+    case multiPage(MultiPageRequest)
     case openCleanup
     case history(History)
     case unify(UnifyEdit)
@@ -136,6 +148,16 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let history: [UIActionEdits.HistoryEntry]
     let previewMode: PreviewMode
     let previewGallery: PreviewGallery
+    /// Layout preferences, next to the legacy gallery: selector size, lanes, inspector and arrangement.
+    let selector: SelectorSize
+    let lanes: Bool
+    let inspector: Bool
+    let previewArrangement: PreviewArrangement
+    let multiPerPage: Int
+    /// The Multi page shown (one-based) and the page count, when Multi shows; Single otherwise.
+    let multiPage: Int?
+    let multiPages: Int?
+    let multiFiles: [String]?
     let cleanupSource: String?
     let cleanupSourceTime: Double?
     /// The Unify reel and its undo history, on the Unify tab or once it has been changed.
@@ -182,6 +204,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let layers = grade?.styleLayers ?? original?.styleLayers ?? []
         let legacy = grade.map { $0.look != nil ? original?.look : nil } ?? original?.look
         let committedLook = layers.last(where: \.enabled)?.styleKey ?? legacy
+        let preferences = state.view.layoutPreferences
+        let multi = multiPreview
         return WorkspaceInteractionSnapshot(
             folder: state.folder, page: state.view.page, mediaCount: state.files.count,
             current: state.current, selected: state.selected,
@@ -193,10 +217,19 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) },
             moments: moments.isEmpty ? nil : moments, selectedMomentID: selectedMomentID, history: edits.entries,
-            previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.previewGallery ?? .filmstrip,
+            previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.gallery,
+            selector: preferences.selector, lanes: preferences.lanes, inspector: preferences.inspector,
+            previewArrangement: preferences.arrangement, multiPerPage: preferences.multiPerPage,
+            multiPage: multi.map { $0.0.page + 1 }, multiPages: multi.map { $0.0.pageCount }, multiFiles: multi.map { $0.1 },
             cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
             unify: state.view.page == "unify" || reel.isChanged ? reel.snapshot : nil
         )
+    }
+
+    /// The Multi preview, when it shows. Cropping needs the one canvas, so a crop draft shows Single. The cell
+    /// frames do not matter here, only the page.
+    private var multiPreview: (MultiPreviewLayout, [String])? {
+        state.multiPreview(in: CGSize(width: 800, height: 450), singleCanvasToolActive: cropDraft != nil)
     }
 
     mutating func perform(_ interaction: WorkspaceInteraction) async throws {
@@ -256,7 +289,28 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
         case .toggleMediaGrid:
             // The media selector is part of the shared tray on every tab, so its toggle works on every tab.
-            state.view.previewGallery = state.view.previewGallery == .grid ? .filmstrip : .grid
+            // It toggles the strip and the two rows; from Hidden or Grid it shows the rows.
+            let next: SelectorSize = state.view.layoutPreferences.selector == .rows ? .strip : .rows
+            state.view.updateLayout { $0.selector = next }
+        case .setSelector(let size):
+            state.view.updateLayout { $0.selector = size }
+        case .toggleLanes:
+            state.view.updateLayout { $0.lanes.toggle() }
+        case .toggleInspector:
+            state.view.updateLayout { $0.inspector.toggle() }
+        case .setArrangement(let arrangement):
+            state.view.updateLayout { $0.arrangement = arrangement }
+        case .multiPage(let request):
+            let files = state.multiPreviewFiles.count
+            let preferences = state.view.layoutPreferences
+            let pages = max(1, (files + preferences.multiPerPage - 1) / preferences.multiPerPage)
+            let current = min(max(1, state.view.multiPage ?? 1), pages)
+            let page = switch request {
+            case .number(let number): number
+            case .next: current + 1
+            case .previous: current - 1
+            }
+            state.view.multiPage = min(max(1, page), pages)
         case .openCleanup:
             let file = try state.item()
             let source = URL(fileURLWithPath: file)
@@ -632,8 +686,16 @@ extension AdditionalCommands {
         if action == "preview-double-click", command["value"] == nil { return .previewDoubleClick }
         if action == "preview-single-click", command["value"] == nil { return .previewSingleClick }
         if action == "toggle-media-grid", command["value"] == nil { return .toggleMediaGrid }
+        if action == "toggle-lanes", command["value"] == nil { return .toggleLanes }
+        if action == "toggle-inspector", command["value"] == nil { return .toggleInspector }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
         return try uiInteraction(action: action, data: Data(value.utf8), command: command)
+    }
+
+    /// A JSON string value, or the raw text when it is not JSON, so `--value grid` works like `--value '"grid"'`.
+    private static func jsonString(_ data: Data) -> String? {
+        if let value = try? JSONDecoder().decode(String.self, from: data) { return value }
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func uiInteraction(action: String, data: Data, command: Invocation) throws -> WorkspaceInteraction {
@@ -716,6 +778,27 @@ extension AdditionalCommands {
         case "preview-double-click": return .previewDoubleClick
         case "preview-single-click": return .previewSingleClick
         case "toggle-media-grid": return .toggleMediaGrid
+        case "toggle-lanes": return .toggleLanes
+        case "toggle-inspector": return .toggleInspector
+        case "set-selector":
+            guard let size = jsonString(data).flatMap(SelectorSize.init(rawValue:)) else {
+                throw CLIError.usage("Selector size must be \"hidden\", \"strip\", \"rows\", or \"grid\".")
+            }
+            return .setSelector(size)
+        case "set-arrangement":
+            guard let arrangement = jsonString(data).flatMap(PreviewArrangement.init(rawValue:)) else {
+                throw CLIError.usage("Preview arrangement must be \"single\" or \"multi\".")
+            }
+            return .setArrangement(arrangement)
+        case "multi-page":
+            if let number = try? decoder.decode(Int.self, from: data), (1...10_000).contains(number) {
+                return .multiPage(.number(number))
+            }
+            switch jsonString(data) {
+            case "next": return .multiPage(.next)
+            case "previous": return .multiPage(.previous)
+            default: throw CLIError.usage("Multi page needs a page number from 1, \"next\", or \"previous\".")
+            }
         case "open-cleanup": return .openCleanup
         case "sequence":
             guard let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], (1...64).contains(steps.count) else {

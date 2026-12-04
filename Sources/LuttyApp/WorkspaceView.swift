@@ -14,7 +14,7 @@ struct WorkspaceView: View {
     @ObservedObject private var clipboard = EditClipboard.shared
 
     @MainActor private final class Navigation: ObservableObject {
-        @Published var settingsSection = SettingsSection.keyboard
+        @Published var settingsSection = SettingsSection.shortcuts
         @Published var windowNumber: Int?
     }
 
@@ -36,7 +36,10 @@ struct WorkspaceView: View {
                     workspaceContent(inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
                     if !workspace.previewFullscreen {
                         Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-                        navigationRail
+                        // The rail is narrower than its label, which reaches over the inspector's top corner; the
+                        // full pages' labels step down a row to clear it.
+                        NavigationRail(workspace: workspace)
+                            .devLabel("NavigationRail")
                     }
                 }
                 .background {
@@ -55,21 +58,8 @@ struct WorkspaceView: View {
             if !workspace.previewFullscreen && (!recovery.isEmpty || workspace.exporting ||
                                                 workspace.status != workspace.selection?.lastPathComponent) {
                 Divider()
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(workspace.status).lineLimit(2)
-                        ForEach(recovery, id: \.self) { message in
-                            Text(message)
-                        }
-                    }
-                    .textSelection(.enabled)
-                    Spacer()
-                    if workspace.exporting { ProgressView().controlSize(.small) }
-                }
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
+                StatusLine(status: workspace.status, recovery: recovery, exporting: workspace.exporting)
+                    .devLabel("StatusLine")
             }
         }
         .background(LuttyTheme.canvas)
@@ -83,6 +73,8 @@ struct WorkspaceView: View {
         .overlay { CommandPaletteOverlay(workspace: workspace, palette: workspace.commandPalette) }
         .environmentObject(workspace)
         .environment(\.guidedTutorials, workspace.tutorials)
+        // Captures never show developer labels.
+        .environment(\.luttyCaptureSession, workspace.isCaptureSession)
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
         .background(PreviewWindowProbe(workspace: workspace) { window in
             navigation.windowNumber = window.windowNumber
@@ -110,6 +102,7 @@ struct WorkspaceView: View {
                 if layout.trayHeight > 0 {
                     WorkspaceTray(workspace: workspace, layout: layout)
                         .frame(width: columnWidth, height: layout.trayHeight)
+                        .devLabel("WorkspaceTray")
                 }
             }
         }
@@ -122,34 +115,44 @@ struct WorkspaceView: View {
             fullPage(fullPageContent(inspectorWidth: inspectorWidth))
         case .stage, .storyboard:
             LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, showsInspector: showsInspector) {
-                // Editing tabs and Batch share one canvas view, so switching between them keeps the Viewer.
+                // Editing tabs, Batch and Settings share one canvas view, so switching between them keeps the Viewer.
                 if workspace.page == .unify {
                     UnifyBrowser(workspace: workspace, unify: workspace.unify)
+                        .devLabel("UnifyBrowser")
                 } else {
                     WorkspaceStage(workspace: workspace)
+                        .devLabel("WorkspaceStage")
                 }
             } inspector: {
                 editorControls
+            }
+            .background {
+                // Settings keeps every control in the inspector. With no media selected nothing on the canvas
+                // reports readiness, so this probe does; with media selected the Viewer's frame finishes it.
+                if workspace.page == .settings && workspace.awaitingCapture {
+                    SettingsCaptureProbe(workspace: workspace)
+                }
             }
         }
     }
 
     @ViewBuilder
     private func fullPageContent(inspectorWidth: CGFloat) -> some View {
+        // The full pages draw their own inspector; their labels sit a row down, under the rail's.
         switch workspace.page {
-        case .settings:
-            LuttySettingsPanel(section: $navigation.settingsSection, paneWidth: inspectorWidth,
-                               generation: workspace.generation, loadsModels: !workspace.isCaptureSession)
         case .generation:
             GenerationPanel(workspace: workspace, model: workspace.generation, paneWidth: inspectorWidth) {
-                // Choose Models opens Settings ▸ AI Generation.
-                navigation.settingsSection = .generation
+                // Choose Models opens Settings ▸ AI.
+                navigation.settingsSection = .ai
                 workspace.page = .settings
             }
+            .devLabel("GenerationPanel", row: 1)
         case .automation:
             AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
+                .devLabel("AutomationPanel", row: 1)
         case .help:
             TutorialPanel(workspace: workspace, paneWidth: inspectorWidth)
+                .devLabel("TutorialPanel", row: 1)
         default:
             EmptyView()
         }
@@ -164,9 +167,45 @@ struct WorkspaceView: View {
             }
     }
 
+    /// The inspector's content for the current tab. Each panel's developer label sits just above it, in the gap
+    /// under the masthead, so it does not cover the panel's first row.
+    @ViewBuilder private var editorControls: some View {
+        switch workspace.page {
+        case .media:
+            MediaPanel(workspace: workspace).devLabel("MediaPanel", .above)
+        case .looks:
+            StylesPanel(workspace: workspace).devLabel("StylesPanel", .above)
+        case .picture:
+            PicturePanel(workspace: workspace).devLabel("PicturePanel", .above)
+        case .audio:
+            AudioPanel(workspace: workspace).devLabel("AudioPanel", .above)
+        case .text:
+            TextPanel(workspace: workspace).devLabel("TextPanel", .above)
+        case .export:
+            ExportPanel(workspace: workspace).devLabel("ExportPanel", .above)
+        case .unify:
+            UnifyPanel(workspace: workspace, unify: workspace.unify).devLabel("UnifyPanel", .above)
+        case .batch:
+            BatchPanel(workspace: workspace).devLabel("BatchPanel", .above)
+        case .settings:
+            LuttySettingsPanel(section: $navigation.settingsSection, generation: workspace.generation,
+                               loadsModels: !workspace.isCaptureSession)
+                .devLabel("LuttySettingsPanel", .above)
+        case .generation, .automation, .help:
+            EmptyView()
+        }
+    }
+}
+
+/// The column of tab buttons at the window's right edge, with background jobs and edit history at its foot. The
+/// rail never hides; it is how every tab is reached.
+@MainActor
+struct NavigationRail: View {
+    @ObservedObject var workspace: Workspace
+
     private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .unify, .batch, .export]
 
-    private var navigationRail: some View {
+    var body: some View {
         VStack(spacing: 6) {
             GeometryReader { geometry in
                 ScrollViewReader { scroll in
@@ -200,6 +239,7 @@ struct WorkspaceView: View {
                     workspace.applyHistory(direction, scope: scope, through: target)
                 }
             }
+            .devLabel("HistoryBar")
         }
         .padding(.vertical, 9)
         .frame(width: LuttyTheme.railWidth)
@@ -232,27 +272,30 @@ struct WorkspaceView: View {
         .accessibilityAddTraits(active ? .isSelected : [])
         .tutorialTarget(.tab(page))
     }
+}
 
-    @ViewBuilder private var editorControls: some View {
-        switch workspace.page {
-        case .media:
-            MediaPanel(workspace: workspace)
-        case .looks:
-            StylesPanel(workspace: workspace)
-        case .picture:
-            PicturePanel(workspace: workspace)
-        case .audio:
-            AudioPanel(workspace: workspace)
-        case .text:
-            TextPanel(workspace: workspace)
-        case .export:
-            ExportPanel(workspace: workspace)
-        case .unify:
-            UnifyPanel(workspace: workspace, unify: workspace.unify)
-        case .batch:
-            BatchPanel(workspace: workspace)
-        case .generation, .automation, .settings, .help:
-            EmptyView()
+/// The line under the window that reports what the workspace is doing, any recovery messages and export progress.
+/// It shows only when there is something to say beyond the selected file's name.
+struct StatusLine: View {
+    let status: String
+    let recovery: [String]
+    let exporting: Bool
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(status).lineLimit(2)
+                ForEach(recovery, id: \.self) { message in
+                    Text(message)
+                }
+            }
+            .textSelection(.enabled)
+            Spacer()
+            if exporting { ProgressView().controlSize(.small) }
         }
+        .font(LuttyTheme.secondaryFont)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
     }
 }
