@@ -83,6 +83,10 @@ MKV playback can create a prepared MOV in the macOS cache directory. MKV export 
 
 For a target-size export, pass a byte cap in the production preset settings, for example `--settings '{"targetBytes":100000000,"audioMode":"mono","audioKbps":64}'`. Video settings accept `audioMode` values `automatic`, `stereo`, `mono`, and `none`. Use `audioKbps` to set the AAC rate per audio track. If the exact bitrate is unavailable, the encoder uses the highest supported rate within the budget. Passthrough requires neutral audio edits, an unchanged playback timeline, full duration and automatic channel selection. AAC also needs a known source bitrate within the target. Linear PCM can pass through to a MOV master without an AAC target. Target-size plans report the source-to-target ratio, estimated video size, planned dimensions and frame rate, and a quality-loss category. Target-size photos use JPEG. Select PNG with a pixel dimension to constrain a lossless image. A completed job reports the measured file size in `metadata.actualBytes`.
 
+For scene rendering of a Sony RAW still, use `grade input camera-raw`. Video generation frame references accept `tint`, with zero as the default for older requests. A style layer can include `halation` beside glow and grain. Look-import results expose ramp analysis, a suggested role, warnings and approximated preset operations. Input styles accept 3DL and Hald tables as well as cube and CLF/CTF files.
+
+Export settings accept `fillColor` for colour fill and `matteColor` and `matteWidth` for borders. A matte sets `padding` even when source and output aspects match. Supported plans accept `dynamicRange=hlg` for HDR video, `colorSpace=display-p3` for stills, `bitDepth=16` for PNG, and `viewing=bt1886` for still viewing. Set `codec=h264` to select eight-bit SDR on YouTube presets.
+
 ### Edit and batch examples
 
 ```sh
@@ -195,6 +199,8 @@ List and inspect workflows saved in Lutty, or export one to a portable JSON file
 `validate`, `preview`, `apply`, and `run` take a portable workflow file. Add `--saved` to use a saved name or ID instead. Preview is read-only and reports compatibility for each path. Apply saves the group of edits when all chosen assets are registered in the workspace and compatible. Choose one of `--scope`, `--file`, or `--files-from` to set the targets. Preview and apply default to the current asset.
 
 `automation run` uses the Batch export queue and keeps workflow edits on the export snapshots. It defaults to the workspace selection and can also render files from outside the workspace via a manifest or `--file`. The command waits for exports by default. Use `--dry-run` for output plans and per-file errors or `--enqueue` to return job IDs immediately. Batch commands still support `--workflow-file PATH` and can use `--workflow NAME_OR_ID` for saved workflows. Choose one transformation per Batch request.
+
+Workflows with reel edits use version 2. The `unify` list stores style selection, style defaults, named option changes and explicit media selections. Grade-only workflows retain version 1. Use `unify plan`, `unify frame` or `unify run` with `--workflow` to apply the reel steps. Use `unify recipe DIRECTORY` to save a new pair of recipe files. The simulated Unify page supports `ui action unify` and reel undo and redo. Grade-only entry points report `E_AUTOMATION` for a reel-only workflow.
 
 ### Unify videos
 

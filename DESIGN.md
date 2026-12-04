@@ -561,6 +561,16 @@ Posters use the shared preview decode path. Paused playback renders on demand, a
 
 The video export watchdog reports the stalled phase when progress stops. The delivery path applies triangular dither immediately before 8-bit quantization, with a repeatable still seed and a changing video frame seed. Higher-bit-depth output bypasses this 8-bit dither.
 
+### Scene rendering, LUTs and delivery colour
+
+Sony RAW stills use the camera rendering by default. The optional Lutty Scene rendering develops linear light and uses the same scene controls as the built-in log profiles. Exposure, warmth and tint act before the display curve. Contrast, Highlights and Shadows shape the curve around middle gray. Scene exposure imported from a darktable preset runs at this stage too. On scene-rendered sources, Glow and the red-orange Halation effect use highlight light before the curve. Film grain is evaluated at the delivery resolution after crop, geometry and vignette, beneath text.
+
+Style Controls use Oklab chroma for Saturation and Vibrance. Positive Vibrance reduces the boost on skin colours. The soft gamut limit retains the hue direction. Imported table LUTs carry domain, shaper, range, encoding and neutral-ramp diagnostics. Ramp classifications can suggest a technical input transform or flag two log conversions. A file with inconclusive evidence keeps an unknown encoding. Above the upper domain, cube, 3DL and Hald tables use bounded edge extrapolation. Sampled CLF/CTF tables clamp to their domain.
+
+The table parser caches results by file contents, extension and parser version. Disk entries have an integrity digest and a 512 MB budget. Set `LUTTY_LUT_CACHE` to a directory to use a separate cache, or to `off` to bypass it. Imported preset reports distinguish applied, approximated and skipped operations. RawTherapee Contrast uses a fixed pivot, and Lightroom absolute RAW white balance requires development data that a preset alone cannot supply.
+
+HLG and PQ input use BT.2020 primaries and an SDR shoulder anchored near 203 cd/m² reference white. Supported video presets can write HLG through a 10-bit HEVC or ProRes path. YouTube presets default to HEVC 10-bit. Stills can use Display P3, 16-bit PNG or BT.1886 viewing. A matte reserves its border even when the image already fits. PNG and TIFF preserve picture transparency inside the matte.
+
 ## Timeline, layers, text, and delivery
 
 All edits remain attached to the workspace or media item. Crop and style masks use normalized source coordinates. Text uses normalized output canvas coordinates. Preview and export share the same render pipeline. Existing decisions load with an identity value for each new field.
