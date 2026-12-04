@@ -1,9 +1,58 @@
 import LuttyCore
 import SwiftUI
 
+enum CropGuideOverlay: String, CaseIterable, Identifiable {
+    case thirds = "Rule of Thirds"
+    case golden = "Golden Ratio"
+    case grid = "Grid (4×4)"
+    case diagonal = "Diagonals"
+    case crosshair = "Crosshairs"
+    case safeArea = "Safe Area"
+    case off = "Off"
+
+    var id: Self { self }
+}
+
 @Observable @MainActor
 final class CropDraft {
     var rect = CropGeometry.full
+    var geometry = PictureGeometry()
+    var customRatio: Double?
+    /// Outlined while an edit is being stopped by the edge of the picture.
+    private(set) var flashEdgeRect: CGRect?
+    /// Whether the pixel size readout is showing.
+    private(set) var showsSize = false
+    var pinchStart: CGRect?
+    /// The last pointer offset that counted toward the active drag, to tell pushing from holding still.
+    @ObservationIgnored var lastDragDelta: CGSize?
+    @ObservationIgnored private var feedbackTask: Task<Void, Never>?
+
+    /// Shows the size readout, and the limit outline when the picture edge stopped the edit.
+    /// Feedback stays up while a gesture is `holding`, then fades shortly after the last edit.
+    func noteEdit(blocked: Bool, holding: Bool) {
+        feedbackTask?.cancel()
+        feedbackTask = nil
+        if !showsSize { showsSize = true }
+        let flash = blocked ? rect : nil
+        if flashEdgeRect != flash { flashEdgeRect = flash }
+        guard !holding else { return }
+        feedbackTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(blocked ? 450 : 900))
+            guard !Task.isCancelled, let self else { return }
+            self.flashEdgeRect = nil
+            self.showsSize = false
+        }
+    }
+
+    /// Drops gesture state and feedback that would otherwise leak into the next crop session.
+    func endInteraction() {
+        feedbackTask?.cancel()
+        feedbackTask = nil
+        pinchStart = nil
+        lastDragDelta = nil
+        if flashEdgeRect != nil { flashEdgeRect = nil }
+        if showsSize { showsSize = false }
+    }
 }
 
 struct CropOverlay: View {
@@ -11,28 +60,40 @@ struct CropOverlay: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let frame = workspace.fittedSourceFrame(in: geometry.size)
+            let framing = workspace.activeFraming
+            let frame = workspace.fittedCanvasFrame(in: geometry.size)
             if frame.width > 0, frame.height > 0 {
                 let crop = workspace.cropRegion.rect
-                let screen = CGRect(x: frame.minX + crop.minX * frame.width,
-                                    y: frame.minY + (1 - crop.maxY) * frame.height,
-                                    width: crop.width * frame.width, height: crop.height * frame.height)
+                let screen = screenRect(for: crop, in: frame)
+                // Read here so the canvas redraws: its renderer runs outside observation tracking.
+                let flash = workspace.cropRegion.flashEdgeRect
+                let pixels = pixelSize(of: crop, framing: framing)
                 ZStack(alignment: .topLeading) {
                     Canvas { context, _ in
                         var shade = Path(frame)
                         shade.addRect(screen)
                         context.fill(shade, with: .color(.black.opacity(0.60)), style: FillStyle(eoFill: true))
-                        context.stroke(Path(screen), with: .color(.white), lineWidth: 1)
-                        var thirds = Path()
-                        for fraction in [1.0 / 3, 2.0 / 3] {
-                            let x = screen.minX + screen.width * fraction
-                            let y = screen.minY + screen.height * fraction
-                            thirds.move(to: CGPoint(x: x, y: screen.minY))
-                            thirds.addLine(to: CGPoint(x: x, y: screen.maxY))
-                            thirds.move(to: CGPoint(x: screen.minX, y: y))
-                            thirds.addLine(to: CGPoint(x: screen.maxX, y: y))
+                        if !framing.isRectilinear {
+                            let quadPoints = framing.normalizedQuad.map { pt in
+                                CGPoint(x: frame.minX + pt.x * frame.width, y: frame.minY + (1 - pt.y) * frame.height)
+                            }
+                            if quadPoints.count == 4 {
+                                var quadPath = Path()
+                                quadPath.addLines(quadPoints)
+                                quadPath.closeSubpath()
+                                context.stroke(quadPath, with: .color(.white.opacity(0.32)),
+                                               style: StrokeStyle(lineWidth: 0.8, dash: [4, 4]))
+                            }
                         }
-                        context.stroke(thirds, with: .color(.white.opacity(0.40)), lineWidth: 0.6)
+                        context.stroke(Path(screen), with: .color(.white), lineWidth: 1)
+                        drawGuides(in: screen, guide: workspace.cropGuide, context: &context)
+                        if workspace.geometryDragging {
+                            drawAlignmentGrid(in: screen, context: &context)
+                        }
+                        if let flash {
+                            let flashScreen = screenRect(for: flash, in: frame)
+                            context.stroke(Path(flashScreen), with: .color(.accentColor.opacity(0.9)), lineWidth: 2.5)
+                        }
                     }
                     .allowsHitTesting(false)
                     Rectangle()
@@ -40,16 +101,53 @@ struct CropOverlay: View {
                         .contentShape(Rectangle())
                         .frame(width: screen.width, height: screen.height)
                         .position(x: screen.midX, y: screen.midY)
-                        .gesture(drag([], in: frame))
-                        .accessibilityLabel("Move crop")
+                        .gesture(drag([], in: frame, framing: framing))
+                        .simultaneousGesture(pinch(in: frame, framing: framing))
+                        .onTapGesture(count: 2) { workspace.finishCrop() }
+                        .accessibilityElement()
+                        .accessibilityLabel("Crop area")
+                        .accessibilityValue(describe(crop, pixels: pixels))
+                        .accessibilityHint("Use the actions to move, apply or cancel the crop.")
+                        .accessibilityAction(named: "Move Left") { step([], x: -1, y: 0, in: frame, framing: framing) }
+                        .accessibilityAction(named: "Move Right") { step([], x: 1, y: 0, in: frame, framing: framing) }
+                        .accessibilityAction(named: "Move Up") { step([], x: 0, y: 1, in: frame, framing: framing) }
+                        .accessibilityAction(named: "Move Down") { step([], x: 0, y: -1, in: frame, framing: framing) }
+                        .accessibilityAction(named: "Apply Crop") { workspace.finishCrop() }
+                        .accessibilityAction(named: "Cancel Crop") { workspace.cancelCrop() }
                     ForEach(Handle.allCases, id: \.self) { handle in
                         handle.marker
                             .frame(width: 28, height: 28)
                             .contentShape(Rectangle())
                             .position(x: screen.minX + screen.width * handle.point.x,
                                       y: screen.minY + screen.height * handle.point.y)
-                            .gesture(drag(handle.edges, in: frame))
+                            .gesture(drag(handle.edges, in: frame, framing: framing))
+                            .accessibilityElement()
                             .accessibilityLabel(handle.rawValue)
+                            .accessibilityValue("\(pixels.width) by \(pixels.height) pixels")
+                            .accessibilityAdjustableAction { direction in
+                                // Increment grows the crop outward from this handle; decrement pulls it in.
+                                let sign: Double = direction == .increment ? 1 : -1
+                                let edges = handle.edges
+                                step(edges,
+                                     x: edges.contains(.left) ? -sign : edges.contains(.right) ? sign : 0,
+                                     y: edges.contains(.bottom) ? -sign : edges.contains(.top) ? sign : 0,
+                                     in: frame, framing: framing)
+                            }
+                    }
+                    if workspace.cropRegion.showsSize {
+                        badge { Text("\(pixels.width) × \(pixels.height)").monospacedDigit() }
+                            .position(x: screen.midX,
+                                      y: screen.height >= 72 ? screen.maxY - 18
+                                        : min(geometry.size.height - 14, screen.maxY + 18))
+                    }
+                    if workspace.autoFraming {
+                        badge {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Looking for a frame…")
+                            }
+                        }
+                        .position(x: frame.midX, y: frame.minY + 22)
                     }
                 }
                 .coordinateSpace(name: "cropEditor")
@@ -57,18 +155,179 @@ struct CropOverlay: View {
         }
     }
 
-    private func drag(_ edges: CropGeometry.Edges, in frame: CGRect) -> some Gesture {
+    private func screenRect(for normalized: CGRect, in frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + normalized.minX * frame.width,
+               y: frame.minY + (1 - normalized.maxY) * frame.height,
+               width: normalized.width * frame.width,
+               height: normalized.height * frame.height)
+    }
+
+    private func badge(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.black.opacity(0.68), in: Capsule())
+            .fixedSize()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func pixelSize(of crop: CGRect, framing: PictureFraming) -> (width: Int, height: Int) {
+        let canvas = framing.canvas.size
+        return (max(1, Int((crop.width * canvas.width).rounded())), max(1, Int((crop.height * canvas.height).rounded())))
+    }
+
+    private func describe(_ crop: CGRect, pixels: (width: Int, height: Int)) -> String {
+        let left = Int((crop.minX * 100).rounded()), top = Int(((1 - crop.maxY) * 100).rounded())
+        return "\(pixels.width) by \(pixels.height) pixels, \(left) percent from the left, \(top) percent from the top"
+    }
+
+    private func minimumSize(in frame: CGRect) -> CGSize {
+        CGSize(width: 24 / frame.width, height: 24 / frame.height)
+    }
+
+    /// Whether a rectangle sits against the edge of the canvas, where an edit has nowhere further to go.
+    private func touchesCanvasEdge(_ rect: CGRect) -> Bool {
+        rect.minX <= 1e-9 || rect.minY <= 1e-9 || rect.maxX >= 1 - 1e-9 || rect.maxY >= 1 - 1e-9
+    }
+
+    /// One discrete move or resize of 1% of the canvas, for assistive actions.
+    private func step(_ edges: CropGeometry.Edges, x: Double, y: Double, in frame: CGRect, framing: PictureFraming) {
+        guard workspace.cropDragStart == nil, workspace.cropRegion.pinchStart == nil else { return }
+        let start = workspace.cropRegion.rect
+        let proposed = CropGeometry.adjust(start, edges: edges, delta: CGSize(width: x * 0.01, height: y * 0.01),
+                                           minimum: minimumSize(in: frame), lockAspect: workspace.cropAspectLocked)
+        let result = framing.constrain(from: start, to: proposed)
+        if result != start { workspace.cropRegion.rect = result }
+        workspace.cropRegion.noteEdit(blocked: result == start, holding: false)
+        if result == start {
+            AccessibilityNotification.Announcement("The crop cannot go further.").post()
+        }
+    }
+
+    private func drawGuides(in screen: CGRect, guide: CropGuideOverlay, context: inout GraphicsContext) {
+        var path = Path()
+        switch guide {
+        case .off:
+            return
+        case .thirds:
+            for fraction in [1.0 / 3, 2.0 / 3] {
+                let x = screen.minX + screen.width * fraction
+                let y = screen.minY + screen.height * fraction
+                path.move(to: CGPoint(x: x, y: screen.minY))
+                path.addLine(to: CGPoint(x: x, y: screen.maxY))
+                path.move(to: CGPoint(x: screen.minX, y: y))
+                path.addLine(to: CGPoint(x: screen.maxX, y: y))
+            }
+        case .golden:
+            for fraction in [0.382, 0.618] {
+                let x = screen.minX + screen.width * fraction
+                let y = screen.minY + screen.height * fraction
+                path.move(to: CGPoint(x: x, y: screen.minY))
+                path.addLine(to: CGPoint(x: x, y: screen.maxY))
+                path.move(to: CGPoint(x: screen.minX, y: y))
+                path.addLine(to: CGPoint(x: screen.maxX, y: y))
+            }
+        case .grid:
+            for step in 1...3 {
+                let fraction = Double(step) / 4
+                let x = screen.minX + screen.width * fraction
+                let y = screen.minY + screen.height * fraction
+                path.move(to: CGPoint(x: x, y: screen.minY))
+                path.addLine(to: CGPoint(x: x, y: screen.maxY))
+                path.move(to: CGPoint(x: screen.minX, y: y))
+                path.addLine(to: CGPoint(x: screen.maxX, y: y))
+            }
+        case .diagonal:
+            path.move(to: CGPoint(x: screen.minX, y: screen.minY))
+            path.addLine(to: CGPoint(x: screen.maxX, y: screen.maxY))
+            path.move(to: CGPoint(x: screen.maxX, y: screen.minY))
+            path.addLine(to: CGPoint(x: screen.minX, y: screen.maxY))
+        case .crosshair:
+            path.move(to: CGPoint(x: screen.midX, y: screen.minY))
+            path.addLine(to: CGPoint(x: screen.midX, y: screen.maxY))
+            path.move(to: CGPoint(x: screen.minX, y: screen.midY))
+            path.addLine(to: CGPoint(x: screen.maxX, y: screen.midY))
+        case .safeArea:
+            for inset in [0.05, 0.10] {
+                path.addRect(screen.insetBy(dx: screen.width * inset, dy: screen.height * inset))
+            }
+        }
+        context.stroke(path, with: .color(.white.opacity(0.42)), lineWidth: 0.6)
+    }
+
+    private func drawAlignmentGrid(in screen: CGRect, context: inout GraphicsContext) {
+        var grid = Path()
+        for step in 1...7 {
+            let fraction = Double(step) / 8
+            let x = screen.minX + screen.width * fraction
+            let y = screen.minY + screen.height * fraction
+            grid.move(to: CGPoint(x: x, y: screen.minY))
+            grid.addLine(to: CGPoint(x: x, y: screen.maxY))
+            grid.move(to: CGPoint(x: screen.minX, y: y))
+            grid.addLine(to: CGPoint(x: screen.maxX, y: y))
+        }
+        context.stroke(grid, with: .color(.white.opacity(0.28)), lineWidth: 0.5)
+    }
+
+    private func drag(_ edges: CropGeometry.Edges, in frame: CGRect, framing: PictureFraming) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named("cropEditor"))
             .onChanged { value in
-                let start = workspace.cropDragStart ?? workspace.cropRegion.rect
+                let draft = workspace.cropRegion
+                let start = workspace.cropDragStart ?? draft.rect
                 workspace.cropDragStart = start
-                workspace.cropRegion.rect = CropGeometry.adjust(start, edges: edges,
-                    delta: CGSize(width: value.translation.width / frame.width,
-                                  height: -value.translation.height / frame.height),
-                    minimum: CGSize(width: 24 / frame.width, height: 24 / frame.height),
-                    lockAspect: workspace.cropPreset != .original)
+                let delta = CGSize(width: value.translation.width / frame.width,
+                                   height: -value.translation.height / frame.height)
+                let proposed = CropGeometry.adjust(start, edges: edges, delta: delta,
+                                                   minimum: minimumSize(in: frame),
+                                                   lockAspect: workspace.cropAspectLocked)
+                let result = framing.constrain(from: start, to: proposed)
+                // Only the axes this handle can move count as pushing against a limit.
+                let horizontal = edges.isEmpty || edges.contains(.left) || edges.contains(.right)
+                let vertical = edges.isEmpty || edges.contains(.top) || edges.contains(.bottom)
+                let relevant = CGSize(width: horizontal ? delta.width : 0, height: vertical ? delta.height : 0)
+                let pushed = relevant != .zero && relevant != (draft.lastDragDelta ?? .zero)
+                let blocked = pushed && result == draft.rect && (result != proposed || touchesCanvasEdge(result))
+                draft.lastDragDelta = relevant
+                if result != draft.rect { draft.rect = result }
+                // A plain click should not flash the readout; wait until the pointer has moved.
+                if relevant != .zero || draft.showsSize { draft.noteEdit(blocked: blocked, holding: true) }
             }
-            .onEnded { _ in workspace.cropDragStart = nil }
+            .onEnded { _ in
+                workspace.cropDragStart = nil
+                workspace.cropRegion.lastDragDelta = nil
+                if workspace.cropRegion.showsSize { workspace.cropRegion.noteEdit(blocked: false, holding: false) }
+            }
+    }
+
+    private func pinch(in frame: CGRect, framing: PictureFraming) -> some Gesture {
+        MagnificationGesture()
+            .onChanged { scale in
+                let draft = workspace.cropRegion
+                let start = draft.pinchStart ?? draft.rect
+                draft.pinchStart = start
+                guard scale.isFinite, scale > 0.05 else { return }
+                // One factor for both sides, so hitting the canvas edge or the minimum never bends the aspect.
+                let minimum = minimumSize(in: frame)
+                let smallest = min(1, max(minimum.width / start.width, minimum.height / start.height))
+                let largest = max(1, min(1 / start.width, 1 / start.height))
+                let factor = min(max(1 / scale, smallest), largest)
+                let width = start.width * factor
+                let height = start.height * factor
+                let proposed = CGRect(x: min(max(0, start.midX - width / 2), 1 - width),
+                                      y: min(max(0, start.midY - height / 2), 1 - height),
+                                      width: width, height: height)
+                let result = framing.constrain(from: start, to: proposed)
+                let blocked = result == draft.rect && (factor != 1 / scale || result != proposed)
+                if result != draft.rect { draft.rect = result }
+                draft.noteEdit(blocked: blocked, holding: true)
+            }
+            .onEnded { _ in
+                workspace.cropRegion.pinchStart = nil
+                workspace.cropRegion.noteEdit(blocked: false, holding: false)
+            }
     }
 
     private enum Handle: String, CaseIterable {

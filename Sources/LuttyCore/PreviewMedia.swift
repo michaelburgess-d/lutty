@@ -26,19 +26,19 @@ public enum PreviewMedia {
             }
         }
 
-        public func openStill(_ url: URL, using engine: GradeEngine) throws -> CIImage {
+        public func openStill(_ url: URL, using engine: GradeEngine, lensCorrection: Bool = false) throws -> CIImage {
             guard url.pathExtension.lowercased() == "arw" else {
-                return try engine.openStill(url, preview: true)
+                return try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
             }
             // The recipe represents GradeEngine's default RAW development at its preview scale.
-            let key = try? PreviewCache.Key(source: url, variant: "developed-raw-v1",
+            let key = try? PreviewCache.Key(source: url, variant: lensCorrection ? "developed-raw-lens-v1" : "developed-raw-v1",
                                             longEdge: Int(GradeEngine.rawPreviewLongEdge))
             let (cached, revision) = lock.withLock {
                 (key.flatMap(cachedImage(for:)), generation)
             }
             if let cached { return cached }
 
-            let developed = try engine.openStill(url, preview: true)
+            let developed = try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
             try Task.checkCancellation()
             let image = Self.materializeHalfFloat(developed, using: engine)
             guard let key else { return image }

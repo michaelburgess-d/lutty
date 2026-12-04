@@ -3,6 +3,7 @@ import LuttyCore
 
 struct EditRecipe {
     private let fields: [String: Any]
+    private let analyzeFraming: Bool
     private let portable: (changes: Grade, groups: Set<RecipeGroup>)?
 
     init(_ encoded: String, groups: String?, state: WorkspaceState) throws {
@@ -21,12 +22,14 @@ struct EditRecipe {
             let prepared = try recipe.prepared(groups: selected, stylePaths: creativePaths) { path in
                 try Cube(file: URL(fileURLWithPath: path), library: library)
             }
+            analyzeFraming = prepared.runsAutoFrame
             portable = (prepared.applying(to: Grade()), selected)
             self.fields = [:]
         } else {
             guard groups == nil else { throw CLIError.usage("--groups requires a portable edit recipe.") }
-            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "styleLayers", "textOverlays", "audio"])
+            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "styleLayers", "textOverlays", "audio"])
             self.fields = fields
+            analyzeFraming = false
             portable = nil
         }
     }
@@ -42,8 +45,20 @@ struct EditRecipe {
         })
     }
 
-    func apply(to input: Decision, state: WorkspaceState) throws -> Decision {
-        if let portable { return applyPortable(portable, to: input) }
+    func apply(to input: Decision, state: WorkspaceState, file: String) async throws -> Decision {
+        if let portable {
+            var decision = applyPortable(portable, to: input)
+            if analyzeFraming {
+                decision.geometry = input.geometry
+                decision.rectangle = input.rectangle
+                let grade = try decision.grade(library: state.styleURLs)
+                let framed = try await GradeEngine().autoFramed(grade, source: URL(fileURLWithPath: file))
+                decision.geometry = framed.geometry.isIdentity ? nil : framed.geometry.normalized
+                decision.rectangle = framed.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+                return decision
+            }
+            return decision
+        }
         var result = input
         if let look = fields["look"] {
             if look is NSNull { result.look = nil }
@@ -58,6 +73,18 @@ struct EditRecipe {
         }
         if let picture = fields["picture"] {
             result.picture = try Self.updating(input.picture ?? PictureAdjustments(), with: picture)
+        }
+        if let geometry = fields["geometry"] {
+            if geometry is NSNull {
+                result.geometry = nil
+            } else {
+                let updated = try Self.updating(input.geometry ?? PictureGeometry(), with: geometry,
+                                                optional: ["quarterTurns", "flipHorizontal", "flipVertical", "stretch", "vertical",
+                                                           "horizontal", "focalLength35", "straighten", "distortion",
+                                                           "removeVignetting", "removeFringing", "rawLensCorrection"])
+                guard updated.isValid else { throw CLIError.usage("Geometry values are out of range.") }
+                result.geometry = updated.isIdentity ? nil : updated.normalized
+            }
         }
         if let audio = fields["audio"] {
             result.audio = try Self.updatingAudio(input.audio ?? AudioEdits(), with: audio)
@@ -113,6 +140,11 @@ struct EditRecipe {
             result.crop = changes.crop == .original
                 ? (changes.cropRectangle == nil ? "original" : "free") : changes.crop.rawValue
             result.rectangle = changes.cropRectangle.map { [$0.origin.x, $0.origin.y, $0.width, $0.height] }
+            result.customCropRatio = changes.customCropRatio
+            result.cropVariants = changes.cropVariants.isEmpty ? nil : changes.cropVariants.mapValues {
+                [$0.origin.x, $0.origin.y, $0.width, $0.height]
+            }
+            result.geometry = changes.geometry.isIdentity ? nil : changes.geometry.normalized
         }
         if groups.contains(.auto) { result.auto = changes.autoMode.rawValue }
         if groups.contains(.audio) { result.audio = changes.audio }

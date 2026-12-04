@@ -68,8 +68,10 @@ struct WorkspaceOperation {
             }
             return (try json(state.look(args[0])), nil)
         case "look import", "look remove", "look select", "look apply", "grade show",
-             "grade input", "grade auto", "picture crop":
+             "grade input", "grade auto":
             return try changeGrade()
+        case "picture crop":
+            return try await cropPicture()
         case "edit recipe":
             guard args.isEmpty || command["recipe-file"] == nil else {
                 throw CLIError.usage("Use either an inline recipe or --recipe-file.")
@@ -81,7 +83,7 @@ struct WorkspaceOperation {
             let files = try state.scope(command["scope"] ?? "current")
             var edits: [Decision] = []
             for file in files {
-                let edit = try recipe.apply(to: state.decision(file), state: state)
+                let edit = try await recipe.apply(to: state.decision(file), state: state, file: file)
                 state.decisions[file] = edit
                 edits.append(edit)
             }
@@ -110,7 +112,7 @@ struct WorkspaceOperation {
             }
             var grade = try original.grade(library: state.styleURLs)
             if let key = original.look, let style = grade.look, style.kind != .stock { grade.layerStyles[key] = style }
-            let recipe = try PortableEditRecipe(name: args[0], grade: grade, groups: groups)
+            let recipe = try PortableEditRecipe(name: args[0], grade: grade, groups: groups, autoFrame: command["auto-frame"] != nil)
             let output = URL(fileURLWithPath: WorkspaceState.path(args[1]))
             try Render.requireNewFile(output)
             let encoder = JSONEncoder()
@@ -121,8 +123,43 @@ struct WorkspaceOperation {
             return try await editTimeline()
         case "audio show", "audio set", "audio preset", "audio waveform":
             return try await editAudio()
+        case "picture auto-frame":
+            let file = try state.item(command["file"])
+            var decision = state.decision(file)
+            if let aspect = command["aspect"] {
+                if aspect == "original" || aspect == "free" {
+                    decision.crop = aspect
+                    decision.customCropRatio = nil
+                } else if let preset = FrameCrop(rawValue: aspect), preset.ratio != nil {
+                    decision.crop = preset.rawValue
+                    decision.customCropRatio = nil
+                } else if let ratio = FrameCrop.parseRatio(aspect) {
+                    decision.crop = FrameCrop.custom.rawValue
+                    decision.customCropRatio = ratio
+                } else {
+                    throw CLIError.usage("Enter a supported aspect or a width:height ratio.")
+                }
+                decision.rectangle = nil
+            }
+            let grade = try decision.grade(library: state.styleURLs)
+            guard let mode = AutoFrameMode(rawValue: command["mode"] ?? "auto") else {
+                throw CLIError.usage("Choose auto, level, frame, or compose.")
+            }
+            guard let proposal = try await GradeEngine().suggestFrame(for: URL(fileURLWithPath: file), grade: grade, mode: mode) else {
+                return (["summary": "Framing already looks good.", "decision": try json(state.decision(file))], nil)
+            }
+            decision.geometry = proposal.geometry.isIdentity ? nil : proposal.geometry
+            let rect = proposal.rectangle
+            decision.rectangle = [rect.minX, rect.minY, rect.width, rect.height]
+            if grade.crop == .original { decision.crop = "free" }
+            state.decisions[file] = decision
+            return (["summary": proposal.reason, "decision": try json(decision)], command["dry-run"] == nil ? state : nil)
         case "picture nudge":
             return try await nudgeCrop()
+        case "picture rotate", "picture flip", "picture straighten", "picture perspective",
+             "picture stretch", "picture distortion", "picture lens", "picture swap-orientation",
+             "picture variant", "picture geometry":
+            return try await editGeometry()
         case "grade analyze":
             let file = URL(fileURLWithPath: try state.item(command["file"]))
             return (try json(await GradeEngine().analyze(source: file, with: state.decision(file.path).grade(library: state.styleURLs))), nil)
@@ -280,25 +317,55 @@ struct WorkspaceOperation {
         case "grade auto":
             let mode = try command.choice(args[0], from: ["off", "default", "auto", "color", "tone"], label: "Auto mode")
             grade.auto = mode
-        case "picture crop":
-            if command["aspect"] == nil && command["rect"] == nil { return (try json(grade), nil) }
-            let aspect = try command.choice(command["aspect"] ?? "free",
-                                           from: ["original", "free"] + FrameCrop.allCases.compactMap { $0.ratio == nil ? nil : $0.rawValue }, label: "aspect")
-            if let rect = command["rect"] {
-                let values = rect.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                guard rect.split(separator: ",", omittingEmptySubsequences: false).count == 4, values.count == 4,
-                      CropGeometry.isValid(CGRect(x: values[0], y: values[1], width: values[2], height: values[3])) else {
-                    throw CLIError.usage("Crop rectangle needs X,Y,W,H within 0...1 and positive dimensions.")
-                }
-                grade.rectangle = values
-            } else {
-                grade.rectangle = nil
-            }
-            grade.crop = aspect
         default: break
         }
         state.decisions[file] = grade
         return (try json(grade), state)
+    }
+
+    private mutating func cropPicture() async throws -> (Any, WorkspaceState?) {
+        let file = try state.item()
+        var decision = state.decision(file)
+        if command["aspect"] == nil && command["rect"] == nil { return (try json(decision), nil) }
+        let rawAspect = command["aspect"] ?? "free"
+        let namedChoices = ["original", "free"] + FrameCrop.allCases.compactMap { $0.ratio == nil ? nil : $0.rawValue }
+        let parsedCustom: Double?
+        if namedChoices.contains(rawAspect) {
+            parsedCustom = nil
+        } else if let ratio = FrameCrop.parseRatio(rawAspect) {
+            parsedCustom = ratio
+        } else {
+            _ = try command.choice(rawAspect, from: namedChoices, label: "aspect")
+            parsedCustom = nil
+        }
+        if let rectString = command["rect"] {
+            let values = rectString.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            let rect = values.count == 4 ? CGRect(x: values[0], y: values[1], width: values[2], height: values[3]) : .null
+            guard rectString.split(separator: ",", omittingEmptySubsequences: false).count == 4, values.count == 4,
+                  CropGeometry.isValid(rect) else {
+                throw CLIError.usage("Crop rectangle needs X,Y,W,H within 0...1 and positive dimensions.")
+            }
+            if let geometry = decision.geometry, !geometry.isSpatialIdentity {
+                let grade = try decision.grade(library: state.styleURLs)
+                let size = try await Render().frame(file, at: nil, grade: grade).image.extent.size
+                let framing = PictureFraming(source: CGRect(origin: .zero, size: size), geometry: geometry)
+                if !framing.contains(rect), let side = framing.limitingSide(for: rect) {
+                    throw CLIError.usage("Crop rectangle extends past the picture's \(side) edge.")
+                }
+            }
+            decision.rectangle = values
+        } else {
+            decision.rectangle = nil
+        }
+        if let parsedCustom {
+            decision.crop = FrameCrop.custom.rawValue
+            decision.customCropRatio = parsedCustom
+        } else {
+            decision.crop = rawAspect
+            decision.customCropRatio = nil
+        }
+        state.decisions[file] = decision
+        return (try json(decision), state)
     }
 
     private mutating func nudgeCrop() async throws -> (Any, WorkspaceState?) {
@@ -306,17 +373,173 @@ struct WorkspaceOperation {
         var decision = state.decision(file)
         let grade = try decision.grade(library: state.styleURLs)
         let image = try await Render().frame(file, at: nil, grade: grade).image
-        let size = image.extent.size
+        let framing = grade.framing(in: image.extent)
+        let canvasSize = framing.canvas.size
         let edge = try command.choice(args[0], from: ["whole", "left", "right", "top", "bottom"], label: "edge")
         let edges: [String: CropGeometry.Edges] = ["left": .left, "right": .right, "top": .top, "bottom": .bottom]
         let dx = try command.integer(command["dx"] ?? "0", in: -100_000...100_000, label: "dx")
         let dy = try command.integer(command["dy"] ?? "0", in: -100_000...100_000, label: "dy")
-        let updated = CropGeometry.adjust(grade.normalizedCrop(for: size), edges: edges[edge] ?? [],
-            delta: CGSize(width: Double(dx) / size.width, height: Double(dy) / size.height),
-            minimum: CGSize(width: 1 / size.width, height: 1 / size.height))
+        let start = grade.normalizedCrop(in: framing)
+        let proposed = CropGeometry.adjust(start, edges: edges[edge] ?? [],
+            delta: CGSize(width: Double(dx) / canvasSize.width, height: Double(dy) / canvasSize.height),
+            minimum: CGSize(width: 1 / canvasSize.width, height: 1 / canvasSize.height))
+        let updated = framing.constrain(from: start, to: proposed)
         decision.rectangle = [updated.minX, updated.minY, updated.width, updated.height]
         state.decisions[file] = decision
         return (try json(decision), state)
+    }
+
+    private mutating func editGeometry() async throws -> (Any, WorkspaceState?) {
+        if id == "picture geometry" {
+            let mode = try command.choice(args.first ?? "show", from: ["show", "reset"], label: "geometry action")
+            if mode == "show" {
+                let file = try state.item(command["file"])
+                let decision = state.decision(file)
+                return (try json(decision.geometry ?? PictureGeometry()), nil)
+            }
+            let files = try state.scope(command["scope"] ?? "current")
+            var results: [String: PictureGeometry] = [:]
+            for file in files {
+                var decision = state.decision(file)
+                decision.geometry = nil
+                decision.rectangle = nil
+                state.decisions[file] = decision
+                results[file] = PictureGeometry()
+            }
+            return (["files": files, "geometry": try json(results)], state)
+        }
+        if id == "picture variant" {
+            let action = try command.choice(args[0], from: ["save", "select", "delete", "list"], label: "variant action")
+            let file = try state.item()
+            var decision = state.decision(file)
+            if action == "list" {
+                return (["variants": decision.cropVariants ?? [:]], nil)
+            }
+            let key: String
+            if let specified = args.dropFirst().first {
+                key = specified
+            } else if decision.crop == FrameCrop.custom.rawValue, let ratio = decision.customCropRatio {
+                key = FrameCrop.formatRatio(ratio)
+            } else {
+                key = decision.crop
+            }
+            switch action {
+            case "save":
+                guard key != "original", key != "Original", key != "free" else {
+                    throw CLIError.usage("Choose a specific aspect ratio before saving a crop variant.")
+                }
+                let grade = try decision.grade(library: state.styleURLs)
+                let size = try await Render().frame(file, at: nil, grade: grade).image.extent.size
+                let rect = grade.normalizedCrop(for: size)
+                var variants = decision.cropVariants ?? [:]
+                variants[key] = [rect.minX, rect.minY, rect.width, rect.height]
+                decision.cropVariants = variants
+            case "select":
+                guard let rect = decision.cropVariants?[key], rect.count == 4 else {
+                    throw CLIError.usage("No saved crop variant for \(key).")
+                }
+                if let preset = FrameCrop(rawValue: key) {
+                    decision.crop = preset.rawValue
+                    decision.customCropRatio = nil
+                } else if let ratio = FrameCrop.parseRatio(key) {
+                    decision.crop = FrameCrop.custom.rawValue
+                    decision.customCropRatio = ratio
+                }
+                decision.rectangle = rect
+            case "delete":
+                decision.cropVariants?.removeValue(forKey: key)
+                if decision.cropVariants?.isEmpty == true { decision.cropVariants = nil }
+            default: break
+            }
+            state.decisions[file] = decision
+            return (try json(decision), state)
+        }
+
+        let files = try state.scope(command["scope"] ?? "current")
+        var updated: [String: Decision] = [:]
+        for file in files {
+            var decision = state.decision(file)
+            var grade = try decision.grade(library: state.styleURLs)
+            let size = try await Render().frame(file, at: nil, grade: grade).image.extent.size
+            switch id {
+            case "picture rotate":
+                let direction = try command.choice(args[0], from: ["left", "right", "90", "180", "270"], label: "rotation")
+                switch direction {
+                case "left", "270": grade.turnPicture(clockwise: false, sourceSize: size)
+                case "right", "90": grade.turnPicture(clockwise: true, sourceSize: size)
+                case "180":
+                    grade.turnPicture(clockwise: true, sourceSize: size)
+                    grade.turnPicture(clockwise: true, sourceSize: size)
+                default: break
+                }
+            case "picture flip":
+                let axis = try command.choice(args[0], from: ["horizontal", "vertical"], label: "flip axis")
+                grade.flipPicture(horizontal: axis == "horizontal")
+            case "picture straighten":
+                let degrees = try command.number(args[0], in: PictureGeometry.straightenRange, label: "straighten degrees")
+                grade.geometry.straighten = degrees
+                refitCrop(&grade, size: size)
+            case "picture perspective":
+                guard command["vertical"] != nil || command["horizontal"] != nil || command["focal"] != nil else {
+                    throw CLIError.usage("Provide --vertical, --horizontal, or --focal.")
+                }
+                if let v = command["vertical"] {
+                    grade.geometry.vertical = try command.number(v, in: PictureGeometry.perspectiveRange, label: "vertical perspective")
+                }
+                if let h = command["horizontal"] {
+                    grade.geometry.horizontal = try command.number(h, in: PictureGeometry.perspectiveRange, label: "horizontal perspective")
+                }
+                if let f = command["focal"] {
+                    grade.geometry.focalLength35 = try command.number(f, in: PictureGeometry.focalLengthRange, label: "focal length")
+                }
+                refitCrop(&grade, size: size)
+            case "picture stretch":
+                let factor = try command.number(args[0], in: PictureGeometry.stretchRange, label: "stretch factor")
+                grade.geometry.stretch = factor
+                refitCrop(&grade, size: size)
+            case "picture distortion":
+                let amount = try command.number(args[0], in: PictureGeometry.distortionRange, label: "distortion")
+                grade.geometry.distortion = amount
+                refitCrop(&grade, size: size)
+            case "picture lens":
+                guard command["vignetting"] != nil || command["fringing"] != nil || command["raw"] != nil else {
+                    throw CLIError.usage("Provide --vignetting, --fringing, or --raw.")
+                }
+                if let v = command["vignetting"] {
+                    grade.geometry.removeVignetting = try command.choice(v, from: ["on", "off"], label: "vignetting") == "on"
+                }
+                if let f = command["fringing"] {
+                    grade.geometry.removeFringing = try command.choice(f, from: ["on", "off"], label: "fringing") == "on"
+                }
+                if let r = command["raw"] {
+                    grade.geometry.rawLensCorrection = try command.choice(r, from: ["on", "off"], label: "raw") == "on"
+                }
+            case "picture swap-orientation":
+                grade.swapCropOrientation(sourceSize: size)
+            default: break
+            }
+            grade.geometry = grade.geometry.normalized
+            decision.geometry = grade.geometry.isIdentity ? nil : grade.geometry
+            decision.crop = grade.crop == .original
+                ? (grade.cropRectangle == nil ? "original" : "free") : grade.crop.rawValue
+            decision.customCropRatio = grade.customCropRatio
+            decision.rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+            state.decisions[file] = decision
+            updated[file] = decision
+        }
+        if files.count == 1, let only = files.first, let item = updated[only] {
+            return (try json(item), state)
+        }
+        return (["files": files, "edits": try json(updated)], state)
+    }
+
+    private func refitCrop(_ grade: inout Grade, size: CGSize) {
+        let framing = grade.framing(in: CGRect(origin: .zero, size: size))
+        if let existing = grade.cropRectangle {
+            grade.cropRectangle = framing.fit(existing)
+        } else if !framing.isRectilinear {
+            grade.cropRectangle = framing.largest(aspect: grade.effectiveCropRatio ?? framing.baseAspect)
+        }
     }
 
     private func parseStrength(_ value: String) throws -> Double {
@@ -411,7 +634,9 @@ struct WorkspaceOperation {
             if let width = probe.width, let height = probe.height {
                 let input = CGRect(x: 0, y: 0, width: width, height: height)
                 let grade = try state.decision(source.path).grade(library: state.styleURLs)
-                displaySize = state.view.page == "picture" ? input.size : grade.cropBounds(in: input).size
+                displaySize = state.view.page == "picture"
+                    ? grade.framing(in: input).canvas.size
+                    : grade.cropBounds(in: input).size
             }
         }
         let filmstrip = editor && !state.filtered().isEmpty
@@ -734,7 +959,7 @@ struct WorkspaceOperation {
                     continue
                 }
             } else {
-                decision = try recipe?.apply(to: original, state: state) ?? original
+                decision = try await recipe?.apply(to: original, state: state, file: file) ?? original
             }
             for ext in formats {
                 let stem = input.deletingPathExtension().lastPathComponent + "__" + preset.id

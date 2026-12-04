@@ -42,7 +42,7 @@ struct Render {
             return Frame(image: first.image, time: first.time)
         }
         if time != nil { throw CLIError.usage("A frame time requires a video.") }
-        return Frame(image: try engine.openStill(source), time: nil)
+        return Frame(image: try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection), time: nil)
     }
 
     func graded(_ frame: Frame, with grade: Grade, includeText: Bool = true) -> CIImage {
@@ -51,6 +51,8 @@ struct Render {
             result = Grade()
             result.crop = grade.crop
             result.cropRectangle = grade.cropRectangle
+            result.customCropRatio = grade.customCropRatio
+            result.geometry = grade.geometry
             result.textOverlays = grade.textOverlays
         }
         return engine.render(frame.image, with: result, at: frame.time, includeText: includeText)

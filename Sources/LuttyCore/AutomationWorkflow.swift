@@ -80,11 +80,26 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         fileprivate let steps: [AutomationStep]
         fileprivate let styles: [String: ResolvedAutomationStyle]
 
+        public func apply(to original: Grade, source: URL, sourceDuration: Double? = nil) async throws -> Grade {
+            var grade = original
+            for step in steps {
+                try Task.checkCancellation()
+                try step.apply(to: &grade, styles: styles, isVideo: GradeEngine.isVideo(source), sourceDuration: sourceDuration)
+                if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
+                    grade = try await GradeEngine().autoFramed(grade, source: source, mode: mode)
+                }
+            }
+            return grade
+        }
+
         public func apply(to original: Grade, isVideo: Bool, sourceDuration: Double? = nil) throws -> Grade {
             var grade = original
             for (index, step) in steps.enumerated() {
                 try Task.checkCancellation()
                 do {
+                    guard step.autoFrameRequest == nil else {
+                        throw LuttyError.message("Auto Frame requires source media.")
+                    }
                     try step.apply(to: &grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
                 } catch is CancellationError {
                     throw CancellationError()
@@ -118,6 +133,17 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private struct CropChange: Codable, Sendable {
         let aspect: String
         let rectangle: CGRect?
+        var customRatio: Double?
+        var variants: [String: CGRect]?
+        /// Present only when the step changed rotation, mirroring, perspective or stretch.
+        var geometry: PictureGeometry?
+        /// When set, re-runs Auto Frame with this mode (`auto`, `level`, `frame`, `compose`) instead of freezing numbers.
+        var autoFrameMode: String?
+    }
+
+    public var autoFrameRequest: (mode: String, aspect: FrameCrop, customRatio: Double?)? {
+        guard let crop, let mode = crop.autoFrameMode, let aspect = FrameCrop(rawValue: crop.aspect) else { return nil }
+        return (mode, aspect, crop.customRatio)
     }
 
     private enum StyleChange: Codable, Sendable {
@@ -140,14 +166,26 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public static func capture(id: UUID = UUID(), before: Grade, after: Grade, title: String,
                                availableStyles: [String: Cube] = [:], resetCuts: Bool = false) throws -> Self? {
         let step = try Self(id: id, before: before, after: after, title: title, availableStyles: availableStyles,
-                            resetCuts: resetCuts)
+                            resetCuts: resetCuts, autoFrameMode: nil)
         guard !step.isEmpty else { return nil }
         try step.validate()
         return step
     }
 
+    public static func autoFrameStep(id: UUID = UUID(), title: String = "Auto Frame",
+                                     aspect: FrameCrop = .original, customRatio: Double? = nil,
+                                     mode: String = "auto") throws -> Self {
+        var after = Grade()
+        after.crop = aspect
+        after.customCropRatio = customRatio
+        let step = try Self(id: id, before: Grade(), after: after, title: title, availableStyles: [:],
+                            resetCuts: false, autoFrameMode: mode)
+        try step.validate()
+        return step
+    }
+
     private init(id: UUID, before: Grade, after: Grade, title: String, availableStyles: [String: Cube],
-                 resetCuts: Bool) throws {
+                 resetCuts: Bool, autoFrameMode: String?) throws {
         self.id = id
         self.title = title
         let changedPicture = Self.pictureFields.compactMap { field -> (String, Double)? in
@@ -155,8 +193,20 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             return before.picture[keyPath: field.keyPath] == value ? nil : (field.name, value)
         }
         picture = changedPicture.isEmpty ? nil : Dictionary(uniqueKeysWithValues: changedPicture)
-        crop = before.crop == after.crop && before.cropRectangle == after.cropRectangle ? nil
-            : CropChange(aspect: after.crop.rawValue, rectangle: after.cropRectangle)
+        let reframed = before.geometry.normalized != after.geometry.normalized
+        let variantsChanged = before.cropVariants != after.cropVariants
+        if let autoFrameMode {
+            crop = CropChange(aspect: after.crop.rawValue, rectangle: nil,
+                              customRatio: after.crop == .custom ? after.effectiveCropRatio : nil,
+                              variants: nil, geometry: nil, autoFrameMode: autoFrameMode)
+        } else {
+            crop = before.crop == after.crop && before.cropRectangle == after.cropRectangle &&
+                before.customCropRatio == after.customCropRatio && !reframed && !variantsChanged ? nil
+                : CropChange(aspect: after.crop.rawValue, rectangle: after.cropRectangle,
+                             customRatio: after.crop == .custom ? after.effectiveCropRatio : nil,
+                             variants: variantsChanged ? after.cropVariants : nil,
+                             geometry: reframed ? after.geometry.normalized : nil, autoFrameMode: nil)
+        }
         auto = before.autoMode == after.autoMode ? nil : after.autoMode
         input = before.input == after.input ? nil : after.input.rawValue
         rendering = before.rendering == after.rendering ? nil : after.rendering
@@ -220,7 +270,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
               strength.map({ (0...1).contains($0) }) ?? true else {
             throw LuttyError.message("The workflow contains an invalid edit step.")
         }
-        if let crop, FrameCrop(rawValue: crop.aspect) == nil || !(crop.rectangle.map(CropGeometry.isValid) ?? true) {
+        if let crop, FrameCrop(rawValue: crop.aspect) == nil || !(crop.rectangle.map(CropGeometry.isValid) ?? true) ||
+            !(crop.customRatio.map { $0.isFinite && FrameCrop.customRatioRange.contains($0) } ?? true) ||
+            !(crop.variants?.values.allSatisfy(CropGeometry.isValid) ?? true) ||
+            !(crop.autoFrameMode.map { ["auto", "level", "frame", "compose"].contains($0) } ?? true) ||
+            !(crop.geometry?.isValid ?? true) {
             throw LuttyError.message("The workflow contains an invalid crop.")
         }
         if let picture {
@@ -286,7 +340,12 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
         if let crop, let aspect = FrameCrop(rawValue: crop.aspect) {
             grade.crop = aspect
-            grade.cropRectangle = crop.rectangle
+            grade.customCropRatio = crop.customRatio
+            if crop.autoFrameMode == nil {
+                grade.cropRectangle = crop.rectangle
+                if let geometry = crop.geometry { grade.geometry = geometry }
+            }
+            if let variants = crop.variants { grade.cropVariants = variants }
         }
         if let picture {
             for field in Self.pictureFields {
@@ -329,9 +388,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private static var pictureFields: [(name: String, keyPath: WritableKeyPath<PictureAdjustments, Double>, range: ClosedRange<Double>)] {
         [
             ("exposure", \.exposure, -4...4), ("contrast", \.contrast, -1...1),
-            ("brilliance", \.brilliance, -1...1), ("saturation", \.saturation, -1...1),
+            ("brilliance", \.brilliance, -1...1), ("blackPoint", \.blackPoint, -1...1),
+            ("saturation", \.saturation, -1...1), ("vibrance", \.vibrance, -1...1),
             ("highlights", \.highlights, -1...1), ("shadows", \.shadows, -1...1),
-            ("warmth", \.warmth, -1...1), ("noiseReduction", \.noiseReduction, 0...1),
+            ("warmth", \.warmth, -1...1), ("tint", \.tint, -1...1),
+            ("definition", \.definition, 0...1), ("noiseReduction", \.noiseReduction, 0...1),
             ("sharpness", \.sharpness, 0...1), ("vignette", \.vignette, 0...1),
         ]
     }

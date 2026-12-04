@@ -76,24 +76,31 @@ public enum FrameCrop: String, CaseIterable, Identifiable, Sendable {
     case original = "Original"
     case square = "1:1"
     case portrait = "4:5"
+    case landscape5x4 = "5:4"
     case classicPortrait = "3:4"
     case photoPortrait = "2:3"
+    case portrait5x7 = "5:7"
     case vertical = "9:16"
     case classic = "4:3"
     case photo = "3:2"
     case wide = "16:9"
     case panorama = "2:1"
     case cinema = "2.39:1"
+    case custom = "Custom"
+
+    public static let customRatioRange = 0.2...5.0
 
     public var id: Self { self }
 
     public var ratio: Double? {
         switch self {
-        case .original: nil
+        case .original, .custom: nil
         case .square: 1
         case .portrait: 4.0 / 5
+        case .landscape5x4: 5.0 / 4
         case .classicPortrait: 3.0 / 4
         case .photoPortrait: 2.0 / 3
+        case .portrait5x7: 5.0 / 7
         case .vertical: 9.0 / 16
         case .classic: 4.0 / 3
         case .photo: 3.0 / 2
@@ -103,8 +110,33 @@ public enum FrameCrop: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    public func rectangle(in bounds: CGRect) -> CGRect {
-        guard let aspect = ratio else { return bounds }
+    public static func parseRatio(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let width = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+              let height = Double(parts[1].trimmingCharacters(in: .whitespaces)),
+              width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
+        let ratio = width / height
+        guard ratio.isFinite, customRatioRange.contains(ratio) else { return nil }
+        return ratio
+    }
+
+    public static func formatRatio(_ ratio: Double) -> String {
+        guard ratio.isFinite, ratio > 0 else { return "1:1" }
+        // Prefer small integer ratios when exact within tolerance.
+        for denominator in 1...16 {
+            let numerator = (ratio * Double(denominator)).rounded()
+            if numerator >= 1, abs(numerator / Double(denominator) - ratio) < 0.002 {
+                return "\(Int(numerator)):\(denominator)"
+            }
+        }
+        return String(format: "%.2f:1", locale: Locale(identifier: "en_US_POSIX"), ratio)
+    }
+
+    public func rectangle(in bounds: CGRect, customRatio: Double? = nil) -> CGRect {
+        let aspect = self == .custom ? customRatio : ratio
+        guard let aspect, aspect.isFinite, aspect > 0 else { return bounds }
         let width = floor(min(bounds.width, bounds.height * aspect))
         let height = floor(min(bounds.height, bounds.width / aspect))
         return CGRect(x: floor(bounds.midX - width / 2), y: floor(bounds.midY - height / 2),
@@ -122,6 +154,9 @@ public struct Grade: Sendable {
     public var strength: Double = 1
     public var crop: FrameCrop = .original
     public var cropRectangle: CGRect?
+    public var customCropRatio: Double?
+    public var cropVariants: [String: CGRect] = [:]
+    public var geometry = PictureGeometry()
     public var picture = PictureAdjustments()
     public var styleLayers: [StyleLayerDecision] = []
     public var layerStyles: [String: Cube] = [:]
@@ -129,15 +164,53 @@ public struct Grade: Sendable {
     public var timeline = TimelineEdits()
     public var audio = AudioEdits()
 
+    public var effectiveCropRatio: Double? {
+        if crop == .custom {
+            guard let customCropRatio, customCropRatio.isFinite,
+                  FrameCrop.customRatioRange.contains(customCropRatio) else { return nil }
+            return customCropRatio
+        }
+        return crop.ratio
+    }
+
+    public var cropVariantKey: String {
+        if crop == .custom, let ratio = effectiveCropRatio { return FrameCrop.formatRatio(ratio) }
+        return crop.rawValue
+    }
+
+    /// Look up a saved variant matching a target pixel aspect ratio within 2%.
+    public func cropVariant(matchingAspect targetAspect: Double) -> CGRect? {
+        guard targetAspect.isFinite, targetAspect > 0 else { return nil }
+        for (key, rect) in cropVariants where CropGeometry.isValid(rect) {
+            let ratio = FrameCrop(rawValue: key)?.ratio ?? FrameCrop.parseRatio(key)
+            if let ratio, abs(ratio - targetAspect) / max(ratio, targetAspect) <= 0.02 {
+                return rect
+            }
+        }
+        return nil
+    }
+
+    /// The crop in canvas pixels. The canvas is the source frame after `geometry`, and equals it when there is none.
     public func cropBounds(in source: CGRect) -> CGRect {
-        guard let cropRectangle, CropGeometry.isValid(cropRectangle) else { return crop.rectangle(in: source) }
+        guard geometry.isIdentity else {
+            let framing = framing(in: source)
+            return framing.pixels(normalizedCrop(in: framing))
+        }
+        guard let cropRectangle, CropGeometry.isValid(cropRectangle) else {
+            return crop.rectangle(in: source, customRatio: effectiveCropRatio)
+        }
         return CropGeometry.pixels(cropRectangle, in: source)
     }
 
+    /// The crop normalized to the canvas of a source of this size.
     public func normalizedCrop(for size: CGSize) -> CGRect {
+        guard geometry.isIdentity else {
+            guard size.width > 0, size.height > 0 else { return CropGeometry.full }
+            return normalizedCrop(in: framing(in: CGRect(origin: .zero, size: size)))
+        }
         if let cropRectangle, CropGeometry.isValid(cropRectangle) { return cropRectangle }
         guard size.width > 0, size.height > 0 else { return CropGeometry.full }
-        let bounds = crop.rectangle(in: CGRect(origin: .zero, size: size))
+        let bounds = crop.rectangle(in: CGRect(origin: .zero, size: size), customRatio: effectiveCropRatio)
         return CGRect(x: bounds.minX / size.width, y: bounds.minY / size.height,
                       width: bounds.width / size.width, height: bounds.height / size.height)
     }
@@ -171,10 +244,13 @@ public struct GradeEngine: Sendable {
         [.workingColorSpace: rec709, .workingFormat: CIFormat.RGBAh.rawValue, .cacheIntermediates: false]
     }
 
-    public func openStill(_ url: URL, preview: Bool = false) throws -> CIImage {
+    public func openStill(_ url: URL, preview: Bool = false, lensCorrection: Bool = false) throws -> CIImage {
         if url.pathExtension.lowercased() == "arw" {
             guard let filter = CIRAWFilter(imageURL: url) else {
                 throw LuttyError.message("macOS could not open this Sony RAW file.")
+            }
+            if lensCorrection && filter.isLensCorrectionSupported {
+                filter.isLensCorrectionEnabled = true
             }
             if preview {
                 let size = filter.nativeSize
@@ -194,7 +270,8 @@ public struct GradeEngine: Sendable {
         return image
     }
 
-    public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true) -> CIImage {
+    public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,
+                       showFullCanvas: Bool = false) -> CIImage {
         var result: CIImage
         var picture = grade.picture
         var auto: AutoAdjustment?
@@ -211,18 +288,23 @@ public struct GradeEngine: Sendable {
             result = normalize(image, with: grade)
             if let auto { result = auto.apply(to: result) }
         }
-        let crop = grade.cropBounds(in: result.extent)
-        let vignette = picture.vignette
-        picture.vignette = 0
-        result = adjustPicture(result, with: picture)
-        result = applyVignette(vignette, to: result, in: crop)
+        result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.strength.isFinite, grade.strength > 0 {
             result = look.apply(to: result, strength: min(1, grade.strength))
         }
+        let framing = grade.framing(in: result.extent)
+        let crop = showFullCanvas ? framing.canvas : grade.cropBounds(in: result.extent)
         result = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop) { key in
             grade.layerStyles[key] ?? StockLook.namedLayerStyles[key]
         }
+        if grade.geometry.removeVignetting || grade.geometry.removeFringing {
+            result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
+                                                  removeFringing: grade.geometry.removeFringing)
+        }
+        if !grade.geometry.isIdentity { result = framing.apply(to: result) }
         result = result.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+        // Vignette applies after geometry and crop so it is centred on the delivered frame.
+        result = applyVignette(result, amount: grade.picture.vignette)
         return includeText ? compositeText(over: result, overlays: grade.textOverlays, at: time) : result
     }
 

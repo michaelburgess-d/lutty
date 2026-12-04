@@ -41,7 +41,24 @@ public struct EditHistoryChange: Sendable {
             return onlyRendering ? "Change Log Rendering" : "Change Input Profile"
         case .auto: return "Change Auto"
         case .picture: return "Adjust Picture"
-        case .crop: return "Change Crop"
+        case .crop:
+            let old = before.geometry.normalized, new = after.geometry.normalized
+            if old == new { return "Change Crop" }
+            var turned = old, mirrored = old
+            turned.quarterTurns = new.quarterTurns
+            (mirrored.flipHorizontal, mirrored.flipVertical) = (new.flipHorizontal, new.flipVertical)
+            if old.quarterTurns != new.quarterTurns, old.straighten == new.straighten { return "Rotate" }
+            if mirrored.flipHorizontal != old.flipHorizontal || mirrored.flipVertical != old.flipVertical { return "Flip" }
+            if new.isIdentity { return "Reset Geometry" }
+            var straightened = old
+            straightened.straighten = new.straighten
+            if straightened == new { return "Straighten" }
+            var stretched = old
+            stretched.stretch = new.stretch
+            if stretched == new { return "Stretch" }
+            var perspective = old
+            (perspective.vertical, perspective.horizontal, perspective.focalLength35) = (new.vertical, new.horizontal, new.focalLength35)
+            return perspective == new ? "Adjust Perspective" : "Change Framing"
         case .timeline: return "Edit Timeline"
         case .audio:
             if after.audio.removed != before.audio.removed { return after.audio.removed ? "Delete Audio" : "Restore Audio" }
@@ -323,7 +340,7 @@ private enum Field: CaseIterable, Sendable {
         case .auto: return .auto(grade.autoMode)
         case .styles: return .styles(grade.look, grade.strength, grade.styleLayers)
         case .picture: return .picture(grade.picture)
-        case .crop: return .crop(grade.crop, grade.cropRectangle)
+        case .crop: return .crop(grade.crop, grade.cropRectangle, grade.customCropRatio, grade.cropVariants, grade.geometry.normalized)
         case .text: return .text(grade.textOverlays)
         case .audio: return .audio(grade.audio)
         case .timeline:
@@ -339,7 +356,7 @@ private enum Value: Sendable, Equatable {
     case auto(AutoMode)
     case styles(Cube?, Double, [StyleLayerDecision])
     case picture(PictureAdjustments)
-    case crop(FrameCrop, CGRect?)
+    case crop(FrameCrop, CGRect?, Double?, [String: CGRect], PictureGeometry)
     case text([TextOverlay])
     case timeline(TimelineEdits)
     case audio(AudioEdits)
@@ -358,7 +375,7 @@ private enum Value: Sendable, Equatable {
         case let (.auto(a), .auto(b)): a == b
         case let (.styles(a, x, i), .styles(b, y, j)): sameLook(a, b) && x == y && i == j
         case let (.picture(a), .picture(b)): a == b
-        case let (.crop(a, x), .crop(b, y)): a == b && x == y
+        case let (.crop(a, x, r, v, i), .crop(b, y, s, w, j)): a == b && x == y && r == s && v == w && i == j
         case let (.text(a), .text(b)): a == b
         case let (.timeline(a), .timeline(b)): a == b
         case let (.audio(a), .audio(b)): a == b
@@ -383,9 +400,12 @@ private enum Value: Sendable, Equatable {
             grade.strength = strength
             grade.styleLayers = layers
         case .picture(let picture): grade.picture = picture
-        case .crop(let crop, let rectangle):
+        case .crop(let crop, let rectangle, let customRatio, let variants, let geometry):
             grade.crop = crop
             grade.cropRectangle = rectangle
+            grade.customCropRatio = customRatio
+            grade.cropVariants = variants
+            grade.geometry = geometry
         case .text(let overlays): grade.textOverlays = overlays
         case .audio(let edits): grade.audio = edits
         case .timeline(var timeline):

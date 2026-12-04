@@ -97,7 +97,7 @@ enum AutomationCommands {
             let video = GradeEngine.isVideo(source)
             guard video || !workflow.requiresVideo else { throw LuttyError.message("This workflow requires video.") }
             let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoInfo(source).duration : nil
-            let grade = try prepared.apply(to: original.grade(library: library), isVideo: video, sourceDuration: duration)
+            let grade = try await prepared.apply(to: original.grade(library: library), source: source, sourceDuration: duration)
             return try Decision(edited: grade, source: original)
         }
     }
@@ -146,6 +146,9 @@ private extension Decision {
         strength = grade.strength
         crop = grade.crop == .original ? "original" : grade.crop.rawValue
         rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+        customCropRatio = grade.customCropRatio
+        cropVariants = grade.cropVariants.isEmpty ? nil : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
+        geometry = grade.geometry.isIdentity && original.geometry == nil ? nil : (grade.geometry.isIdentity ? nil : grade.geometry.normalized)
         auto = grade.autoMode.rawValue
         picture = grade.picture == PictureAdjustments() && original.picture == nil ? nil : grade.picture
         styleLayers = grade.styleLayers.isEmpty && original.styleLayers == nil ? nil : grade.styleLayers

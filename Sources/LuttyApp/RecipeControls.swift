@@ -12,6 +12,7 @@ struct RecipeControls: View {
         @Published var selectedID: UUID?
         @Published var included: Set<RecipeGroup> = []
         @Published var saving = false
+        @Published var autoFrame = false
         @Published var name = ""
         @Published var savedGroups: Set<RecipeGroup> = [.styles, .picture]
     }
@@ -40,6 +41,7 @@ struct RecipeControls: View {
                 }
                 LuttyIconButton(title: "Save as Recipe", systemImage: "plus.rectangle") {
                     state.name = ""
+                    state.autoFrame = false
                     state.savedGroups = [.styles, .picture]
                     state.saving = true
                 }
@@ -90,6 +92,9 @@ struct RecipeControls: View {
             Text("Save Edit Recipe").font(LuttyTheme.sectionFont)
             TextField("Name", text: $state.name)
             groupChoices(Set(RecipeGroup.allCases), selected: $state.savedGroups)
+            if state.savedGroups.contains(.crop) {
+                Toggle("Run Auto Frame on each asset", isOn: $state.autoFrame)
+            }
             HStack {
                 LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) { state.saving = false }
                 Spacer()
@@ -107,7 +112,7 @@ struct RecipeControls: View {
 
     private func saveRecipe() {
         do {
-            let recipe = try PortableEditRecipe(name: state.name, grade: workspace.grade, groups: state.savedGroups)
+            let recipe = try PortableEditRecipe(name: state.name, grade: workspace.grade, groups: state.savedGroups, autoFrame: state.autoFrame)
             workspace.workflow.saveRecipe(recipe)
             selection.wrappedValue = recipe.id
             state.saving = false
@@ -117,7 +122,8 @@ struct RecipeControls: View {
     }
 
     private func apply(_ recipe: PortableEditRecipe, to targets: Set<URL>) {
-        workspace.applySavedRecipe(recipe, groups: state.included, targets: targets)
+        let groups = state.included
+        Task { await workspace.applySavedRecipe(recipe, groups: groups, targets: targets) }
     }
 
     private static let importSizeLimit = 4 * 1024 * 1024

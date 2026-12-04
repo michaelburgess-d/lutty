@@ -127,10 +127,22 @@ public enum ProductionExport {
         case retrying
     }
 
+    public enum FillMode: String, CaseIterable, Codable, Identifiable, Sendable {
+        case color, blur, matte
+        public var id: Self { self }
+        public var title: String {
+            switch self {
+            case .color: "Color"
+            case .blur: "Blur"
+            case .matte: "Matte"
+            }
+        }
+    }
+
     public struct Plan: Codable, Sendable {
         public let width: Int
         public let height: Int
-        /// Pixel coordinates in the oriented source frame.
+        /// Pixel coordinates in the framed canvas.
         public let crop: CGRect
         public let normalizedCrop: CGRect
         public let codec: String
@@ -138,6 +150,9 @@ public enum ProductionExport {
         public let backend: String
         public let preservesAlpha: Bool
         public let jpegBackground: String?
+        public let fill: FillMode?
+        public let matteWidth: Double?
+        public let matteColor: String?
         public let framesPerSecond: Double?
         public let frameRate: FrameRate?
         let regridsFrameRate: Bool
@@ -168,6 +183,7 @@ public enum ProductionExport {
 
         private enum CodingKeys: String, CodingKey {
             case width, height, crop, normalizedCrop, codec, container, backend, preservesAlpha, jpegBackground
+            case fill, matteWidth, matteColor
             case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, jpegQuality
             case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings
         }
@@ -183,6 +199,9 @@ public enum ProductionExport {
             backend = try container.decode(String.self, forKey: .backend)
             preservesAlpha = try container.decode(Bool.self, forKey: .preservesAlpha)
             jpegBackground = try container.decodeIfPresent(String.self, forKey: .jpegBackground)
+            fill = try container.decodeIfPresent(FillMode.self, forKey: .fill)
+            matteWidth = try container.decodeIfPresent(Double.self, forKey: .matteWidth)
+            matteColor = try container.decodeIfPresent(String.self, forKey: .matteColor)
             framesPerSecond = try container.decodeIfPresent(Double.self, forKey: .framesPerSecond)
             frameRate = try container.decodeIfPresent(FrameRate.self, forKey: .frameRate)
             regridsFrameRate = false
@@ -199,7 +218,8 @@ public enum ProductionExport {
         }
 
         init(width: Int, height: Int, crop: CGRect, normalizedCrop: CGRect, codec: String, container: String,
-             backend: String, preservesAlpha: Bool, jpegBackground: String?, framesPerSecond: Double?,
+             backend: String, preservesAlpha: Bool, jpegBackground: String?, fill: FillMode? = nil,
+             matteWidth: Double? = nil, matteColor: String? = nil, framesPerSecond: Double?,
              frameRate: FrameRate?, regridsFrameRate: Bool, duration: Double?, videoBitrate: Int?,
              audioBitrate: Int?, audioMode: DeliveryBudget.Audio, jpegQuality: Double?,
              estimatedBytes: Int64?, targetBytes: Int64?, compressionRatio: Double?,
@@ -213,6 +233,9 @@ public enum ProductionExport {
             self.backend = backend
             self.preservesAlpha = preservesAlpha
             self.jpegBackground = jpegBackground
+            self.fill = fill
+            self.matteWidth = matteWidth
+            self.matteColor = matteColor
             self.framesPerSecond = framesPerSecond
             self.frameRate = frameRate
             self.regridsFrameRate = regridsFrameRate
@@ -266,7 +289,7 @@ public enum ProductionExport {
             try ExportVideoSource.validateWriter(for: result)
             return result
         }
-        let image = try GradeEngine().openStill(source)
+        let image = try GradeEngine().openStill(source, lensCorrection: grade.geometry.rawLensCorrection)
         return try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext)
     }
 
@@ -323,7 +346,7 @@ public enum ProductionExport {
                 await progress?(.retrying)
             }
         } else {
-            let image = try engine.openStill(source)
+            let image = try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection)
             var imageScale = 1.0
             var qualityCap = 1.0
             for attempt in 0..<6 {
@@ -405,8 +428,10 @@ public enum ProductionExport {
                 canvas = aligned.composited(over: CIImage(color: background).cropped(to: bounds)).cropped(to: bounds)
             } else if plan.backend != "imageio", shouldCover(graded.extent.size, in: size) {
                 canvas = cover(graded, size: size, opaque: opaque, background: background)
+            } else if !opaque {
+                canvas = engine.viewport(graded, size: size, zoom: 1, pan: .zero, background: .clear)
             } else {
-                canvas = engine.viewport(graded, size: size, zoom: 1, pan: .zero, background: background)
+                canvas = composeFill(graded, size: size, plan: plan, engine: engine)
             }
         }
         return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
@@ -443,6 +468,46 @@ public enum ProductionExport {
         return cropped.composited(over: CIImage(color: background).cropped(to: bounds)).cropped(to: bounds)
     }
 
+    private static func composeFill(_ graded: CIImage, size: CGSize, plan: Plan, engine: GradeEngine) -> CIImage {
+        let bounds = CGRect(origin: .zero, size: size)
+        switch plan.fill ?? .color {
+        case .color:
+            let background = jpegBackground(plan.jpegBackground)
+            return engine.viewport(graded, size: size, zoom: 1, pan: .zero, background: background)
+        case .blur:
+            let extent = graded.extent
+            guard extent.width > 0, extent.height > 0 else {
+                return CIImage(color: .black).cropped(to: bounds)
+            }
+            let cover = max(size.width / extent.width, size.height / extent.height)
+            let dx = (size.width - extent.width * cover) / 2 - extent.minX * cover
+            let dy = (size.height - extent.height * cover) / 2 - extent.minY * cover
+            let radius = max(1, max(size.width, size.height) * 0.04)
+            let covered = graded.transformed(by: CGAffineTransform(a: cover, b: 0, c: 0, d: cover, tx: dx, ty: dy))
+                .clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": radius])
+                .cropped(to: bounds)
+            let darkened = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.35)).cropped(to: bounds)
+                .composited(over: covered)
+            guard let transform = GradeEngine.viewportTransform(for: extent, in: size, zoom: 1, pan: .zero) else {
+                return darkened
+            }
+            return graded.transformed(by: transform).composited(over: darkened).cropped(to: bounds)
+        case .matte:
+            let matteColor = jpegBackground(plan.matteColor ?? plan.jpegBackground ?? "ffffff")
+            let background = CIImage(color: matteColor).cropped(to: bounds)
+            let borderFraction = min(0.20, max(0, plan.matteWidth ?? 0.04))
+            let border = min(size.width, size.height) * borderFraction
+            let inner = bounds.insetBy(dx: border, dy: border)
+            guard inner.width > 1, inner.height > 1,
+                  let transform = GradeEngine.viewportTransform(for: graded.extent, in: inner.size, zoom: 1, pan: .zero) else {
+                return engine.viewport(graded, size: size, zoom: 1, pan: .zero, background: matteColor)
+            }
+            let placed = graded.transformed(by: transform.concatenating(CGAffineTransform(translationX: inner.minX, y: inner.minY)))
+            return placed.composited(over: background).cropped(to: bounds)
+        }
+    }
+
     private static func jpegBackground(_ value: String?) -> CIColor {
         guard let value, let hex = UInt32(value, radix: 16),
               let color = CGColor(colorSpace: GradeEngine.sRGB, components: [
@@ -473,6 +538,9 @@ extension ProductionExport {
         var audioBitrate: Int?
         var jpegQuality: Double?
         var jpegBackground: String?
+        var fill: FillMode?
+        var matteWidth: Double?
+        var matteColor: String?
         var acceptedRates: [FrameRate]?
 
         init(source: URL, preset: String, settings: [String: String]) throws {
@@ -483,6 +551,23 @@ extension ProductionExport {
             isVideo = GradeEngine.isVideo(source)
             guard isVideo || GradeEngine.isStill(source) else {
                 throw LuttyError.message("Unsupported export source format.")
+            }
+            if id != "prototype" {
+                if let rawFill = settings.removeValue(forKey: "fill") {
+                    guard let mode = FillMode(rawValue: rawFill.lowercased()) else {
+                        throw LuttyError.message("Export fill must be color, blur, or matte.")
+                    }
+                    fill = mode
+                }
+                if let rawWidth = settings.removeValue(forKey: "matteWidth") {
+                    guard let width = Double(rawWidth), width.isFinite, (0...0.2).contains(width) else {
+                        throw LuttyError.message("Matte border width must be between 0 and 0.2.")
+                    }
+                    matteWidth = width
+                }
+                if let rawColor = settings.removeValue(forKey: "matteColor") {
+                    matteColor = try Self.hexColor(rawColor, label: "Matte color")
+                }
             }
             switch id {
             case "prototype":
@@ -591,13 +676,7 @@ extension ProductionExport {
                         throw LuttyError.message("Custom JPEG quality must be between 0 and 1.")
                     }
                     jpegQuality = value
-                    let background = settings["jpegBackground"] ?? "000000"
-                    let hex = background.hasPrefix("#") ? String(background.dropFirst()) : background
-                    guard hex.utf8.count == 6,
-                          hex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
-                        throw LuttyError.message("JPEG background must be a six-digit RGB color.")
-                    }
-                    jpegBackground = hex.lowercased()
+                    jpegBackground = try Self.hexColor(settings["jpegBackground"] ?? "000000", label: "JPEG background")
                 }
             default:
                 throw LuttyError.message("Unknown export preset \(preset).")
@@ -637,12 +716,19 @@ extension ProductionExport {
                      fps: Double? = nil, audioTrackCount: Int = 0, planningBytes: Int64? = nil,
                      imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = [],
                      frameDuration: CMTime? = nil) throws -> Plan {
-            var crop = grade.cropBounds(in: bounds)
-            if aspect == "set", let targetAspect {
-                let width = min(crop.width, crop.height * targetAspect).rounded(.down)
-                let height = min(crop.height, crop.width / targetAspect).rounded(.down)
-                crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
-                              width: width, height: height)
+            let framing = grade.framing(in: bounds)
+            let canvas = framing.canvas
+            var crop: CGRect
+            if aspect == "set", let targetAspect, let variant = grade.cropVariant(matchingAspect: targetAspect) {
+                crop = framing.pixels(framing.fit(variant))
+            } else {
+                crop = grade.cropBounds(in: bounds)
+                if aspect == "set", let targetAspect {
+                    let width = min(crop.width, crop.height * targetAspect).rounded(.down)
+                    let height = min(crop.height, crop.width / targetAspect).rounded(.down)
+                    crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
+                                  width: width, height: height)
+                }
             }
             guard crop.width > 0, crop.height > 0 else { throw LuttyError.message("Export crop is empty.") }
 
@@ -783,15 +869,17 @@ extension ProductionExport {
                 throw LuttyError.message("Export dimensions exceed the pixel budget for this format.")
             }
             let stillFormat = MediaFormats.StillFormat(name: ext) ?? .jpeg
-            let normalizedCrop = CGRect(x: (crop.minX - bounds.minX) / bounds.width,
-                                        y: (crop.minY - bounds.minY) / bounds.height,
-                                        width: crop.width / bounds.width, height: crop.height / bounds.height)
+            let normalizedCrop = CGRect(x: (crop.minX - canvas.minX) / canvas.width,
+                                        y: (crop.minY - canvas.minY) / canvas.height,
+                                        width: crop.width / canvas.width, height: crop.height / canvas.height)
             return Plan(width: width, height: height, crop: crop, normalizedCrop: normalizedCrop,
                         codec: isVideo ? (videoCodec ?? "h264") : stillFormat.rawValue,
                         container: isVideo ? ext : stillFormat.rawValue,
                         backend: isVideo ? (ext == "mkv" ? "ffmpeg" : "avfoundation") : "imageio",
                         preservesAlpha: !isVideo && stillFormat.preservesAlpha,
                         jpegBackground: !isVideo && stillFormat == .jpeg ? (jpegBackground ?? "000000") : nil,
+                        fill: fill == .color ? nil : fill, matteWidth: fill == .matte ? matteWidth : nil,
+                        matteColor: fill == .matte ? matteColor : nil,
                         framesPerSecond: outputFPS, frameRate: outputRate, regridsFrameRate: regridsFrameRate,
                         duration: outputDuration, videoBitrate: bitrate,
                         audioBitrate: aac, audioMode: audioMode, jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,
@@ -833,6 +921,15 @@ extension ProductionExport {
                 }
             }
             return best
+        }
+
+        private static func hexColor(_ value: String, label: String) throws -> String {
+            let hex = value.hasPrefix("#") ? String(value.dropFirst()) : value
+            guard hex.utf8.count == 6,
+                  hex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
+                throw LuttyError.message("\(label) must be a six-digit RGB color.")
+            }
+            return hex.lowercased()
         }
 
         private static func normalizedExtension(_ ext: String) -> String {
