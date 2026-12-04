@@ -25,7 +25,6 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 umask 022
-./Scripts/fetch-samples.sh
 LUTTY_UNIVERSAL=1 LUTTY_VERSION="${tag#v}" LUTTY_BUILD_NUMBER="$(git rev-list --count "$commit")" \
     LUTTY_RELEASE_COMMIT="$commit" LUTTY_OUTPUT_DIR="$scratch" ./Scripts/build-app.sh
 

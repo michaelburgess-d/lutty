@@ -402,8 +402,9 @@ def main():
     options = parser.parse_args()
     binary = options.cli
     if binary is None:
-        subprocess.run(["swift", "build", "--product", "lutty-cli"], cwd=ROOT, check=True)
-        binary = Path(subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=ROOT, text=True).strip()) / "lutty-cli"
+        binary = Path(subprocess.check_output(
+            [ROOT / "Scripts/build.sh", "cli", "--print-bin-path"], cwd=ROOT, text=True
+        ).rstrip("\n"))
     fixture(options.directory, binary.resolve())
 
 
