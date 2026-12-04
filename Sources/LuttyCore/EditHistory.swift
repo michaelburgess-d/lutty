@@ -36,6 +36,9 @@ public struct EditHistoryChange: Sendable {
         guard fields.count == 1, let field = fields.first else { return "Edit Media" }
         switch field {
         case .input:
+            if before.input != after.input, before.input == .cameraRaw || after.input == .cameraRaw {
+                return "Change RAW Rendering"
+            }
             let onlyRendering = before.input == after.input && before.rendering != after.rendering &&
                 before.technicalLook?.id == after.technicalLook?.id
             return onlyRendering ? "Change Log Rendering" : "Change Input Profile"

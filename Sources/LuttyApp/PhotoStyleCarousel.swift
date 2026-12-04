@@ -4,7 +4,9 @@ struct PhotoStyleCarousel: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        let photo = workspace.stillImage.map { StyleThumbnailRenderer.Photo(revision: workspace.frameRevision, image: $0) }
+        let photo = workspace.stillImage.map {
+            StyleThumbnailRenderer.Photo(revision: workspace.frameRevision, image: $0, input: workspace.stillInput)
+        }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Preview Styles").font(LuttyTheme.sectionFont)

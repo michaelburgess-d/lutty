@@ -363,6 +363,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let exportFill: ProductionExport.FillMode?
         let exportMatteWidth: Double?
         let exportMatteColor: String?
+        let exportFillColor: String?
         let picture: PictureAdjustments
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
@@ -488,7 +489,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         controlsChanged = true
         var grade = workspace.grade
         if !workspace.isVideo {
-            grade.input = .display
+            // Render with the input the loaded still was developed for, so a RAW whose development is
+            // still reloading never meets the other rendering.
+            grade.input = workspace.stillInput
             grade.technicalLook = nil
         }
         let canvasView = view as? CanvasView
@@ -558,7 +561,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                             exportPreservesAlpha: exportPlan?.preservesAlpha,
                             exportJPEGBackground: exportPlan?.jpegBackground,
                             exportFill: exportPlan?.fill, exportMatteWidth: exportPlan?.matteWidth,
-                            exportMatteColor: exportPlan?.matteColor, picture: grade.picture,
+                            exportMatteColor: exportPlan?.matteColor, exportFillColor: exportPlan?.fillColor,
+                            picture: grade.picture,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, overlays: overlays, fullResolution: fullResolution)

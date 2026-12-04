@@ -58,8 +58,9 @@ extension Workspace {
             return looks.first { styleFiles[$0.id]?.path == key }
         }
         var restored = Grade()
+        // Log profiles return for video and RAW scene development for a Sony RAW still.
+        restored.input = (InputProfile(rawValue: edit.input) ?? .display).supported(for: file)
         if GradeEngine.isVideo(file) {
-            restored.input = InputProfile(rawValue: edit.input) ?? .display
             restored.technicalLook = style(edit.technical)
         }
         restored.rendering = edit.rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard

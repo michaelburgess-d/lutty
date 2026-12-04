@@ -190,7 +190,9 @@ extension GradeEngine {
         }
         """)
 
-    private static let pictureKernel = CIColorKernel(source: StyleKernels.rec709 + StyleKernels.pivotContrast + """
+    // Mirrored step for step by `ColourReference.picture`.
+    private static let pictureKernel = CIColorKernel(source: StyleKernels.rec709 + StyleKernels.oklab
+                                                     + StyleKernels.pivotContrast + """
         // Endpoint-preserving tone adjustments (vanish at 0 and 1) with strictly
         // positive derivative (>= 0.15) for every slider combination in [-1, 1]^3.
         float toneAdjust(float x, float highlights, float shadows, float brilliance) {
@@ -215,39 +217,9 @@ extension GradeEngine {
             return max(0.0, x - 0.15 * amount * weight * weight);
         }
 
-        float cubeRoot(float x) {
-            return x > 0.0 ? pow(x, 1.0 / 3.0) : 0.0;
-        }
-
-        // Vibrance scales Oklab chroma at constant lightness and hue. The gain fades to
-        // nothing as a colour nears full saturation, so muted colours move most, saturated
-        // colours hold and neutrals stay neutral. The result is fitted back into gamut
-        // toward the neutral of equal lightness.
-        vec3 applyVibrance(vec3 rgb, float amount) {
-            float scale = 1.0 + amount * (1.0 - saturation(clamp(rgb, 0.0, 1.0)));
-            vec3 light = linearRGB(rgb);
-            vec3 lms = vec3(cubeRoot(dot(light, vec3(0.4122214708, 0.5363325363, 0.0514459929))),
-                            cubeRoot(dot(light, vec3(0.2119034982, 0.6806995451, 0.1073969566))),
-                            cubeRoot(dot(light, vec3(0.0883024619, 0.2817188376, 0.6299787005))));
-            float lightness = dot(lms, vec3(0.2104542553, 0.7936177850, -0.0040720468));
-            if (lightness <= 0.0) { return rgb; }
-            lms = mix(vec3(lightness), lms, scale);
-            lms = lms * lms * lms;
-            vec3 result = vec3(dot(lms, vec3(4.0767416621, -3.3077115913, 0.2309699292)),
-                               dot(lms, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
-                               dot(lms, vec3(-0.0041960863, -0.7034186147, 1.7076147010)));
-            float neutral = lightness * lightness * lightness;
-            float low = min(result.r, min(result.g, result.b));
-            float high = max(result.r, max(result.g, result.b));
-            float ceiling = max(1.0, max(light.r, max(light.g, light.b)));
-            float fit = 1.0;
-            if (low < 0.0) { fit = min(fit, neutral / (neutral - low)); }
-            if (high > ceiling && neutral < ceiling) { fit = min(fit, (ceiling - neutral) / (high - neutral)); }
-            return displayRGB(max(vec3(0.0), mix(vec3(neutral), result, fit)));
-        }
-
         // color holds (contrast, brilliance, saturation, blackPoint) and
-        // tone holds (highlights, shadows, vibrance, unused).
+        // tone holds (highlights, shadows, vibrance, unused). Saturation and Vibrance scale Oklab chroma
+        // at constant lightness and hue, with a soft knee at the gamut boundary (StyleKernels.oklab).
         kernel vec4 picture(__sample pixel, vec3 gains, vec4 color, vec4 tone) {
             vec4 p = unpremultiply(pixel);
             vec3 rgb = max(vec3(0.0), p.rgb);
@@ -273,7 +245,9 @@ extension GradeEngine {
                     blackPointToe(rgb.b, color.w)
                 );
             }
-            rgb = max(vec3(0.0), mix(vec3(luma(rgb)), rgb, 1.0 + color.z));
+            if (color.z != 0.0) {
+                rgb = scaleChroma(rgb, 1.0 + color.z);
+            }
             if (tone.z != 0.0) {
                 rgb = applyVibrance(rgb, tone.z);
             }

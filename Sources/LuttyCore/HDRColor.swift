@@ -78,6 +78,7 @@ public extension InputProfile {
         case .slog3Cine: "slog3-cine"
         case .slog3Gamut3: "slog3-gamut3"
         case .appleLog: "apple-log"
+        case .cameraRaw: "camera-raw"
         }
     }
 

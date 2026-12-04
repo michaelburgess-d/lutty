@@ -97,7 +97,26 @@ extension GradeEngine {
         cropBounds: CGRect? = nil,
         resolve: (String) -> Cube?
     ) -> CIImage {
+        let result = applyStyleLayers(source, layers: layers, at: time, cropBounds: cropBounds,
+                                      bloomsFromSceneLight: false, resolve: resolve)
+        guard let grain = result.grain else { return result.image }
+        return StyleTexture.applyGrain(to: result.image, amount: grain,
+                                       reference: StyleTexture.valid(cropBounds) ?? result.image.extent, at: time)
+    }
+
+    /// Applies each layer's style and its glow and halation, and collects its film grain as an amount map instead
+    /// of adding it, so grain can follow the geometry and crop and be added to the delivered frame. Scene-rendered
+    /// grades bloom from scene light before the curve (`sceneBloom`), so `bloomsFromSceneLight` skips it here.
+    func applyStyleLayers(
+        _ source: CIImage,
+        layers: [StyleLayerDecision],
+        at time: Double? = nil,
+        cropBounds: CGRect? = nil,
+        bloomsFromSceneLight: Bool,
+        resolve: (String) -> Cube?
+    ) -> (image: CIImage, grain: CIImage?) {
         var image = source
+        var grain: CIImage?
         for layer in layers where layer.enabled {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let styleKey = layer.styleKey, let style = resolve(styleKey) else { continue }
@@ -111,7 +130,15 @@ extension GradeEngine {
             }
             var styled = style.apply(to: image, strength: strength)
             if let texture = layer.texture {
-                styled = texture.apply(to: styled, strength: strength, at: time, referenceBounds: cropBounds)
+                if !bloomsFromSceneLight {
+                    styled = texture.applyBloom(to: styled, strength: strength, referenceBounds: cropBounds)
+                }
+                let amount = StyleTexture.unit(texture.grain) * strength
+                if amount > 0 {
+                    let field = StyleTexture.constant(amount, extent: image.extent)
+                    let masked = mask.map { StyleTexture.scaled(field, by: $0) } ?? field
+                    grain = grain.map { StyleTexture.sum($0, masked) } ?? masked
+                }
             }
             if let mask {
                 image = styled.applyingFilter("CIBlendWithMask", parameters: [
@@ -122,7 +149,7 @@ extension GradeEngine {
                 image = styled
             }
         }
-        return image
+        return (image, grain)
     }
 }
 

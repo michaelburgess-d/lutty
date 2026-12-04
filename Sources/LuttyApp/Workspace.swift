@@ -157,7 +157,8 @@ final class Workspace: ObservableObject {
         }
         generation.openCleanup(source: selection, playhead: sourceTime, input: grade.input, rendering: grade.rendering,
                                technicalLUT: grade.input.isLog ? grade.technicalLook.flatMap { styleFiles[$0.id] } : nil,
-                               exposure: grade.picture.exposure, warmth: grade.picture.warmth)
+                               exposure: grade.picture.exposure, warmth: grade.picture.warmth,
+                               tint: grade.picture.tint)
         page = .generation
     }
     @Published var selection: URL?
@@ -453,7 +454,7 @@ final class Workspace: ObservableObject {
     }
     var autoKey: AutoAnalysisKey {
         AutoAnalysisKey(source: selection, modified: selection.flatMap { mediaDates[$0] },
-                        input: isVideo ? grade.input : .display, mode: grade.autoMode,
+                        input: selection.map { grade.input.supported(for: $0) } ?? .display, mode: grade.autoMode,
                         technical: isVideo ? grade.technicalLook?.id : nil)
     }
     private var hasCurrentAuto: Bool { loadedAutoKey == autoKey }
@@ -472,7 +473,7 @@ final class Workspace: ObservableObject {
     var exportPreviewKey: String {
         guard page == .export, let selection else { return "" }
         return [selection.path, exportTarget.rawValue, exportAspect.rawValue, exportFill.rawValue,
-                String(exportMatteWidth), exportMatteColor, grade.crop.rawValue,
+                String(exportMatteWidth), exportMatteColor, exportFillColor, grade.crop.rawValue,
                 String(describing: grade.cropRectangle), String(describing: grade.customCropRatio),
                 String(describing: grade.cropVariants), String(describing: grade.geometry),
                 String(duration), String(describing: grade.timeline),
@@ -491,6 +492,8 @@ final class Workspace: ObservableObject {
     @Published var exportFill = ProductionExport.FillMode.color
     @Published var exportMatteWidth = 0.04
     @Published var exportMatteColor = "ffffff"
+    /// Padding colour for Color fill on JPEG and video. Black keeps a custom JPEG's background as its padding.
+    @Published var exportFillColor = "000000"
     @Published var exportDirectory: URL?
     @Published var deliveryBudget = DeliveryBudget()
     @Published var batchSelection: Set<URL> = []
@@ -575,10 +578,14 @@ final class Workspace: ObservableObject {
         didSet {
             if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
             if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
-            if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
-               stillLensCorrection != grade.geometry.rawLensCorrection,
-               !switchingMedia, !isVideo, let selection, selection.pathExtension.lowercased() == "arw" {
-                loadStill(selection)
+            if !switchingMedia, isRawStill, let selection {
+                if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
+                   stillLensCorrection != grade.geometry.rawLensCorrection {
+                    loadStill(selection)
+                } else if (oldValue.input == .cameraRaw) != (grade.input == .cameraRaw) {
+                    // Develop again for Camera or Lutty Scene RAW rendering, keeping the lens setting on screen.
+                    loadStill(selection, lensCorrection: stillLensCorrection)
+                }
             }
             if oldValue.input != grade.input || oldValue.rendering != grade.rendering ||
                 oldValue.look?.id != grade.look?.id ||
@@ -664,8 +671,10 @@ final class Workspace: ObservableObject {
     var decodedFrame: (input: InputProfile, image: CIImage)?
     var stillImage: CIImage?
     /// The RAW still developed at full resolution, used where the viewer magnifies the reduced preview.
-    var fullResolutionStill: (url: URL, lensCorrection: Bool, image: CIImage)?
+    var fullResolutionStill: (url: URL, lensCorrection: Bool, input: InputProfile, image: CIImage)?
     var fullResolutionStillTask: Task<Void, Never>?
+    /// The input `stillImage` was developed for: Display, or `cameraRaw` for a RAW developed as scene light.
+    var stillInput = InputProfile.display
     var orientation = CGAffineTransform.identity
     /// Clean aperture, orientation and natural size, shared with export.
     var videoGeometry: VideoFrameGeometry?
@@ -705,6 +714,8 @@ final class Workspace: ObservableObject {
     private var playerRateObservation: NSKeyValueObservation?
     var endObservation: NSObjectProtocol?
     var isVideo: Bool { selection.map(GradeEngine.isVideo) ?? false }
+    /// A Sony RAW still, which can develop with macOS's rendering or as linear scene light.
+    var isRawStill: Bool { selection.map { !GradeEngine.isVideo($0) && $0.pathExtension.lowercased() == "arw" } ?? false }
     var viewerPlaysContinuously: Bool { isVideo && (player.rate != 0 || seeking || bufferedPlaybackActive) }
 
     func requestViewerRedraw() {
@@ -770,11 +781,14 @@ final class Workspace: ObservableObject {
             return ("Change Crop", .picture)
         }
         if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
+        if original.input != grade.input, original.input == .cameraRaw || grade.input == .cameraRaw {
+            return ("Change RAW Rendering", .styles)
+        }
         if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id {
             return ("Change Input Style", .styles)
         }
         if original.rendering != grade.rendering {
-            return ("Change Log Rendering", .styles)
+            return (grade.input == .cameraRaw ? "Change RAW Rendering" : "Change Log Rendering", .styles)
         }
         if original.autoMode != grade.autoMode { return ("Change Auto", .styles) }
         return ("Edit Style Layers", .styles)
@@ -829,12 +843,9 @@ final class Workspace: ObservableObject {
             if comparable == next {
                 let oldTexture = old.texture ?? StyleTexture()
                 let texture = next.texture ?? StyleTexture()
-                if oldTexture.glow != texture.glow, oldTexture.grain == texture.grain {
-                    return "glow." + next.id.uuidString
-                }
-                if oldTexture.grain != texture.grain, oldTexture.glow == texture.glow {
-                    return "grain." + next.id.uuidString
-                }
+                let changed = [(oldTexture.glow != texture.glow, "glow."), (oldTexture.grain != texture.grain, "grain."),
+                               (oldTexture.halation != texture.halation, "halation.")].filter(\.0)
+                if changed.count == 1 { return changed[0].1 + next.id.uuidString }
             }
         }
         if original.textOverlays != grade.textOverlays,

@@ -7,6 +7,8 @@ actor StyleThumbnailRenderer {
     struct Photo: Sendable {
         let revision: Int
         let image: CIImage
+        /// How the photo was developed: a RAW developed as scene light needs the scene rendering.
+        var input: InputProfile = .display
     }
 
     private lazy var engine = GradeEngine()
@@ -40,6 +42,7 @@ actor StyleThumbnailRenderer {
         grade.autoMode = .off
         grade.look = look
         grade.strength = 1
+        if let photo { grade.input = photo.input }
         let graded = engine.render(source, with: grade)
         guard let image = engine.context.createCGImage(graded, from: graded.extent,
                                                        format: .RGBA8, colorSpace: GradeEngine.sRGB) else { return nil }

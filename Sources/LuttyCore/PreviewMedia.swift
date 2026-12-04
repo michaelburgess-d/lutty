@@ -36,19 +36,24 @@ public enum PreviewMedia {
             return abs(max(extent.width, extent.height) - GradeEngine.rawPreviewLongEdge) < 2
         }
 
-        public func openStill(_ url: URL, using engine: GradeEngine, lensCorrection: Bool = true) throws -> CIImage {
+        public func openStill(_ url: URL, using engine: GradeEngine, lensCorrection: Bool = true,
+                              input: InputProfile = .display) throws -> CIImage {
             guard url.pathExtension.lowercased() == "arw" else {
                 return try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
             }
-            // The recipe represents GradeEngine's default RAW development at its preview scale.
-            let key = try? PreviewCache.Key(source: url, variant: lensCorrection ? "developed-raw-v1" : "developed-raw-unprofiled-v1",
-                                            longEdge: Int(GradeEngine.rawPreviewLongEdge))
+            // The recipe represents GradeEngine's RAW development at its preview scale. Linear scene development
+            // keeps light above display white, which the half-float extended-linear store preserves.
+            let scene = input == .cameraRaw
+            let variant = (scene ? "developed-raw-scene" : "developed-raw")
+                + (lensCorrection ? "-v1" : "-unprofiled-v1")
+            let key = try? PreviewCache.Key(source: url, variant: variant, longEdge: Int(GradeEngine.rawPreviewLongEdge))
             let (cached, revision) = lock.withLock {
                 (key.flatMap(cachedImage(for:)), generation)
             }
             if let cached { return cached }
 
-            let developed = try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
+            let developed = try engine.openStill(url, preview: true, lensCorrection: lensCorrection,
+                                                 input: scene ? .cameraRaw : .display)
             try Task.checkCancellation()
             let image = Self.materializeHalfFloat(developed, using: engine)
             guard let key else { return image }
@@ -97,10 +102,11 @@ public enum PreviewMedia {
     }
 
     /// Returns the default input profile for a media file when opening or resetting edits.
-    /// Stills always stay Display so preview and export never develop a still as video log.
+    /// A still never develops as video log: it stays Display unless it is a Sony RAW whose folder default
+    /// is RAW scene development.
     public static func defaultInput(for source: URL, inherited: InputProfile?) -> InputProfile {
-        guard GradeEngine.isVideo(source) else { return .display }
-        return inherited ?? MediaFiles.input(for: source)
+        guard GradeEngine.isVideo(source) else { return inherited?.supported(for: source) ?? .display }
+        return (inherited ?? MediaFiles.input(for: source)).supported(for: source)
     }
 
     /// Uses the embedded photo thumbnail when available, or the first displayed video frame.

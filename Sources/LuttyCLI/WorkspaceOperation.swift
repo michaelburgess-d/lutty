@@ -301,7 +301,13 @@ struct WorkspaceOperation {
             if let strength = command["strength"] { grade.strength = try parseStrength(strength) }
         case "grade input":
             let profile = try command.choice(args[0], from: InputProfile.allCases.map(\.cliName), label: "input")
-            if profile != "display", !GradeEngine.isVideo(URL(fileURLWithPath: file)) {
+            let source = URL(fileURLWithPath: file)
+            if profile == InputProfile.cameraRaw.cliName {
+                guard InputProfile.cameraRaw.supported(for: source) == .cameraRaw else {
+                    throw CLIError.usage("Camera RAW scene input requires a Sony RAW (.arw) still.")
+                }
+                guard command["lut"] == nil else { throw CLIError.usage("An input style applies to log input.") }
+            } else if profile != "display", !GradeEngine.isVideo(source) {
                 throw CLIError.usage("Log input requires a video.")
             }
             if let lut = command["lut"] {
@@ -312,7 +318,9 @@ struct WorkspaceOperation {
                 grade.inputLut = selected.path
             } else { grade.inputLut = nil }
             if let rendering = command["rendering"] {
-                guard profile != "display" else { throw CLIError.usage("Rendering applies to log input.") }
+                guard profile != "display" else {
+                    throw CLIError.usage("Rendering applies to log and camera RAW scene input.")
+                }
                 grade.rendering = try command.choice(rendering, from: LogRendering.allCases.map(\.rawValue), label: "rendering")
             }
             grade.input = InputProfile(cliName: profile)?.rawValue ?? InputProfile.display.rawValue
@@ -917,7 +925,8 @@ struct WorkspaceOperation {
             let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
             let plan = try await ProductionExport.plan(source: file, grade: grade, destination: URL(fileURLWithPath: output).appendingPathExtension(ext),
                                                        preset: preset.id, aspect: aspect, settings: settings)
-            padding = abs(plan.crop.width / plan.crop.height - Double(plan.width) / Double(plan.height)) > 0.005
+            // A matte borders the picture even when the aspects match.
+            padding = plan.padsPicture
             var previewGrade = frame.isGap ? Grade() : grade
             previewGrade.textOverlays = grade.textOverlays
             frameImage = ProductionExport.renderPreview(frame.image, plan: plan, grade: previewGrade,

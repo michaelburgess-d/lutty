@@ -19,16 +19,35 @@ public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable 
     case slog3Gamut3
     /// Apple Log (iPhone 15 Pro and later) in BT.2020 primaries.
     case appleLog
+    /// A Sony RAW still developed to linear scene light by Core Image and rendered by Lutty's scene curve,
+    /// like camera log. `display` keeps Core Image's own RAW rendering.
+    case cameraRaw
+
+    /// The profiles a video can use.
+    public static let videoProfiles: [InputProfile] = allCases.filter { $0 != .cameraRaw }
+    /// The profiles a Sony RAW still can use.
+    public static let rawStillProfiles: [InputProfile] = [.display, .cameraRaw]
 
     public var id: Self { self }
-    public var isLog: Bool { self != .display }
+    /// Camera log video: S-Log3, or Apple Log re-encoded as S-Log3 for the scene kernel.
+    public var isLog: Bool { self != .display && self != .cameraRaw }
+    /// Scene light that Lutty's rendering develops: camera log or a linearly developed RAW.
+    public var isSceneReferred: Bool { isLog || self == .cameraRaw }
     public var title: String {
         switch self {
         case .display: "Display"
         case .slog3Cine: "S-Log3 / S-Gamut3.Cine"
         case .slog3Gamut3: "S-Log3 / S-Gamut3"
         case .appleLog: "Apple Log / Rec.2020"
+        case .cameraRaw: "Camera RAW (Scene)"
         }
+    }
+
+    /// The nearest profile this source supports: log profiles need a video and the RAW scene profile
+    /// needs a Sony RAW still. Anything else falls back to Display.
+    public func supported(for source: URL) -> InputProfile {
+        if GradeEngine.isVideo(source) { return self == .cameraRaw ? .display : self }
+        return self == .cameraRaw && source.pathExtension.lowercased() == "arw" ? .cameraRaw : .display
     }
 }
 
@@ -220,8 +239,13 @@ public struct Grade: Sendable {
                       width: bounds.width / size.width, height: bounds.height / size.height)
     }
 
-    /// Lutty's own rendering develops log sources that have no technical input LUT.
-    public var rendersScene: Bool { input.isLog && technicalLook?.canBeTechnical != true }
+    /// Lutty's own rendering develops log sources that have no technical input LUT, and RAW scene light.
+    public var rendersScene: Bool {
+        input == .cameraRaw || (input.isLog && technicalLook?.canBeTechnical != true)
+    }
+
+    /// The scene level the rendering takes to display white before any gain.
+    var sceneWhite: Float { input == .cameraRaw ? SceneRendering.rawWhite : SceneRendering.defaultWhite }
 
     public init() {}
 }
@@ -250,13 +274,21 @@ public struct GradeEngine: Sendable {
     }
 
     /// `lensCorrection` applies the lens profile embedded in a RAW file. Core Image has it on by default.
-    public func openStill(_ url: URL, preview: Bool = false, lensCorrection: Bool = true) throws -> CIImage {
+    /// With the `cameraRaw` input a RAW develops to linear scene light, with no global or local tone curve and
+    /// with Core Image's default extended range, so highlights above display white survive for the scene curve.
+    public func openStill(_ url: URL, preview: Bool = false, lensCorrection: Bool = true,
+                          input: InputProfile = .display) throws -> CIImage {
         if url.pathExtension.lowercased() == "arw" {
             guard let filter = CIRAWFilter(imageURL: url) else {
                 throw LuttyError.message("macOS could not open this Sony RAW file.")
             }
             if filter.isLensCorrectionSupported, filter.isLensCorrectionEnabled != lensCorrection {
                 filter.isLensCorrectionEnabled = lensCorrection
+            }
+            if input == .cameraRaw {
+                filter.boostAmount = 0
+                filter.extendedDynamicRangeAmount = 1
+                if filter.isLocalToneMapSupported { filter.localToneMapAmount = 0 }
             }
             if preview {
                 let size = filter.nativeSize
@@ -278,6 +310,21 @@ public struct GradeEngine: Sendable {
 
     public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,
                        showFullCanvas: Bool = false) -> CIImage {
+        let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas)
+        let result = rendered.applyingGrain(at: time)
+        guard includeText, !grade.textOverlays.isEmpty else { return result }
+        if let frame = rendered.textFrame {
+            guard !frame.isNull, !frame.isEmpty else { return result }
+            return compositeText(over: result.cropped(to: frame), overlays: grade.textOverlays, at: time)
+                .composited(over: result)
+        }
+        return compositeText(over: result, overlays: grade.textOverlays, at: time)
+    }
+
+    /// The graded, cropped picture before film grain and text. Grain is returned as a separate amount map in
+    /// the picture's coordinates, so an export can place it like the picture and add it at output resolution.
+    func renderPicture(_ image: CIImage, with grade: Grade, at time: Double? = nil,
+                       showFullCanvas: Bool = false) -> RenderedPicture {
         var result: CIImage
         var picture = grade.picture
         var auto: AutoAdjustment?
@@ -285,19 +332,28 @@ public struct GradeEngine: Sendable {
            grade.autoMode == .folderDefault || grade.autoMode == adjustment.mode {
             auto = adjustment
         }
+        let resolve: (String) -> Cube? = { key in grade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
+        let sourceFraming = grade.framing(in: image.extent)
+        let sourceCrop = showFullCanvas ? sourceFraming.canvas : grade.cropBounds(in: image.extent)
         if grade.rendersScene {
-            // Auto, exposure, warmth and tint act on scene light, ahead of the rendering curve.
-            result = renderScene(image, with: grade, auto: auto)
+            // Auto, exposure, warmth and tint scale scene light, and Contrast, Highlights and Shadows shape the
+            // scene curve, ahead of the rendering. Glow and halation bloom from scene light before the curve.
+            let bloom = sceneBloom(image, with: grade, auto: auto, at: time, referenceBounds: sourceCrop,
+                                   resolve: resolve)
+            result = renderScene(image, with: grade, auto: auto, bloom: bloom)
             picture.exposure = 0
             picture.warmth = 0
             picture.tint = 0
+            picture.contrast = 0
+            picture.highlights = 0
+            picture.shadows = 0
         } else {
             result = normalize(image, with: grade)
             if let auto { result = auto.apply(to: result) }
         }
         let framing = grade.framing(in: result.extent)
         // Optical corrections describe the lens, so they act on the normalized picture, ahead of the colour
-        // edits, the look and the grain that the style layers add.
+        // edits, the look and the texture that the style layers add.
         if grade.geometry.removeVignetting || grade.geometry.removeFringing {
             result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
                                                   removeFringing: grade.geometry.removeFringing)
@@ -308,23 +364,24 @@ public struct GradeEngine: Sendable {
         }
         let delivered = grade.cropBounds(in: result.extent)
         let crop = showFullCanvas ? framing.canvas : delivered
-        result = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop) { key in
-            grade.layerStyles[key] ?? StockLook.namedLayerStyles[key]
+        let layered = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop,
+                                       bloomsFromSceneLight: grade.rendersScene, resolve: resolve)
+        result = layered.image
+        var grain = layered.grain
+        if !grade.geometry.isSpatialIdentity {
+            result = framing.apply(to: result)
+            grain = grain.map(framing.apply(to:))
         }
-        if !grade.geometry.isSpatialIdentity { result = framing.apply(to: result) }
-        result = result.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+        let toOrigin = CGAffineTransform(translationX: -crop.minX, y: -crop.minY)
+        result = result.cropped(to: crop).transformed(by: toOrigin)
         // Vignette applies after geometry and crop so it is centred on the delivered frame.
         result = applyVignette(result, amount: grade.picture.vignette)
-        guard includeText, !grade.textOverlays.isEmpty else { return result }
-        if showFullCanvas, grade.cropRectangle != nil {
-            // While the whole canvas is shown for editing, lay text out in the frame it will be delivered in, so
-            // it does not jump when the crop is applied.
-            let frame = delivered.offsetBy(dx: -crop.minX, dy: -crop.minY).intersection(result.extent)
-            guard !frame.isNull, !frame.isEmpty else { return result }
-            return compositeText(over: result.cropped(to: frame), overlays: grade.textOverlays, at: time)
-                .composited(over: result)
-        }
-        return compositeText(over: result, overlays: grade.textOverlays, at: time)
+        // While the whole canvas is shown for editing, text is laid out in the frame it will be delivered in, so it
+        // does not jump when the crop is applied.
+        let textFrame = showFullCanvas && grade.cropRectangle != nil
+            ? delivered.offsetBy(dx: -crop.minX, dy: -crop.minY).intersection(result.extent) : nil
+        return RenderedPicture(picture: result, grain: grain.map { $0.cropped(to: crop).transformed(by: toOrigin) },
+                               textFrame: textFrame)
     }
 
     public func viewport(_ graded: CIImage, size: CGSize, zoom: Double, pan: CGSize,

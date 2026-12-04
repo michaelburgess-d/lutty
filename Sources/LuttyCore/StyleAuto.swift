@@ -69,16 +69,22 @@ public struct AutoAdjustment: Codable, Equatable, Sendable {
         return (gains * exp2(exposureStops), mode.usesTone ? blackPoint : 0, mode.usesColor ? 0.15 : 0)
     }
 
+    /// Auto for a display source: white-balance gains, exposure, the tone curve when Auto
+    /// sets tone, and Oklab vibrance when it sets colour.
+    var displayTerms: (gains: SIMD3<Float>, exposure: Float, curve: AutoDisplayCurve?, vibrance: Float)? {
+        guard mode.usesColor || mode.usesTone, sampleCount > 0, whiteBalanceGains.count == 3 else { return nil }
+        return (SIMD3(whiteBalanceGains[0], whiteBalanceGains[1], whiteBalanceGains[2]), exp2(exposureStops),
+                mode.usesTone ? displayCurve : nil, mode.usesColor ? 0.15 : 0)
+    }
+
     func apply(to image: CIImage) -> CIImage {
-        guard mode.usesColor || mode.usesTone, sampleCount > 0, whiteBalanceGains.count == 3 else { return image }
-        let gains = CIVector(x: CGFloat(whiteBalanceGains[0]), y: CGFloat(whiteBalanceGains[1]),
-                             z: CGFloat(whiteBalanceGains[2]))
+        guard let terms = displayTerms else { return image }
         let curve = displayCurve
         let curveVector = CIVector(x: CGFloat(curve.x2), y: CGFloat(curve.y2),
                                    z: CGFloat(curve.m0), w: CGFloat(curve.m1))
         return StyleKernels.apply(StyleKernels.auto, to: image, arguments: [
-            gains, NSNumber(value: exp2(exposureStops)), curveVector, NSNumber(value: curve.m2),
-            NSNumber(value: mode.usesTone ? 1.0 : 0.0), NSNumber(value: mode.usesColor ? 0.15 : 0.0),
+            StyleKernels.vector(terms.gains), NSNumber(value: terms.exposure), curveVector, NSNumber(value: curve.m2),
+            NSNumber(value: terms.curve == nil ? 0.0 : 1.0), NSNumber(value: terms.vibrance),
         ])
     }
 }
@@ -139,15 +145,15 @@ public extension GradeEngine {
     func analyze(source: URL, with grade: Grade) async throws -> AutoAdjustment {
         let video = Self.isVideo(source)
         var inputGrade = grade
-        if !video {
-            inputGrade.input = .display
-            inputGrade.technicalLook = nil
-        }
+        inputGrade.input = grade.input.supported(for: source)
+        if !video { inputGrade.technicalLook = nil }
         let mode = grade.autoMode.resolved(for: source, input: inputGrade.input)
         let scope: AutoAdjustment.Scope = video ? .clip : .still
         guard mode != .off else { return AutoAdjustment(mode: .off, scope: scope, sampleCount: 0) }
         if !video {
-            return measureAuto(try openStill(source, preview: true), with: inputGrade, mode: mode, scope: scope)
+            let still = try openStill(source, preview: true, lensCorrection: grade.geometry.rawLensCorrection,
+                                      input: inputGrade.input)
+            return measureAuto(still, with: inputGrade, mode: mode, scope: scope)
         }
 
         let clip = try await MediaFormats.prepareVideo(source)
@@ -185,17 +191,17 @@ public extension GradeEngine {
         // Pool pre-exposure samples across all sampled frames and derive all Auto
         // parameters jointly so black/white/peak stay in the same post-exposure units.
         return Self.autoAdjustment(samples: frameSamples.flatMap { $0 }, frameCount: frameSamples.count,
-                                   isSceneReferred: inputGrade.rendersScene, mode: mode, scope: scope)
+                                   isSceneReferred: inputGrade.rendersScene, sceneWhite: inputGrade.sceneWhite,
+                                   mode: mode, scope: scope)
     }
 
     /// Resolve source defaults and attach analysis once, before preview or export.
     /// Clear a prior adjustment when the source, input profile, or technical LUT changes.
     func preparedGrade(for source: URL, with grade: Grade) async throws -> Grade {
         var prepared = grade
-        if !Self.isVideo(source) {
-            prepared.input = .display
-            prepared.technicalLook = nil
-        }
+        prepared.input = grade.input.supported(for: source)
+        if !Self.isVideo(source) { prepared.technicalLook = nil }
+        if prepared.input != grade.input { prepared.autoAdjustment = nil }
         prepared.autoMode = grade.autoMode.resolved(for: source, input: prepared.input)
         if prepared.autoMode == .off {
             prepared.autoAdjustment = nil
@@ -211,8 +217,8 @@ public extension GradeEngine {
         guard !samples.isEmpty else {
             return AutoAdjustment(mode: mode, scope: scope, sampleCount: 0)
         }
-        return Self.autoAdjustment(samples: samples, frameCount: 1,
-                                   isSceneReferred: grade.rendersScene, mode: mode, scope: scope)
+        return Self.autoAdjustment(samples: samples, frameCount: 1, isSceneReferred: grade.rendersScene,
+                                   sceneWhite: grade.sceneWhite, mode: mode, scope: scope)
     }
 
     internal func measureFrameSamples(_ image: CIImage, with grade: Grade) -> [SIMD3<Float>] {
@@ -254,8 +260,12 @@ public extension GradeEngine {
         return samples
     }
 
+    /// `sceneWhite` is the scene level the rendering takes to display white. The clip guard and the
+    /// exposure headroom scale with it, so a RAW's lower white is protected like the S-Log3 clip.
     internal static func autoAdjustment(samples: [SIMD3<Float>], frameCount: Int, isSceneReferred: Bool,
+                                        sceneWhite: Float = SceneRendering.defaultWhite,
                                         mode: AutoMode, scope: AutoAdjustment.Scope) -> AutoAdjustment {
+        let whiteScale = sceneWhite / SceneRendering.defaultWhite
         guard !samples.isEmpty else {
             return AutoAdjustment(mode: mode, scope: scope, sampleCount: frameCount)
         }
@@ -267,7 +277,7 @@ public extension GradeEngine {
         if mode.usesColor {
             // Confidence-weighted neutral-candidate gray-world: ignore dark, near-clipped,
             // and highly saturated pixels, shrink by neutral support, and cap tint & R/B shift.
-            let clipPeak: Float = isSceneReferred ? 8.0 : 0.92
+            let clipPeak: Float = isSceneReferred ? 8.0 * whiteScale : 0.92
             let minLuma = max(floor, 0.005)
             var sum = SIMD3<Double>.zero
             var weightTotal = 0.0
@@ -319,7 +329,7 @@ public extension GradeEngine {
         let rawStops = log2(target / max(geoMean, 0.002))
         var stops = min(1.2, max(-1.5, rawStops * 0.60))
         if stops > 0, p99 > 0.01 {
-            let headroom: Float = isSceneReferred ? 6.0 : 0.95
+            let headroom: Float = isSceneReferred ? 6.0 * whiteScale : 0.95
             stops = min(stops, max(0, log2(headroom / p99)))
         }
         let exposure = exp2(stops)

@@ -49,7 +49,8 @@ enum GenerationMedia {
 
     static func grade(for frame: GenerationReference.VideoFrame) throws -> Grade {
         guard frame.seconds.isFinite, frame.seconds >= 0,
-              frame.exposure.isFinite, frame.warmth.isFinite else {
+              frame.exposure.isFinite, frame.warmth.isFinite, frame.tint.isFinite,
+              InputProfile.videoProfiles.contains(frame.input) else {
             throw GenerationError.invalidRequest("Choose a valid video frame reference.")
         }
         var grade = Grade()
@@ -58,6 +59,7 @@ enum GenerationMedia {
         grade.autoMode = .off
         grade.picture.exposure = frame.exposure
         grade.picture.warmth = frame.warmth
+        grade.picture.tint = frame.tint
         if let lutURL = frame.technicalLUT {
             guard lutURL.isFileURL else {
                 throw GenerationError.invalidRequest("Technical LUT must be a local file.")

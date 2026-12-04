@@ -70,6 +70,7 @@ enum GenerationCommands {
                     if let technicalLUT = frame.technicalLUT { result["technicalLUT"] = technicalLUT.path }
                     if frame.exposure != 0 { result["exposure"] = frame.exposure }
                     if frame.warmth != 0 { result["warmth"] = frame.warmth }
+                    if frame.tint != 0 { result["tint"] = frame.tint }
                 }
                 return result
             case "generate jobs":
@@ -127,7 +128,8 @@ enum GenerationCommands {
                     rendering: frame.rendering,
                     technicalLUT: try frame.technicalLUT.map { try localURL($0, relativeTo: folder) },
                     exposure: frame.exposure,
-                    warmth: frame.warmth
+                    warmth: frame.warmth,
+                    tint: frame.tint
                 )
             }
             return GenerationReference(file: try localURL(reference.file, relativeTo: folder), role: reference.role,
@@ -184,10 +186,12 @@ enum GenerationCommands {
                 ? decision?.inputLut.map { URL(fileURLWithPath: $0) } : nil
             let exposure = decision?.picture?.exposure ?? 0
             let warmth = decision?.picture?.warmth ?? 0
+            let tint = decision?.picture?.tint ?? 0
             kind = .image
             reference = .init(file: file, role: .reference,
                               videoFrame: .init(seconds: time, input: input, rendering: rendering,
-                                                technicalLUT: technicalLUT, exposure: exposure, warmth: warmth))
+                                                technicalLUT: technicalLUT, exposure: exposure, warmth: warmth,
+                                                tint: tint))
         case "clip":
             guard file.pathExtension.lowercased() == "mp4" else {
                 throw CLIError.usage("Full-clip cleanup requires an MP4 file.")

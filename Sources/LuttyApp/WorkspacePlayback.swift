@@ -542,23 +542,26 @@ extension Workspace {
         guard let url = selection, !isVideo, url.pathExtension.lowercased() == "arw" else { return nil }
         // Match the lens setting the shown preview was developed with, which a Picture draft can override.
         let lensCorrection = stillLensCorrection ?? grade.geometry.rawLensCorrection
-        if let entry = fullResolutionStill, entry.url == url, entry.lensCorrection == lensCorrection {
+        // Develop like the preview: macOS's RAW rendering, or linear scene light for Lutty's scene rendering.
+        let input = stillInput
+        if let entry = fullResolutionStill, entry.url == url, entry.lensCorrection == lensCorrection,
+           entry.input == input {
             return entry.image
         }
         guard fullResolutionStillTask == nil else { return nil }
         let engine = previewEngine
         fullResolutionStillTask = Task { [weak self] in
             let request = Task.detached(priority: .userInitiated) { () -> CIImage? in
-                try? engine.openStill(url, preview: false, lensCorrection: lensCorrection)
+                try? engine.openStill(url, preview: false, lensCorrection: lensCorrection, input: input)
                     .insertingIntermediate(cache: true)
             }
             let image = await withTaskCancellationHandler(operation: { await request.value },
                                                           onCancel: { request.cancel() })
             guard let self, !Task.isCancelled else { return }
             self.fullResolutionStillTask = nil
-            guard let image, self.selection == url,
+            guard let image, self.selection == url, self.stillInput == input,
                   (self.stillLensCorrection ?? self.grade.geometry.rawLensCorrection) == lensCorrection else { return }
-            self.fullResolutionStill = (url, lensCorrection, image)
+            self.fullResolutionStill = (url, lensCorrection, input, image)
             self.requestViewerRedraw()
         }
         return nil

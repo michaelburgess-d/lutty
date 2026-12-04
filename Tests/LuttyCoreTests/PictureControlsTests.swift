@@ -330,7 +330,8 @@ private let extremes: [Double] = [-1, 0, 1]
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func vibranceScalesPerceptualChromaByHowMutedAColourIs() {
     let engine = GradeEngine()
-    let muted = SIMD3<Float>(0.55, 0.47, 0.42)
+    // A muted blue-gray: the muted beige used before is skin-hued, and skin now gets less boost.
+    let muted = SIMD3<Float>(0.42, 0.47, 0.55)
     let skin = SIMD3<Float>(0.78, 0.57, 0.46)
     let vivid = SIMD3<Float>(0.9, 0.25, 0.1)
     let primary = SIMD3<Float>(1, 0, 0)
@@ -348,9 +349,9 @@ private let extremes: [Double] = [-1, 0, 1]
         #expect(after.min() >= 0 && after.max() <= 1.001)
         gains.append(b.chroma / a.chroma)
     }
-    // Muted colours gain the most, vivid colours little, and a full primary nothing.
+    // Muted colours gain the most, skin 40% of its boost, vivid colours little, and a full primary nothing.
     #expect(gains[0] > 1.6 && gains[0] < 1.9)
-    #expect(gains[1] > 1.35 && gains[1] < gains[0])
+    #expect(gains[1] > 1.15 && gains[1] < 1.3)
     #expect(gains[2] > 1.0 && gains[2] < 1.2)
     #expect(abs(gains[3] - 1) < 0.01)
     #expect(simd_reduce_max(simd_abs(boosted[3] - primary)) < 0.002)
@@ -750,7 +751,8 @@ private let extremes: [Double] = [-1, 0, 1]
     @Test func transparentFormatsKeepTransparentPadding() throws {
         let engine = GradeEngine()
         let source = white(1500, 1000)
-        for fill in ["color", "blur", "matte"] {
+        // A matte is a border and frames transparent formats too (ExportFillColourTests).
+        for fill in ["color", "blur"] {
             let plan = try makePlan(source: Self.still, preset: "custom",
                                 settings: ["fill": fill, "format": "png", "aspect": "1:1", "longEdge": "501"],
                                 bounds: source.extent, ext: "png")

@@ -344,7 +344,10 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate func apply(to grade: inout Grade, styles resolved: [String: ResolvedAutomationStyle],
                            isVideo: Bool, sourceDuration: Double?) throws {
         guard isVideo || !requiresVideo else { throw LuttyError.message("This edit requires a video.") }
-        if let input, let profile = InputProfile(rawValue: input), grade.input != profile {
+        // RAW scene development applies only to stills; a video keeps its input. Rendering falls back to
+        // Display for a still that is not a Sony RAW.
+        if let input, let profile = InputProfile(rawValue: input), grade.input != profile,
+           !(profile == .cameraRaw && isVideo) {
             grade.input = profile
             grade.autoAdjustment = nil
         }
@@ -438,6 +441,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             .init("name", \.name), .init("style", \.styleKey), .init("strength", \.strength),
             .init("enabled", \.enabled), .init("mask", \.mask), .init("strokes", \.strokes),
             .init("glow", \.automationGlow), .init("grain", \.automationGrain),
+            .init("halation", \.automationHalation),
         ]
     }
 
@@ -467,6 +471,15 @@ private extension StyleLayerDecision {
         set {
             var value = texture ?? StyleTexture()
             value.grain = newValue
+            texture = value
+        }
+    }
+
+    var automationHalation: Double {
+        get { texture?.halation ?? 0 }
+        set {
+            var value = texture ?? StyleTexture()
+            value.halation = newValue
             texture = value
         }
     }

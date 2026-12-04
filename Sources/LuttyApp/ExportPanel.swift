@@ -209,6 +209,10 @@ struct ExportPanel: View {
                 LuttyPicker("Fill", selection: $workspace.exportFill,
                             choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
                 Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                if workspace.exportFill == .color, workspace.exportPreviewPlan?.preservesAlpha != true {
+                    ColorPicker("Fill color", selection: fillColor, supportsOpacity: false)
+                        .help("The color around the picture when its shape differs from the output frame.")
+                }
                 if workspace.exportFill == .matte {
                     HStack {
                         Text("Matte border").font(LuttyTheme.secondaryFont)
@@ -262,10 +266,12 @@ struct ExportPanel: View {
 
     private var fillDetail: String {
         if workspace.exportPreviewPlan?.preservesAlpha == true {
-            return "PNG and TIFF keep empty space transparent. Fill applies to JPEG and video."
+            return workspace.exportFill == .matte
+                ? "Frames the picture with a border. Inside the matte, PNG and TIFF keep transparency."
+                : "PNG and TIFF keep empty space transparent. Color and Blur apply to JPEG and video."
         }
         switch workspace.exportFill {
-        case .color: return "Pads empty space with black, or with the JPEG background of a custom still."
+        case .color: return "Pads empty space with the fill color. Black pads a custom JPEG with its background."
         case .blur: return "Pads empty space with a blurred, darkened copy of the picture."
         case .matte: return "Frames the picture with a border, sized as a share of the output’s short edge."
         }
@@ -278,6 +284,22 @@ struct ExportPanel: View {
         } set: { proposed in
             let next = min(0.2, max(0, (proposed * 100).rounded() / 100))
             if next != workspace.exportMatteWidth { workspace.exportMatteWidth = next }
+        }
+    }
+
+    private var fillColor: Binding<Color> {
+        Binding {
+            let rgb = UInt32(workspace.exportFillColor, radix: 16) ?? 0
+            return Color(red: Double((rgb >> 16) & 255) / 255,
+                         green: Double((rgb >> 8) & 255) / 255,
+                         blue: Double(rgb & 255) / 255)
+        } set: { color in
+            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            let channels = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map {
+                Int((min(1, max(0, $0)) * 255).rounded())
+            }
+            let hex = String(format: "%02x%02x%02x", channels[0], channels[1], channels[2])
+            if hex != workspace.exportFillColor { workspace.exportFillColor = hex }
         }
     }
 

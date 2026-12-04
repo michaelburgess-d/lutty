@@ -189,6 +189,8 @@ extension Workspace {
                 settings["matteWidth"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), exportMatteWidth)
                 settings["matteColor"] = exportMatteColor
             }
+        } else if exportAspect == .keep && exportFillColor != "000000" {
+            settings["fillColor"] = exportFillColor
         }
         if exportTarget == .highDefVideo && highDefCodec != "prores" { settings["codec"] = highDefCodec }
         if exportTarget == .highDefVideo && video && highDefDynamicRange != .sdr {

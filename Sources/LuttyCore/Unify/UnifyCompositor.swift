@@ -325,7 +325,9 @@ final class UnifyCompositor {
 
     /// Open a still the way the editor and exporter do, honouring the grade's RAW lens correction.
     func openStill(_ source: UnifySource, preview: Bool = false) throws -> CIImage {
-        try engine.openStill(source.url, preview: preview, lensCorrection: source.grade.geometry.rawLensCorrection)
+        // A RAW set to Lutty's scene rendering develops as linear light, which the grade's scene curve expects.
+        try engine.openStill(source.url, preview: preview, lensCorrection: source.grade.geometry.rawLensCorrection,
+                             input: source.grade.input.supported(for: source.url))
     }
 
     /// Render once to a bitmap so per-frame work is only a transform and a composite.

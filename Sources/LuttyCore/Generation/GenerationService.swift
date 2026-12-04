@@ -265,7 +265,8 @@ public actor GenerationService {
             guard reference.file.isFileURL else { return false }
             if let frame = reference.videoFrame {
                 return frame.seconds.isFinite && frame.seconds >= 0 &&
-                    frame.exposure.isFinite && frame.warmth.isFinite &&
+                    frame.exposure.isFinite && frame.warmth.isFinite && frame.tint.isFinite &&
+                    InputProfile.videoProfiles.contains(frame.input) &&
                     frame.technicalLUT?.isFileURL != false &&
                     reference.role != .sourceVideo &&
                     GradeEngine.isVideo(reference.file)

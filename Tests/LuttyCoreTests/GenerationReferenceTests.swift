@@ -128,7 +128,7 @@ import Testing
         #expect(parity.max < 1e-4)
     }
 
-    @Test(.tags(.media), .mediaTest) func inputStageExposureAndWarmthApplyAndMatchViewerExport() async throws {
+    @Test(.tags(.media), .mediaTest) func inputStageExposureWarmthAndTintApplyAndMatchViewerExport() async throws {
         let engine = GradeEngine()
         let baselineFrame = GenerationReference.VideoFrame(seconds: 0.5, input: .slog3Cine, rendering: .punchy)
         let adjustedFrame = GenerationReference.VideoFrame(
@@ -136,7 +136,8 @@ import Testing
             input: .slog3Cine,
             rendering: .punchy,
             exposure: 1.0,
-            warmth: 0.4
+            warmth: 0.4,
+            tint: 0.3
         )
 
         let baselinePixels = renderPixels(
@@ -162,6 +163,7 @@ import Testing
         expectedGrade.rendering = .punchy
         expectedGrade.picture.exposure = 1.0
         expectedGrade.picture.warmth = 0.4
+        expectedGrade.picture.tint = 0.3
         expectedGrade.autoMode = .off
         let expected = PreviewMedia.scaled(engine.render(decoded.image, with: expectedGrade, includeText: false), longEdge: 1600)
         let expectedPixels = renderPixels(expected, engine: engine)

@@ -123,6 +123,7 @@ struct StyleLayerControls: View {
             if layer.styleKey != nil {
                 DisclosureGroup("Texture") {
                     brushSlider("Glow", value: texture(layer, \.glow), range: 0...1)
+                    brushSlider("Halation", value: texture(layer, \.halation), range: 0...1)
                     brushSlider("Film Grain", value: texture(layer, \.grain), range: 0...1)
                 }
             }

@@ -38,23 +38,26 @@ public struct GenerationReference: Sendable, Codable, Equatable {
         public let technicalLUT: URL?
         public let exposure: Double
         public let warmth: Double
+        public let tint: Double
 
         public init(seconds: Double,
                     input: InputProfile = .display,
                     rendering: LogRendering = .standard,
                     technicalLUT: URL? = nil,
                     exposure: Double = 0,
-                    warmth: Double = 0) {
+                    warmth: Double = 0,
+                    tint: Double = 0) {
             self.seconds = seconds
             self.input = input
             self.rendering = rendering
             self.technicalLUT = technicalLUT
             self.exposure = exposure
             self.warmth = warmth
+            self.tint = tint
         }
 
         private enum CodingKeys: String, CodingKey {
-            case seconds, input, rendering, technicalLUT, exposure, warmth
+            case seconds, input, rendering, technicalLUT, exposure, warmth, tint
         }
 
         public init(from decoder: Decoder) throws {
@@ -65,6 +68,7 @@ public struct GenerationReference: Sendable, Codable, Equatable {
             technicalLUT = try container.decodeIfPresent(URL.self, forKey: .technicalLUT)
             exposure = try container.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
             warmth = try container.decodeIfPresent(Double.self, forKey: .warmth) ?? 0
+            tint = try container.decodeIfPresent(Double.self, forKey: .tint) ?? 0
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -75,6 +79,7 @@ public struct GenerationReference: Sendable, Codable, Equatable {
             if let technicalLUT { try container.encode(technicalLUT, forKey: .technicalLUT) }
             if exposure != 0 { try container.encode(exposure, forKey: .exposure) }
             if warmth != 0 { try container.encode(warmth, forKey: .warmth) }
+            if tint != 0 { try container.encode(tint, forKey: .tint) }
         }
     }
 

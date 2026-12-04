@@ -450,6 +450,7 @@ extension Workspace {
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "still")
         let lensCorrection = requested ?? grade.geometry.rawLensCorrection
         stillLensCorrection = lensCorrection
+        let input = grade.input.supported(for: url)
         loadTask = Task {
             var outcome = "cancelled"
             defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
@@ -457,7 +458,7 @@ extension Workspace {
                 let engine = previewEngine
                 let cache = rawPreviewCache
                 let request = Task.detached {
-                    let opened = try cache.openStill(url, using: engine, lensCorrection: lensCorrection)
+                    let opened = try cache.openStill(url, using: engine, lensCorrection: lensCorrection, input: input)
                     return (opened, PictureMetadata.focalLength35(for: url))
                 }
                 let (image, focal) = try await withTaskCancellationHandler(
@@ -466,6 +467,7 @@ extension Workspace {
                 try Task.checkCancellation()
                 detectedFocalLength35 = focal
                 stillImage = image
+                stillInput = input
                 frameRevision += 1
                 sourceSize = image.extent.size
                 requestViewerRedraw()

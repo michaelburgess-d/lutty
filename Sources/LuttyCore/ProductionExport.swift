@@ -153,6 +153,8 @@ public enum ProductionExport {
         public let fill: FillMode?
         public let matteWidth: Double?
         public let matteColor: String?
+        /// Padding colour of an opaque output with Color fill. Nil pads with black, or with a custom JPEG's background.
+        public let fillColor: String?
         public let framesPerSecond: Double?
         public let frameRate: FrameRate?
         let regridsFrameRate: Bool
@@ -193,7 +195,7 @@ public enum ProductionExport {
 
         private enum CodingKeys: String, CodingKey {
             case width, height, crop, normalizedCrop, codec, container, backend, preservesAlpha, jpegBackground
-            case fill, matteWidth, matteColor
+            case fill, matteWidth, matteColor, fillColor
             case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, jpegQuality
             case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings
             case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform, contentComplexity
@@ -213,6 +215,7 @@ public enum ProductionExport {
             fill = try container.decodeIfPresent(FillMode.self, forKey: .fill)
             matteWidth = try container.decodeIfPresent(Double.self, forKey: .matteWidth)
             matteColor = try container.decodeIfPresent(String.self, forKey: .matteColor)
+            fillColor = try container.decodeIfPresent(String.self, forKey: .fillColor)
             framesPerSecond = try container.decodeIfPresent(Double.self, forKey: .framesPerSecond)
             frameRate = try container.decodeIfPresent(FrameRate.self, forKey: .frameRate)
             regridsFrameRate = false
@@ -235,7 +238,7 @@ public enum ProductionExport {
 
         init(width: Int, height: Int, crop: CGRect, normalizedCrop: CGRect, codec: String, container: String,
              backend: String, preservesAlpha: Bool, jpegBackground: String?, fill: FillMode? = nil,
-             matteWidth: Double? = nil, matteColor: String? = nil, framesPerSecond: Double?,
+             matteWidth: Double? = nil, matteColor: String? = nil, fillColor: String? = nil, framesPerSecond: Double?,
              frameRate: FrameRate?, regridsFrameRate: Bool, duration: Double?, videoBitrate: Int?,
              audioBitrate: Int?, audioMode: DeliveryBudget.Audio, jpegQuality: Double?,
              estimatedBytes: Int64?, targetBytes: Int64?, compressionRatio: Double?,
@@ -255,6 +258,7 @@ public enum ProductionExport {
             self.fill = fill
             self.matteWidth = matteWidth
             self.matteColor = matteColor
+            self.fillColor = fillColor
             self.framesPerSecond = framesPerSecond
             self.frameRate = frameRate
             self.regridsFrameRate = regridsFrameRate
@@ -273,6 +277,16 @@ public enum ProductionExport {
             self.stillBitDepth = stillBitDepth
             self.viewingTransform = viewingTransform
             self.contentComplexity = contentComplexity
+        }
+
+        /// True when the picture does not cover the whole output: its aspect differs from the frame, or a matte
+        /// borders it. A near-aspect video frame that is covered and trimmed by a pixel or two is not padded.
+        public var padsPicture: Bool {
+            if fill == .matte, ProductionExport.matteBorder(for: CGSize(width: width, height: height), plan: self) > 0 {
+                return true
+            }
+            guard crop.width > 0, crop.height > 0, height > 0 else { return false }
+            return abs(crop.width / crop.height - Double(width) / Double(height)) > 0.005
         }
     }
 
@@ -379,7 +393,7 @@ public enum ProductionExport {
                 await progress?(.retrying)
             }
         } else {
-            let image = try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection)
+            let image = try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection, input: grade.input)
             var imageScale = 1.0
             var qualityCap = 1.0
             for attempt in 0..<6 {
@@ -438,40 +452,73 @@ public enum ProductionExport {
         render(image, plan: plan, grade: grade, engine: engine, opaque: !plan.preservesAlpha, time: time, size: size)
     }
 
+    /// How the graded picture sits in the output frame. The picture and its grain map are placed the same way.
+    private enum Placement {
+        /// The picture is the frame.
+        case same
+        /// The picture covers the frame and is trimmed by at most a couple of pixels.
+        case cover
+        /// The picture is fitted inside this rectangle, with fill or matte around it.
+        case fit(CGRect)
+
+        func place(_ image: CIImage, size: CGSize) -> CIImage? {
+            let bounds = CGRect(origin: .zero, size: size)
+            switch self {
+            case .same:
+                let extent = image.extent
+                let aligned = extent.origin == .zero ? image
+                    : image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+                return aligned.cropped(to: bounds)
+            case .cover: return ProductionExport.coverPlacement(image, size: size)
+            case .fit(let rect): return ProductionExport.fitted(image, in: rect)
+            }
+        }
+    }
+
     static func render(_ image: CIImage, plan: Plan, grade: Grade, engine: GradeEngine,
                        opaque: Bool, time: Double? = nil, pictureUnavailable: Bool = false,
                        size: CGSize? = nil) -> CIImage {
         let outputSize = CGSize(width: plan.width, height: plan.height)
         let size = size ?? outputSize
-        let canvas: CIImage
+        let bounds = CGRect(origin: .zero, size: size)
+        var canvas: CIImage
         if pictureUnavailable {
-            canvas = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size))
+            canvas = CIImage(color: .black).cropped(to: bounds)
         } else {
             var adjusted = grade
             adjusted.crop = .original
             adjusted.cropRectangle = plan.normalizedCrop
-            let graded = engine.render(image, with: adjusted, at: time, includeText: false)
+            let rendered = engine.renderPicture(image, with: adjusted, at: time)
+            let graded = rendered.picture
             let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
             // The cover rule is measured in output pixels, so a scaled preview makes the same choice.
             let coverTolerance = 2.0 * min(1, size.width / outputSize.width)
-            if opaque, plan.fill == .matte, matteBorder(for: size, plan: plan) > 0 {
+            let border = plan.fill == .matte ? matteBorder(for: size, plan: plan) : 0
+            let placement: Placement
+            if border > 0 {
                 // A matte is a border, so it frames the picture whether or not padding is needed.
-                canvas = composeFill(graded, size: size, plan: plan)
-            } else if !opaque && size == graded.extent.size {
-                canvas = graded
+                placement = .fit(bounds.insetBy(dx: border, dy: border))
             } else if size == graded.extent.size {
-                let bounds = CGRect(origin: .zero, size: size)
-                let aligned = graded.extent.origin == .zero ? graded
-                    : graded.transformed(by: CGAffineTransform(translationX: -graded.extent.minX, y: -graded.extent.minY))
-                canvas = aligned.composited(over: CIImage(color: background).cropped(to: bounds)).cropped(to: bounds)
+                placement = .same
             } else if plan.backend != "imageio", shouldCover(graded.extent.size, in: size, tolerance: coverTolerance) {
-                canvas = cover(graded, size: size, opaque: opaque, background: background)
-            } else if !opaque {
-                let bounds = CGRect(origin: .zero, size: size)
-                let clear = CIImage(color: .clear).cropped(to: bounds)
-                canvas = fitted(graded, in: bounds).map { $0.composited(over: clear).cropped(to: bounds) } ?? clear
+                placement = .cover
             } else {
-                canvas = composeFill(graded, size: size, plan: plan)
+                placement = .fit(bounds)
+            }
+            let picture = placement.place(graded, size: size)
+            let pictureRect = picture?.extent ?? bounds
+            switch placement {
+            case .same where !opaque:
+                canvas = picture ?? CIImage(color: .clear).cropped(to: bounds)
+            case .same, .cover:
+                let backdrop = CIImage(color: background).cropped(to: bounds)
+                canvas = picture.map { $0.composited(over: backdrop).cropped(to: bounds) } ?? backdrop
+            case .fit:
+                let surround = surround(graded, size: size, plan: plan, opaque: opaque, picture: pictureRect)
+                canvas = picture.map { $0.composited(over: surround).cropped(to: bounds) } ?? surround
+            }
+            if let grain = rendered.grain, let placedGrain = placement.place(grain, size: size) {
+                canvas = StyleTexture.applyGrain(to: canvas, amount: placedGrain, reference: pictureRect, at: time)
             }
         }
         return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
@@ -485,7 +532,8 @@ public enum ProductionExport {
         return min(widthError, heightError) <= tolerance
     }
 
-    private static func cover(_ graded: CIImage, size: CGSize, opaque: Bool, background: CIColor) -> CIImage {
+    /// Scales the picture to cover the frame, centred and trimmed to it.
+    fileprivate static func coverPlacement(_ graded: CIImage, size: CGSize) -> CIImage {
         let extent = graded.extent
         let bounds = CGRect(origin: .zero, size: size)
         let scale = max(size.width / extent.width, size.height / extent.height)
@@ -503,9 +551,7 @@ public enum ProductionExport {
         } else {
             scaled = clamped.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty))
         }
-        let cropped = scaled.cropped(to: bounds)
-        guard opaque else { return cropped }
-        return cropped.composited(over: CIImage(color: background).cropped(to: bounds)).cropped(to: bounds)
+        return scaled.cropped(to: bounds)
     }
 
     public static let defaultMatteWidth = 0.04
@@ -534,7 +580,7 @@ public enum ProductionExport {
     /// Resamples `image` to exactly fill its fitted rectangle, with Lanczos when shrinking. The
     /// picture's edge pixels are extended before resampling, so its border keeps full strength
     /// instead of fading into the fill.
-    private static func fitted(_ image: CIImage, in rect: CGRect) -> CIImage? {
+    fileprivate static func fitted(_ image: CIImage, in rect: CGRect) -> CIImage? {
         let extent = image.extent
         guard !extent.isInfinite, let target = fittedRect(for: extent.size, in: rect) else { return nil }
         let scaleX = target.width / extent.width
@@ -550,19 +596,34 @@ public enum ProductionExport {
         return scaled.transformed(by: CGAffineTransform(translationX: target.minX, y: target.minY)).cropped(to: target)
     }
 
-    /// Places the picture in an opaque frame whose aspect it does not share, or inside a matte.
-    private static func composeFill(_ graded: CIImage, size: CGSize, plan: Plan) -> CIImage {
+    /// What surrounds a fitted picture whose rectangle is `picture`. An opaque frame is padded with the fill. A
+    /// transparent frame stays clear, except for a matte, which borders the picture in every format; inside the
+    /// matte the picture keeps its own transparency.
+    private static func surround(_ graded: CIImage, size: CGSize, plan: Plan, opaque: Bool, picture: CGRect) -> CIImage {
         let bounds = CGRect(origin: .zero, size: size)
-        // Shows through any transparent pixels of the picture itself.
-        let backdrop = CIImage(color: jpegBackground(plan.jpegBackground)).cropped(to: bounds)
+        if plan.fill == .matte {
+            let matte = CIImage(color: jpegBackground(plan.matteColor ?? defaultMatteColor))
+            guard !opaque else { return matte.cropped(to: bounds) }
+            let clear = CIImage(color: .clear).cropped(to: bounds)
+            let strips = [
+                CGRect(x: 0, y: 0, width: size.width, height: picture.minY),
+                CGRect(x: 0, y: picture.maxY, width: size.width, height: size.height - picture.maxY),
+                CGRect(x: 0, y: picture.minY, width: picture.minX, height: picture.height),
+                CGRect(x: picture.maxX, y: picture.minY, width: size.width - picture.maxX, height: picture.height),
+            ].filter { $0.width > 0 && $0.height > 0 }
+            return strips.reduce(clear) { matte.cropped(to: $1).composited(over: $0) }.cropped(to: bounds)
+        }
+        guard opaque else { return CIImage(color: .clear).cropped(to: bounds) }
+        // The JPEG background shows through transparent pixels of the picture; the fill colour pads around it.
+        let inside = CIImage(color: jpegBackground(plan.jpegBackground)).cropped(to: picture)
+        let padding = CIImage(color: jpegBackground(plan.fillColor ?? plan.jpegBackground)).cropped(to: bounds)
+        let backdrop = inside.composited(over: padding).cropped(to: bounds)
         switch plan.fill ?? .color {
-        case .color:
-            guard let picture = fitted(graded, in: bounds) else { return backdrop }
-            return picture.composited(over: backdrop).cropped(to: bounds)
+        case .color, .matte:
+            return backdrop
         case .blur:
             let extent = graded.extent
-            guard !extent.isInfinite, extent.width > 0, extent.height > 0,
-                  let picture = fitted(graded, in: bounds) else { return backdrop }
+            guard !extent.isInfinite, extent.width > 0, extent.height > 0 else { return backdrop }
             // The same picture scaled to cover the frame. Its edges are extended before the blur,
             // so the frame edges stay as bright as the picture instead of fading toward black.
             let cover = max(size.width / extent.width, size.height / extent.height)
@@ -574,14 +635,9 @@ public enum ProductionExport {
                 .clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": radius])
                 .cropped(to: bounds)
-            let darkened = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.35)).cropped(to: bounds)
+            // Transparent pixels of the picture show the blurred surround, as the padding does.
+            return CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.35)).cropped(to: bounds)
                 .composited(over: covered)
-            return picture.composited(over: darkened).cropped(to: bounds)
-        case .matte:
-            let matte = CIImage(color: jpegBackground(plan.matteColor ?? defaultMatteColor)).cropped(to: bounds)
-            let border = matteBorder(for: size, plan: plan)
-            guard let picture = fitted(graded, in: bounds.insetBy(dx: border, dy: border)) else { return matte }
-            return picture.composited(over: matte).cropped(to: bounds)
         }
     }
 
@@ -621,6 +677,7 @@ extension ProductionExport {
         var fill: FillMode?
         var matteWidth: Double?
         var matteColor: String?
+        var fillColor: String?
         var acceptedRates: [FrameRate]?
         var dynamicRange = DynamicRange.sdr
         var stillColorSpace = StillColorSpace.sRGB
@@ -658,6 +715,9 @@ extension ProductionExport {
                         throw LuttyError.message("Complexity probe must be on or off.")
                     }
                     complexityProbe = probe.lowercased() == "on"
+                }
+                if let rawColor = settings.removeValue(forKey: "fillColor") {
+                    fillColor = try Self.hexColor(rawColor, label: "Fill color")
                 }
             }
             switch id {
@@ -1020,8 +1080,11 @@ extension ProductionExport {
                 throw LuttyError.message("Export dimensions exceed the pixel budget for this format.")
             }
             let stillFormat = MediaFormats.StillFormat(name: ext) ?? .jpeg
-            // Formats that keep transparency leave their padding transparent, so no fill applies.
-            let planFill = fill == .color || (!isVideo && stillFormat.preservesAlpha) ? nil : fill
+            let keepsAlpha = !isVideo && stillFormat.preservesAlpha
+            // Formats that keep transparency leave their padding transparent, so only a matte, which is a
+            // border rather than padding, applies to them.
+            let planFill = fill == .color || (keepsAlpha && fill != .matte) ? nil : fill
+            let planFillColor = planFill == nil && !keepsAlpha ? fillColor : nil
             let normalizedCrop = CGRect(x: (crop.minX - canvas.minX) / canvas.width,
                                         y: (crop.minY - canvas.minY) / canvas.height,
                                         width: crop.width / canvas.width, height: crop.height / canvas.height)
@@ -1033,6 +1096,7 @@ extension ProductionExport {
                         jpegBackground: !isVideo && stillFormat == .jpeg ? (jpegBackground ?? "000000") : nil,
                         fill: planFill, matteWidth: planFill == .matte ? (matteWidth ?? ProductionExport.defaultMatteWidth) : nil,
                         matteColor: planFill == .matte ? (matteColor ?? ProductionExport.defaultMatteColor) : nil,
+                        fillColor: planFillColor,
                         framesPerSecond: outputFPS, frameRate: outputRate, regridsFrameRate: regridsFrameRate,
                         duration: outputDuration, videoBitrate: bitrate,
                         audioBitrate: aac, audioMode: audioMode, jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,

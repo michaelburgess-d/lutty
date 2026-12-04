@@ -16,6 +16,8 @@ struct Render {
         let image: CIImage
         let time: Double?
         var isGap = false
+        /// For a still, the input it was developed for, which its rendering must use.
+        var stillInput: InputProfile?
     }
 
     func frame(_ path: String, at time: Double?, grade: Grade, scrub: Bool = false) async throws -> Frame {
@@ -42,11 +44,14 @@ struct Render {
             return Frame(image: first.image, time: first.time)
         }
         if time != nil { throw CLIError.usage("A frame time requires a video.") }
-        return Frame(image: try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection), time: nil)
+        let input = grade.input.supported(for: source)
+        return Frame(image: try engine.openStill(source, lensCorrection: grade.geometry.rawLensCorrection, input: input),
+                     time: nil, stillInput: input)
     }
 
     func graded(_ frame: Frame, with grade: Grade, includeText: Bool = true) -> CIImage {
         var result = grade
+        if let stillInput = frame.stillInput { result.input = stillInput }
         if frame.isGap {
             result = Grade()
             result.crop = grade.crop

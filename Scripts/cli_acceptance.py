@@ -529,6 +529,19 @@ def export_aspect(cli, root):
     source = probe(output)
     assert (source["width"], source["height"]) == (1080, 1350)
     assert cli.call("grade", "show")["crop"] == "original"
+    # A 16:9 clip fills a 16:9 frame, unless a matte borders it.
+    plain = cli.call("export", "preview", root / "plain.png", "--preset", "youtube-1080p", "--aspect", "keep")
+    assert plain["padding"] is False
+    matte = cli.call("export", "preview", root / "matte.png", "--preset", "youtube-1080p", "--aspect", "keep",
+                     "--settings", dumps({"fill": "matte", "matteWidth": 0.05}))
+    assert matte["padding"] is True
+    coloured = root / "fill-colour.png"
+    cli.call("export", "preview", coloured, "--preset", "instagram-story", "--aspect", "keep",
+             "--settings", dumps({"fillColor": "336699"}))
+    rgb = subprocess.check_output(["ffmpeg", "-v", "error", "-i", coloured, "-frames:v", "1",
+                                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], timeout=15)
+    corner = rgb[(1080 * 20 + 540) * 3:(1080 * 20 + 540) * 3 + 3]
+    assert all(abs(a - b) <= 2 for a, b in zip(corner, (0x33, 0x66, 0x99))), corner
 
 
 def queue(cli, root, action):

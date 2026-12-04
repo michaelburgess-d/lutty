@@ -44,7 +44,9 @@ enum AdditionalCommands {
     static func defaultDecision(_ file: String, state: WorkspaceState) -> Decision {
         var decision = Decision(file: file)
         if let defaults = state.inheritedDefaults?[file] {
-            if let input = defaults.input, GradeEngine.isVideo(URL(fileURLWithPath: file)) { decision.input = input }
+            if let input = defaults.input.flatMap(InputProfile.init(rawValue:)) {
+                decision.input = input.supported(for: URL(fileURLWithPath: file)).rawValue
+            }
             if let auto = defaults.auto { decision.auto = auto }
         }
         return decision
@@ -54,6 +56,7 @@ enum AdditionalCommands {
         let key = state.folder ?? ""
         var defaults = state.folderDefaults?[key] ?? Defaults()
         if let input = command["input"] {
+            // A folder default applies where the media supports it: log to video, camera RAW to Sony RAW stills.
             let profile = try command.choice(input, from: InputProfile.allCases.map(\.cliName), label: "input")
             defaults.input = InputProfile(cliName: profile)?.rawValue
         }

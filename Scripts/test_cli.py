@@ -189,6 +189,17 @@ def grade_and_view(cli, root):
     cli.call("grade", "input", "slog3-cine", "--rendering", "standard")
     cli.call("look", "remove", "Warm")
     assert cli.call("grade", "show").get("look") is None
+    # Camera RAW scene development is for Sony RAW stills, with the log renderings.
+    cli.call("grade", "input", "camera-raw", expected=("E_USAGE", 2))
+    cli.call("media", "select", PHOTO)
+    cli.call("grade", "input", "slog3-cine", expected=("E_USAGE", 2))
+    scene = cli.call("grade", "input", "camera-raw", "--rendering", "punchy")
+    assert scene["input"] == "cameraRaw" and scene["rendering"] == "punchy", scene
+    raw_scene, raw_camera = root / "raw-scene.png", root / "raw-camera.png"
+    cli.call("view", "render", raw_scene, "--width", 320, "--height", 240)
+    cli.call("grade", "input", "display")
+    cli.call("view", "render", raw_camera, "--width", 320, "--height", 240)
+    assert digest(raw_scene) != digest(raw_camera)
 
 
 def batch_apply(cli, root):

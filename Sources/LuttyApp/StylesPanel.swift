@@ -79,9 +79,20 @@ struct StylesPanel: View {
         }
 
         InspectorSection(title: "Source & Recipes", symbol: "gearshape.2", expanded: $showSource) {
+            if workspace.isRawStill {
+                LuttyPicker("RAW Rendering", selection: $workspace.grade.input,
+                            choices: [.init(.display, "Camera"), .init(.cameraRaw, "Lutty Scene")])
+                    .help("Camera keeps macOS's RAW rendering. Lutty Scene develops linear light and renders it "
+                        + "with Lutty's scene curve, so Exposure, Contrast, Highlights and Shadows act on scene light.")
+                if workspace.grade.input == .cameraRaw {
+                    LuttyPicker("Rendering", selection: $workspace.grade.rendering,
+                                choices: LogRendering.allCases.map { .init($0, $0.title) })
+                        .help(workspace.grade.rendering.detail)
+                }
+            }
             if workspace.isVideo {
                 LuttyPicker("Input", selection: $workspace.grade.input,
-                            choices: InputProfile.allCases.map { .init($0, $0.title) })
+                            choices: InputProfile.videoProfiles.map { .init($0, $0.title) })
                 if workspace.grade.input.isLog {
                     LuttyPicker("Input Style", selection: Binding(
                         get: { workspace.grade.technicalLook?.id },
