@@ -101,6 +101,8 @@ Recipe fields that are omitted retain their existing settings. A Picture recipe 
 
 When the directory is omitted, `export run` saves to `export/` beside each source and `export batch` saves to `export-batch/`. A batch recipe applies to its output jobs and leaves the items’ saved edits intact. For full-length single video exports, choose a production preset such as `--preset custom`.
 
+If a queue worker exits during publication, the next worker verifies the recorded file identity and size. A confirmed rename can complete the job. An occupied path without matching proof is preserved and reported for inspection. A staging or delivery error caused by insufficient space or quota pauses affected jobs. A bounded `export wait` reads committed queue snapshots while the writer works.
+
 For larger batches, pass a UTF-8 file manifest with `--files-from PATH`. It accepts a JSON array, one path per line, or NUL-separated paths. Relative entries resolve beside the manifest. Use `--files-from -` to read stdin and resolve relative entries from the current directory. A manifest can reference media outside the workspace. Export planning, batch export and Automation read the camera input tag for manifest-only clips. An explicit saved or folder input still takes precedence. Repeating a path queues it once. Missing or incompatible input paths appear in `skipped`. Alternatively, `--scope all` addresses every registered item. Use `--recipe-file` and `--settings-file` to reuse JSON inputs.
 
 ```sh
