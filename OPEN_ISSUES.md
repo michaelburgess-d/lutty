@@ -25,9 +25,15 @@ Independent review closed soundtrack loop drift after decoding all 20 clicks. A 
 
 At `f650cb6` Lutty collects recovery locations throughout the quit confirmation and checks the identity of a displaced file before reporting its location. All 37 focused cases passed. A separate timing test retained failures from before and after confirmation through history trimming. See `quit-recovery-final-tests.log` and `quit-timing-coverage/result.txt`.
 
+A fresh independent review closed the quit-confirmation timing, displaced-file reporting and late-name collision findings at `f650cb6`. It identified a remaining case in which a staging entry changes before a successful rollback. Its preservation outcome requires a focused fix and test. See `final-quit-recovery-recheck.md`.
+
 The packaged CLI exercised Balanced, Subtle and Levels on neutral, underexposed, warm and backlit scenes. On the dark fixture they selected +1.85, +0.95 and +2.00 EV respectively. Applying a single automatic control preserved the other stored settings. See `packaged-style-auto-x1nbcs2l/summary.json`.
 
 At `570d5e9` the package built and all 35 selected colour, optical, viewer and Auto Frame tests passed in 8.657 s. The near-blue ramp's largest measured adjacent step fell from 0.044 to 0.006. Applying the source-relative optical radius reduced the 1200-pixel preview/export fringe discrepancy from 0.37 to 0.03. Unify stills receive full-size grading; current style cards omit the optical correction. The real clip CLI returned the face-protection reason on a dry run. See `visual-scale-final-tests.log`, `visual-gamut-fringe-autoframe/REPORT.md` and `decline-reason-sfAlYy/result.json`.
+
+The five-reference camera check passed again after the optical change, including the photographed chart (mean difference 0.001351) and limited-range Sony original (maximum difference 0). The 11 selected tests passed in 24.291 s; the workspace access guard reports zero external uses across all 127 checked members. Importing an 8.24 MB, 65-point cube took 32 ms while populating the cache and 17–18 ms in fresh processes reading that cache. See `visual-final-raw-references.log`, `visual-final-access-guard.log` and `lut-import-benchmark-9SX0S4/result.json`.
+
+The two native v3 smoke runs used a distinct hit rectangle for each media tile and verified state changes from posted clicks. In the connected offline Generation fixture, the real quote sheet opened and cancelled, the job ledger stayed empty, and all three rows fit with a clip selected. A separate run with a simulated service error displayed two banners and pushed SVG below the visible area at 1280×820. This is a distinct state from the signed disconnected capture above. See `native-combined-v3-bin-aicd2Z/editor/debug-20261204-051914/evidence/`.
 
 <details>
 <summary>Earlier checkpoints and measurements, in execution order</summary>
