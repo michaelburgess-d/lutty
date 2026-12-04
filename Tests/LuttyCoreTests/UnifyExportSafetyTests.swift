@@ -930,6 +930,8 @@ func unifyExclusiveCopyReportsTheAttemptedSiblingAfterMidCopyCancellation(movePa
     let error = try await #require(throws: UnifyPartialPublication.self) { try await task.value }
     #expect(error.url == stage.sibling && error.localizedDescription.contains(stage.sibling.path))
     #expect(error.localizedDescription.contains("cancelled"))
+    #expect(UnifyInterruption.classify(error, cancelRequested: true, destination: stage.target)
+        == .needsAttention(error.localizedDescription, url: stage.sibling))
     #expect(try Data(contentsOf: movePartial ? moved : stage.sibling) == bytes.prefix(chunkSize))
     if movePartial {
         #expect(try Data(contentsOf: stage.sibling) == Data("distinct late occupant".utf8))
