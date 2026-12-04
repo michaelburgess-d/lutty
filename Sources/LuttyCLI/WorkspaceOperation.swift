@@ -965,7 +965,7 @@ struct WorkspaceOperation {
         switch id {
         case "view status": return (try json(state.view), nil)
         case "view page":
-            let page = args[0] == "styles" ? "looks" : args[0]
+            let page = WorkspaceState.ViewState.page(named: args[0])
             state.view.navigate(to: try command.choice(page, from: WorkspaceState.ViewState.pages, label: "page"))
         case "view fullscreen":
             let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: "full screen")

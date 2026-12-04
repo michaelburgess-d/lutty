@@ -42,15 +42,18 @@ extension Workspace {
             if unify.plan != nil { scopes.insert(.video) }
             return scopes
         case .generation:
-            scopes.insert(.generation)
-            // The shared tray's transport is on screen on every tab, so its keys follow it.
+            // The shared tray, its transport and the one selection are on screen on every tab, so their keys
+            // follow it. Select Shown and Clear Selection have no default chord, so they never take a text key.
+            scopes.formUnion([.generation, .browser])
             if isVideo { scopes.insert(.video) }
             return scopes
-        case .automation, .workflows, .settings, .help:
+        case .automation, .settings, .help:
+            scopes.insert(.browser)
             if isVideo { scopes.insert(.video) }
             return scopes
         }
-        if page == .media || page == .batch { scopes.insert(.browser) }
+        // Select Shown and Clear Selection act on the one selection, which the tray shows on every tab with it.
+        scopes.insert(.browser)
         if selection != nil { scopes.insert(.asset) }
         if cropEditing { scopes.insert(.crop) }
         if retouchEditing { scopes.insert(.retouch) }
@@ -79,9 +82,7 @@ extension Workspace {
            event.window?.isSheet != true, event.window?.attachedSheet == nil {
             if previewFullscreen { leavePreviewFullscreen(); return true }
             if tutorials.expected != nil, NSApp.modalWindow == nil {
-                cancelCrop()
-                tutorials.cancel()
-                page = .help
+                cancelTutorial()
                 return true
             }
         }
@@ -148,7 +149,7 @@ extension Workspace {
         case .batchTab: page = .batch
         case .generationTab: page = .generation
         case .automationTab: page = .automation
-        case .workflowsTab: page = .workflows
+        case .workflowsTab: page = .automation
         case .settingsTab: page = .settings
         case .focusGenerationPrompt: generation.focusPrompt()
         case .addGenerationReference:
@@ -161,13 +162,9 @@ extension Workspace {
         case .extendNextMedia: navigateMedia(by: 1, extending: true)
         case .focusSearch: searchFocusRequest += 1
         case .selectVisible:
-            if page == .batch { batchSelection.formUnion(workflow.visibleBatchMedia(media)) }
-            else if page == .unify { unify.add(unifyVisibleMedia) }
-            else { mediaSelection = Set(visibleMedia) }
+            if page == .unify { unify.add(unifyVisibleMedia) } else { selectShown() }
         case .clearSelection:
-            if page == .batch { batchSelection = []; batchSelectionAnchor = nil }
-            else if page == .unify { unify.clear() }
-            else { mediaSelection = [] }
+            if page == .unify { unify.clear() } else { clearSelection() }
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
@@ -272,7 +269,7 @@ extension Workspace {
             case .video: "Needs a video"
             case .asset: "Needs selected media on an editing tab"
             case .media: "Only on the Media tab"
-            case .browser: "Only on Media, Batch or Unify"
+            case .browser: "Needs the library tray"
             case .picture: "Only on the Picture tab"
             case .audio: "Only on the Audio tab"
             case .crop: "Only while editing a crop"

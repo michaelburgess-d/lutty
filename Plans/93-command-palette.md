@@ -6,7 +6,7 @@ The Stage 1 palette uses the existing workspace key router and a window overlay.
 
 ## Why
 
-Lutty has thirteen pages and a growing set of actions, most with no shortcut. The app already has what a palette needs: `ShortcutAction` names every command with a title, a scope and a category, and the CLI's `ui action` runs them by name. The palette is mainly a search field over a list that exists.
+Lutty has a growing set of actions, many without a shortcut. `ShortcutAction` names each command and provides its scope and category. The CLI's `ui action` runs supported actions by name.
 
 `⌘K` is unbound today. Plain `K` stops playback and is unaffected.
 

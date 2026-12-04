@@ -3,22 +3,22 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Repeat: the workflow draft. The work surface shows its step sequence, with each step's actions, and the results
-/// of the last run. The inspector switches between saved workflows, names, records, saves, imports and exports the
-/// draft, and runs it. Browsing saved workflows and sending one to Batch or Unify belongs to Workflows.
+/// Workflows: the workflow being edited, and everything done with it. The work surface is the draft itself: its
+/// name, its steps for each file and on the Unify reel with each step's actions, and the last run's results. The
+/// inspector holds the saved library, recording, saving and running, including sending the workflow to Batch.
 struct AutomationPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
     let paneWidth: CGFloat
 
     var body: some View {
-        LuttyWorkspaceSplit(width: paneWidth, page: .automation, inspectorTitle: "Workflow") {
-            LuttyWorkspacePage(title: "Automation") {
+        LuttyWorkspaceSplit(width: paneWidth, page: .automation) {
+            LuttyWorkspacePage(title: Page.automation.rawValue) {
                 draftHeader
                 recordingStatus
                 steps
                 unifySteps
-                RepeatRunResults(automation: automation)
+                WorkflowRunResults(automation: automation)
             }
         } inspector: {
             library
@@ -35,12 +35,13 @@ struct AutomationPanel: View {
     // MARK: Work surface
 
     private var draftHeader: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(automation.draft.name.isEmpty ? "Untitled Workflow" : automation.draft.name)
+                TextField("Workflow Name", text: Binding(get: { automation.draft.name }, set: automation.rename))
                     .font(LuttyTheme.sectionFont)
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: 420)
+                    .disabled(!automation.canEdit)
+                    .accessibilityLabel("Workflow name")
                 if automation.unsaved {
                     Text("Unsaved")
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
@@ -54,7 +55,8 @@ struct AutomationPanel: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.workflows.draft")
     }
 
     private var stepSummary: String {
@@ -63,10 +65,12 @@ struct AutomationPanel: View {
         if !draft.unify.isEmpty {
             parts.append("\(draft.unify.count) Unify \(draft.unify.count == 1 ? "step" : "steps")")
         }
+        if draft.requiresVideo { parts.append("needs video") }
+        if let id = savedDraftID, automation.batchWorkflowID == id { parts.append("chosen in Batch") }
         return parts.joined(separator: ", ")
     }
 
-    /// What is being recorded. Pause sits in the inspector and in the recording badge.
+    /// What is being recorded. Pause sits in the inspector, in the recording badge and in the Lutty Tools menu.
     @ViewBuilder private var recordingStatus: some View {
         if let asset = automation.recordingAsset {
             Label("Recording edits on \(asset.lastPathComponent)", systemImage: "record.circle")
@@ -89,7 +93,7 @@ struct AutomationPanel: View {
             sectionHeading("Each file")
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                 stepRow(index: index, title: step.title) {
-                    if step.requiresVideo { Image(systemName: "film").help("Requires video") }
+                    if step.requiresVideo { videoMarker }
                     stepButton("Record After Step", icon: "record.circle") { beginRecording(at: index + 1) }
                         .disabled(workspace.selection == nil || automation.running)
                     stepButton("Move Step Up", icon: "arrow.up") { automation.move(step.id, by: -1) }
@@ -109,9 +113,7 @@ struct AutomationPanel: View {
             sectionHeading("Unify reel")
             ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
                 stepRow(index: index, title: step.title) {
-                    if step.namesFiles {
-                        Image(systemName: "photo.on.rectangle").help("Sets the reel to the recorded files")
-                    }
+                    if step.namesFiles { recordedMediaMarker }
                     stepButton("Record After Step", icon: "record.circle") { beginUnifyRecording(at: index + 1) }
                         .disabled(automation.running)
                     stepButton("Move Step Up", icon: "arrow.up") { automation.move(step.id, by: -1) }
@@ -124,15 +126,30 @@ struct AutomationPanel: View {
         }
     }
 
+    private var videoMarker: some View {
+        Image(systemName: "film")
+            .foregroundStyle(LuttyTheme.secondary)
+            .accessibilityLabel("Requires video")
+            .optionTooltip("Requires Video", detail: "This step needs a video. A photo can’t run it.")
+    }
+
+    private var recordedMediaMarker: some View {
+        Image(systemName: "photo.on.rectangle")
+            .foregroundStyle(LuttyTheme.secondary)
+            .accessibilityLabel("Uses recorded media")
+            .optionTooltip("Uses Recorded Media", detail: "This step sets the reel to the files it recorded.")
+    }
+
     private var emptyDraft: some View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: Page.automation.icon).font(.system(size: 28)).foregroundStyle(LuttyTheme.secondary)
                 .accessibilityHidden(true)
-            Text(automation.recordingAsset != nil || automation.recordingUnify
-                 ? "Make your edits. Each one appears here as a step. Pause recording to review them."
+            Text(isRecording
+                 ? "Make your edits on any tab. Each one appears here as a step. Pause recording to review them."
                  : workspace.selection == nil
-                 ? "Select a photo or video, then press Record Workflow in the inspector to record a workflow."
-                 : "Press Record Workflow in the inspector, edit the selected item, then pause to review its steps here.")
+                 ? "Show a photo or video in the preview, then press Record in the inspector to record a workflow."
+                 : "Press Record in the inspector, or choose Record Workflow in the Lutty Tools menu, then edit the "
+                    + "current file. Pause to review its steps here.")
                 .font(LuttyTheme.bodyFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -141,7 +158,7 @@ struct AutomationPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background { LuttyTheme.optionSurface(selected: false) }
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("lutty.automation.empty")
+        .accessibilityIdentifier("lutty.workflows.empty")
     }
 
     private func sectionHeading(_ title: String) -> some View {
@@ -165,6 +182,9 @@ struct AutomationPanel: View {
         .padding(12)
         .background { LuttyTheme.optionSurface(selected: false) }
         .disabled(!automation.canEdit)
+        // Every row has the same four buttons, so the row names the step they act on.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Step \(index + 1), \(title)")
     }
 
     private func stepButton(_ title: String, icon: String, perform: @escaping () -> Void) -> some View {
@@ -178,124 +198,236 @@ struct AutomationPanel: View {
         automation.saved.contains(where: { $0.id == automation.draft.id }) ? automation.draft.id : nil
     }
 
+    private var isRecording: Bool { automation.recordingAsset != nil || automation.recordingUnify }
+
     private var libraryLocked: Bool { !automation.canEdit || automation.unsaved || automation.running }
 
+    /// Why the shared workflow controls are busy, or nil when they are free.
+    private var busyReason: String? {
+        guard automation.loaded else { return nil }
+        if automation.running { return "Wait for the running workflow to finish." }
+        if isRecording { return "Pause recording first." }
+        if !automation.canEdit { return "Wait for the workflow to finish saving or processing steps." }
+        return nil
+    }
+
+    // Library: the saved workflows, New and Import.
+
     @ViewBuilder private var library: some View {
+        inspectorHeading("Library")
         if !automation.loaded {
             ProgressView("Loading workflows…").controlSize(.small)
         } else {
-            LuttyPicker("Workflow", selection: Binding<UUID?>(
-                get: { savedDraftID },
-                set: { id in if id != savedDraftID { automation.select(id) } }
-            ), choices: [.init(nil, "New Workflow")] + automation.saved.map { .init($0.id, $0.name) })
-            .disabled(libraryLocked)
-            LuttyIconButton(title: "Import Workflow", systemImage: "square.and.arrow.down",
-                            detail: "Add a workflow file to the saved workflows.", showsTitle: true,
-                            action: importWorkflow)
-                .disabled(libraryLocked)
-            if automation.loaded, automation.unsaved {
-                note("Save or revert this draft before switching or importing workflows.")
+            if automation.saved.isEmpty {
+                note("No saved workflows yet. Record edits on one file, save them, then run them on other files "
+                     + "or use them in Batch.")
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(automation.saved) { savedRow($0) }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Saved workflows")
+                .accessibilityIdentifier("lutty.workflows.list")
+            }
+            HStack(spacing: 8) {
+                LuttyIconButton(title: "New", systemImage: "plus", detail: "Start a new, empty workflow.",
+                                showsTitle: true) { automation.select(nil) }
+                    .disabled(libraryLocked)
+                LuttyIconButton(title: "Import…", systemImage: "square.and.arrow.down",
+                                detail: "Add a workflow file to the saved workflows.", showsTitle: true,
+                                action: importWorkflow)
+                    .disabled(libraryLocked)
+            }
+            if let reason = busyReason ?? (automation.unsaved
+                ? "Save or revert this workflow before opening another or importing." : nil) {
+                note(reason)
             }
         }
-        TextField("Workflow Name", text: Binding(get: { automation.draft.name }, set: automation.rename))
-            .font(LuttyTheme.sectionFont)
-            .disabled(!automation.canEdit)
     }
 
+    private func savedRow(_ workflow: AutomationWorkflow) -> some View {
+        let open = automation.draft.id == workflow.id
+        let details = savedDetails(workflow)
+        return Button {
+            if !open { automation.select(workflow.id) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: Page.automation.icon)
+                    .foregroundStyle(open ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(workflow.name)
+                        .font(LuttyTheme.bodyFont.weight(.semibold))
+                        .lineLimit(2)
+                    Text(details.joined(separator: " · "))
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 6)
+                if open {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(LuttyTheme.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { LuttyTheme.optionSurface(selected: open) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!open && libraryLocked)
+        .accessibilityLabel(workflow.name)
+        .accessibilityValue(details.joined(separator: ", "))
+        .accessibilityAddTraits(open ? .isSelected : [])
+    }
+
+    /// A saved workflow's size and what it needs, and where it is in use.
+    private func savedDetails(_ workflow: AutomationWorkflow) -> [String] {
+        var parts = ["\(workflow.stepCount) \(workflow.stepCount == 1 ? "step" : "steps")"]
+        if workflow.requiresVideo { parts.append("Needs video") }
+        if workflow.hasUnifySteps { parts.append("Unify reel") }
+        if automation.batchWorkflowID == workflow.id { parts.append("Chosen in Batch") }
+        if automation.draft.id == workflow.id { parts.append(automation.unsaved ? "Open, edited" : "Open") }
+        return parts
+    }
+
+    // Record: on the current file, before the existing steps, or on the Unify reel; and Pause.
+
+    private var canRecordFile: Bool { workspace.selection != nil && automation.canEdit && !automation.running }
+
     @ViewBuilder private var recording: some View {
-        Text("Record").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
-        if automation.recordingAsset != nil || automation.recordingUnify {
+        inspectorHeading("Record")
+        if isRecording {
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Pause Recording", systemImage: "pause.fill",
-                                prominent: true, showsTitle: true, action: automation.pause)
+                                prominent: true, showsTitle: true, action: workspace.pauseWorkflowRecording)
                 if automation.recordingUnify {
-                    LuttyIconButton(title: "Open Unify", systemImage: "film.stack", showsTitle: true) {
+                    LuttyIconButton(title: "Open Unify", systemImage: Page.unify.icon, showsTitle: true) {
                         workspace.page = .unify
                     }
                 }
             }
+            note("Recording continues on every tab. Pause it here, with the badge at the bottom of the window or "
+                 + "from the Lutty Tools menu.")
         } else {
-            HStack(spacing: 8) {
-                LuttyIconButton(title: "Record Workflow", systemImage: "record.circle",
-                                detail: "Record your edits to the selected photo or video as steps.",
-                                showsTitle: true) { beginRecording() }
-                    .disabled(workspace.selection == nil || !automation.canEdit || automation.running)
-                if !automation.draft.steps.isEmpty {
-                    LuttyIconButton(title: "Record at Start", systemImage: "arrow.up.to.line",
-                                    detail: "Record new steps before the existing ones.") { beginRecording(at: 0) }
-                        .disabled(workspace.selection == nil || !automation.canEdit || automation.running)
-                }
-            }
-            LuttyIconButton(title: "Record Unify Changes", systemImage: "film.stack",
-                            detail: "Record changes to the Unify reel’s media, order, style and options.",
+            let reason = busyReason ?? (workspace.selection == nil
+                ? "Show a photo or video in the preview to record edits on it." : nil)
+            LuttyIconButton(title: "Record Unify Changes", systemImage: Page.unify.icon,
+                            detail: busyReason ?? "Open Unify and record changes to the reel’s media, order, style "
+                                + "and options as steps.",
                             showsTitle: true) {
                 beginUnifyRecording()
             }
                 .disabled(!automation.canEdit || automation.running)
-            if workspace.selection == nil {
-                note("Select a photo or video to record edits on it.")
-            }
-        }
-    }
-
-    @ViewBuilder private var saving: some View {
-        HStack(spacing: 8) {
-            LuttyIconButton(title: "Save Workflow", systemImage: "checkmark", prominent: true,
-                            showsTitle: true, action: automation.save)
-                .disabled(!automation.canEdit || !automation.unsaved || automation.draft.stepCount == 0)
-            LuttyIconButton(title: "Export Workflow…", systemImage: "square.and.arrow.up",
-                            detail: "Save this workflow as a file to share or keep.", action: exportWorkflow)
-                .disabled(!automation.canEdit || automation.draft.stepCount == 0)
-            if automation.processingSteps || automation.saving { ProgressView().controlSize(.small) }
-            Spacer(minLength: 0)
-            LuttyIconMenu(title: "Manage Workflow", systemImage: "ellipsis.circle") {
-                Button("Revert Unsaved Changes", action: automation.revert)
-                    .disabled(!automation.canEdit || !automation.unsaved)
-                if automation.saved.contains(where: { $0.id == automation.draft.id }) {
-                    Button("Remove Saved Workflow", role: .destructive) { automation.removeSaved(automation.draft.id) }
-                        .disabled(!automation.canEdit || automation.running)
+            HStack(spacing: 8) {
+                LuttyIconButton(title: "Record", systemImage: "record.circle",
+                                detail: reason ?? "Record your edits to the current file as steps, on any tab. New "
+                                    + "steps go after the existing ones.",
+                                prominent: true, showsTitle: true) { beginRecording() }
+                    .disabled(!canRecordFile)
+                    .tutorialTarget(.record)
+                if !automation.draft.steps.isEmpty {
+                    LuttyIconButton(title: "Record at Start", systemImage: "arrow.up.to.line",
+                                    detail: reason ?? "Record your edits to the current file as steps before the "
+                                        + "existing ones.") { beginRecording(at: 0) }
+                        .disabled(!canRecordFile)
                 }
             }
+            if let reason { note(reason) }
         }
     }
 
-    @ViewBuilder private var runControls: some View {
-        Text("Run").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
+    // Save: Save, with Export, Revert and Remove under Manage.
+
+    @ViewBuilder private var saving: some View {
+        inspectorHeading("Save")
         HStack(spacing: 8) {
-            runMenu("Preview Workflow", symbol: "eye", purpose: .preview)
-            runMenu("Apply Workflow", symbol: "checkmark.circle", purpose: .apply)
+            LuttyIconButton(title: "Save", systemImage: "checkmark", detail: "Save this workflow to the library.",
+                            prominent: true, showsTitle: true, action: workspace.saveWorkflow)
+                .disabled(!automation.canEdit || !automation.unsaved || automation.draft.stepCount == 0)
+                .tutorialTarget(.saveWorkflow)
+            if automation.processingSteps || automation.saving { ProgressView().controlSize(.small) }
+            Spacer(minLength: 0)
+            LuttyIconMenu(title: "Manage Workflow", systemImage: "ellipsis.circle",
+                          detail: "Export this workflow as a file, revert unsaved changes or remove it.") {
+                Button("Export Workflow…", action: exportWorkflow)
+                    .disabled(!automation.canEdit || automation.draft.stepCount == 0)
+                Button("Revert Unsaved Changes", action: automation.revert)
+                    .disabled(!automation.canEdit || !automation.unsaved)
+                Divider()
+                Button("Remove Saved Workflow", role: .destructive) { automation.removeSaved(automation.draft.id) }
+                    .disabled(savedDraftID == nil || !automation.canEdit || automation.running)
+            }
+        }
+        if let reason = saveReason { note(reason) }
+    }
+
+    private var saveReason: String? {
+        guard automation.loaded else { return nil }
+        if automation.draft.stepCount == 0 { return "Record at least one step to save this workflow." }
+        guard automation.unsaved else { return "No changes to save." }
+        if isRecording { return "Pause recording to save." }
+        return "This workflow has unsaved changes."
+    }
+
+    // Run: Preview and Apply on the current file, the selection or the Unify reel, and Use in Batch.
+
+    @ViewBuilder private var runControls: some View {
+        inspectorHeading("Run")
+        HStack(spacing: 8) {
+            runMenu("Preview Workflow", symbol: "eye", purpose: .preview,
+                    detail: "Check which files this workflow can run on: the current file, the selected files or the "
+                        + "Unify reel. Nothing is changed.")
+            runMenu("Apply Workflow", symbol: "checkmark.circle", purpose: .apply,
+                    detail: "Apply this workflow’s steps to the current file, the selected files or the Unify reel. "
+                        + "Applying to files is one Undo step.")
+                .tutorialTarget(.runWorkflow)
         }
         .disabled(!automation.canEdit || automation.running || automation.draft.stepCount == 0)
-        note(runTargets)
+        note(runReason ?? runTargets)
         if automation.running {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Running…").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             }
         }
+        useInBatch
+    }
+
+    private var runReason: String? {
+        if automation.draft.stepCount == 0 { return "Record steps to run this workflow." }
+        if automation.running { return nil }
+        return busyReason
     }
 
     /// What each run target means now, so the menu choices are clear before opening it.
     private var runTargets: String {
-        let current = workspace.selection.map { "Current asset: \(workspace.mediaTitle($0))." } ?? "No current asset."
-        let selected = workspace.mediaSelection.count
-        return current + " Selected assets: \(selected)."
+        let current = workspace.selection.map { "Current file: \(workspace.mediaTitle($0))." } ?? "No current file."
+        let selected = workspace.batchSelection.count
+        let hidden = workspace.hiddenSelectionCount
+        return current + " Selection: \(selected) \(selected == 1 ? "file" : "files")"
+            + (hidden > 0 ? ", \(hidden) hidden by filters." : ".")
             + (automation.draft.hasUnifySteps ? " Unify Reel applies the Unify steps." : "")
     }
 
     /// A run menu with its title shown, so Preview and Apply read as actions in the inspector.
-    private func runMenu(_ title: String, symbol: String, purpose: AutomationRunPurpose) -> some View {
-        Menu {
-            Button("Current Asset") {
+    private func runMenu(_ title: String, symbol: String, purpose: AutomationRunPurpose, detail: String) -> some View {
+        let selected = workspace.batchSelection.count
+        // Apply commits, so it carries the accent like the other sections' primary buttons.
+        let prominent = purpose == .apply
+        return Menu {
+            Button("Current File") {
                 guard let url = workspace.selection else { return }
                 workspace.runAutomation(automation.draft, on: [url], purpose: purpose)
             }
             .disabled(workspace.selection == nil || automation.draft.steps.isEmpty)
-            Button("Selected Assets") {
-                let urls = workspace.media.filter(workspace.mediaSelection.contains)
+            Button("Selection (\(selected) \(selected == 1 ? "File" : "Files"))") {
+                let urls = workspace.media.filter(workspace.batchSelection.contains)
                 workspace.runAutomation(automation.draft, on: urls, purpose: purpose)
             }
-            .disabled(workspace.mediaSelection.isEmpty || automation.draft.steps.isEmpty)
+            .disabled(workspace.batchSelection.isEmpty || automation.draft.steps.isEmpty)
             Button("Unify Reel") {
                 if purpose == .apply { workspace.page = .unify }
                 workspace.runUnifyAutomation(automation.draft, purpose: purpose)
@@ -309,15 +441,45 @@ struct AutomationPanel: View {
                     .foregroundStyle(LuttyTheme.secondary)
             }
             .font(LuttyTheme.secondaryFont.weight(.medium))
+            .foregroundStyle(prominent ? LuttyTheme.accent : LuttyTheme.primary)
             .padding(.horizontal, 8)
             .frame(minHeight: 32)
-            .background { LuttyTheme.optionSurface(selected: false) }
+            .background { LuttyTheme.optionSurface(selected: prominent) }
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel(title)
-        .optionTooltip(title, detail: "Run the draft on the current asset, the assets selected in Media, or the Unify reel.")
+        .optionTooltip(title, detail: detail)
+    }
+
+    /// Sends the saved workflow to Batch's Apply section, which then shows it as the chosen workflow.
+    @ViewBuilder private var useInBatch: some View {
+        let reason = batchReason
+        let inUse = savedDraftID != nil && automation.batchWorkflowID == savedDraftID
+        LuttyIconButton(title: inUse ? "Open in Batch" : "Use in Batch", systemImage: Page.batch.icon,
+                        detail: reason ?? "Choose this workflow in Batch, then apply it to the selected files.",
+                        showsTitle: true) {
+            guard let id = savedDraftID else { return }
+            automation.batchWorkflowID = id
+            workspace.page = .batch
+        }
+        .disabled(reason != nil)
+        if let reason { note(reason) }
+    }
+
+    /// Why the draft cannot be used in Batch, or nil when it can.
+    private var batchReason: String? {
+        if automation.draft.stepCount > 0, automation.draft.steps.isEmpty {
+            return "Batch applies a workflow’s steps to each file. This workflow only changes the Unify reel."
+        }
+        if savedDraftID == nil || automation.unsaved { return "Save this workflow to use it in Batch." }
+        if automation.running { return "Wait for the running workflow to finish." }
+        return nil
+    }
+
+    private func inspectorHeading(_ title: String) -> some View {
+        Text(title).font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
     }
 
     private func note(_ text: String) -> some View {
@@ -328,7 +490,7 @@ struct AutomationPanel: View {
     }
 
     private func beginRecording(at index: Int? = nil) {
-        if let selected = workspace.selection { automation.begin(on: selected, at: index) }
+        if let selected = workspace.selection { workspace.beginWorkflowRecording(on: selected, at: index) }
     }
 
     private func beginUnifyRecording(at index: Int? = nil) {
@@ -350,8 +512,8 @@ struct AutomationPanel: View {
     }
 }
 
-/// The last run's message and per-file results on Repeat's work surface, listed in full.
-private struct RepeatRunResults: View {
+/// The last run's message and per-file results on the Workflows work surface, listed in full.
+private struct WorkflowRunResults: View {
     @ObservedObject var automation: AutomationWorkspace
 
     private var heading: String {
@@ -393,7 +555,7 @@ private struct RepeatRunResults: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background { LuttyTheme.optionSurface(selected: false) }
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("lutty.automation.results")
+            .accessibilityIdentifier("lutty.workflows.results")
         }
     }
 }
@@ -403,7 +565,8 @@ struct AutomationRunReport: View {
 
     var body: some View {
         if let message = automation.message {
-            Text(message).font(LuttyTheme.bodyFont).textSelection(.enabled)
+            Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
         if !automation.report.isEmpty {
             DisclosureGroup("Results (\(automation.report.count))") {
@@ -411,8 +574,12 @@ struct AutomationRunReport: View {
                     ForEach(automation.report) { item in
                         HStack {
                             Image(systemName: item.error == nil ? "checkmark.circle" : "exclamationmark.circle")
-                            Text(item.id.lastPathComponent).lineLimit(1)
-                            if let error = item.error { Text(error).foregroundStyle(.secondary) }
+                                .foregroundStyle(item.error == nil ? LuttyTheme.secondary : Color.yellow)
+                                .accessibilityLabel(item.error == nil ? "Done" : "Failed")
+                            Text(item.id.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                            if let error = item.error {
+                                Text(error).foregroundStyle(LuttyTheme.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         .font(LuttyTheme.secondaryFont)
                     }
@@ -422,44 +589,46 @@ struct AutomationRunReport: View {
     }
 }
 
-struct AutomationBatchControls: View {
+/// The in-window recording indicator. It shows on every tab while recording and pauses it.
+struct AutomationRecordingBadge: View {
+    @ObservedObject var automation: AutomationWorkspace
+    @Environment(\.guidedTutorials) private var tutorials
+
+    var body: some View {
+        if let detail {
+            LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill", detail: detail,
+                            prominent: true, action: pause)
+                .tutorialTarget(.pause)
+        }
+    }
+
+    private var detail: String? {
+        if let asset = automation.recordingAsset {
+            return "Recording edits to \(asset.lastPathComponent). Click to pause."
+        }
+        return automation.recordingUnify ? "Recording Unify changes. Click to pause." : nil
+    }
+
+    /// Pauses as `Workspace.pauseWorkflowRecording()` does. The badge has only the automation workspace, so it
+    /// reports the pause to the tutorial itself.
+    private func pause() {
+        automation.pause()
+        tutorials?.perform(.pause)
+    }
+}
+
+/// The menu bar's app-wide record command (Lutty Tools). It records on the current file, or on the Unify reel when
+/// Unify is open, and pauses a recording in progress, without visiting the Workflows page.
+struct WorkflowRecordingCommands: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
 
     var body: some View {
-        LuttyPicker("Workflow", selection: $automation.batchWorkflowID,
-                    choices: [.init(nil, "None")] + automation.saved.filter { !$0.steps.isEmpty }.map { .init($0.id, $0.name) })
-        .disabled(automation.running)
-        if automation.loaded, !automation.saved.contains(where: { !$0.steps.isEmpty }) {
-            Text("Record and save a workflow in Repeat to apply it to every file in the Batch.")
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if let workflow = automation.batchWorkflow {
-            LuttyIconButton(title: "Preview Workflow", systemImage: "eye") {
-                let selected = workspace.media.filter(workspace.batchSelection.contains)
-                workspace.runAutomation(workflow, on: selected, purpose: .batchPreview)
-            }
-            .disabled(workspace.batchSelection.isEmpty || automation.running)
-            AutomationRunReport(automation: automation)
-        }
-    }
-}
-
-struct AutomationRecordingBadge: View {
-    @ObservedObject var automation: AutomationWorkspace
-
-    var body: some View {
-        if let asset = automation.recordingAsset {
-            LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill",
-                            detail: "Recording edits to \(asset.lastPathComponent).", prominent: true, action: automation.pause)
-        } else if automation.recordingUnify {
-            LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill",
-                            detail: "Recording Unify changes.", prominent: true, action: automation.pause)
-        }
+        Button(workspace.workflowRecordingCommand.menuTitle, action: workspace.performWorkflowRecordingCommand)
+            .disabled(!workspace.loadedExamples || workspace.workflowRecordingUnavailableReason != nil)
     }
 }
 
 enum AutomationRunPurpose: Equatable, Sendable {
-    case preview, batchPreview, apply, export
+    case preview, apply
 }

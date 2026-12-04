@@ -85,8 +85,42 @@ extension Workspace {
         }
         if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
             page = .help
-            tutorials.begin(guide)
+            beginTutorial(guide)
         }
+    }
+
+    /// Starts a guided tutorial. Batch, Workflows and Unify work on several samples, which have to be in the library
+    /// for the tray, Batch's grid and the selection to reach them. The samples their selection steps name are added
+    /// first, and a library filter that would hide one is cleared. Single-file steps still open their example from
+    /// Media, so a sample named only by an `example` step is not added.
+    func beginTutorial(_ guide: TutorialGuide) {
+        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
+        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
+        let kinds = Set(guide.steps.map(\.action.kind))
+        // The steps say "Apply to 2" and "Export 2": an earlier selection must not be edited or exported with the
+        // samples.
+        if kinds.contains(.select) { clearSelection() }
+        if kinds.contains(.record) {
+            // The Record step needs the Record button, and its steps must not join a saved workflow left open.
+            pauseWorkflowRecording()
+            if automation.canEdit, !automation.unsaved, automation.draft.stepCount > 0 { automation.select(nil) }
+        }
+        tutorials.begin(guide)
+        guard !samples.isEmpty else { return }
+        let missing = samples.filter { !media.contains($0) }
+        if !missing.isEmpty { add(missing, preservingOrder: true) }
+        if libraryFiltersActive { clearLibraryFilters() }
+    }
+
+    /// Cancels the running tutorial and returns to Help. A recording the tutorial started on its sample is paused,
+    /// so later edits are not recorded unnoticed.
+    func cancelTutorial() {
+        let source = tutorials.run?.source
+        let records = tutorials.run?.guide.steps.contains { $0.action.kind == .record } == true
+        tutorials.cancel()
+        cancelCrop()
+        if records, let source, automation.recordingAsset == source { pauseWorkflowRecording() }
+        page = .help
     }
 
     func openExample(_ url: URL) {
@@ -144,14 +178,12 @@ extension Workspace {
                         snapshot.recentFolders = recentFolders.map(\.path)
                         scheduleLibraryWrite()
                     }
-                    mediaSelection = []
                     mediaDates = [:]
                     posterCache.clearEntries()
                     posters.reset()
                 }, completion: { [self] in
                     folderScan = nil
                     requestedFolder = nil
-                    if let selection { mediaSelection = [selection] }
                     scheduleFolderEnhance()
                     completion?()
                 })
@@ -201,21 +233,16 @@ extension Workspace {
         return true
     }
 
+    /// A click on a media tile in the tray, Media's catalogue or Batch's grid, or a keyboard move. A plain click shows
+    /// the file in the preview and never changes the selection. Command toggles the file's place in the selection
+    /// and leaves the preview alone. Shift adds every shown file from the last toggled one (or the current file)
+    /// and shows the clicked file, so Shift-arrow keys extend as they move.
     func chooseMedia(_ url: URL, modifiers: NSEvent.ModifierFlags) {
-        let visible = visibleMedia
-        if modifiers.contains(.shift), let anchor = selectionAnchor,
-           let start = visible.firstIndex(of: anchor), let end = visible.firstIndex(of: url) {
-            mediaSelection.formUnion(visible[min(start, end)...max(start, end)])
-            select(url, keepSelection: true)
+        if modifiers.contains(.shift) {
+            toggleSelection(url, extends: true)
+            select(url)
         } else if modifiers.contains(.command) {
-            if mediaSelection.contains(url) {
-                mediaSelection.remove(url)
-                if selection == url { select(visible.first(where: { mediaSelection.contains($0) }), keepSelection: true) }
-            } else {
-                mediaSelection.insert(url)
-                selectionAnchor = url
-                select(url, keepSelection: true)
-            }
+            toggleSelection(url, extends: false)
         } else {
             select(url)
         }
@@ -594,11 +621,8 @@ extension Workspace {
         }
     }
 
-    func select(_ url: URL?, keepSelection: Bool = false) {
-        if !keepSelection {
-            mediaSelection = url.map { [$0] } ?? []
-            selectionAnchor = url
-        }
+    /// Shows `url` in the preview: it becomes the current file. The selection does not change.
+    func select(_ url: URL?) {
         guard selection != url else { return }
         let styleWarning = reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {

@@ -6,7 +6,7 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 
 Published `main` and tag `v0.3.0` both point to `e428d24fa39149f317099e8e03dbdf7568bbfaa7`. The archived release receipts in `v030-after-0210.Av7Kfv/release-v030.mGUvAZ/` record a passing serial Swift run with 660 tests reported across 42 suites, seven skipped, and 432.961 seconds of test time. The packaged CLI passed 124 scenarios, including the native content captures. The downloaded app passed strict signature verification and the archive passed its checksum. See `refs.txt`, `swift-full.log`, `cli-full.log`, `package.log` and `public-verification.log`. [Public v0.3.0 release](https://github.com/michaelburgess-d/lutty/releases/tag/v0.3.0)
 
-The packaged captures verify rendered content. Earlier instrumented runs verified grouped-title navigation, keyboard exposure changes, layer menus, text resize and the offline quote and cancellation flow with posted events. Preserve the eight-tab right rail and the **Media | AI** and **Batch | Workflows | Repeat** titles. Physical exposure and Unify Frame slider drags, Finder drops and real save/open panel interactions still need hands-on checks. Physical audio output, HDR/EDR display observation, installation on macOS 14 and physical full-volume behavior also need hardware checks. The published Intel slice was inspected on Apple silicon. Running it on Intel was outside that coverage, and the owner has since chosen Apple silicon for future releases.
+The packaged captures verify rendered content. Earlier instrumented runs verified grouped-title navigation, keyboard exposure changes, layer menus, text resize and the offline quote and cancellation flow with posted events. Preserve the eight-tab right rail and the **Media | AI** and **Batch | Workflows** titles ([plan 55](Plans/55-selection-batch-and-workflows.md) merged Repeat into Workflows). Physical exposure and Unify Frame slider drags, Finder drops and real save/open panel interactions still need hands-on checks. Physical audio output, HDR/EDR display observation, installation on macOS 14 and physical full-volume behavior also need hardware checks. The published Intel slice was inspected on Apple silicon. Running it on Intel was outside that coverage, and the owner has since chosen Apple silicon for future releases.
 
 ### v0.3.1 baseline
 
@@ -138,6 +138,58 @@ Enhance on Open uses a per-folder preference and tries each eligible step once p
 ### Personal Auto
 
 The renderer uses each grade's stored offset. Generated display and log frames matched equivalent manual slider changes byte for byte. Source Auto can copy the matching profile and media-kind preference, and settings support changes to strength, removal and JSON transfer. Workflow version 5 and recipe version 4 carry the offset without changing how legacy files replay. The CLI checks applying, preserving and explicitly updating a saved offset. Styles and Settings interactions still need hands-on checks. Camera-specific presets and suggestions remain in Plan 92 Stage 2.
+
+### One selection, Batch and Workflows (plan 55)
+
+Branch `feature/multi-asset-overhaul` implements [plan 55](Plans/55-selection-batch-and-workflows.md):
+- one app-wide selection;
+- one library filter;
+- Batch's Selection / Apply / Export inspector, where Apply commits edits and Export renders committed edits;
+- Make Reel from Selection;
+- one Workflows page under **Batch | Workflows**;
+- a Lutty Tools record and pause command.
+
+It also had a UX polish pass. Verification:
+- `Scripts/build.sh all` passed.
+- The fast tier ran 827 tests and one failed: `LUTModelTests.gradeWarnsAboutDoubledAndMismatchedLogTransforms`. That test covers LUT warning text, which this branch does not touch.
+- The full headless CLI suite passed: 137 scenarios.
+
+The app was verified only by building it. Hands-on checks remain for the tray check badges, the Filtered chip, Batch's Apply and Export, the Workflows layout, and the Lutty Tools record command.
+
+The development-branch integration reproduced the LUT warning assertion before merging Plan 55. The test expects the phrase “input is display,” and the current warning advises choosing the camera log profile and Input Style. The merged shortcut registry checks shared-selection bindings on every tab. If an older profile used the same explicit chord on two previously separate pages, the page-specific binding takes precedence. Saved CLI workspaces on the old `workflows` page open the merged Workflows page.
+
+Open follow-ups:
+- **Unify reel shortcuts.** Clear Selection and Select Shown clear or fill the Unify reel on Unify (`WorkspaceShortcuts.swift`). Give them reel-specific titles, or make them act on the selection there. This needs the Unify thread.
+- **Recipe Apply busy state.** A recipe with Auto Frame applied from Batch has no progress, cancel or busy state. The old export-time pre-pass had them.
+- **Batch run report.** Under Apply → Workflow it can show results from a run started on the Workflows page with another workflow.
+- **Apply count for Copied Edits.** "Apply to N" counts the copy source, which paste skips.
+- **Stale workflow choice.** `batchWorkflowID` is kept when the chosen workflow is later saved with only Unify steps.
+- **"Selected Media" titles.** Some shortcut titles and reasons still say this when they mean the current file, such as "Open Selected Media in Picture".
+- **Workflow cancel.** A running workflow can be cancelled only from Jobs.
+- **Unify browser.** Its own filters remain. Proposed for the Unify thread: use the shared library filter and selection badges.
+- **Saved recipes in the CLI.** The CLI cannot apply the app's saved recipes by name, because they live in UserDefaults.
+- **Leftover state.** `Workspace.exportPreparation` is no longer set but is still read by Export and Folder Enhance.
+- **Tab art.** `TabAutomation.svg` is unused.
+- **Graded Batch tiles.** Decide whether Batch tiles should show each file's committed look.
+
+### Help tutorials for Batch, Workflows and Unify
+
+Three guided tutorials, **Edit Many at Once**, **Record a Workflow** and **Make a Reel**, are on `feature/multi-asset-overhaul`. Their steps were checked by reading the code. The build, the Tutorial and LibrarySelection tests, and the CLI `preview_and_tutorial` scenario pass.
+
+Hands-on checks remain:
+- The tray highlight on the select steps.
+- The inspector scrolling to Record, Save, Apply, Preset and the Memories tile.
+- The pause badge, clickable through the spotlight on Styles.
+- Cancelling by X or Esc while recording.
+- The Unify draft render, save panel and completion card.
+
+Open follow-ups:
+- **Reel not cleared.** Make a Reel adds its samples to whatever reel exists and exports it whole. Ask before starting, or highlight only missing samples. This needs the Unify thread.
+- **Unsaved draft.** If an unsaved Workflows draft with steps is open, the tutorial records into it and saves it. Confirm at start, or keep a separate tutorial draft.
+- **Pausing early.** If recording is paused early from Lutty Tools, or stops on an error, the Warm step still advances but records nothing, and Save stays disabled. Count the style step only while recording on the sample, and have the callout say "Start recording again" when not.
+- **Untitled drafts.** Each Workflows re-run saves another "Untitled Workflow". Name the draft "Tutorial Workflow" and reuse it.
+- **Dimmed Batch grid.** During the select step the grid is dimmed because the target is the tray. Mark the grid as the target on Batch.
+- **Enhance steps unticked.** If every Enhance step is unticked, Apply is disabled with a reason the callout doesn't repeat.
 
 ## v0.3.0 execution record
 

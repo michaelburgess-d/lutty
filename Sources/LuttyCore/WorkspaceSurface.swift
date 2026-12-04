@@ -9,7 +9,8 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     case stage
     /// The Unify storyboard: its own preview of the planned video and the storyboard strip.
     case storyboard
-    /// A tab's own page (AI Generation, Automation, Workflows, Settings, Help) above the tray.
+    /// A tab's own page (AI Generation, Workflows, Settings, Help) above the tray. Workflows' page name is
+    /// `automation`.
     case page
 
     /// Editing tabs. Only these offer full-screen preview and tab-specific canvas tools.
@@ -17,7 +18,8 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     public static let storyboardPages = ["unify"]
     /// Tabs whose primary content is the shared canvas: the editing tabs plus Batch.
     public static let previewPages = stagePages + ["batch"]
-    public static let fullPages = ["generation", "automation", "workflows", "settings", "help"]
+    /// Full pages. `automation` is the Workflows page, which also took over the former separate `workflows` page.
+    public static let fullPages = ["generation", "automation", "settings", "help"]
     /// Every tab in rail order.
     public static let allPages = stagePages + ["unify", "batch"] + fullPages
 
@@ -82,18 +84,13 @@ public enum TrayTransport: String, Codable, CaseIterable, Sendable {
 /// What a click in the shared media selector does on a tab. The selector always lists the same library, so it
 /// keeps its place; only the action and badges change.
 public enum TraySelectorRole: String, Codable, CaseIterable, Sendable {
-    /// Choose the media shown and edited (shift and command extend the selection, as before).
+    /// Every tab but Unify: a click shows the media in the preview and never changes the selection. The check
+    /// badge and command-click add or remove it from the one selection; shift-click adds a range.
     case choose
-    /// Choose the media shown; the check badge, command-click and shift-click change the Batch selection.
-    case batchSelection
-    /// Add the media to the end of the Unify video, or remove it.
+    /// Unify: add the media to the end of the Unify video, or remove it.
     case storyboardMembership
 
     public init(page: String) {
-        switch page {
-        case "batch": self = .batchSelection
-        case "unify": self = .storyboardMembership
-        default: self = .choose
-        }
+        self = page == "unify" ? .storyboardMembership : .choose
     }
 }

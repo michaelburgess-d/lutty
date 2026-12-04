@@ -58,7 +58,7 @@ struct StyleTile: View {
                         { workspace.activateStyleTile(style, mode: .toggle) }
                     },
                     // The click edits the selected asset, and Option-click the media selection too.
-                    target: ClickTarget(selection: workspace.selection, media: workspace.mediaSelection)
+                    target: ClickTarget(selection: workspace.selection, media: workspace.selectedTargets)
                 )
                 .accessibilityHidden(true)
             }
@@ -122,7 +122,7 @@ struct StyleTile: View {
                 workspace.tutorials.perform(.style(stock))
             }
         } else if modifiers.contains(.option) {
-            workspace.applyStyle(to: workspace.mediaSelection)
+            workspace.applyStyle(to: workspace.selectedTargets)
         }
     }
 

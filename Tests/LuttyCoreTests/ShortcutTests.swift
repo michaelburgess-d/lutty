@@ -31,14 +31,25 @@ import Testing
     #expect(profile.validationProblems().count == 2)
 }
 
-@Test(.fastTest, .timeLimit(.minutes(1))) func browserSelectionShortcutsConflictWithActionsInEitherBrowser() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func browserSelectionShortcutsOverlapAllEditingTabs() {
     var profile = ShortcutProfile()
     let chord = ShortcutChord("b", .command)
     profile.set(chord, for: .selectVisible)
     #expect(profile.matching(chord, in: [.browser, .batch]) == .selectVisible)
     #expect(profile.conflicts(for: chord, assigning: .exportBatch).contains(.selectVisible))
     #expect(profile.conflicts(for: chord, assigning: .previousMedia).contains(.selectVisible))
-    #expect(!profile.conflicts(for: chord, assigning: .resetPicture).contains(.selectVisible))
+    #expect(profile.conflicts(for: chord, assigning: .resetPicture).contains(.selectVisible))
+    #expect(profile.conflicts(for: chord, assigning: .nextRetouchSource).contains(.selectVisible))
+    #expect(ShortcutAction.selectVisible.defaults.isEmpty && ShortcutAction.clearSelection.defaults.isEmpty)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func browserScopeMigrationPreservesExistingPictureShortcuts() throws {
+    let chord = ShortcutChord("h")
+    let previous = ShortcutProfile(overrides: ["clearSelection": .init(chord: chord), "retouch": .init(chord: chord)])
+    let saved = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(saved.bindings(for: .clearSelection).isEmpty)
+    #expect(saved.matching(chord, in: [.picture, .browser]) == .retouch)
+    #expect(saved.validationProblems().isEmpty)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func newNavigationDefaultsPreserveExistingCustomBindings() throws {
@@ -117,6 +128,7 @@ import Testing
     #expect(TooltipLayout.frame(size: CGSize(width: 124, height: 40),
           for: nearEdge, in: screen, placement: .left) == nil)
 }
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func detectShotsUsesTheVideoScopeAndPreservesCustomBindings() throws {
     let profile = ShortcutProfile()
     let chord = ShortcutChord("b", .shift)
@@ -126,4 +138,16 @@ import Testing
     let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: legacy)
     #expect(migrated.bindings(for: .detectShots).isEmpty)
     #expect(migrated.matching(chord, in: [.video]) == .split)
+}
+
+/// Repeat and Workflows merged into one Workflows page. ⌘8 and ⌘9 both stay, so saved profiles still resolve, and
+/// neither title names the old pages.
+@Test(.fastTest, .timeLimit(.minutes(1))) func bothWorkflowsTabActionsSurviveTheMerge() {
+    #expect(ShortcutAction.automationTab.defaults == [ShortcutChord("8", .command)])
+    #expect(ShortcutAction.workflowsTab.defaults == [ShortcutChord("9", .command)])
+    for action in [ShortcutAction.automationTab, .workflowsTab] {
+        #expect(action.title.hasPrefix("Go to Workflows"))
+        #expect(action.group == .navigation)
+    }
+    #expect(!ShortcutAction.allCases.contains { $0.title.contains("Repeat") || $0.title.contains("Automation") })
 }

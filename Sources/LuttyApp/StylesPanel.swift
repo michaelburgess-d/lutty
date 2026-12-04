@@ -46,8 +46,11 @@ struct StylesPanel: View {
                 LuttyIconButton(title: "Import Styles", systemImage: "square.and.arrow.down", shortcut: .importStyles,
                                 action: workspace.importLooks)
                 LuttyIconMenu(title: "Apply to Other Media", systemImage: "square.stack",
-                              detail: "Apply these styles to selected media, filtered media, or the folder.") {
-                    Button("Selected Media") { workspace.applyStyle(to: workspace.mediaSelection) }
+                              detail: "Copy the current file’s styles to the selected files, the files shown or the "
+                                + "whole folder. One Undo restores them.") {
+                    // The current file is the source, so the command needs another selected file.
+                    Button("Selected Media") { workspace.applyStyle(to: workspace.selectedTargets) }
+                        .disabled(!workspace.selectedTargets.contains { $0 != workspace.selection })
                     Button("Filtered Media") { workspace.applyStyle(to: Set(workspace.visibleMedia)) }
                     Button("Entire Folder") { workspace.applyLookToFolder() }
                     Toggle("Include Video Input Settings", isOn: $workspace.copyStyleInput)

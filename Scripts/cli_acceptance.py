@@ -1508,6 +1508,35 @@ def ui_action(cli, root, action, value, expected):
         assert result["state"][key] == item
 
 
+def shared_selection_shortcuts(cli, root):
+    cli.call("workspace", "init")
+    cli.call("media", "add", PHOTO, CHART)
+    cli.call("media", "select", PHOTO)
+    cli.call("media", "filter", "--kind", "video")
+    cli.call("view", "page", "picture")
+    profile = root / "shared-selection-shortcuts.json"
+    profile.write_text(dumps({"version": 1, "overrides": {
+        "selectVisible": {"chord": {"key": "g", "modifiers": 4}},
+        "clearSelection": {"chord": {"key": "u", "modifiers": 4}},
+    }}))
+    before = digest(cli.workspace)
+    added = cli.call("ui", "action", "key", "--profile", profile,
+                     "--value", dumps({"key": "g", "control": True}))["state"]
+    assert added["current"] == str(PHOTO)
+    assert set(added["selected"]) == {str(PHOTO), str(CHART)}
+    assert digest(cli.workspace) == before
+
+    stored = loads(cli.workspace.read_text())
+    stored["state"]["view"]["page"] = "workflows"
+    cli.workspace.write_text(dumps(stored))
+    before = digest(cli.workspace)
+    assert cli.call("view", "status")["page"] == "automation"
+    steps = [{"action": "key", "value": {"key": "u", "control": True}},
+             {"action": "key", "value": {"key": "g", "control": True}}]
+    applied = cli.call("ui", "action", "sequence", "--profile", profile, "--value", dumps(steps))["state"]
+    assert applied["page"] == "automation" and applied["selected"] == [str(CHART)]
+    assert applied["current"] == str(PHOTO) and digest(cli.workspace) == before
+
 def ui_shortcut_profile(cli, root):
     profile = root / "remapped.json"
     profile.write_text(dumps({"version": 1, "overrides": {
@@ -1834,5 +1863,6 @@ def scenarios():
         ("ui-hover-keeps-playhead", lambda c, t: ui_action(c, t, "hover-scrub", 1.5, {"playing": False, "playhead": 0})),
         ("ui-click-drag-scrub", lambda c, t: ui_action(c, t, "scrub", 1.5, {"playing": False, "playhead": 1.5})),
         ("ui-compare-shortcut", lambda c, t: ui_action(c, t, "key", {"key": "grave"}, {"compare": "creative"})),
-        ("ui-shortcut-profile", ui_shortcut_profile), ("ui-edit-gestures", ui_edit_gestures),
+        ("ui-shortcut-profile", ui_shortcut_profile), ("shared-selection-shortcuts", shared_selection_shortcuts),
+        ("ui-edit-gestures", ui_edit_gestures),
     ]

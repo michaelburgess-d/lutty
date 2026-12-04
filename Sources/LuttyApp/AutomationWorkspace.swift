@@ -348,7 +348,8 @@ final class AutomationWorkspace: ObservableObject {
         message = nil
     }
 
-    func save() {
+    /// Saves the draft to the library. `onSaved` runs once the library is written.
+    func save(onSaved: (() -> Void)? = nil) {
         guard canEdit else { return }
         var entry = draft
         entry.name = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -359,6 +360,7 @@ final class AutomationWorkspace: ObservableObject {
             draft = entry
             unsaved = false
             message = "Saved “\(entry.name)”."
+            onSaved?()
         }
     }
 
@@ -461,4 +463,81 @@ final class AutomationWorkspace: ObservableObject {
 struct AutomationRunItem: Identifiable, Sendable {
     let id: URL
     let error: String?
+}
+
+/// What the app-wide record command does now. The menu bar uses it, so recording can start or pause on any tab.
+enum WorkflowRecordingCommand: Equatable, Sendable {
+    /// A recording is in progress; the command pauses it.
+    case pause
+    /// Record edits on the current file.
+    case recordCurrentFile
+    /// Unify is open: record changes to the Unify reel.
+    case recordUnify
+
+    var menuTitle: String {
+        switch self {
+        case .pause: "Pause Workflow Recording"
+        case .recordCurrentFile: "Record Workflow"
+        case .recordUnify: "Record Unify Changes"
+        }
+    }
+
+    /// The command for a recording state and the current page.
+    static func current(recording: Bool, onUnify: Bool) -> Self {
+        recording ? .pause : onUnify ? .recordUnify : .recordCurrentFile
+    }
+}
+
+extension Workspace {
+    var workflowRecordingCommand: WorkflowRecordingCommand {
+        .current(recording: automation.recordingAsset != nil || automation.recordingUnify, onUnify: page == .unify)
+    }
+
+    /// Why the record command cannot run now, or nil when it can.
+    var workflowRecordingUnavailableReason: String? {
+        let command = workflowRecordingCommand
+        guard command != .pause else { return nil }
+        if !automation.loaded { return "Workflows are still loading." }
+        if automation.running { return "Wait for the running workflow to finish." }
+        if !automation.canEdit { return "Wait for the workflow to finish saving or processing steps." }
+        if command == .recordCurrentFile, selection == nil { return "Show a photo or video in the preview to record edits on it." }
+        return nil
+    }
+
+    /// Starts recording on the current file, or on the Unify reel when Unify is open, or pauses the recording.
+    /// New steps go at the end of the workflow open in Workflows.
+    func performWorkflowRecordingCommand() {
+        guard workflowRecordingUnavailableReason == nil else { return }
+        switch workflowRecordingCommand {
+        case .pause: pauseWorkflowRecording()
+        case .recordUnify: automation.beginUnify()
+        case .recordCurrentFile: if let selection { beginWorkflowRecording(on: selection) }
+        }
+    }
+
+    /// Starts recording edits to `asset`, inserting new steps at `index` (at the end by default). The Workflows page
+    /// and the Lutty Tools command both start here, so recording on the tutorial's sample is its Record step.
+    func beginWorkflowRecording(on asset: URL, at index: Int? = nil) {
+        // The tutorial's next edit is a style click, which changes nothing, and so records no step, when the sample
+        // already has that style alone (after Edit a Video, or an earlier run). Clear the style before recording.
+        if tutorials.expected == .record, asset == tutorials.run?.source, asset == selection, automation.canEdit,
+           !automation.running, grade.look != nil || !grade.styleLayers.isEmpty {
+            activateStyleTile(nil)
+        }
+        automation.begin(on: asset, at: index)
+        if automation.recordingAsset == asset, asset == tutorials.run?.source { tutorials.perform(.record) }
+    }
+
+    /// Pauses the recording in progress. The Workflows page and the Lutty Tools command pause here; the recording
+    /// badge, which has only the automation workspace, reports its pause to the tutorial itself.
+    func pauseWorkflowRecording() {
+        let recording = automation.recordingAsset != nil || automation.recordingUnify
+        automation.pause()
+        if recording { tutorials.perform(.pause) }
+    }
+
+    /// Saves the open workflow. The tutorial's Save step advances once the library is written.
+    func saveWorkflow() {
+        automation.save(onSaved: { [weak self] in self?.tutorials.perform(.saveWorkflow) })
+    }
 }

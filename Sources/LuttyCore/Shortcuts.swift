@@ -13,10 +13,7 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
     }
 
     func canOverlap(_ other: Self) -> Bool {
-        if self == .browser {
-            return other.page.map { $0 == .media || $0 == .batch } ?? true
-        }
-        if other == .browser { return other.canOverlap(self) }
+        if self == .browser || other == .browser { return true }
         let outsideRetouch: Set<Self> = [.crop, .video, .timelineSelection, .momentSelection]
         if self == .retouch, outsideRetouch.contains(other) { return false }
         if other == .retouch, outsideRetouch.contains(self) { return false }
@@ -24,6 +21,10 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
         if self != other, selectionScopes.contains(self), selectionScopes.contains(other) { return false }
         guard let first = page, let second = other.page else { return true }
         return first == second
+    }
+
+    fileprivate var newlyOverlapsBrowser: Bool {
+        page.map { $0 != .media && $0 != .batch } ?? false
     }
 }
 
@@ -188,8 +189,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .unifyTab: "Go to Unify"
         case .batchTab: "Go to Batch"
         case .generationTab: "Go to AI Generation"
-        case .automationTab: "Go to Automation"
-        case .workflowsTab: "Go to Workflows"
+        case .automationTab: "Go to Workflows"
+        // Workflows and Repeat became one page. Both actions open it so saved shortcut profiles still resolve.
+        case .workflowsTab: "Go to Workflows (Alternate)"
         case .settingsTab: "Go to Settings"
         case .previousMedia: "Previous Media"
         case .nextMedia: "Next Media"
@@ -197,7 +199,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .extendNextMedia: "Extend Selection to Next Media"
         case .openInPicture: "Open Selected Media in Picture"
         case .focusSearch: "Focus Search"
-        case .selectVisible: "Select Visible Media"
+        case .selectVisible: "Select Shown"
         case .clearSelection: "Clear Selection"
         case .markPick: "Mark Pick"
         case .markReject: "Mark Reject"
@@ -428,6 +430,14 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .freezeFrame, .detectShots]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
+                set(nil, for: action)
+            }
+        }
+        // The shared tray expanded these shortcuts to every page. Keep an existing page-specific
+        // binding when both actions had been assigned the same chord on separate pages.
+        for action in [ShortcutAction.selectVisible, .clearSelection] {
+            if let chord = overrides[action.rawValue]?.chord,
+               conflicts(for: chord, assigning: action).contains(where: { $0.scope.newlyOverlapsBrowser }) {
                 set(nil, for: action)
             }
         }

@@ -162,18 +162,16 @@ final class EditClipboard: ObservableObject {
 extension Workspace {
     private var clipboard: EditClipboard { .shared }
 
-    /// What the keyboard and Edit menu act on: the Batch on Batch, otherwise the selected media when the current
-    /// item is part of it, or just the current item. Items no longer in the library are dropped when pasting.
+    /// What the keyboard and Edit menu act on: the selection on Batch, whose stage is the selection; elsewhere the
+    /// selection when the current item is part of it, or just the current item. Items no longer in the library are
+    /// dropped when pasting.
     var editPasteTargets: Set<URL> {
-        if page == .batch { return batchSelection }
-        guard let selection else { return [] }
-        return mediaSelection.contains(selection) ? mediaSelection : [selection]
+        page == .batch ? batchSelection : selectedTargets
     }
 
     /// What a tile's context menu acts on: the selection it belongs to, or the clicked item alone.
-    func editPasteTargets(clicked url: URL, batch: Bool) -> Set<URL> {
-        let group = batch ? batchSelection : mediaSelection
-        return group.contains(url) ? group : [url]
+    func editPasteTargets(clicked url: URL) -> Set<URL> {
+        batchSelection.contains(url) ? batchSelection : [url]
     }
 
     var canPasteEdits: Bool { !clipboard.applying && clipboard.hasEdits }
@@ -329,6 +327,8 @@ extension Workspace {
                 return
             }
             applyGradeChanges(changes, grades: grades, label: label, scope: .batch)
+            // Batch's Apply with Copied Edits is the Batch tutorial's Apply step when it reaches the samples.
+            if tutorials.includesTutorialSamples(requestedTargets) { tutorials.perform(.apply) }
             let count = changes.count
             var message = if let previous {
                 "Applied \(EditClipboard.names(applied)) from \(previous) to \(count) item\(count == 1 ? "" : "s")."
@@ -347,7 +347,7 @@ extension Workspace {
     }
 }
 
-/// Copy and paste items for the Edit menu, the Batch toolbar and tile context menus. None carries a key
+/// Copy and paste items for the Edit menu and tile context menus. None carries a key
 /// equivalent: the shortcut registry handles the keys, so a menu never fires a second time or takes ⇧⌘V from a
 /// focused text field.
 struct EditClipboardMenuItems: View {
@@ -379,7 +379,8 @@ struct EditClipboardMenuItems: View {
     }
 }
 
-/// The Edit menu's copy and paste commands. They follow the tab: the Batch on Batch, the selection elsewhere.
+/// The Edit menu's copy and paste commands. They paste onto the selection on Batch, and elsewhere onto the selection
+/// when the current item is in it.
 struct EditClipboardCommands: View {
     @ObservedObject var workspace: Workspace
 

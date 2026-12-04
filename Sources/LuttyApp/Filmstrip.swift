@@ -4,15 +4,23 @@ import LuttyCore
 import SwiftUI
 
 /// The media selector at the bottom of the shared tray. It is one view for every tab: it lists the library in the
-/// same place with the same size, and only the click action and badges follow the tab (`TraySelectorRole`):
-/// choose the media to edit, change the Batch selection, or add and remove Unify sources.
+/// same place with the same size, and only the click action and badges follow the tab (`TraySelectorRole`): on
+/// every tab but Unify a click shows the file and its check badge changes the one selection; on Unify a click adds
+/// or removes a reel source. While the library filter hides files, a "Filtered · Clear" chip says so.
 struct Filmstrip: View {
     @ObservedObject var workspace: Workspace
+    /// Highlights the tutorial's samples while a `select` or `reelAdd` step waits for them.
+    @ObservedObject private var tutorials: GuidedTutorials
     /// Redraws the Unify badges. It tracks Unify only while that tab is open, because `Workspace.unify` loads
     /// Unify on first use.
     @StateObject private var unifyChanges = UnifyChanges()
     /// Overlay scrollers draw over the content and legacy ones take their own band; both need the same height.
     @StateObject private var scroller = ScrollerStyle()
+
+    init(workspace: Workspace) {
+        _workspace = ObservedObject(wrappedValue: workspace)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
 
     /// The Unify workspace while the selector edits its sources; nil on every other tab.
     private var unify: UnifyWorkspace? {
@@ -53,7 +61,30 @@ struct Filmstrip: View {
         .overlay(alignment: .top) {
             Rectangle().fill(LuttyTheme.divider).frame(height: 1).allowsHitTesting(false)
         }
+        // The whole tray is the `select` or `reelAdd` step's target. A background marker keeps the tray's identity,
+        // and its scroll position, when the step starts and ends.
+        .background { Color.clear.tutorialTarget(tutorialTarget(role)) }
         .onChange(of: role, initial: true) { unifyChanges.track(unify) }
+    }
+
+    /// The tutorial step this tray completes on the current tab: choosing files selects them; on Unify, adds them.
+    private func tutorialTarget(_ role: TraySelectorRole) -> TutorialTarget? {
+        switch (tutorials.expected, role) {
+        case (.select(let count)?, .choose): .select(count)
+        case (.reelAdd(let count)?, .storyboardMembership): .reelAdd(count)
+        default: nil
+        }
+    }
+
+    /// Whether a tile is one of the samples the current step asks the user to click.
+    private func isGuided(_ url: URL, role: TraySelectorRole) -> Bool {
+        tutorialTarget(role) != nil && tutorials.isTutorialSample(url)
+    }
+
+    /// Scrolls the first sample the step asks for into view, when the step starts or the tray changes role.
+    private func revealTutorialSample(in media: [URL], role: TraySelectorRole, proxy: ScrollViewProxy) {
+        guard tutorialTarget(role) != nil, let first = media.first(where: { tutorials.isTutorialSample($0) }) else { return }
+        proxy.scrollTo(first, anchor: .center)
     }
 
     /// Space above the tiles, below the tray's divider.
@@ -73,7 +104,11 @@ struct Filmstrip: View {
                          clearance: CGFloat, thumbnail: CGSize, compact: Bool) -> some View {
         HStack(spacing: 5) {
             // The toggle and arrows centre on the tiles, not on the tiles plus the scroller band.
-            galleryToggle.padding(.bottom, clearance)
+            VStack(spacing: 4) {
+                galleryToggle
+                if role == .choose && workspace.libraryFiltersActive { filterChip }
+            }
+            .padding(.bottom, clearance)
             if media.isEmpty {
                 // The library has media but this tab's filters match none. The strip keeps its place.
                 Text("No matching media")
@@ -81,7 +116,8 @@ struct Filmstrip: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if media.count > 1 && role != .storyboardMembership {
-                arrow("Previous media", icon: "chevron.left", enabled: (index ?? 0) > 0) {
+                arrow("Previous media", detail: "Show the previous file in the preview. The selection does not change.",
+                      icon: "chevron.left", enabled: (index ?? 0) > 0) {
                     if let index, index > 0 { workspace.chooseMedia(media[index - 1], modifiers: []) }
                 }
                 .padding(.bottom, clearance)
@@ -90,7 +126,7 @@ struct Filmstrip: View {
                 ScrollView(.horizontal) {
                     LazyHGrid(rows: rows, spacing: compact ? 4 : 8) {
                         ForEach(media, id: \.self) { url in
-                            tile(url, role: role, visible: media, size: thumbnail, compact: compact).id(url)
+                            tile(url, role: role, size: thumbnail, compact: compact).id(url)
                         }
                     }
                     // An overlay scroller draws over the content, so the content reserves its band. A legacy
@@ -101,10 +137,15 @@ struct Filmstrip: View {
                 .onChange(of: workspace.selection, initial: true) { _, selection in
                     if let selection { proxy.scrollTo(selection, anchor: .center) }
                 }
+                .onChange(of: tutorials.expected, initial: true) { _, _ in
+                    revealTutorialSample(in: media, role: role, proxy: proxy)
+                }
+                .onChange(of: role) { _, role in revealTutorialSample(in: media, role: role, proxy: proxy) }
             }
             .frame(height: height + clearance)
             if media.count > 1 && role != .storyboardMembership {
-                arrow("Next media", icon: "chevron.right", enabled: (index ?? -1) + 1 < media.count) {
+                arrow("Next media", detail: "Show the next file in the preview. The selection does not change.",
+                      icon: "chevron.right", enabled: (index ?? -1) + 1 < media.count) {
                     let next = (index ?? -1) + 1
                     if media.indices.contains(next) { workspace.chooseMedia(media[next], modifiers: []) }
                 }
@@ -114,6 +155,30 @@ struct Filmstrip: View {
         .padding(.horizontal, 9)
         .padding(.top, Self.topPadding)
         .accessibilityLabel(accessibilityLabel(role, compact: compact))
+    }
+
+    /// A filter is never hidden on a tab that has no filter controls: the chip shows it and clears it.
+    private var filterChip: some View {
+        let hidden = workspace.hiddenSelectionCount
+        let detail = "Filters hide part of the library on every tab. Click to show every file; the selection does not change."
+            + (hidden > 0 ? " \(hidden) selected file\(hidden == 1 ? " is" : "s are") hidden." : "")
+        return Button(action: workspace.clearLibraryFilters) {
+            VStack(spacing: 0) {
+                Text("Filtered")
+                Text("Clear").foregroundStyle(LuttyTheme.accent)
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 3)
+            .background(LuttyTheme.optionSurface(selected: true))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear Filters")
+        .accessibilityValue(hidden > 0 ? "Library filtered, \(hidden) selected hidden" : "Library filtered")
+        .accessibilityHint("Shows every file. The selection does not change.")
+        .optionTooltip("Filtered · Clear", detail: detail)
+        .accessibilityIdentifier("lutty.tray.filtered")
     }
 
     private var galleryToggle: some View {
@@ -126,55 +191,53 @@ struct Filmstrip: View {
         }
     }
 
-    private func arrow(_ title: String, icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
+                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).frame(width: 21, height: 30).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .accessibilityLabel(title)
-        .optionTooltip(title, detail: "Select and scroll to the adjacent item in the filmstrip.")
+        .optionTooltip(title, detail: detail)
     }
 
     private func accessibilityLabel(_ role: TraySelectorRole, compact: Bool) -> String {
         let rows = compact ? ", two rows" : ""
         return switch role {
         case .choose: "Media filmstrip\(rows)"
-        case .batchSelection: "Media filmstrip, Batch selection\(rows)"
         case .storyboardMembership: "Media filmstrip, Unify sources\(rows)"
         }
     }
 
     private func isSelected(_ url: URL, role: TraySelectorRole) -> Bool {
         switch role {
-        case .choose: workspace.mediaSelection.contains(url)
-        case .batchSelection: workspace.batchSelection.contains(url)
+        case .choose: workspace.batchSelection.contains(url)
         case .storyboardMembership: unify?.contains(url) ?? false
         }
     }
 
-    private func activate(_ url: URL, role: TraySelectorRole, visible: [URL]) {
-        let modifiers = MediaTileClick.modifiers()
+    private func activate(_ url: URL, role: TraySelectorRole) {
         switch role {
         case .choose:
-            workspace.chooseMedia(url, modifiers: modifiers)
-        case .batchSelection:
-            // A plain click previews the file; command toggles it and shift extends from the last toggled file,
-            // as in Batch's thumbnail browser. The check badge toggles without changing the preview.
-            workspace.activateBatchItem(url, visible: visible, modifiers: modifiers)
+            // A plain click previews the file; command toggles it and shift adds a range, as in Batch's grid and
+            // Media's catalogue. The check badge toggles without changing the preview.
+            workspace.chooseMedia(url, modifiers: MediaTileClick.modifiers())
         case .storyboardMembership:
             unify?.toggle(url)
         }
     }
 
-    private func tile(_ url: URL, role: TraySelectorRole, visible: [URL], size: CGSize, compact: Bool) -> some View {
+    private func tile(_ url: URL, role: TraySelectorRole, size: CGSize, compact: Bool) -> some View {
         let title = workspace.mediaTitle(url)
         let origin = EditorLabels.mediaOrigin(url, isExample: workspace.examples.contains(url))
         let selected = isSelected(url, role: role)
         let video = GradeEngine.isVideo(url)
-        // On Batch and Unify the highlight shows membership; an outline marks the file in the preview.
-        let current = role != .choose && workspace.selection == url
-        return Button { activate(url, role: role, visible: visible) } label: {
+        // The highlight shows the selection, or Unify membership; an outline marks the file in the preview.
+        let current = workspace.selection == url
+        // A tutorial sample the current step asks for carries an accent ring, as Media's guided example does.
+        let guided = isGuided(url, role: role)
+        return Button { activate(url, role: role) } label: {
             VStack(alignment: .leading, spacing: compact ? 3 : 2) {
                 ZStack {
                     Color.black
@@ -205,7 +268,7 @@ struct Filmstrip: View {
                 .overlay(alignment: .bottomTrailing) {
                     if !compact && video { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
                 }
-                .overlay(alignment: .topTrailing) { badge(url, role: role, visible: visible, selected: selected) }
+                .overlay(alignment: .topTrailing) { badge(url, role: role, selected: selected) }
                 .overlay(alignment: .topLeading) {
                     if role == .storyboardMembership, unify?.issues[url] != nil {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
@@ -229,15 +292,22 @@ struct Filmstrip: View {
                     RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.7), lineWidth: 1)
                 }
             }
+            .overlay {
+                if guided {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(LuttyTheme.accent, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
             if role != .storyboardMembership {
+                Button(selected ? "Deselect" : "Select") { workspace.toggleSelection(url, extends: false) }
+                Divider()
                 MediaMarkMenu(current: workspace.workflow.mark(for: url)) { workspace.workflow.mark($0, urls: [url]) }
                 Divider()
-                EditClipboardMenuItems(workspace: workspace, source: url,
-                                       targets: workspace.editPasteTargets(clicked: url, batch: role == .batchSelection))
+                EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
             }
         }
         .accessibilityLabel(title)
@@ -245,19 +315,18 @@ struct Filmstrip: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, url: url, title: title,
                                     detail: tooltip(url, origin: origin, role: role, selected: selected),
-                                    value: [accessibilityValue(url, role: role), origin].filter { !$0.isEmpty }
+                                    value: [accessibilityValue(url, role: role), origin,
+                                            guided ? "Tutorial sample" : ""].filter { !$0.isEmpty }
                                         .joined(separator: ", ")))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
     }
 
     @ViewBuilder
-    private func badge(_ url: URL, role: TraySelectorRole, visible: [URL], selected: Bool) -> some View {
+    private func badge(_ url: URL, role: TraySelectorRole, selected: Bool) -> some View {
         switch role {
         case .choose:
-            EmptyView()
-        case .batchSelection:
             Button {
-                workspace.toggleBatchMembership(url, visible: visible, extends: MediaTileClick.modifiers().contains(.shift))
+                workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift))
             } label: {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 13, weight: .semibold))
@@ -267,7 +336,7 @@ struct Filmstrip: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(selected ? "Remove from Batch" : "Add to Batch")
+            .accessibilityLabel("\(selected ? "Deselect" : "Select"): \(workspace.mediaTitle(url))")
         case .storyboardMembership:
             Group {
                 if let position = unify?.position(of: url) {
@@ -290,9 +359,9 @@ struct Filmstrip: View {
         switch role {
         case .choose:
             let mark = workspace.workflow.mark(for: url)
-            return mark == .unmarked ? "" : mark.title
-        case .batchSelection:
-            return workspace.batchSelection.contains(url) ? "In Batch" : "Not in Batch"
+            return ([workspace.batchSelection.contains(url) ? "Selected" : "Not selected"]
+                + (workspace.selection == url ? ["Current"] : [])
+                + (mark == .unmarked ? [] : [mark.title])).joined(separator: ", ")
         case .storyboardMembership:
             let count = unify?.selection.count ?? 0
             return unify?.position(of: url).map { "Source \($0) of \(count) in the video" } ?? "Not in the video"
@@ -301,8 +370,7 @@ struct Filmstrip: View {
 
     private func accessibilityHint(_ url: URL, role: TraySelectorRole, selected: Bool) -> String {
         switch role {
-        case .choose: "Shows it in the preview."
-        case .batchSelection: "Shows it in the preview. Command-click adds or removes it from Batch."
+        case .choose: "Shows it in the preview. Command-click selects or deselects it."
         case .storyboardMembership:
             unify?.issues[url] ?? (selected ? "Removes it from the video." : "Adds it to the end of the video.")
         }
@@ -311,9 +379,7 @@ struct Filmstrip: View {
     private func tooltip(_ url: URL, origin: String, role: TraySelectorRole, selected: Bool) -> String {
         switch role {
         case .choose:
-            return origin
-        case .batchSelection:
-            return origin + "\nClick to preview. Command-click or the check adds or removes it from Batch; shift-click adds a range."
+            return origin + "\nClick to preview. Command-click or the check selects or deselects it; shift-click adds a range."
         case .storyboardMembership:
             let count = unify?.selection.count ?? 0
             let action = unify?.position(of: url).map { "Source \($0) of \(count). Click to remove it from the video." }

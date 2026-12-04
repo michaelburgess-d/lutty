@@ -29,13 +29,12 @@ final class WorkflowStore {
     private let defaults: UserDefaults
     private var saved: Saved
     let recoveryMessage: String?
+    /// The one library filter's mark (`Workspace.libraryFilter`). Session-only, like search and kind.
     var mediaMarkFilter: MediaMark? {
         didSet { if oldValue != mediaMarkFilter { markRevision += 1 } }
     }
     private(set) var markRevision = 0
-    var batchQuery = ""
-    var batchKind = MediaKind.all
-    var batchMarkFilter: MediaMark?
+    /// The recipe and groups Batch's Apply section commits to the selection.
     var selectedBatchRecipeID: UUID?
     var batchRecipeGroups: Set<RecipeGroup> = []
 
@@ -98,18 +97,6 @@ final class WorkflowStore {
     func visibleMarkedMedia(_ urls: [URL]) -> [URL] {
         guard let filter = mediaMarkFilter else { return urls }
         return urls.filter { mark(for: $0) == filter }
-    }
-
-    func visibleBatchMedia(_ urls: [URL]) -> [URL] {
-        let kind = batchKind
-        let query = batchQuery
-        let filter = batchMarkFilter
-        if kind == .all && query.isEmpty && filter == nil { return urls }
-        return urls.filter { url in
-            (kind == .all || (kind == .video) == GradeEngine.isVideo(url)) &&
-                (query.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(query)) &&
-                (filter.map { $0 == mark(for: url) } ?? true)
-        }
     }
 
     func mark(_ mark: MediaMark, urls: Set<URL>) {

@@ -6,7 +6,7 @@ struct BackgroundJob: Identifiable, Equatable {
         case export = "Export"
         case generation = "AI Generation"
         case photos = "Apple Photos"
-        case automation = "Automation"
+        case automation = "Workflows"
         case media = "Media"
         case unify = "Unify"
 
