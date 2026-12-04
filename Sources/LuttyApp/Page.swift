@@ -22,6 +22,22 @@ enum Page: String, CaseIterable {
     case settings = "Settings"
     case help = "Help"
 
+    var railPage: Page {
+        switch self {
+        case .generation: .media
+        case .workflows, .automation: .batch
+        default: self
+        }
+    }
+
+    var sectionPages: [Page] {
+        switch railPage {
+        case .media: [.media, .generation]
+        case .batch: [.batch, .workflows, .automation]
+        default: []
+        }
+    }
+
     var icon: String {
         switch self {
         case .media: "photo.on.rectangle.angled"
@@ -42,14 +58,14 @@ enum Page: String, CaseIterable {
 
     var detail: String {
         switch self {
-        case .media: "Open folders and browse photos, videos, and examples."
+        case .media: "Browse photos and videos, or open AI to generate media."
         case .looks: "Import, browse, and apply styles and color transforms."
         case .picture: "Crop the selected picture or clip and adjust the viewer zoom."
         case .audio: "Adjust stereo EQ, levels, loudness and voice cleanup."
         case .text: "Add titles, text overlays, and watermarks."
         case .export: "Choose an output preset, framing, and destination."
         case .unify: "Turn many photos and videos into one finished video with a chosen style."
-        case .batch: "Apply shared picture settings and export multiple files."
+        case .batch: "Export multiple files, browse saved workflows, or record an automation."
         case .generation: "Generate images, videos, and vector artwork with OpenRouter."
         case .automation: "Record edits and build a workflow."
         case .workflows: "Browse saved workflows and send them to Batch."

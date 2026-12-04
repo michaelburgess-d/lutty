@@ -5,32 +5,56 @@ import SwiftUI
 struct LuttyPaneMasthead: View {
     let title: String
     let page: Page
+    @EnvironmentObject private var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
 
     private static let wordmark = Bundle.main.url(forResource: "LuttyWordmark", withExtension: "png")
         .flatMap(NSImage.init(contentsOf:))
 
     var body: some View {
-        HStack(alignment: .top, spacing: 6) {
-            VStack(alignment: .leading, spacing: 5) {
-                Group {
-                    if let wordmark = Self.wordmark {
-                        Image(nsImage: wordmark).resizable().scaledToFit()
-                            .accessibilityHidden(true)
-                    } else {
-                        Text("Lutty").font(.custom("SnellRoundhand", size: 30)).accessibilityHidden(true)
+        let sections = page.sectionPages
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Group {
+                        if let wordmark = Self.wordmark {
+                            Image(nsImage: wordmark).resizable().scaledToFit()
+                                .accessibilityHidden(true)
+                        } else {
+                            Text("Lutty").font(.custom("SnellRoundhand", size: 30)).accessibilityHidden(true)
+                        }
+                    }
+                    .frame(width: 126, height: 42, alignment: .leading)
+                    if sections.isEmpty || title != page.rawValue {
+                        Text(title)
+                            .font(LuttyTheme.titleFont)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
                     }
                 }
-                .frame(width: 126, height: 42, alignment: .leading)
-                Text(title)
-                    .font(LuttyTheme.titleFont)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if settings.showArt {
+                    TabArtwork(page: page)
+                        .frame(width: 146, height: sections.isEmpty ? 90 : 50, alignment: .topTrailing)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if settings.showArt {
-                TabArtwork(page: page)
-                    .frame(width: 146, height: 90, alignment: .topTrailing)
+            if !sections.isEmpty {
+                Picker(page.railPage.rawValue + " sections", selection: Binding(
+                    get: { workspace.page },
+                    set: { section in
+                        workspace.page = section
+                        workspace.tutorials.perform(.tab(section))
+                    }
+                )) {
+                    ForEach(sections, id: \.self) { section in
+                        Text(section == .generation ? "AI" : section.rawValue)
+                            .accessibilityLabel(section.rawValue)
+                            .tag(section)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("lutty.sections." + page.railPage.automationName)
             }
         }
         .frame(minHeight: 90, alignment: .top)

@@ -67,6 +67,7 @@ struct WorkspaceView: View {
         .overlayPreferenceValue(TutorialTargetPreference.self) { targets in
             TutorialCoach(workspace: workspace, anchors: targets)
         }
+        .environmentObject(workspace)
         .environment(\.guidedTutorials, workspace.tutorials)
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
         .background(PreviewWindowProbe(workspace: workspace))
@@ -142,7 +143,7 @@ struct WorkspaceView: View {
     }
 
     private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .export]
-    private static let utilityTabs: [Page] = [.unify, .batch, .generation]
+    private static let utilityTabs: [Page] = [.unify, .batch]
 
     private var navigationRail: some View {
         VStack(spacing: 6) {
@@ -153,8 +154,6 @@ struct WorkspaceView: View {
                             ForEach(Self.editingTabs, id: \.self) { tab($0) }
                             Divider().padding(.horizontal, 5)
                             ForEach(Self.utilityTabs, id: \.self) { tab($0) }
-                            tab(.automation)
-                            tab(.workflows)
                             tab(.settings)
                             tab(.help)
                             Spacer(minLength: 6)
@@ -200,7 +199,7 @@ struct WorkspaceView: View {
     }
 
     private func tab(_ page: Page) -> some View {
-        let active = workspace.page == page
+        let active = workspace.page.railPage == page
         return Button {
             workspace.page = page
             workspace.tutorials.perform(.tab(page))
