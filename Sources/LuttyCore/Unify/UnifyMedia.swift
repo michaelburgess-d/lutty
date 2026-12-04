@@ -24,7 +24,8 @@ struct UnifyClip {
         guard let track else { throw LuttyError.message("The edited timeline has no video track.") }
         let duration = try await asset.load(.duration).seconds
         let bounds = CGRect(origin: .zero, size: size).applying(orientation).integral
-        guard duration.isFinite, duration > 0, bounds.width > 0, bounds.height > 0, bounds.width.isFinite else {
+        guard duration.isFinite, duration > 0, bounds.width > 0, bounds.height > 0,
+              bounds.width.isFinite, bounds.height.isFinite else {
             throw LuttyError.message("Video dimensions or duration are unavailable.")
         }
         self.asset = asset
@@ -38,28 +39,19 @@ struct UnifyClip {
     }
 
     /// A sequential picture reader from `start` for `duration` seconds of the edited timeline.
-    func pictureReader(from start: Double, duration: Double? = nil) throws -> (AVAssetReader, AVAssetReaderTrackOutput) {
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: GradeEngine.videoPixelSettings)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { throw LuttyError.message("Could not set up video decoding.") }
-        reader.add(output)
+    func pictureReader(from start: Double, duration: Double? = nil) throws -> UnifyPictureReader {
         let begin = CMTime(seconds: max(0, start), preferredTimescale: 60_000)
-        reader.timeRange = CMTimeRange(start: begin, duration: duration.map {
+        let range = CMTimeRange(start: begin, duration: duration.map {
             CMTime(seconds: max(0.001, $0), preferredTimescale: 60_000)
         } ?? .positiveInfinity)
-        guard reader.startReading() else { throw reader.error ?? LuttyError.message("Could not start video decoding.") }
-        return (reader, output)
+        return try UnifyPictureReader(asset: asset, track: track, settings: GradeEngine.videoPixelSettings, range: range)
     }
 
     /// One decoded picture at or just after `seconds`, oriented and cropped to its clean aperture.
     func frame(at seconds: Double, input: InputProfile, engine: GradeEngine) throws -> CIImage? {
-        let (reader, output) = try pictureReader(from: min(seconds, max(0, duration - 0.05)))
-        defer { reader.cancelReading() }
-        while let sample = output.copyNextSampleBuffer() {
-            if let pixels = sample.imageBuffer { return image(pixels, input: input, engine: engine) }
-        }
-        return nil
+        let reader = try pictureReader(from: min(seconds, max(0, duration - 0.05)))
+        guard let pixels = try reader.next()?.imageBuffer else { return nil }
+        return image(pixels, input: input, engine: engine)
     }
 
     /// Handle orientation and clean aperture the same way as the production exporter.
@@ -76,6 +68,42 @@ struct UnifyClip {
     }
 }
 
+/// Owns a sequential decoder. All reads and teardown happen on the calling task.
+final class UnifyPictureReader {
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+
+    init(asset: AVAsset, track: AVAssetTrack, settings: [String: NSNumber], range: CMTimeRange) throws {
+        try Task.checkCancellation()
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw LuttyError.message("Could not set up video decoding.") }
+        reader.add(output)
+        reader.timeRange = range
+        guard reader.startReading() else { throw reader.error ?? LuttyError.message("Could not start video decoding.") }
+        self.reader = reader
+        self.output = output
+    }
+
+    deinit { if reader.status == .reading { reader.cancelReading() } }
+
+    func next() throws -> CMSampleBuffer? {
+        while true {
+            try Task.checkCancellation()
+            let sample = output.copyNextSampleBuffer()
+            try Task.checkCancellation()
+            guard let sample else {
+                if reader.status == .failed {
+                    throw reader.error ?? LuttyError.message("Video decoding stopped.")
+                }
+                return nil
+            }
+            if sample.imageBuffer != nil, sample.presentationTimeStamp.isNumeric { return sample }
+        }
+    }
+}
+
 /// Decodes float32 interleaved PCM from every audio track of an asset, mixed to the requested layout.
 final class UnifyPCMReader {
     let rate: Double
@@ -84,6 +112,7 @@ final class UnifyPCMReader {
     private let output: AVAssetReaderAudioMixOutput
 
     init(asset: AVAsset, tracks: [AVAssetTrack], rate: Double, channels: Int, timeRange: CMTimeRange? = nil) throws {
+        try Task.checkCancellation()
         var settings: [String: Any] = AudioEditing.floatPCM
         settings[AVSampleRateKey] = rate
         settings[AVNumberOfChannelsKey] = channels
@@ -104,20 +133,28 @@ final class UnifyPCMReader {
 
     /// The next decoded chunk and its presentation time, or nil at the end.
     func next() throws -> (samples: [Float], start: Double)? {
-        while let sample = output.copyNextSampleBuffer() {
+        while true {
+            try Task.checkCancellation()
+            let sample = output.copyNextSampleBuffer()
+            try Task.checkCancellation()
+            guard let sample else {
+                if reader.status == .failed {
+                    throw reader.error ?? LuttyError.message("Audio decoding stopped.")
+                }
+                return nil
+            }
             guard sample.numSamples > 0 else { continue }
             var result: [Float] = []
             try sample.withAudioBufferList { buffers, _ in
                 guard let first = buffers.first, let data = first.mData?.assumingMemoryBound(to: Float.self) else { return }
-                let count = min(sample.numSamples * channels, Int(first.mDataByteSize) / MemoryLayout<Float>.size)
-                result = Array(UnsafeBufferPointer(start: data, count: count))
+                let available = Int(first.mDataByteSize) / (channels * MemoryLayout<Float>.size)
+                let frames = min(sample.numSamples, available)
+                result = Array(UnsafeBufferPointer(start: data, count: frames * channels))
             }
             guard !result.isEmpty else { continue }
             let start = sample.presentationTimeStamp.seconds
             return (result, start.isFinite ? start : 0)
         }
-        if let error = reader.error { throw error }
-        return nil
     }
 }
 

@@ -14,6 +14,7 @@ public extension Unify {
     /// Measure every source: size, duration, audio, brightness, capture date and audio activity.
     static func analyze(_ sources: [UnifySource],
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> [UnifyItem] {
+        try Task.checkCancellation()
         let engine = GradeEngine()
         var items: [UnifyItem] = []
         for (index, source) in sources.enumerated() {
@@ -26,8 +27,10 @@ public extension Unify {
                 try Task.checkCancellation()
                 throw LuttyError.message("Could not read \(source.url.lastPathComponent). \(error.localizedDescription)")
             }
+            try Task.checkCancellation()
             await progress?(Double(index + 1) / Double(max(1, sources.count)))
         }
+        try Task.checkCancellation()
         return items
     }
 
@@ -36,13 +39,15 @@ public extension Unify {
                         progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         try options.validate()
         let soundtrackURL = options.recipe.beatSync ? options.audio.soundtrack : nil
-        let share = soundtrackURL == nil ? 1.0 : 0.85
+        let share = soundtrackURL == nil ? 0.99 : 0.85
         let items = try await analyze(sources) { await progress?($0 * share) }
         var soundtrack: UnifySoundtrack?
         if let soundtrackURL { soundtrack = try await analyzeSoundtrack(soundtrackURL) }
+        try Task.checkCancellation()
+        let plan = try plan(items: items, options: options, soundtrack: soundtrack)
         await progress?(1)
-        return UnifyProject(items: items, soundtrack: soundtrack,
-                            plan: try plan(items: items, options: options, soundtrack: soundtrack))
+        try Task.checkCancellation()
+        return UnifyProject(items: items, soundtrack: soundtrack, plan: plan)
     }
 
     private static func analyze(_ source: UnifySource, engine: GradeEngine) async throws -> UnifyItem {

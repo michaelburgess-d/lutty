@@ -34,7 +34,10 @@ final class UnifyAudioMixer {
     init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions,
          progress: (@Sendable (Double) async -> Void)?) async throws {
         self.plan = plan
-        totalFrames = max(0, Int((plan.duration * Self.rate).rounded()))
+        guard let totalFrames = Int(exactly: (plan.duration * Self.rate).rounded()) else {
+            throw LuttyError.message("The Unify plan has invalid audio timing. Plan the video again.")
+        }
+        self.totalFrames = totalFrames
         let playing = plan.segments.filter { $0.playsAudio && $0.item.map(sources.indices.contains) == true }
         var voices: [ClipVoice] = []
         for (count, segment) in playing.enumerated() {
@@ -89,7 +92,12 @@ final class UnifyAudioMixer {
 
     /// The next interleaved stereo chunk, or nil once the whole timeline has been produced.
     func next() throws -> [Float]? {
-        guard position < totalFrames else { return nil }
+        try Task.checkCancellation()
+        guard position < totalFrames else {
+            active.removeAll()
+            music = nil
+            return nil
+        }
         let count = min(Self.chunkFrames, totalFrames - position)
         let start = Double(position) / Self.rate
         let end = Double(position + count) / Self.rate
@@ -178,13 +186,19 @@ private final class ClipStream {
     init(clip: UnifyClip, segment: UnifyPlan.Segment, edits: AudioEdits) throws {
         let start = segment.sourceStart ?? 0
         let length = segment.sourceDuration ?? segment.duration
+        let rate = UnifyAudioMixer.rate
+        guard start >= 0, length > 0,
+              let first = Int(exactly: (start * rate).rounded()),
+              let count = Int(exactly: (length * rate).rounded()), first <= Int.max - count else {
+            throw LuttyError.message("A Unify segment has invalid source timing. Plan the video again.")
+        }
         let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
                                 duration: CMTime(seconds: length + 0.05, preferredTimescale: 48_000))
         reader = try UnifyPCMReader(asset: clip.asset, tracks: clip.audio, rate: UnifyAudioMixer.rate, channels: 2,
                                     timeRange: range)
         processor = AudioProcessor(edits: edits, rate: UnifyAudioMixer.rate, channels: 2)
-        cursor = Int((start * UnifyAudioMixer.rate).rounded())
-        endFrame = cursor + Int((length * UnifyAudioMixer.rate).rounded())
+        cursor = first
+        endFrame = first + count
     }
 
     /// The next `count` frames of processed stereo audio; silence where the source has none.

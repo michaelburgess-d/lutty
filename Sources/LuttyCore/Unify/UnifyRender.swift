@@ -20,6 +20,7 @@ public extension Unify {
     /// Progress is a 0...1 fraction reported at most about four times a second.
     static func render(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
                        progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyResult {
+        try Task.checkCancellation()
         try options.validate()
         guard destination.pathExtension.lowercased() == "mp4" else {
             throw LuttyError.message("Unify videos are written as .mp4 files.")
@@ -29,40 +30,45 @@ public extension Unify {
         }
         let engine = GradeEngine()
         let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
-        let staging = destination.deletingLastPathComponent().appending(path: ".lutty-\(UUID().uuidString).mp4")
-        defer { removeStaging(staging) }
-
         let preparation = plan.hasAudio ? 0.05 : 0
         let mixer = plan.hasAudio ? try await UnifyAudioMixer(sources: sources, plan: plan, options: options) {
             await progress?($0 * preparation)
         } : nil
+        try Task.checkCancellation()
+
+        // Keep the staging file on the destination volume and clean up only this export's files.
+        let manager = FileManager.default
+        let stagingDirectory = destination.deletingLastPathComponent().appending(path: ".lutty-\(UUID().uuidString)")
+        try manager.createDirectory(at: stagingDirectory, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: stagingDirectory) }
+        let staging = stagingDirectory.appending(path: "movie.mp4")
         try await UnifyWriter(plan: plan, options: options, compositor: compositor, mixer: mixer)
             .write(to: staging) { await progress?(preparation + $0 * (0.99 - preparation)) }
+        guard let size = try staging.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+            throw LuttyError.message("Could not measure the encoded file size.")
+        }
         try Task.checkCancellation()
-        try ProductionExport.publish(staging, to: destination)
-        let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
+        do {
+            try ProductionExport.publish(staging, to: destination)
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
+            throw LuttyError.message("Output already exists at \(destination.path).")
+        }
         await progress?(1)
         return UnifyResult(url: destination, duration: plan.duration, frameCount: plan.frameCount, width: plan.width,
-                           height: plan.height, hasAudio: mixer != nil, fileSize: size)
+                           height: plan.height, hasAudio: mixer != nil, fileSize: Int64(size))
     }
 
     /// The composed canvas at a timeline time, for storyboard thumbnails and preview stills.
     static func frame(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, at seconds: Double,
                       engine: GradeEngine = GradeEngine()) async throws -> CIImage {
+        try Task.checkCancellation()
         let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
         let time = min(max(0, seconds), max(0, plan.duration - 1 / Double(plan.fps)))
         try await compositor.prepare(at: time)
-        return try compositor.image(at: time)
-    }
-}
-
-/// Remove the staged file and any sibling AVAssetWriter created next to it.
-private func removeStaging(_ staging: URL) {
-    let manager = FileManager.default
-    let folder = staging.deletingLastPathComponent()
-    let name = staging.lastPathComponent
-    for entry in (try? manager.contentsOfDirectory(atPath: folder.path)) ?? [] where entry.hasPrefix(name) {
-        try? manager.removeItem(at: folder.appending(path: entry))
+        try Task.checkCancellation()
+        let image = try compositor.image(at: time)
+        try Task.checkCancellation()
+        return image
     }
 }
 
@@ -75,8 +81,10 @@ private struct UnifyWriter {
     private static let timeScale: CMTimeScale = 600
 
     func write(to url: URL, progress: @Sendable (Double) async -> Void) async throws {
+        try Task.checkCancellation()
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
+        writer.directoryForTemporaryFiles = url.deletingLastPathComponent()
         let settings = videoSettings()
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw LuttyError.message("The video encoder cannot use the requested format.")
@@ -127,6 +135,7 @@ private struct UnifyWriter {
                 if frame < plan.frameCount {
                     let seconds = Double(frame) / Double(plan.fps)
                     try await compositor.prepare(at: seconds)
+                    try Task.checkCancellation()
                     try autoreleasepool {
                         var buffer: CVPixelBuffer?
                         guard let pool = picture.pixelBufferPool,
@@ -137,8 +146,7 @@ private struct UnifyWriter {
                         CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
                         let image = try compositor.image(at: seconds)
                         compositor.engine.context.render(image, to: buffer, bounds: canvas, colorSpace: GradeEngine.rec709)
-                        let time = CMTime(value: CMTimeValue(frame) * CMTimeValue(Self.timeScale) / CMTimeValue(plan.fps),
-                                          timescale: Self.timeScale)
+                        let time = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(plan.fps))
                         guard picture.append(buffer, withPresentationTime: time) else {
                             throw writer.error ?? LuttyError.message("Could not write a video frame.")
                         }
@@ -146,6 +154,7 @@ private struct UnifyWriter {
                     frame += 1
                     if ContinuousClock.now >= nextProgress {
                         await progress(Double(frame) / Double(max(1, plan.frameCount)))
+                        try Task.checkCancellation()
                         nextProgress = ContinuousClock.now.advanced(by: .milliseconds(250))
                     }
                 } else {
@@ -155,23 +164,27 @@ private struct UnifyWriter {
                 progressed = true
             }
             if let soundInput, let mixer, !soundFinished, soundInput.isReadyForMoreMediaData {
-                let start = mixer.position
-                if let samples = try autoreleasepool(invoking: { try mixer.next() }) {
-                    let buffer = try Self.sampleBuffer(samples, at: start, format: format)
-                    guard soundInput.append(buffer) else {
-                        throw writer.error ?? LuttyError.message("Could not write the audio track.")
+                try autoreleasepool {
+                    let start = mixer.position
+                    if let samples = try mixer.next() {
+                        let buffer = try Self.sampleBuffer(samples, at: start, format: format)
+                        guard soundInput.append(buffer) else {
+                            throw writer.error ?? LuttyError.message("Could not write the audio track.")
+                        }
+                    } else {
+                        soundInput.markAsFinished()
+                        soundFinished = true
                     }
-                } else {
-                    soundInput.markAsFinished()
-                    soundFinished = true
                 }
                 progressed = true
             }
             if !progressed { try await Task.sleep(for: .milliseconds(2)) }
         }
-        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(plan.frameCount) * CMTimeValue(Self.timeScale)
-            / CMTimeValue(plan.fps), timescale: Self.timeScale))
+        compositor.removeLayers()
+        try Task.checkCancellation()
+        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(plan.frameCount), timescale: CMTimeScale(plan.fps)))
         await writer.finishWriting()
+        try Task.checkCancellation()
         guard writer.status == .completed else {
             throw writer.error ?? LuttyError.message("The Unify video did not finish.")
         }

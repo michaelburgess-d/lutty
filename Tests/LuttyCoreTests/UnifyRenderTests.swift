@@ -90,7 +90,8 @@ private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil
         writer.add(soundInput)
         sound = soundInput
     }
-    #expect(writer.startWriting())
+    try #require(writer.startWriting())
+    defer { if writer.status == .writing { writer.cancelWriting() } }
     writer.startSession(atSourceTime: .zero)
     let context = CIContext()
     let frames = Int(seconds * 30)
@@ -98,6 +99,7 @@ private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil
     var frame = 0
     var sample = 0
     while frame < frames || (sound != nil && sample < samples) {
+        try #require(writer.status == .writing)
         var progressed = false
         if frame < frames, input.isReadyForMoreMediaData {
             var buffer: CVPixelBuffer?
@@ -106,7 +108,7 @@ private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil
             let level = 0.3 + 0.4 * Double(frame) / Double(frames)
             context.render(CIImage(color: CIColor(red: level, green: 0.5, blue: 1 - level))
                 .cropped(to: CGRect(x: 0, y: 0, width: 160, height: 96)), to: pixels)
-            #expect(adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)))
+            try #require(adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)))
             frame += 1
             if frame == frames { input.markAsFinished() }
             progressed = true
@@ -251,6 +253,27 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     #expect(try await !Unify.analyze([UnifySource(url: talking, grade: muted)])[0].hasAudio)
 }
 
+@Test func unifyPreparationReportsCompletionOnlyForAValidPlan() async throws {
+    let progress = ProgressLog()
+    await #expect(throws: LuttyError.self) {
+        try await Unify.prepare([], options: UnifyOptions()) { await progress.add($0) }
+    }
+    #expect(await progress.values.isEmpty)
+}
+
+@Test func unifyAnalysisHonorsCancellationFromItsLastProgressCallback() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let photo = directory.appending(path: "photo.png")
+    try still(photo, bands: [(0.5, 0.4, 0.3)])
+    let task = Task {
+        try await Unify.analyze([UnifySource(url: photo)]) { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+}
+
 @Test func unifyBeatTrackerFindsAKnownTempo() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -318,6 +341,11 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
         try await Unify.render(sources: Array(sources.prefix(1)), plan: project.plan, options: options,
                                to: directory.appending(path: "mismatch.mp4"))
     }
+    var invalidPlan = project.plan
+    invalidPlan.segments[0].index = Int.max
+    await #expect(throws: LuttyError.self) {
+        try await Unify.frame(sources: sources, plan: invalidPlan, options: options, at: 0)
+    }
 }
 
 private actor ProgressLog {
@@ -335,12 +363,35 @@ private actor ProgressLog {
     let sources = Array(repeating: UnifySource(url: url), count: 4)
     let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
     let output = directory.appending(path: "cancelled.mp4")
-    let task = Task { try await Unify.render(sources: sources, plan: plan, options: options, to: output) }
-    try await Task.sleep(for: .milliseconds(300))
-    task.cancel()
+    let task = Task {
+        try await Unify.render(sources: sources, plan: plan, options: options, to: output) { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+    }
     await #expect(throws: CancellationError.self) { try await task.value }
     let left = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     #expect(left == ["photo.png"], "\(left)")
+}
+
+@Test func unifyPublicationPreservesADestinationClaimedDuringEncoding() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let photo = directory.appending(path: "photo.png")
+    try still(photo, bands: [(0.5, 0.4, 0.3)])
+    let sources = [UnifySource(url: photo)]
+    var options = draftOptions(.slideshow)
+    options.photoSeconds = 0.5
+    let project = try await Unify.prepare(sources, options: options)
+    let output = directory.appending(path: "occupied.mp4")
+    let contents = Data("Competing export".utf8)
+
+    await #expect(throws: LuttyError.self) {
+        try await Unify.render(sources: sources, plan: project.plan, options: options, to: output) { _ in
+            try? contents.write(to: output, options: .withoutOverwriting)
+        }
+    }
+    #expect(try Data(contentsOf: output) == contents)
+    #expect(try Set(FileManager.default.contentsOfDirectory(atPath: directory.path)) == ["photo.png", "occupied.mp4"])
 }
 
 @Test func unifyRendersPhotosAndLogClipsTogether() async throws {

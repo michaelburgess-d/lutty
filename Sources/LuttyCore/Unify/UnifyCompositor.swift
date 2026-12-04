@@ -16,13 +16,26 @@ final class UnifyCompositor {
     private var layers: [Int: UnifyLayer] = [:]
 
     init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine) throws {
-        guard plan.width > 0, plan.height > 0, plan.fps > 0, !plan.segments.isEmpty else {
+        guard plan.width > 0, plan.height > 0, plan.frameCount > 0, !plan.segments.isEmpty else {
             throw LuttyError.message("The Unify plan is empty.")
         }
-        for segment in plan.segments {
-            guard let item = segment.item ?? segment.backdropItem else { continue }
-            guard sources.indices.contains(item),
-                  segment.source.map({ $0 == sources[item].url.path }) ?? true else {
+        guard UnifyOptions.frameRates.contains(plan.fps), plan.duration.isFinite,
+              abs(plan.duration - Double(plan.frameCount) / Double(plan.fps)) < 1e-6 else {
+            throw LuttyError.message("The Unify plan has invalid timing. Plan the video again.")
+        }
+        for (index, segment) in plan.segments.enumerated() {
+            guard segment.index == index, segment.start.isFinite, segment.start >= 0,
+                  segment.duration.isFinite, segment.duration > 0, segment.end.isFinite else {
+                throw LuttyError.message("The Unify plan has an invalid segment. Plan the video again.")
+            }
+            if let item = segment.item {
+                guard sources.indices.contains(item), segment.source.map({ $0 == sources[item].url.path }) ?? true else {
+                    throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
+                }
+            } else if segment.kind == .photo || segment.kind == .clip {
+                throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
+            }
+            if let item = segment.backdropItem, !sources.indices.contains(item) {
                 throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
             }
         }
@@ -43,6 +56,10 @@ final class UnifyCompositor {
             try Task.checkCancellation()
             layers[segment.index] = try await makeLayer(segment, local: max(0, time - segment.start))
         }
+    }
+
+    func removeLayers() {
+        layers.removeAll()
     }
 
     /// The finished canvas at `time`. Call `prepare(at:)` first.
@@ -369,14 +386,11 @@ private final class ClipLayer: UnifyLayer {
     private let clip: UnifyClip
     private let after: Grade
     private let before: Grade?
-    private let reader: AVAssetReader
-    private let output: AVAssetReaderTrackOutput
+    private var reader: UnifyPictureReader?
     private let caption: CIImage?
     private let sourceStart: Double
-    private let sourceEnd: Double
     private var current: CMSampleBuffer?
     private var following: CMSampleBuffer?
-    private var exhausted = false
 
     init(_ segment: UnifyPlan.Segment, local: Double, compositor: UnifyCompositor) async throws {
         guard let index = segment.item else { throw LuttyError.message("A clip segment has no source.") }
@@ -384,24 +398,18 @@ private final class ClipLayer: UnifyLayer {
         clip = try await UnifyClip(source.url, timeline: source.grade.timeline)
         (after, before) = try await compositor.grades(for: segment)
         sourceStart = segment.sourceStart ?? 0
-        sourceEnd = sourceStart + (segment.sourceDuration ?? segment.duration)
+        let sourceEnd = sourceStart + (segment.sourceDuration ?? segment.duration)
         let begin = min(sourceStart + local, max(sourceStart, sourceEnd - 0.05))
-        (reader, output) = try clip.pictureReader(from: begin, duration: sourceEnd - begin + 0.1)
+        reader = try clip.pictureReader(from: begin, duration: sourceEnd - begin + 0.1)
         self.segment = segment
         self.compositor = compositor
         caption = compositor.caption(for: segment)
     }
 
-    deinit { if reader.status == .reading { reader.cancelReading() } }
-
     private func readPicture() throws -> CMSampleBuffer? {
-        guard !exhausted else { return nil }
-        while let sample = output.copyNextSampleBuffer() {
-            if sample.imageBuffer != nil, sample.presentationTimeStamp.isNumeric { return sample }
-        }
-        if reader.status == .failed { throw reader.error ?? LuttyError.message("Video decoding stopped.") }
-        exhausted = true
-        return nil
+        let sample = try reader?.next()
+        if sample == nil { reader = nil }
+        return sample
     }
 
     func image(at local: Double) throws -> CIImage {

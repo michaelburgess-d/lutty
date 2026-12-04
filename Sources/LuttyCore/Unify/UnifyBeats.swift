@@ -6,6 +6,7 @@ public extension Unify {
     /// Estimate the tempo and beat times of a soundtrack. A file without audio or without a steady
     /// pulse returns an empty beat list rather than throwing.
     static func analyzeSoundtrack(_ url: URL) async throws -> UnifySoundtrack {
+        try Task.checkCancellation()
         let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
         let duration: Double
         let tracks: [AVAssetTrack]
@@ -19,13 +20,17 @@ public extension Unify {
         guard duration.isFinite, duration > 0 else {
             throw LuttyError.message("Could not read the soundtrack \(url.lastPathComponent).")
         }
+        try Task.checkCancellation()
         guard !tracks.isEmpty else { return UnifySoundtrack(duration: duration) }
         let onset = try UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks)
-        guard let (period, beats) = UnifyBeatTracker.track(onset) else { return UnifySoundtrack(duration: duration) }
+        guard let (period, beats) = try UnifyBeatTracker.track(onset) else {
+            return UnifySoundtrack(duration: duration)
+        }
         var times = beats.map { UnifyBeatTracker.time(ofFrame: $0) }.filter { $0 < duration }
         // Long tracks are analyzed up to a limit; continue the grid at the found tempo.
         let step = period * UnifyBeatTracker.hopSeconds
         while let last = times.last, last + step < duration, times.count < 100_000 { times.append(last + step) }
+        try Task.checkCancellation()
         return UnifySoundtrack(duration: duration, tempo: 60 / step, beats: times)
     }
 }
@@ -98,7 +103,8 @@ enum UnifyBeatTracker {
 
     /// Tempo by autocorrelation (60–180 BPM, mild 120 BPM prior), then a dynamic-programming beat
     /// sequence that balances onset strength against steady spacing. Returns the period in frames and beat frames.
-    static func track(_ raw: [Float]) -> (period: Double, beats: [Double])? {
+    static func track(_ raw: [Float]) throws -> (period: Double, beats: [Double])? {
+        try Task.checkCancellation()
         let count = raw.count
         let frameRate = 1 / hopSeconds
         let minimumLag = Int((60 / 180 * frameRate).rounded(.down))
@@ -133,6 +139,7 @@ enum UnifyBeatTracker {
         var best = minimumLag
         var bestScore = -Double.infinity
         for lag in max(1, minimumLag - 1)...(maximumLag + 1) {
+            try Task.checkCancellation()
             let value = correlation(lag)
             scores[lag] = value
             guard lag >= minimumLag, lag <= maximumLag else { continue }
@@ -157,6 +164,7 @@ enum UnifyBeatTracker {
         let low = Int((period / 2).rounded())
         let high = Int((period * 2).rounded())
         for index in 0..<count {
+            if index.isMultiple(of: 512) { try Task.checkCancellation() }
             var bestPrevious = -1
             var bestValue = 0.0
             let lower = max(0, index - high)
@@ -194,6 +202,7 @@ enum UnifyBeatTracker {
             }
             return weight > 0 ? sum / weight : Double(beat)
         }
+        try Task.checkCancellation()
         return (period, refined)
     }
 }
