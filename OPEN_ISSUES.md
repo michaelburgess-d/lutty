@@ -295,3 +295,12 @@ The first playback/recovery implementation builds in the whole package (19.07 s)
 | Simplify AI Generation. | Show one prompt box at the top and three clearly grouped icon rows for Video, Image and SVG. Verify switching modes, input retention, references, model selection and cost review without submitting a paid job. |
 
 These items require implementation, native evidence and independent UX review before closeout.
+
+## 9. Final whole-codebase quality sweeps
+
+Run these sweeps on the integrated release candidate after the preceding implementation work and before merging, pushing and publishing v0.3.0.
+
+1. Independent Codex `gpt-6.2-astra` reviewers at high reasoning effort review all tracked code, including the app, core, CLI, vendored integration, tests, build scripts, installer and release tooling. Record the reviewed commit and coverage by path.
+2. Run an architecture sweep for duplicated responsibilities, unnecessary complexity, unsuitable implementation choices and inconsistent contracts across modules. Run a detailed sweep for local duplication, correctness, error and cancellation handling, resource lifetime, performance and gaps in verification.
+3. Record each finding with its location, impact and verification criterion. Implement every confirmed finding. Assign changes with UX or UI implications, including visual and audio behavior, to `claudeAgent` `claude-opus-5-5`. Assign all other implementation to Codex `gpt-6.2-sol` at high reasoning effort. Split mixed findings by responsibility.
+4. Integrate the fixes, record the fixing commits and test evidence, and obtain fresh independent Astra high rechecks. Use Fable UX review with native app evidence for experience changes. Repeat review and repair for remaining findings, then run the final serial Swift suite, full CLI suite and packaged release checks on the candidate to be published.
