@@ -41,6 +41,8 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     /// The tray's transport drives the selected clip everywhere except Unify, where it drives the storyboard.
     /// Clip playback therefore continues across every other tab.
     public var keepsPlayback: Bool { self != .storyboard }
+    /// What Undo and Redo change on this surface. The rail arrows, the Edit menu and the keyboard all follow it.
+    public var historyDocument: HistoryDocument { self == .storyboard ? .reel : .edits }
 
     /// What the tray's transport slot shows for this surface.
     public func transport(video: Bool) -> TrayTransport {
@@ -49,6 +51,14 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
         case .stage, .page: video ? .clip : .none
         }
     }
+}
+
+/// The history that Undo and Redo act on.
+public enum HistoryDocument: String, Codable, CaseIterable, Sendable {
+    /// The selected media's edits: grade, picture, text, audio and timeline.
+    case edits
+    /// The Unify reel: its media, order and options. Grade edits are undone on their own tabs.
+    case reel
 }
 
 /// What the shared tray's transport slot controls.

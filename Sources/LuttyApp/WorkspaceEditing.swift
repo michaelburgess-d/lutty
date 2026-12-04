@@ -109,6 +109,20 @@ extension Workspace {
         }
     }
 
+    /// What Undo and Redo change on the current tab: the reel on Unify, the selected media's edits elsewhere.
+    /// The rail arrows, the Edit menu and the keyboard shortcuts all route through this.
+    var historyDocument: HistoryDocument { page.surface.historyDocument }
+
+    /// Undo or redo on the current tab's history. The labelled history browser still applies edits explicitly.
+    func performHistory(_ direction: EditDirection) {
+        switch historyDocument {
+        case .reel:
+            if direction == .undo { unify.undo() } else { unify.redo() }
+        case .edits:
+            applyHistory(direction)
+        }
+    }
+
     func applyHistory(_ direction: EditDirection, scope: EditScope? = nil, through target: UUID? = nil) {
         if direction == .undo, scope == nil, target == nil, revertAutoFrameSuggestion() { return }
         let resumeCrop = cropEditing

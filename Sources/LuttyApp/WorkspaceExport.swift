@@ -13,7 +13,7 @@ extension Workspace {
     func refreshExportPreview() async {
         let key = exportPreviewKey
         exportPreviewPlan = nil
-        guard !key.isEmpty, let selection else { return }
+        guard let key, let selection, key.source == selection else { return }
         let settings = exportSettings(for: selection)
         let profile = exportTarget
         do {
@@ -105,18 +105,8 @@ extension Workspace {
             return false
         }
         if let batchRecipe, batchRecipe.runsAutoFrame {
-            let inputs = sources.map { ($0, batchRecipe.applying(to: resolvedGrade(for: $0))) }
-            Task {
-                do {
-                    var framed = [URL: Grade]()
-                    for (url, input) in inputs {
-                        framed[url] = try await GradeEngine().autoFramed(input, source: url)
-                    }
-                    enqueueExports(sources, preset: preset, aspect: aspect, location: location,
-                                   batch: true, workflowGrades: framed, workflowExportSettings: workflowExportSettings)
-                } catch { status = error.localizedDescription }
-            }
-            return true
+            return prepareAutoFramedBatch(sources, recipe: batchRecipe, preset: preset, aspect: aspect,
+                                          location: location, workflowExportSettings: workflowExportSettings)
         }
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
         var pending: [AppExportJob] = []
@@ -182,6 +172,57 @@ extension Workspace {
         return true
     }
 
+    /// Frame each source with Auto Frame, then queue the batch once. The preparation is a background job: it can
+    /// be cancelled, quitting waits for it, and nothing is queued after it is cancelled. While one batch is being
+    /// prepared, another is not started.
+    private func prepareAutoFramedBatch(_ sources: [URL], recipe: PortableEditRecipe.Prepared, preset: ExportTarget,
+                                        aspect: ExportAspect, location: Bool,
+                                        workflowExportSettings: CustomExportSettings?) -> Bool {
+        guard exportPreparation == nil else {
+            status = "Auto Frame is still preparing the previous batch. Cancel it or wait for it to queue."
+            return false
+        }
+        let inputs = sources.map { ($0, recipe.applying(to: resolvedGrade(for: $0))) }
+        let title = sources.count == 1 ? sources[0].lastPathComponent : "\(sources.count) files"
+        let id = jobs.start("Auto Frame · \(title)", kind: .export, detail: "Preparing Auto Frame") { [weak self] in
+            self?.exportPreparation?.task.cancel()
+        }
+        let task = Task { [weak self] in
+            var framed = [URL: Grade]()
+            var failure: Error?
+            do {
+                for (index, (url, input)) in inputs.enumerated() {
+                    try Task.checkCancellation()
+                    framed[url] = try await GradeEngine().autoFramed(input, source: url)
+                    self?.jobs.update(id, detail: "Preparing Auto Frame", completed: index + 1, total: inputs.count)
+                }
+            } catch {
+                failure = error
+            }
+            guard let self else { return }
+            if self.exportPreparation?.id == id { self.exportPreparation = nil }
+            // No suspension between this check and queueing, so a cancellation always wins.
+            if Task.isCancelled || failure is CancellationError {
+                self.jobs.finish(id, state: .cancelled)
+                return
+            }
+            if let failure {
+                self.jobs.finish(id, state: .failed, detail: failure.localizedDescription)
+                self.status = failure.localizedDescription
+                return
+            }
+            let queued = self.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: true,
+                                             workflowGrades: framed, workflowExportSettings: workflowExportSettings)
+            if queued {
+                self.jobs.finish(id, detail: "Queued exports")
+            } else {
+                self.jobs.finish(id, state: .failed, detail: self.status)
+            }
+        }
+        exportPreparation = (id, task)
+        return true
+    }
+
     func exportSettings(for source: URL) -> [String: String] {
         exportSettings(video: GradeEngine.isVideo(source))
     }
@@ -216,6 +257,13 @@ extension Workspace {
         for index in exportJobs.indices where exportJobs[index].status == .waiting {
             if video && stills >= 2 { break }
             let job = exportJobs[index]
+            guard let grade = job.grade else {
+                // Only a finished row releases its grade; a waiting row without one cannot be rendered.
+                exportJobs[index].status = .failed
+                exportJobs[index].error = "This export can no longer be rendered. Export it again."
+                jobs.finish(job.id, state: .failed, detail: exportJobs[index].error)
+                continue
+            }
             if pausedExportVolumes.contains(ExportFailure.volume(for: job.destination)) {
                 jobs.update(job.id, detail: "Waiting for storage space")
                 continue
@@ -236,7 +284,7 @@ extension Workspace {
                 // may have left keeps its reason and location, and a file-system failure keeps its cause, even
                 // when a cancellation was pending; only a clean cancellation is reported as cancelled.
                 let outcome = await ExportJobOutcome.run(destination: job.destination) {
-                    try await ProductionExport.run(source: job.source, grade: job.grade, destination: job.destination,
+                    try await ProductionExport.run(source: job.source, grade: grade, destination: job.destination,
                         preset: job.preset.rawValue, aspect: job.aspect.rawValue, includeLocation: job.location,
                         settings: job.settings) { [weak self] progress in
                             await self?.reportExportProgress(progress, id: job.id)
@@ -272,6 +320,7 @@ extension Workspace {
         if exportJobs[index].status == .waiting {
             exportJobs[index].status = .cancelled
             jobs.finish(id, state: .cancelled)
+            trimExportHistory()
         } else if let task = exportTasks[id] {
             jobs.markCancelRequested(id)
             task.cancel()
@@ -280,7 +329,7 @@ extension Workspace {
 
     func retryExport(_ id: UUID) {
         guard let index = exportJobs.firstIndex(where: { $0.id == id }),
-              [.failed, .cancelled].contains(exportJobs[index].status) else { return }
+              [.failed, .cancelled].contains(exportJobs[index].status), exportJobs[index].grade != nil else { return }
         var names = ExportNames(reserving: reservedExportDestinations)
         let path = names.allocate(exportJobs[index].destination)
         exportJobs[index].destination = path
@@ -293,15 +342,22 @@ extension Workspace {
     }
 
     var hasPendingExports: Bool {
-        !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting } || (unifyLoaded && unify.hasActiveWork)
+        !exportTasks.isEmpty || exportPreparation != nil || exportJobs.contains { $0.status == .waiting }
+            || (unifyLoaded && unify.hasActiveWork)
     }
 
     /// Wait for every pending export, including its final status update, before replying to a quit request.
     func cancelAllExports() async {
+        let preparation = exportPreparation
+        if let preparation {
+            jobs.markCancelRequested(preparation.id)
+            preparation.task.cancel()
+        }
         let active = Array(exportTasks.values)
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
         if unifyLoaded { await unify.cancelAllWork() }
+        await preparation?.task.value
         for task in active { await task.value }
     }
 
@@ -327,10 +383,25 @@ extension Workspace {
                let bytes = try? exportJobs[index].destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                 exportJobs[index].actualBytes = Int64(bytes)
             }
+            // A finished export keeps a receipt: name, size, location and any leftover file, not its grade.
+            if result == .done { exportJobs[index].grade = nil }
             if outcome.diskFull { pausedExportVolumes.insert(ExportFailure.volume(for: exportJobs[index].destination)) }
             status = outcome.detail
                 ?? "\(result.rawValue.capitalized) · \(exportJobs[index].destination.lastPathComponent)"
         }
+        trimExportHistory()
         scheduleExports()
+    }
+
+    /// Keep the export queue bounded. Waiting and rendering rows always stay; so do the most recent failures that
+    /// left a file somewhere, which are the only record of that location. See `ExportHistoryRetention`.
+    private func trimExportHistory() {
+        let rows = exportJobs.map {
+            ExportHistoryRetention.Row(active: [.waiting, .rendering].contains($0.status) || exportTasks[$0.id] != nil,
+                                       leftFile: $0.status == .failed && $0.remaining != nil)
+        }
+        let kept = ExportHistoryRetention.retained(rows)
+        guard kept.count < exportJobs.count else { return }
+        exportJobs = kept.map { exportJobs[$0] }
     }
 }

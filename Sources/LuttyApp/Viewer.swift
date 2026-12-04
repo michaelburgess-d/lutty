@@ -318,6 +318,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let frameSlots = DispatchSemaphore(value: 2)
     private let renderQueue = DispatchQueue(label: "Lutty.Viewer.Render", qos: .userInitiated)
     private let renderVersion = OSAllocatedUnfairLock(initialState: RenderVersion())
+    /// Bounded redraws after the latest frame fails on the GPU.
+    private let gpuFailures = OSAllocatedUnfairLock(initialState: RenderFailureRetries())
     private var sourceChange: AnyCancellable?
     private var redrawRequest: AnyCancellable?
     private var displaySettingsChange: AnyCancellable?
@@ -649,6 +651,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if requestedFrame != key {
             requestedFrame = key
             renderVersion.withLock { $0.request &+= 1 }
+            gpuFailures.withLock { $0.requested() }
         }
         guard key != lastRender || capture else {
             controlsChanged = false
@@ -713,19 +716,30 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         outcome = "queued"
         let trace = sampleTrace
-        let discard: @Sendable () -> Void = { [weak self, weak view, frameSlots] in
-            frameSlots.signal()
+        // Forget this frame so the next draw renders it again, unless a newer frame has been submitted since.
+        // Slot accounting is separate: each submission returns its slot exactly once, wherever it ends.
+        let invalidate: @Sendable (_ gpuFailure: Bool) -> Void = { [weak self, weak view, gpuFailures] gpuFailure in
             Task { @MainActor in
-                guard let self, self.lastSubmittedVersion == version else { return }
+                guard let self else { return }
+                let latest = self.lastSubmittedVersion == version
+                if gpuFailure {
+                    guard gpuFailures.withLock({ $0.failed(isLatest: latest) }) else { return }
+                } else {
+                    guard latest else { return }
+                }
                 self.lastRender = nil
                 self.controlsChanged = true
                 if trace != nil, self.profileLastTrace == logicalTrace { self.profileLastTrace = nil }
                 if self.drawsOnDemand { view?.needsDisplay = true }
             }
         }
+        let discard: @Sendable () -> Void = { [frameSlots] in
+            frameSlots.signal()
+            invalidate(false)
+        }
         // A preview can rasterize brush masks and compile Core Image kernels on the CPU.
         // Keep that work off the UI thread, and cap the number of queued frames with frameSlots.
-        renderQueue.async { [engine, frameSlots, renderVersion] in
+        renderQueue.async { [engine, frameSlots, renderVersion, gpuFailures] in
             autoreleasepool {
                 // During playback or a scrub, skip queued frames once a newer one is available.
                 guard renderVersion.withLock({ $0 == version }) else {
@@ -779,8 +793,15 @@ final class Renderer: NSObject, MTKViewDelegate {
                     commands.present(drawable)
                 }
                 let committedAt = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
-                commands.addCompletedHandler { buffer in
+                commands.addCompletedHandler { [gpuFailures] buffer in
                     frameSlots.signal()
+                    // A failed command buffer presented nothing new, but the frame was already recorded as drawn.
+                    // Redraw it if it is still the latest, a bounded number of times.
+                    if buffer.status == .completed {
+                        gpuFailures.withLock { $0.completed() }
+                    } else {
+                        invalidate(true)
+                    }
                     if trace != nil {
                         let gpuTime = max(0, buffer.gpuEndTime - buffer.gpuStartTime)
                         profile?.record("viewer.complete", trace: trace, since: committedAt, page: page,

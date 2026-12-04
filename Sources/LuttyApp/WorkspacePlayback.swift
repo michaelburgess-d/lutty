@@ -171,8 +171,14 @@ extension Workspace {
         Task { [weak self] in
             guard let self else { return }
             var updatedCuts = cuts
-            guard let frames = try? await videoTimeline(),
-                  let split = try? await updatedCuts.split(at: seconds, using: frames),
+            let frames: VideoFrameTimeline
+            do {
+                frames = try await videoTimeline()
+            } catch {
+                if selection == selected, navigationRevision == revision { reportTimelineReadFailure(error) }
+                return
+            }
+            guard let split = try? await updatedCuts.split(at: seconds, using: frames),
                   selection == selected, grade.timeline == cuts, navigationRevision == revision else { return }
             var next = grade
             next.timeline = updatedCuts
@@ -219,8 +225,7 @@ extension Workspace {
         loadTask?.cancel()
         stopTransport()
         invalidateNavigation()
-        timelineTask?.cancel()
-        timelineTask = nil
+        timelineLoad.reset()
         queuedSeek = nil
         activeSeek = nil
         if let endObservation {
@@ -595,11 +600,17 @@ extension Workspace {
     }
 
     private func videoTimeline() async throws -> VideoFrameTimeline {
-        if let timelineTask { return try await timelineTask.value }
-        guard let selection else { throw LuttyError.message("No video is selected.") }
-        let request = Task { try await VideoFrameTimeline.load(from: selection) }
-        timelineTask = request
-        return try await request.value
+        let selection = selection
+        return try await timelineLoad.value {
+            guard let selection else { throw LuttyError.message("No video is selected.") }
+            return try await VideoFrameTimeline.load(from: selection)
+        }
+    }
+
+    /// Say why a split or frame step did nothing, so the user knows to try again.
+    private func reportTimelineReadFailure(_ error: Error) {
+        guard !(error is CancellationError) else { return }
+        status = "Could not read this clip's frames: \(error.localizedDescription) Try again."
     }
 
     func step(_ count: Int) {
@@ -613,7 +624,18 @@ extension Workspace {
             defer {
                 if self.navigationRevision == revision { self.stepTask = nil }
             }
-            guard let timeline = try? await self.videoTimeline(), !Task.isCancelled else { return }
+            let timeline: VideoFrameTimeline
+            do {
+                timeline = try await self.videoTimeline()
+            } catch {
+                // Steps asked for while the read failed are dropped, so the next click moves exactly its own count.
+                if self.navigationRevision == revision {
+                    self.accumulatedSteps = 0
+                    if !Task.isCancelled { self.reportTimelineReadFailure(error) }
+                }
+                return
+            }
+            guard !Task.isCancelled else { return }
             var position = start
             while self.accumulatedSteps != 0, !Task.isCancelled {
                 let count = self.accumulatedSteps

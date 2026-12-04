@@ -119,7 +119,9 @@ struct AppExportJob: Identifiable {
     let id = UUID()
     let source: URL
     var destination: URL
-    let grade: Grade
+    /// What to render. A finished export keeps only its receipt, so a done row releases its grade; failed and
+    /// cancelled rows keep it for Retry.
+    var grade: Grade?
     let preset: ExportTarget
     let aspect: ExportAspect
     let location: Bool

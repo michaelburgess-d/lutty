@@ -313,6 +313,49 @@ public enum ProductionExport {
         return grade
     }
 
+    /// The parts of an edit that planning reads: framing and crop, text overlays (font warnings), the timeline,
+    /// audio (track count, validity and loudness) and the input profile (the complexity floor for log footage).
+    /// `plan` sees only these, so anything keyed on them, such as the Export tab's readout, refreshes whenever
+    /// the plan could change.
+    public struct PlanInputs: Equatable, Sendable {
+        public var input: InputProfile
+        public var crop: FrameCrop
+        public var cropRectangle: CGRect?
+        public var customCropRatio: Double?
+        public var cropVariants: [String: CGRect]
+        public var geometry: PictureGeometry
+        public var textOverlays: [TextOverlay]
+        public var timeline: TimelineEdits
+        public var audio: AudioEdits
+
+        public init(_ grade: Grade) {
+            input = grade.input
+            crop = grade.crop
+            cropRectangle = grade.cropRectangle
+            customCropRatio = grade.customCropRatio
+            cropVariants = grade.cropVariants
+            geometry = grade.geometry
+            textOverlays = grade.textOverlays
+            timeline = grade.timeline
+            audio = grade.audio
+        }
+
+        /// A grade carrying only these inputs, which is all planning uses.
+        public var grade: Grade {
+            var grade = Grade()
+            grade.input = input
+            grade.crop = crop
+            grade.cropRectangle = cropRectangle
+            grade.customCropRatio = customCropRatio
+            grade.cropVariants = cropVariants
+            grade.geometry = geometry
+            grade.textOverlays = textOverlays
+            grade.timeline = timeline
+            grade.audio = audio
+            return grade
+        }
+    }
+
     /// Extensions for the requested preset, or an empty array if the preset excludes this media type.
     public static func outputExtensions(source: URL, preset: String, settings: [String: String] = [:]) throws -> [String] {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
@@ -326,7 +369,7 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
-        let grade = resolvingLoudness(grade, preset: preset)
+        let grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
         if MediaFormats.isMatroska(source), configuration.isVideo, !grade.timeline.changesPlayback {
             let clip = try await MatroskaMedia.inspect(source, ffprobe: FFmpegTools().ffprobe)
             guard clip.canPrepare, let track = clip.primary,

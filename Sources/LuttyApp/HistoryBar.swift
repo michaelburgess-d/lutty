@@ -4,6 +4,9 @@ import SwiftUI
 struct HistoryBar: View {
     let history: EditHistory
     let scope: EditScope?
+    /// The Unify reel when the tab's Undo and Redo act on it. The arrows then show and change the reel's history,
+    /// as the Edit menu and keyboard do there; the history panel still lists the media's edits.
+    var reel: UnifyWorkspace? = nil
     @Binding var showHistory: Bool
     let canReset: Bool
     let reset: () -> Void
@@ -37,8 +40,12 @@ struct HistoryBar: View {
             .optionTooltip("Reset Edits", detail: "Restore the original edit settings. Undo can restore your edits.",
                            placement: .left, action: .resetEdits)
             HStack(spacing: 2) {
-                arrow(.undo, icon: "arrow.uturn.backward")
-                arrow(.redo, icon: "arrow.uturn.forward")
+                if let reel {
+                    ReelHistoryArrows(unify: reel, apply: { apply($0, nil, nil) }, open: open)
+                } else {
+                    arrow(.undo, icon: "arrow.uturn.backward")
+                    arrow(.redo, icon: "arrow.uturn.forward")
+                }
             }
         }
         .controlSize(.small)
@@ -52,21 +59,8 @@ struct HistoryBar: View {
         let availability = history.availability(direction)
         let detail = availability.reason ?? availability.entry.map { "\(direction.title) \($0.label). Hold to view history." }
             ?? "Hold to view history."
-        return Button {
-            apply(direction, nil, nil)
-        } label: {
-            RailIcon(symbol: icon, dimmed: !availability.canApply, compact: true)
-        }
-        .buttonStyle(.plain)
-        .disabled(!availability.canApply)
-        .accessibilityLabel(direction.title)
-        .overlay {
-            EditorClicks(single: { _ in
-                if availability.canApply { apply(direction, nil, nil) }
-            }, hold: { open(direction) })
-            .accessibilityHidden(true)
-        }
-        .optionTooltip(direction.title, detail: detail, placement: .left, action: direction == .undo ? .undo : .redo)
+        return HistoryArrow(direction: direction, icon: icon, canApply: availability.canApply, detail: detail,
+                            apply: { apply(direction, nil, nil) }, open: { open(direction) })
     }
 
     private var historyPanel: some View {
@@ -158,5 +152,51 @@ struct HistoryBar: View {
         navigation.scope = nil
         navigation.target = nil
         showHistory = true
+    }
+}
+
+/// One rail Undo or Redo arrow: a click applies, a hold opens the history panel.
+private struct HistoryArrow: View {
+    let direction: EditDirection
+    let icon: String
+    let canApply: Bool
+    let detail: String
+    let apply: () -> Void
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: apply) {
+            RailIcon(symbol: icon, dimmed: !canApply, compact: true)
+        }
+        .buttonStyle(.plain)
+        .disabled(!canApply)
+        .accessibilityLabel(direction.title)
+        .overlay {
+            EditorClicks(single: { _ in
+                if canApply { apply() }
+            }, hold: open)
+            .accessibilityHidden(true)
+        }
+        .optionTooltip(direction.title, detail: detail, placement: .left, action: direction == .undo ? .undo : .redo)
+    }
+}
+
+/// The rail arrows on Unify, following the reel's own history so they match the Edit menu and the keyboard.
+private struct ReelHistoryArrows: View {
+    @ObservedObject var unify: UnifyWorkspace
+    let apply: (EditDirection) -> Void
+    let open: (EditDirection) -> Void
+
+    var body: some View {
+        arrow(.undo, icon: "arrow.uturn.backward", canApply: unify.canUndo, title: unify.undoTitle)
+        arrow(.redo, icon: "arrow.uturn.forward", canApply: unify.canRedo, title: unify.redoTitle)
+    }
+
+    private func arrow(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let detail = canApply
+            ? "\(title ?? "\(direction.title) Unify Change"). Grade edits are undone on their own tabs. Hold to view edit history."
+            : "No Unify change to \(direction.title.lowercased()). Hold to view edit history."
+        return HistoryArrow(direction: direction, icon: icon, canApply: canApply, detail: detail,
+                            apply: { apply(direction) }, open: { open(direction) })
     }
 }

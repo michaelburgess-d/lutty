@@ -95,9 +95,9 @@ extension Workspace {
              .resetGeometry, .autoFrame, .resetPicture, .resetEdits:
             selection != nil
         // On Unify, Undo and Redo apply to the reel's selection, order and options; grades are undone on their tabs.
-        case .undo: page == .unify ? unify.canUndo
+        case .undo: historyDocument == .reel ? unify.canUndo
             : editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
-        case .redo: page == .unify ? unify.canRedo : editHistory.availability(.redo).canApply
+        case .redo: historyDocument == .reel ? unify.canRedo : editHistory.availability(.redo).canApply
         case .revealOutput: exportJobs.contains { $0.status == .done }
         case .addGenerationReference: selection.map(GradeEngine.isStill) == true
         case .reviewGeneration: generation.canReview
@@ -205,8 +205,8 @@ extension Workspace {
             if let url = exportJobs.last(where: { $0.status == .done })?.destination {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
-        case .undo: if page == .unify { unify.undo() } else { applyHistory(.undo) }
-        case .redo: if page == .unify { unify.redo() } else { applyHistory(.redo) }
+        case .undo: performHistory(.undo)
+        case .redo: performHistory(.redo)
         case .showHistory: openHistory()
         case .resetEdits: resetCurrentEdits()
         }

@@ -503,15 +503,28 @@ final class Workspace: ObservableObject {
         AutoTaskKey(analysis: autoKey,
                     needsAdjustment: needsAutoAnalysis && (!hasCurrentAuto || grade.autoAdjustment == nil))
     }
-    var exportPreviewKey: String {
-        guard page == .export, let selection else { return "" }
-        return [selection.path, exportTarget.rawValue, exportAspect.rawValue, exportFill.rawValue,
-                String(exportMatteWidth), exportMatteColor, exportFillColor, grade.crop.rawValue,
-                String(describing: grade.cropRectangle), String(describing: grade.customCropRatio),
-                String(describing: grade.cropVariants), String(describing: grade.geometry),
-                String(duration), String(describing: grade.timeline),
-                exportSettings(for: selection).sorted { $0.key < $1.key }.description]
-            .joined(separator: "|")
+    /// Everything the Export tab's plan depends on. The grade part is the same typed value planning reads, so an
+    /// edit or undo that changes the plan's audio layout, input profile, framing or timeline plans again.
+    struct ExportPreviewKey: Equatable {
+        let source: URL
+        let target: ExportTarget
+        let aspect: ExportAspect
+        let fill: ProductionExport.FillMode
+        let matteWidth: Double
+        let matteColor: String
+        let fillColor: String
+        let duration: Double
+        let inputs: ProductionExport.PlanInputs
+        let settings: [String: String]
+    }
+
+    /// Nil away from the Export tab or without a selection.
+    var exportPreviewKey: ExportPreviewKey? {
+        guard page == .export, let selection else { return nil }
+        return ExportPreviewKey(source: selection, target: exportTarget, aspect: exportAspect, fill: exportFill,
+                                matteWidth: exportMatteWidth, matteColor: exportMatteColor,
+                                fillColor: exportFillColor, duration: duration,
+                                inputs: ProductionExport.PlanInputs(grade), settings: exportSettings(for: selection))
     }
 
     @Published var status = "Open a folder or drop files to start."
@@ -552,6 +565,8 @@ final class Workspace: ObservableObject {
     @Published var customExport = CustomExportSettings(longEdge: "1920")
     @Published var exportJobs: [AppExportJob] = []
     var exportTasks: [UUID: Task<Void, Never>] = [:]
+    /// A batch whose recipe runs Auto Frame, while it is analysed and before its exports are queued.
+    var exportPreparation: (id: UUID, task: Task<Void, Never>)?
     var pausedExportVolumes: Set<String> = []
     @Published var duration = 0.0
     @Published var sourceDuration = 0.0 {
@@ -697,7 +712,8 @@ final class Workspace: ObservableObject {
     var viewportSize = CGSize.zero
     @Published var scrubbing = false
     var queuedSeek: (time: CMTime, precise: Bool)?
-    var timelineTask: Task<VideoFrameTimeline, Error>?
+    /// The selected clip's frame timeline. A failed read is not kept, so the next split or step reads again.
+    let timelineLoad = SharedAsyncLoad<VideoFrameTimeline>()
     var stepTask: Task<Void, Never>?
     var stepPosition: CMTime?
     var accumulatedSteps = 0

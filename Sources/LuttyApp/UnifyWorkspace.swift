@@ -175,6 +175,8 @@ final class UnifyWorkspace: ObservableObject {
     private var stillTask: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
     private var draftJob: UUID?
+    /// The draft job that plays when it finishes. Pausing or leaving Unify withdraws it.
+    private var autoplay = PendingAutoplay()
     /// The draft on screen, confirmed by identity; only that exact file is ever deleted.
     private var currentDraft: UnifyDraftStore.Draft?
     private var draftSignature: Signature?
@@ -862,6 +864,7 @@ final class UnifyWorkspace: ObservableObject {
         let title = "Unify Draft · \(options.style.title)"
         let job = jobs.start(title, kind: .unify, detail: "Preparing") { [weak self] in self?.draftTask?.cancel() }
         draftJob = job
+        autoplay.request(job)
         draftSignature = full.signature
         draft = .rendering(0)
         draftTask = Task { [weak self] in
@@ -894,8 +897,12 @@ final class UnifyWorkspace: ObservableObject {
                 self.player.replaceCurrentItem(with: AVPlayerItem(url: draft.url))
                 self.showsDraft = true
                 self.seekDraft(to: start)
-                self.player.play()
-                self.playing = true
+                // Play only if the user is still waiting for it; after a pause or leaving Unify the draft stays
+                // ready and paused until Play.
+                if self.autoplay.consume(job) {
+                    self.player.play()
+                    self.playing = true
+                }
             } catch {
                 // Delete only a draft this job confirmed. Core removed its own files on failure, never touched an
                 // occupied name, and reports anything it kept; those stay untouched.
@@ -967,7 +974,9 @@ final class UnifyWorkspace: ObservableObject {
         draft = .none
     }
 
+    /// Pause the draft, including one still rendering: it will not start on its own when it is ready.
     func pausePlayback() {
+        autoplay.withdraw()
         player.pause()
         playing = false
     }

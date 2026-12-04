@@ -157,12 +157,12 @@ struct HistoryMenuCommands: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        if workspace.page == .unify {
+        if workspace.historyDocument == .reel {
             UnifyHistoryMenuItems(unify: workspace.unify)
         } else {
-            Button("Undo Edit") { workspace.applyHistory(.undo) }
+            Button("Undo Edit") { workspace.performHistory(.undo) }
                 .disabled(!workspace.editHistory.availability(.undo).canApply)
-            Button("Redo Edit") { workspace.applyHistory(.redo) }
+            Button("Redo Edit") { workspace.performHistory(.redo) }
                 .disabled(!workspace.editHistory.availability(.redo).canApply)
         }
         Button("Edit History", action: workspace.openHistory)

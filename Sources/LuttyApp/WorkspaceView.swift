@@ -163,9 +163,16 @@ struct WorkspaceView: View {
             backgroundJobsButton
             Divider().padding(.horizontal, 5)
             HistoryBar(history: workspace.editHistory, scope: workspace.currentEditScope,
+                       reel: workspace.historyDocument == .reel ? workspace.unify : nil,
                        showHistory: $workspace.showEditHistory,
                        canReset: workspace.selection != nil, reset: workspace.resetCurrentEdits) { direction, scope, target in
-                workspace.applyHistory(direction, scope: scope, through: target)
+                // The arrows pass no scope or target: they follow the tab, as the Edit menu and keyboard do.
+                // The history browser names a scope and target and always applies to edits.
+                if scope == nil, target == nil {
+                    workspace.performHistory(direction)
+                } else {
+                    workspace.applyHistory(direction, scope: scope, through: target)
+                }
             }
         }
         .padding(.vertical, 9)

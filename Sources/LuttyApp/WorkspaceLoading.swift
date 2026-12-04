@@ -534,8 +534,7 @@ extension Workspace {
         player.replaceCurrentItem(with: nil)
         queuedSeek = nil
         invalidateNavigation()
-        timelineTask?.cancel()
-        timelineTask = nil
+        timelineLoad.reset()
         steppedPlayback?.cancel()
         steppedPlayback = nil
         transportWatch?.cancel()
