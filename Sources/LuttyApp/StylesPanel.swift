@@ -17,6 +17,21 @@ struct StylesPanel: View {
     }
 
     var body: some View {
+        // Style Layers comes first and stays short: its rows, then the selected layer's settings only when opened
+        // or while painting. The stack, its order and any brush layer stay in view at 1280x820 and in compact
+        // windows while the library below is browsed or a layer is painted.
+        InspectorSection(title: "Style Layers", symbol: "square.3.layers.3d", expanded: Binding(
+            get: { showLayers || workspace.styleBrush.enabled },
+            set: { showLayers = $0 }
+        )) {
+            StyleLayerControls(layers: $workspace.grade.styleLayers, selectedID: $workspace.selectedStyleLayer,
+                               brush: $workspace.styleBrush, choices: workspace.styleLayerChoices,
+                               onEditingChanged: workspace.automation.sliderEditing,
+                               onBrushIn: { workspace.brushInStyle(key: $0.id, title: $0.title) },
+                               rowMenu: { AnyView(StyleLayerMenu(workspace: workspace, layer: $0)) })
+                .disabled(workspace.selection == nil)
+        }
+
         InspectorSection(title: "Style Library", symbol: "camera.filters", expanded: Binding(
             get: { tutorialStyle != nil || showPresets },
             set: { showPresets = $0 }
@@ -75,15 +90,6 @@ struct StylesPanel: View {
                                       onEditingChanged: workspace.automation.sliderEditing,
                                       onAuto: { workspace.runAutoStyleControls([$0]) },
                                       autoNotes: currentAutoNotes)
-                .disabled(workspace.selection == nil)
-        }
-
-        InspectorSection(title: "Style Layers", symbol: "square.3.layers.3d", expanded: $showLayers) {
-            StyleLayerControls(layers: $workspace.grade.styleLayers, selectedID: $workspace.selectedStyleLayer,
-                               brush: $workspace.styleBrush, choices: workspace.styleLayerChoices,
-                               onEditingChanged: workspace.automation.sliderEditing,
-                               onBrushIn: { workspace.brushInStyle(key: $0.id, title: $0.title) },
-                               rowMenu: { AnyView(StyleLayerMenu(workspace: workspace, layer: $0)) })
                 .disabled(workspace.selection == nil)
         }
 

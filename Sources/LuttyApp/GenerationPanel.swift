@@ -94,26 +94,28 @@ struct GenerationPanel: View {
         }
     }
 
+    /// What a key is for, in about one button's height so the three output rows stay above the pinned bar.
+    /// OpenRouter lists models without a key, so the banner does not claim a key is needed to see them.
     private var connectBanner: some View {
         HStack(spacing: 10) {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("OpenRouter is not connected").font(LuttyTheme.bodyFont.weight(.semibold))
-                    Text("Connect a key to list models and review costs. Nothing is sent until you approve a cost.")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } icon: {
-                Image(systemName: "key")
-            }
-            .accessibilityElement(children: .combine)
+            Image(systemName: "key").accessibilityHidden(true)
+            // One literal, so the bold title interpolates as styled text rather than as a string.
+            let title = Text("OpenRouter is not connected.").fontWeight(.semibold).foregroundStyle(LuttyTheme.primary)
+            Text("\(title) Models are listed without a key. Connect one to review costs; nothing is sent until you approve a cost.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             LuttyIconButton(title: "Connect OpenRouter", systemImage: "key", prominent: true, showsTitle: true) {
                 presentation.sheet = .key
             }
         }
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
         .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.generation.connectBanner")
     }
 
     @ViewBuilder private var cleanupControls: some View {
@@ -145,6 +147,14 @@ struct GenerationPanel: View {
                 cleanupPresets
                 GenerationDraftEditor(workspace: workspace, model: model, draft: model.cleanupDraft)
                     .id(model.cleanupTarget)
+            }
+        } else if workspace.media.isEmpty {
+            // Nothing is open, so the action that helps is opening media, not a disabled Use Selected Media.
+            Text("Open photos or videos in Media, then choose one to clean up with an OpenRouter model.")
+                .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab, showsTitle: true) {
+                workspace.page = .media
             }
         } else {
             Text("Choose a photo or video in Media to clean up with an OpenRouter model.")

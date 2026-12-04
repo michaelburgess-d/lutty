@@ -69,7 +69,7 @@ struct GenerationModelCatalog: View {
             if draft.loading && available.isEmpty {
                 ProgressView("Loading models").controlSize(.small)
             } else if available.isEmpty {
-                Text(GenerationModelTiles.emptyMessage(for: draft, connected: model.hasCredential))
+                Text(GenerationModelTiles.emptyMessage(for: draft))
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             } else {
                 GenerationModelTiles(model: model, draft: draft, models: available, active: true)
@@ -100,13 +100,13 @@ struct GenerationModelTiles: View {
         .frame(height: compact ? 60 : 78)
     }
 
-    static func emptyMessage(for draft: GenerationDraft, connected: Bool) -> String {
+    static func emptyMessage(for draft: GenerationDraft) -> String {
         if !draft.search.isEmpty { return "No matching models." }
-        // One reason, not three copies of "unavailable": the banner above holds the connect action.
-        if !connected { return draft.cleanup ? "Connect OpenRouter to list editing models."
-            : "Connect OpenRouter to list \(draft.kind.title) models." }
-        if draft.cleanup { return "No compatible editing model is currently available." }
-        return "No models are currently available for this output."
+        // OpenRouter lists models without a key, so an empty list after loading means the list could not be read
+        // or holds nothing for this output, not that a key is missing. The key is needed to review costs; the
+        // page's banner and the Review Cost reason say so.
+        if draft.cleanup { return "No compatible editing model is listed. Refresh Models to try again." }
+        return "No \(draft.kind.title) models are listed. Refresh Models to try again."
     }
 
     private func tile(_ entry: GenerationModel) -> some View {

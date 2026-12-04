@@ -70,3 +70,102 @@ public enum StyleStackEditing {
             (name.hasPrefix("Layer ") && Int(name.dropFirst(6)) != nil)
     }
 }
+
+/// How the style stack uses one library style, so its tile can say so: a whole-frame layer that is shown or hidden,
+/// and any brush layers painted with the style. A library tile acts on the whole-frame layer; brush layers are
+/// listed separately in its menu.
+public struct StyleTileMembership: Equatable, Sendable {
+    public enum Whole: Equatable, Sendable {
+        case absent
+        case shown(strength: Double)
+        case hidden
+    }
+
+    public enum Brush: Equatable, Sendable {
+        case absent
+        /// At least one shown brush layer changes the picture: it has strokes, or it is an Inverse Brush layer.
+        case painted
+        /// Shown brush layers exist, but every one is a Brush layer with no strokes yet, so nothing shows.
+        case unpainted
+        /// Every brush layer with this style is hidden.
+        case hidden
+    }
+
+    public var whole: Whole
+    public var brush: Brush
+    public var brushLayers: Int
+
+    /// `whole` overrides the stack's whole-frame layer, for a legacy single style that is not yet a layer.
+    public init(key: String, layers: [StyleLayerDecision], whole: StyleLayerDecision? = nil) {
+        let wholeLayer = whole ?? layers.first { $0.styleKey == key && $0.mask == .whole }
+        if let wholeLayer {
+            self.whole = wholeLayer.enabled ? .shown(strength: wholeLayer.strength) : .hidden
+        } else {
+            self.whole = .absent
+        }
+        let brushes = layers.filter { $0.styleKey == key && $0.mask.usesBrush }
+        brushLayers = brushes.count
+        let shown = brushes.filter(\.enabled)
+        if brushes.isEmpty {
+            brush = .absent
+        } else if shown.isEmpty {
+            brush = .hidden
+        } else if shown.contains(where: { $0.mask == .inverseBrush || !$0.strokes.isEmpty }) {
+            brush = .painted
+        } else {
+            brush = .unpainted
+        }
+    }
+
+    public var isEmpty: Bool { whole == .absent && brush == .absent }
+
+    /// The tile's VoiceOver value, such as "On, 75%", "Hidden" or "Off, brushed in and painted".
+    public var spokenValue: String {
+        var parts: [String]
+        switch whole {
+        case .absent: parts = brush == .absent ? [] : ["Off"]
+        case .shown(let strength): parts = ["On, " + StyleStackEditing.percent(strength)]
+        case .hidden: parts = ["Hidden"]
+        }
+        let layers = brushLayers == 1 ? "brush layer" : "\(brushLayers) brush layers"
+        switch brush {
+        case .absent: break
+        case .painted: parts.append("brushed in and painted")
+        case .unpainted: parts.append("\(layers) not painted yet")
+        case .hidden: parts.append("\(layers) hidden")
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+extension StyleStackEditing {
+    /// A strength as a whole percentage, such as "75%".
+    public static func percent(_ value: Double) -> String {
+        "\(Int((max(0, min(1, value)) * 100).rounded()))%"
+    }
+
+    /// What a layer's row and menus say about it besides its name: strength or "Hidden", then the mask and whether
+    /// it has been painted. For example "75%", "Hidden" or "100%, Brush, 2 strokes".
+    public static func summary(_ layer: StyleLayerDecision) -> String {
+        var parts = [layer.enabled ? percent(layer.strength) : "Hidden"]
+        if layer.styleKey == nil { parts.append("No style") }
+        if layer.mask.usesBrush {
+            let strokes = layer.strokes.count
+            parts.append(layer.mask.title)
+            parts.append(strokes == 0 ? "not painted" : strokes == 1 ? "1 stroke" : "\(strokes) strokes")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// The heading of a layer's menu, naming the layer the menu acts on: "Cool · 75%".
+    public static func heading(_ layer: StyleLayerDecision) -> String {
+        layer.name + " · " + summary(layer)
+    }
+
+    /// The position a layer's row announces. Rows list the top layer first, and the top layer applies last.
+    public static func position(of id: UUID, in layers: [StyleLayerDecision]) -> String? {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return nil }
+        let fromTop = layers.count - index
+        return "Layer \(fromTop) of \(layers.count) from the top"
+    }
+}

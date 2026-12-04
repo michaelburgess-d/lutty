@@ -2,17 +2,36 @@ import LuttyCore
 import SwiftUI
 
 /// Adjustments for one style layer, shared by the layer's row in Style Layers and by its library tile's context
-/// menu, so both reach the same actions for the same target.
+/// menu, so both reach the same actions for the same target. The heading names the layer and its state, so a menu
+/// that lists two layers with the same style says which one each action changes.
 struct StyleLayerMenu: View {
     @ObservedObject var workspace: Workspace
     let layer: StyleLayerDecision
+    /// False inside a submenu whose title already names the layer.
+    var showsHeading = true
 
     private static let strengths = [0.25, 0.5, 0.75, 1.0]
     private static let textureTitles = ["None", "Low", "Medium", "High"]
     private static let textureValues = [0.0, 0.25, 0.5, 0.8]
 
+    /// Shared with `StyleLayerControls`, which shows the selected layer's settings below the layer rows.
+    nonisolated static let settingsExpandedKey = "LuttyStyleLayerSettingsExpanded"
+
     var body: some View {
-        Button("Show Layer Settings") { workspace.selectStyleLayer(layer.id) }
+        if showsHeading {
+            Section(StyleStackEditing.heading(layer)) { items }
+        } else {
+            items
+        }
+    }
+
+    @ViewBuilder private var items: some View {
+        Button("Show Layer Settings") {
+            UserDefaults.standard.set(true, forKey: Self.settingsExpandedKey)
+            UserDefaults.standard.set(true, forKey: "LuttyStylesShowLayers")
+            if workspace.page != .looks { workspace.page = .looks }
+            workspace.selectStyleLayer(layer.id)
+        }
         Button(layer.enabled ? "Hide Layer" : "Show Layer") {
             workspace.updateStyleLayer(layer.id, (layer.enabled ? "Hide " : "Show ") + layer.name) { $0.enabled.toggle() }
         }
@@ -24,8 +43,8 @@ struct StyleLayerMenu: View {
             }
         }
         Menu("Mask") {
-            ForEach([StyleMaskMode.whole, .brush, .inverseBrush], id: \.self) { mask in
-                checked(Self.maskTitle(mask), layer.mask == mask) { workspace.setStyleLayerMask(layer.id, to: mask) }
+            ForEach(StyleMaskMode.allCases, id: \.self) { mask in
+                checked(mask.title, layer.mask == mask) { workspace.setStyleLayerMask(layer.id, to: mask) }
             }
         }
         if layer.mask.usesBrush {
@@ -53,14 +72,6 @@ struct StyleLayerMenu: View {
 
     private var inStack: Bool { workspace.grade.styleLayers.contains { $0.id == layer.id } }
 
-    static func maskTitle(_ mask: StyleMaskMode) -> String {
-        switch mask {
-        case .whole: "Whole Frame"
-        case .brush: "Brush"
-        case .inverseBrush: "Inverse Brush"
-        }
-    }
-
     @ViewBuilder
     private func texture(_ path: WritableKeyPath<StyleTexture, Double>, current: Double, name: String) -> some View {
         ForEach(Self.textureValues.indices, id: \.self) { index in
@@ -82,28 +93,45 @@ struct StyleLayerMenu: View {
     }
 }
 
-/// The context menu of a library tile: ways to use the style that keep the rest of the stack, then the same layer
-/// adjustments as the style's row in Style Layers when the stack already holds it.
+/// The context menu of a library tile: ways to use the style that keep the rest of the stack, then the adjustments
+/// of each layer that uses the style. The tile's whole-frame layer appears as a section named after it, and each
+/// brush layer with the style as a submenu named after that layer, so every action names its target once. Showing
+/// or hiding the whole-frame layer is the layer's own Show Layer or Hide Layer item, the same as on its row.
 struct StyleTileMenu: View {
     @ObservedObject var workspace: Workspace
     let look: Cube?
 
     var body: some View {
         if let look {
-            let layer = workspace.tileStyle(look)
+            let whole = workspace.tileStyle(look)
+            let brushes = brushLayers(for: look)
             Button("Use Only \(look.title)") { workspace.useOnlyStyle(look) }
-            Button(layer == nil ? "Add to Stack" : (layer?.enabled == true ? "Hide in Stack" : "Show in Stack")) {
-                workspace.activateStyleTile(look, mode: .toggle)
+            if whole == nil {
+                Button("Add \(look.title) to Stack") { workspace.activateStyleTile(look, mode: .toggle) }
             }
             Button("Brush In \(look.title)") { workspace.brushInStyle(look) }
             Button("Apply \(look.title), Then Brush Out") { workspace.brushInStyle(look, inverse: true) }
-            if let layer {
+            if let whole {
                 Divider()
-                StyleLayerMenu(workspace: workspace, layer: layer)
+                StyleLayerMenu(workspace: workspace, layer: whole)
+            }
+            if !brushes.isEmpty {
+                Divider()
+                ForEach(brushes) { layer in
+                    Menu(StyleStackEditing.heading(layer)) {
+                        StyleLayerMenu(workspace: workspace, layer: layer, showsHeading: false)
+                    }
+                }
             }
         } else {
             Button("Clear Style Stack") { workspace.useOnlyStyle(nil) }
                 .disabled(!workspace.applyingCreativeStyles)
         }
+    }
+
+    /// Brush layers painted with this style, top layer first as in Style Layers.
+    private func brushLayers(for look: Cube) -> [StyleLayerDecision] {
+        guard let key = workspace.styleToken(look) else { return [] }
+        return workspace.grade.styleLayers.filter { $0.styleKey == key && $0.mask.usesBrush }.reversed()
     }
 }

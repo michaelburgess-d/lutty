@@ -9,6 +9,15 @@ public enum StyleMaskMode: String, Codable, CaseIterable, Sendable {
     case inverseBrush
 
     public var usesBrush: Bool { self != .whole }
+
+    /// The name shown in the layer controls, the layer menus and VoiceOver.
+    public var title: String {
+        switch self {
+        case .whole: "Whole Frame"
+        case .brush: "Brush"
+        case .inverseBrush: "Inverse Brush"
+        }
+    }
 }
 
 public struct StyleMaskPoint: Codable, Hashable, Sendable {

@@ -52,16 +52,7 @@ struct WorkspaceStage: View {
                             .accessibilityHidden(true)
                     }
                 }
-                VStack(spacing: 14) {
-                    Image(systemName: "photo.on.rectangle.angled").font(.system(size: 34))
-                    Text("Drop photos, videos, folders, or style files")
-                        .foregroundStyle(.secondary)
-                    if workspace.page != .media {
-                        LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab) {
-                            workspace.page = .media
-                        }
-                    }
-                }
+                emptyStage
             }
             if workspace.cropEditing { CropOverlay(workspace: workspace) }
             if let mask = workspace.activeBrushMask {
@@ -89,6 +80,40 @@ struct WorkspaceStage: View {
                 .padding(9)
             }
         }
+    }
+
+    /// The canvas before anything is selected, the same on every stage tab and Batch: what to do, and labelled
+    /// buttons that do it. With nothing open it offers the same Open Folder and Add Media Files as the Media
+    /// inspector and the File menu, plus Go to Media away from Media, matching Unify's empty library. With media
+    /// open but none selected it points at the selector in the tray instead.
+    private var emptyStage: some View {
+        let nothingOpen = workspace.media.isEmpty
+        return VStack(spacing: 14) {
+            Image(systemName: "photo.on.rectangle.angled").font(.system(size: 34)).accessibilityHidden(true)
+            Text(nothingOpen ? "Open a folder or add photos and videos. You can also drop files, folders or style files here."
+                 : "Choose a photo or video in the media selector below.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 420)
+            HStack(spacing: 8) {
+                if nothingOpen {
+                    LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, showsTitle: true,
+                                    action: workspace.openFolder)
+                    LuttyIconButton(title: "Add Media Files", systemImage: "plus", detail: "Choose photos or videos from disk.",
+                                    shortcut: .importMedia, showsTitle: true, action: workspace.importMedia)
+                }
+                if workspace.page != .media {
+                    LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab, showsTitle: true) {
+                        workspace.page = .media
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(nothingOpen ? "No media open" : "No media selected")
+        .accessibilityIdentifier("lutty.stage.empty")
     }
 
     private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")

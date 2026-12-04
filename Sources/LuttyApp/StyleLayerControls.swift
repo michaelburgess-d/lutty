@@ -25,10 +25,17 @@ struct StyleLayerControls: View {
     /// The context menu for a layer's row: the same adjustments its library tile offers.
     var rowMenu: ((StyleLayerDecision) -> AnyView)?
 
+    /// Whether the selected layer's settings are open. They also open while its brush is active, which needs them.
+    @AppStorage(StyleLayerMenu.settingsExpandedKey) private var settingsExpanded = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Layers").font(LuttyTheme.sectionFont)
+                Text(layers.isEmpty ? "No layers" : layers.count == 1 ? "1 layer" : "\(layers.count) layers, top applies last")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("lutty.styleLayers.summary")
                 Spacer()
                 if let onBrushIn {
                     LuttyIconMenu(title: "Brush In a Style", systemImage: "paintbrush.pointed",
@@ -42,56 +49,102 @@ struct StyleLayerControls: View {
                                 detail: "Add another style above the current stack.", action: addLayer)
             }
             if layers.isEmpty {
-                Text("Click a style in the library to use it, double-click to stack it, or right-click for more.")
+                Text("Click a style in the library to use it alone. Double-click a style to add it to the stack, "
+                    + "or to hide or show its layer. Right-click a style to brush it in.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if !layers.isEmpty {
-                ForEach(layers.reversed()) { layer in
-                    let selected = layer.id == selectedID
-                    HStack(spacing: 5) {
-                        Button { toggle(layer.id) } label: {
-                            Image(systemName: layer.enabled ? "eye" : "eye.slash").frame(width: 18, height: 20)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)")
-                        .optionTooltip(layer.enabled ? "Hide Layer" : "Show Layer",
-                                       detail: "Toggle the effect of \(layer.name).")
-
-                        Button { select(layer.id) } label: {
-                            HStack {
-                                Text(layer.name).lineLimit(1)
-                                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                                Spacer()
-                                if layer.mask.usesBrush { Image(systemName: "paintbrush.pointed") }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 6).padding(.vertical, 4)
-                            .background(selected ? Color.accentColor.opacity(0.15) : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 4))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-
-                        LuttyIconButton(title: "Delete \(layer.name)", systemImage: "trash",
-                                        detail: "Remove this layer and its mask. Undo can restore it.", role: .destructive) {
-                            remove(layer.id)
-                        }
-                    }
-                    .contextMenu {
-                        if let rowMenu { rowMenu(layer) }
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(layers.reversed()) { layer in row(layer) }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Style layers, top first")
+                .accessibilityIdentifier("lutty.styleLayers.rows")
             }
 
             if let selectedID, let layer = layers.first(where: { $0.id == selectedID }) {
                 Divider()
-                controls(for: layer)
+                let open = settingsExpanded || brush.enabled
+                Button { settingsExpanded.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                        Text("Settings for \(layer.name)").lineLimit(1)
+                        Spacer(minLength: 4)
+                    }
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                // Painting needs the brush size and mask controls, so they stay open until the brush is off.
+                .disabled(brush.enabled)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("lutty.styleLayers.settings")
+                if open { controls(for: layer) }
             }
         }
+    }
+
+    /// One layer: visibility, name with its strength or hidden state and mask, and delete. Hidden layers are dimmed
+    /// and say "Hidden"; brush layers show a filled brush once painted. Right-click opens the same adjustments as
+    /// the style's library tile.
+    private func row(_ layer: StyleLayerDecision) -> some View {
+        let selected = layer.id == selectedID
+        let summary = StyleStackEditing.summary(layer)
+        return HStack(spacing: 5) {
+            Button { toggle(layer.id) } label: {
+                Image(systemName: layer.enabled ? "eye" : "eye.slash").frame(width: 18, height: 20)
+                    .foregroundStyle(layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(layer.enabled ? "Hide \(layer.name)" : "Show \(layer.name)")
+            .optionTooltip(layer.enabled ? "Hide Layer" : "Show Layer",
+                           detail: "Toggle the effect of \(layer.name). A hidden layer keeps its strength, mask and place.")
+
+            Button { select(layer.id) } label: {
+                HStack(spacing: 6) {
+                    Text(layer.name).lineLimit(1)
+                        .foregroundStyle(selected ? Color.accentColor : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .italic(!layer.enabled)
+                    Spacer(minLength: 4)
+                    if layer.mask.usesBrush {
+                        let painted = layer.mask == .inverseBrush || !layer.strokes.isEmpty
+                        Image(systemName: painted ? "paintbrush.pointed.fill" : "paintbrush.pointed")
+                            .foregroundStyle(painted && layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                    }
+                    Text(layer.enabled ? StyleStackEditing.percent(layer.strength) : "Hidden")
+                        .monospacedDigit()
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                .font(LuttyTheme.secondaryFont)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .background(selected ? Color.accentColor.opacity(0.15) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(layer.name)
+            .accessibilityValue([summary, StyleStackEditing.position(of: layer.id, in: layers)]
+                .compactMap { $0 }.joined(separator: ", "))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .optionTooltip(layer.name, detail: summary + ". Click for its settings, right-click for layer actions.")
+
+            LuttyIconButton(title: "Delete \(layer.name)", systemImage: "trash",
+                            detail: "Remove this layer and its mask. Undo can restore it.", role: .destructive) {
+                remove(layer.id)
+            }
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            if let rowMenu { rowMenu(layer) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.styleLayers.row.\(layer.id.uuidString)")
     }
 
     private func controls(for layer: StyleLayerDecision) -> some View {
@@ -188,6 +241,7 @@ struct StyleLayerControls: View {
         let new = StyleLayerDecision(name: "Layer \(number)")
         layers.append(new)
         select(new.id)
+        settingsExpanded = true
     }
 
     private func select(_ id: UUID?) {

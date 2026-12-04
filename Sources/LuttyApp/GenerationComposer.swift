@@ -5,7 +5,13 @@ import SwiftUI
 /// Choosing a row or a model in it switches the output mode. The prompt text follows the switch; each mode keeps
 /// its own model, options and references so switching back restores them. The mode's references and Review Cost
 /// are in `GenerationActionBar`, pinned below the scrolling page.
+///
+/// Height budget: at 1280x820 with a clip selected, the page above the pinned bar is about 480 pt tall. The prompt,
+/// the Output header and all three mode rows fit in it with the disconnected banner, and with a connected model
+/// whose references show in the bar, because the prompt box is 60 pt (it scrolls for longer text) and each row is
+/// 64 pt. Smaller windows scroll the page; the bar stays put.
 struct GenerationComposer: View {
+    static let promptHeight: CGFloat = 60
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
@@ -15,10 +21,10 @@ struct GenerationComposer: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             GenerationPromptField(workspace: workspace, model: model, draft: draft,
-                                  title: "Describe what to make", height: 96)
-            VStack(alignment: .leading, spacing: 8) {
+                                  title: "Describe what to make", height: Self.promptHeight)
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Text("Output").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
@@ -110,9 +116,16 @@ private struct GenerationModeRow: View {
 
             Group {
                 if draft.loading && available.isEmpty {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+                    // The catalog is public, so it loads with or without a key; say what the spinner is doing.
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Listing \(draft.kind.title) models…")
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
                 } else if available.isEmpty {
-                    Text(search.isEmpty ? GenerationModelTiles.emptyMessage(for: draft, connected: model.hasCredential)
+                    Text(search.isEmpty ? GenerationModelTiles.emptyMessage(for: draft)
                          : "No matching models.")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -123,7 +136,7 @@ private struct GenerationModeRow: View {
             }
             .frame(height: 60)
         }
-        .padding(4)
+        .padding(2)
         .background {
             RoundedRectangle(cornerRadius: 9)
                 .strokeBorder(active ? LuttyTheme.accent.opacity(0.55) : LuttyTheme.divider)

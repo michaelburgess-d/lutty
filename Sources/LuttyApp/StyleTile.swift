@@ -32,13 +32,17 @@ struct StyleTile: View {
 
     var body: some View {
         let layer = look.flatMap(workspace.tileStyle)
+        let membership = stackMembership(whole: layer)
         let enabled = layer?.enabled ?? (look == nil && !workspace.applyingCreativeStyles)
         let selected = layer.map { $0.id == workspace.selectedStyleLayer } ?? false
-        tile(enabled: enabled, strength: enabled ? layer?.strength : nil)
+        let hidden = membership?.whole == .hidden
+        tile(enabled: enabled, strength: enabled ? layer?.strength : nil, membership: membership)
         .overlay {
+            // A hidden whole-frame layer keeps a dashed outline, so it reads as part of the stack but switched off.
             RoundedRectangle(cornerRadius: 8 * Self.scale)
-                .strokeBorder(selected ? Color.accentColor : .white.opacity(enabled ? 0.45 : 0.15),
-                              lineWidth: (selected ? 1.7 : 1) * Self.scale)
+                .strokeBorder(selected ? Color.accentColor : .white.opacity(enabled ? 0.45 : hidden ? 0.4 : 0.15),
+                              style: StrokeStyle(lineWidth: (selected ? 1.7 : 1) * Self.scale,
+                                                 dash: hidden ? [3 * Self.scale, 2 * Self.scale] : []))
         }
         .contentShape(Rectangle())
         .overlay {
@@ -61,7 +65,7 @@ struct StyleTile: View {
                 StyleTileScroll(active: state.pointerInside) { workspace.scrollStyleStrength(look, by: $0) }
             }
         }
-        .optionTooltip(fullTitle, detail: tooltip)
+        .optionTooltip(fullTitle, detail: tooltip(membership))
         .onHover { inside in
             state.pointerInside = inside
             if inside { workspace.scheduleStylePreview(look) }
@@ -89,11 +93,12 @@ struct StyleTile: View {
         .accessibilityRepresentation {
             Button(fullTitle) { activate(modifiers: []) }
                 .disabled(workspace.selection == nil)
-                .accessibilityValue(label(for: layer))
+                .accessibilityValue(membership?.spokenValue ?? (enabled ? "On" : ""))
                 .accessibilityAddTraits(enabled ? .isSelected : [])
                 .accessibilityActions {
                     if let look {
-                        Button(enabled ? "Disable Style" : "Add Style to Stack") {
+                        // The same toggle as a double-click: the whole-frame layer is added, hidden or shown.
+                        Button(layer == nil ? "Add to Stack" : enabled ? "Hide Layer" : "Show Layer") {
                             workspace.activateStyleTile(look, mode: .toggle)
                         }
                         Button("Brush In Style") { workspace.brushInStyle(look) }
@@ -114,17 +119,21 @@ struct StyleTile: View {
         }
     }
 
-    private var tooltip: String {
-        guard look != nil else { return "Clear the style stack. Undo restores the previous layers." }
-        let use = workspace.brushEditing ? "Click to paint with this style instead." : "Click to use it alone, double-click to stack it."
-        return workspace.styleTooltip(title, look: look)
-            + "\nHover to preview it over the current stack. \(use) Right-click to brush it in or adjust it."
+    /// How the stack uses this tile's style. Nil for the Original tile and for styles without a stack key.
+    private func stackMembership(whole: StyleLayerDecision?) -> StyleTileMembership? {
+        guard let key = workspace.styleToken(look) else { return nil }
+        return StyleTileMembership(key: key, layers: workspace.grade.styleLayers, whole: whole)
     }
 
-    private func label(for layer: StyleLayerDecision?) -> String {
-        guard let layer else { return "" }
-        guard layer.enabled else { return "Off" }
-        return "On, " + layer.strength.formatted(.percent.precision(.fractionLength(0)))
+    /// Double-click is a non-destructive toggle of the style's whole-frame layer: it adds the layer, then hides
+    /// and shows it, keeping its strength, texture and place. Delete Layer in the tile or row menu removes it.
+    private func tooltip(_ membership: StyleTileMembership?) -> String {
+        guard look != nil else { return "Clear the style stack. Undo restores the previous layers." }
+        let use = workspace.brushEditing ? "Click to paint with this style instead."
+            : "Click to use it alone. Double-click to add it to the stack, or to hide or show its layer."
+        let state = membership.map(\.spokenValue).flatMap { $0.isEmpty ? nil : "\nIn the stack: \($0)." } ?? ""
+        return workspace.styleTooltip(title, look: look) + state
+            + "\nHover to preview it over the current stack. \(use) Right-click to brush it in or adjust it."
     }
 
     private var symbol: String {
@@ -136,7 +145,7 @@ struct StyleTile: View {
         }
     }
 
-    private func tile(enabled: Bool, strength: Double?) -> some View {
+    private func tile(enabled: Bool, strength: Double?, membership: StyleTileMembership?) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 1 * Self.scale) {
                 Text(title.uppercased())
@@ -178,8 +187,8 @@ struct StyleTile: View {
                         .frame(width: 21 * Self.scale, height: 20 * Self.scale)
                         .background(.black.opacity(0.83), in: .rect(cornerRadius: 4 * Self.scale))
                     Spacer(minLength: 2 * Self.scale)
-                    if enabled || look?.partial == true {
-                        stateBadge(enabled: enabled, strength: strength)
+                    if enabled || look?.partial == true || membership?.isEmpty == false {
+                        stateBadge(enabled: enabled, strength: strength, membership: membership)
                     }
                 }
                 .foregroundStyle(.white)
@@ -189,15 +198,29 @@ struct StyleTile: View {
         .clipShape(.rect(cornerRadius: 8 * Self.scale))
     }
 
-    private func stateBadge(enabled: Bool, strength: Double?) -> some View {
+    /// Strength and a tick for a shown whole-frame layer, a crossed eye for a hidden one, and a brush for brush
+    /// layers: filled once they change the picture, faded when hidden.
+    private func stateBadge(enabled: Bool, strength: Double?, membership: StyleTileMembership?) -> some View {
         HStack(spacing: 3 * Self.scale) {
-            if enabled {
+            if let brush = membership?.brush, brush != .absent {
+                Image(systemName: brush == .painted ? "paintbrush.pointed.fill" : "paintbrush.pointed")
+                    .font(.system(size: 10 * Self.scale, weight: .semibold))
+                    .opacity(brush == .hidden ? 0.45 : 1)
+            }
+            if membership?.whole == .hidden {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 10 * Self.scale, weight: .semibold))
+                    .opacity(0.8)
+            } else if enabled {
                 if let strength {
                     Text(strength, format: .percent.precision(.fractionLength(0)))
                         .font(.system(size: 12 * Self.scale, weight: .semibold, design: .monospaced))
                 }
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10 * Self.scale, weight: .bold))
+                // Beside a brush mark the strength alone says "on", which keeps the badge inside a library tile.
+                if (membership?.brush).map({ $0 == .absent }) ?? true {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10 * Self.scale, weight: .bold))
+                }
             } else if look?.partial == true {
                 Circle().fill(.orange).frame(width: 5 * Self.scale, height: 5 * Self.scale)
             }

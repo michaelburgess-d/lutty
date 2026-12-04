@@ -137,6 +137,55 @@ import simd
         let decoded = try JSONDecoder().decode([StyleLayerDecision].self, from: JSONEncoder().encode(stack))
         #expect(decoded == stack && decoded[2].id == id)
     }
+
+    /// A tile tells shown, hidden and brushed uses of its style apart, including a style used only as a brush.
+    @Test func tileMembershipSeparatesShownHiddenAndBrushedLayers() {
+        let stack = [warm, cool, painted]
+        #expect(StyleTileMembership(key: "warm", layers: stack).whole == .shown(strength: 0.6))
+        #expect(StyleTileMembership(key: "warm", layers: stack).spokenValue == "On, 60%")
+        let hidden = StyleTileMembership(key: "cool", layers: stack)
+        #expect(hidden.whole == .hidden && hidden.brush == .absent && hidden.spokenValue == "Hidden")
+        let brushed = StyleTileMembership(key: "mono", layers: stack)
+        #expect(brushed.whole == .absent && brushed.brush == .painted && brushed.brushLayers == 1)
+        #expect(brushed.spokenValue == "Off, brushed in and painted" && !brushed.isEmpty)
+        #expect(StyleTileMembership(key: "vivid", layers: stack).isEmpty)
+        #expect(StyleTileMembership(key: "vivid", layers: stack).spokenValue.isEmpty)
+
+        // A fresh brush layer shows nothing until painted; Inverse Brush covers the frame from the start.
+        var fresh = stack
+        StyleStackEditing.brushIn(key: "warm", name: "Warm", to: &fresh)
+        let both = StyleTileMembership(key: "warm", layers: fresh)
+        #expect(both.whole == .shown(strength: 0.6) && both.brush == .unpainted)
+        #expect(both.spokenValue == "On, 60%, brush layer not painted yet")
+        StyleStackEditing.brushIn(key: "cool", name: "Cool", inverse: true, to: &fresh)
+        #expect(StyleTileMembership(key: "cool", layers: fresh).brush == .painted)
+        fresh[2].enabled = false
+        #expect(StyleTileMembership(key: "mono", layers: fresh).brush == .hidden)
+
+        // A legacy single style stands in for the whole-frame layer.
+        let legacy = StyleLayerDecision(name: "Vivid", styleKey: "vivid", strength: 0.5)
+        #expect(StyleTileMembership(key: "vivid", layers: stack, whole: legacy).whole == .shown(strength: 0.5))
+    }
+
+    /// Layer rows and menu headings name the target and its state, so two layers with one style differ.
+    @Test func layerSummariesNameStateMaskAndPainting() {
+        #expect(StyleStackEditing.summary(warm) == "60%")
+        #expect(StyleStackEditing.summary(cool) == "Hidden")
+        #expect(StyleStackEditing.summary(painted) == "100%, Brush, 1 stroke")
+        var fresh = [warm]
+        StyleStackEditing.brushIn(key: "warm", name: "Warm", inverse: true, to: &fresh)
+        #expect(StyleStackEditing.summary(fresh[1]) == "100%, Inverse Brush, not painted")
+        #expect(StyleStackEditing.heading(warm) != StyleStackEditing.heading(fresh[1]))
+        #expect(StyleStackEditing.heading(fresh[1]) == "Warm Brush Out · 100%, Inverse Brush, not painted")
+        #expect(StyleStackEditing.summary(StyleLayerDecision(name: "Layer 2")) == "100%, No style")
+        #expect(StyleStackEditing.percent(0.756) == "76%" && StyleStackEditing.percent(1.4) == "100%")
+
+        let stack = [warm, cool, painted]
+        #expect(StyleStackEditing.position(of: painted.id, in: stack) == "Layer 1 of 3 from the top")
+        #expect(StyleStackEditing.position(of: warm.id, in: stack) == "Layer 3 of 3 from the top")
+        #expect(StyleStackEditing.position(of: UUID(), in: stack) == nil)
+        #expect(StyleMaskMode.allCases.map(\.title) == ["Whole Frame", "Brush", "Inverse Brush"])
+    }
 }
 
 // MARK: - Auto estimator
