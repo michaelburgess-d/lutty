@@ -164,10 +164,12 @@ public struct UnifyUnconfirmedPublication: LocalizedError, Sendable {
 /// A copy created a destination, but failed before publication was verified and may have left a file.
 public struct UnifyPartialPublication: LocalizedError, Equatable, Sendable {
     public let url: URL
-    fileprivate let reason: String
+    let errnoCode: Int32
+    fileprivate let isCancellation: Bool
 
     public var errorDescription: String? {
-        "Saving “\(url.lastPathComponent)” did not finish (\(reason)). "
+        let reason = isCancellation ? "export cancelled" : String(cString: strerror(errnoCode))
+        return "Saving “\(url.lastPathComponent)” did not finish (\(reason)). "
             + "A file from this attempt may remain. Check \(url.path)."
     }
 }
@@ -292,8 +294,7 @@ struct UnifyErrno: Error, Equatable, Sendable {
 
     fileprivate func retaining(at url: URL) -> Self {
         var error = self
-        let reason = isCancellation ? "export cancelled" : String(cString: strerror(code))
-        error.partial = UnifyPartialPublication(url: url, reason: reason)
+        error.partial = UnifyPartialPublication(url: url, errnoCode: code, isCancellation: isCancellation)
         return error
     }
 

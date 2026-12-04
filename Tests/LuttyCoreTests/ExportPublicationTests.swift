@@ -78,6 +78,73 @@ struct ExportPublicationTests {
         #expect(try Data(contentsOf: displaced) == bytes)
     }
 
+    @Test(.fastTest, arguments: [ENOSPC, EDQUOT, EIO])
+    func partialCopyWriteFailureRetainsItsClassification(_ code: Int32) throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appending(path: "source.mp4")
+        let destination = directory.appending(path: "output.mp4")
+        try bytes.write(to: source)
+        let expected = try #require(UnifyFileIdentity.regularFile(at: source))
+        let fileSystem = UnifyFileSystem(rename: { _, _, _ in ENOTSUP }, copy: { source, expected, target in
+            var started = false
+            let io = UnifyFileSystem.CopyIO(write: { fd, buffer, count in
+                if !started {
+                    started = true
+                    return Darwin.write(fd, buffer, min(4, count))
+                }
+                errno = code
+                return -1
+            })
+            return UnifyFileSystem.copyExclusively(source, expected: expected, to: target, io: io)
+        })
+
+        let error = try #require(throws: UnifyPartialPublication.self) {
+            try ExportPublication.publish(source, expected: expected, to: destination, using: fileSystem)
+        }
+        let reason = String(cString: strerror(code))
+        let message = "Saving “output.mp4” did not finish (\(reason)). "
+            + "A file from this attempt may remain. Check \(destination.path)."
+        #expect(error.url == destination)
+        #expect(error.localizedDescription == message)
+        #expect(ExportFailure.isDiskFull(error) == (code == ENOSPC || code == EDQUOT))
+        #expect(UnifyInterruption.classify(error, cancelRequested: true, destination: destination)
+            == .needsAttention(message, url: destination))
+        #expect(try Data(contentsOf: destination) == bytes.prefix(4))
+        #expect(try Data(contentsOf: source) == bytes)
+    }
+
+    @Test(.fastTest) func partialCopyCancellationRetainsItsClassification() async throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appending(path: "source.mp4")
+        let destination = directory.appending(path: "output.mp4")
+        try bytes.write(to: source)
+        let expected = try #require(UnifyFileIdentity.regularFile(at: source))
+        let fileSystem = UnifyFileSystem(rename: { _, _, _ in ENOTSUP }, copy: { source, expected, target in
+            let io = UnifyFileSystem.CopyIO(write: { fd, buffer, count in
+                let written = Darwin.write(fd, buffer, min(4, count))
+                withUnsafeCurrentTask { $0?.cancel() }
+                return written
+            })
+            return UnifyFileSystem.copyExclusively(source, expected: expected, to: target, io: io)
+        })
+
+        let task = Task {
+            try ExportPublication.publish(source, expected: expected, to: destination, using: fileSystem)
+        }
+        let error = try await #require(throws: UnifyPartialPublication.self) { try await task.value }
+        let message = "Saving “output.mp4” did not finish (export cancelled). "
+            + "A file from this attempt may remain. Check \(destination.path)."
+        #expect(error.url == destination)
+        #expect(error.localizedDescription == message)
+        #expect(!ExportFailure.isDiskFull(error))
+        #expect(UnifyInterruption.classify(error, cancelRequested: true, destination: destination)
+            == .needsAttention(message, url: destination))
+        #expect(try Data(contentsOf: destination) == bytes.prefix(4))
+        #expect(try Data(contentsOf: source) == bytes)
+    }
+
     @Test(.fastTest) func stagingRetainsUnverifiedEntries() throws {
         let directory = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

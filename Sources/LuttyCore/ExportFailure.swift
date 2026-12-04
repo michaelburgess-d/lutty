@@ -4,11 +4,14 @@ import Foundation
 
 public enum ExportFailure {
     public static func isDiskFull(_ error: any Error) -> Bool {
+        if let partial = error as? UnifyPartialPublication {
+            return isDiskFull(posixCode: Int(partial.errnoCode))
+        }
         var current = error as NSError
         for _ in 0..<8 {
             switch current.domain {
             case NSPOSIXErrorDomain:
-                if current.code == Int(ENOSPC) || current.code == Int(EDQUOT) { return true }
+                if isDiskFull(posixCode: current.code) { return true }
             case NSCocoaErrorDomain:
                 if current.code == NSFileWriteOutOfSpaceError { return true }
             case AVFoundationErrorDomain:
@@ -19,6 +22,10 @@ public enum ExportFailure {
             current = underlying
         }
         return false
+    }
+
+    private static func isDiskFull(posixCode: Int) -> Bool {
+        posixCode == Int(ENOSPC) || posixCode == Int(EDQUOT)
     }
 
     public static func volume(for destination: URL) -> String {
