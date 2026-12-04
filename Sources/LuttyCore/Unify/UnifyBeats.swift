@@ -10,9 +10,11 @@ public extension Unify {
         let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
         let duration: Double
         let tracks: [AVAssetTrack]
+        let sourceRate: Double
         do {
             duration = try await asset.load(.duration).seconds
             tracks = try await asset.loadTracks(withMediaType: .audio)
+            sourceRate = try await UnifyBeatTracker.sourceRate(of: tracks)
         } catch {
             try Task.checkCancellation()
             throw LuttyError.message("Could not read the soundtrack \(url.lastPathComponent).")
@@ -22,7 +24,7 @@ public extension Unify {
         }
         try Task.checkCancellation()
         guard !tracks.isEmpty else { return UnifySoundtrack(duration: duration) }
-        let onset = try UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks)
+        let onset = try UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks, sourceRate: sourceRate)
         guard let (period, beats) = try UnifyBeatTracker.track(onset) else {
             return UnifySoundtrack(duration: duration)
         }
@@ -32,6 +34,120 @@ public extension Unify {
         while let last = times.last, last + step < duration, times.count < 100_000 { times.append(last + step) }
         try Task.checkCancellation()
         return UnifySoundtrack(duration: duration, tempo: 60 / step, beats: times)
+    }
+}
+
+/// The power spectrum of one real frame. vDSP's FFT rounds differently unless its split buffers are 64-byte aligned,
+/// and Swift arrays only promise 16, so array-backed buffers made the result depend on where the heap placed them.
+final class UnifySpectrum {
+    static let alignment = 64
+    let size: Int
+    private let log2n: vDSP_Length
+    private let setup: FFTSetup
+    private let storage: UnsafeMutableRawPointer
+    let real: UnsafeMutablePointer<Float>
+    let imaginary: UnsafeMutablePointer<Float>
+
+    /// `size` must be a power of two.
+    init?(size: Int) {
+        guard size >= 2, size & (size - 1) == 0 else { return nil }
+        let log2n = vDSP_Length(size.trailingZeroBitCount)
+        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else { return nil }
+        let half = size / 2
+        // Pad the real half so the imaginary half starts on the same alignment.
+        let stride = (half * MemoryLayout<Float>.size + Self.alignment - 1) / Self.alignment * Self.alignment
+        storage = .allocate(byteCount: 2 * stride, alignment: Self.alignment)
+        storage.initializeMemory(as: UInt8.self, repeating: 0, count: 2 * stride)
+        real = storage.bindMemory(to: Float.self, capacity: half)
+        imaginary = (storage + stride).bindMemory(to: Float.self, capacity: half)
+        self.size = size
+        self.log2n = log2n
+        self.setup = setup
+    }
+
+    deinit {
+        vDSP_destroy_fftsetup(setup)
+        storage.deallocate()
+    }
+
+    /// Squared magnitudes of bins 0..<size/2 (bin 0 holds DC and Nyquist packed together, as vDSP returns them).
+    func power(of frame: [Float], into power: inout [Float]) {
+        precondition(frame.count == size && power.count == size / 2)
+        let half = vDSP_Length(size / 2)
+        var split = DSPSplitComplex(realp: real, imagp: imaginary)
+        frame.withUnsafeBytes { bytes in
+            vDSP_ctoz(bytes.bindMemory(to: DSPComplex.self).baseAddress!, 2, &split, 1, half)
+        }
+        vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+        vDSP_zvmags(&split, 1, &power, 1, half)
+    }
+}
+
+/// Streams mono float PCM through one AVAudioConverter, every sample in order with nothing dropped or repeated, so
+/// the output depends on the samples alone, never on how the decoder happened to split them into chunks.
+final class UnifyResampler {
+    private let converter: AVAudioConverter?
+    private let input: AVAudioFormat
+
+    init(from source: Double, to target: Double) throws {
+        guard let input = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: source, channels: 1, interleaved: false),
+              let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: target, channels: 1, interleaved: false)
+        else { throw LuttyError.message("Could not set up audio resampling.") }
+        self.input = input
+        if source == target {
+            converter = nil
+        } else {
+            guard let converter = AVAudioConverter(from: input, to: output) else {
+                throw LuttyError.message("Could not set up audio resampling.")
+            }
+            self.converter = converter
+        }
+    }
+
+    func convert(_ samples: [Float]) throws -> [Float] {
+        guard let converter else { return samples }
+        guard !samples.isEmpty else { return [] }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = buffer.floatChannelData?[0] else {
+            throw LuttyError.message("Could not resample the soundtrack.")
+        }
+        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        var pending: AVAudioPCMBuffer? = buffer
+        return try drain(converter) { status in
+            defer { pending = nil }
+            status.pointee = pending == nil ? .noDataNow : .haveData
+            return pending
+        }
+    }
+
+    /// Flushes the converter's filter tail once the input has ended.
+    func finish() throws -> [Float] {
+        guard let converter else { return [] }
+        return try drain(converter) { status in
+            status.pointee = .endOfStream
+            return nil
+        }
+    }
+
+    private func drain(_ converter: AVAudioConverter,
+                       input: @escaping (UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer?) throws -> [Float] {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 4_096),
+              let channel = buffer.floatChannelData?[0] else {
+            throw LuttyError.message("Could not resample the soundtrack.")
+        }
+        var result: [Float] = []
+        while true {
+            var error: NSError?
+            let status = converter.convert(to: buffer, error: &error) { _, status in input(status) }
+            result.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+            switch status {
+            case .haveData: continue
+            case .inputRanDry, .endOfStream: return result
+            case .error: throw error ?? LuttyError.message("Could not resample the soundtrack.")
+            @unknown default: throw LuttyError.message("Could not resample the soundtrack.")
+            }
+        }
     }
 }
 
@@ -46,13 +162,27 @@ enum UnifyBeatTracker {
         (frame * Double(hop) + Double(window) / 2) / rate
     }
 
-    /// Log-magnitude spectral flux at ~10 ms hops, streamed so memory stays bounded.
-    static func onsetEnvelope(asset: AVAsset, tracks: [AVAssetTrack]) throws -> [Float] {
+    /// The highest native sample rate among the tracks, or the analysis rate when none is declared.
+    static func sourceRate(of tracks: [AVAssetTrack]) async throws -> Double {
+        var highest = 0.0
+        for track in tracks {
+            for description in try await track.load(.formatDescriptions) {
+                guard let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+                      format.mSampleRate.isFinite else { continue }
+                highest = max(highest, format.mSampleRate)
+            }
+        }
+        return highest > 0 ? highest : rate
+    }
+
+    /// Log-magnitude spectral flux at ~10 ms hops, streamed so memory stays bounded. The soundtrack is decoded at
+    /// `sourceRate` and resampled here: AVAssetReader's own rate conversion glitches at its buffer boundaries, which
+    /// move from run to run, so the same file could otherwise give a different tempo each time it is analyzed.
+    static func onsetEnvelope(asset: AVAsset, tracks: [AVAssetTrack], sourceRate: Double) throws -> [Float] {
         let limit = CMTimeRange(start: .zero, duration: CMTime(seconds: analysisLimit, preferredTimescale: 600))
-        let reader = try UnifyPCMReader(asset: asset, tracks: tracks, rate: rate, channels: 1, timeRange: limit)
-        let log2n = vDSP_Length(9)
-        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else { return [] }
-        defer { vDSP_destroy_fftsetup(setup) }
+        let reader = try UnifyPCMReader(asset: asset, tracks: tracks, rate: sourceRate, channels: 1, timeRange: limit)
+        let resampler = try UnifyResampler(from: sourceRate, to: rate)
+        guard let spectrum = UnifySpectrum(size: window) else { return [] }
         let half = window / 2
         var hann = [Float](repeating: 0, count: window)
         vDSP_hann_window(&hann, vDSP_Length(window), Int32(vDSP_HANN_NORM))
@@ -60,28 +190,27 @@ enum UnifyBeatTracker {
         var offset = 0
         var previous = [Float](repeating: 0, count: half)
         var frame = [Float](repeating: 0, count: window)
-        var real = [Float](repeating: 0, count: half)
-        var imaginary = [Float](repeating: 0, count: half)
         var power = [Float](repeating: 0, count: half)
         var envelope: [Float] = []
         var first = true
-        while let chunk = try autoreleasepool(invoking: { try reader.next() }) {
+        var finished = false
+        while !finished {
             try Task.checkCancellation()
-            pending.append(contentsOf: chunk.samples)
+            let converted = try autoreleasepool { () throws -> [Float]? in
+                guard let chunk = try reader.next() else { return nil }
+                return try resampler.convert(chunk.samples)
+            }
+            if let converted {
+                pending.append(contentsOf: converted)
+            } else {
+                pending.append(contentsOf: try resampler.finish())
+                finished = true
+            }
             while pending.count - offset >= window {
                 pending.withUnsafeBufferPointer { samples in
                     vDSP_vmul(samples.baseAddress! + offset, 1, hann, 1, &frame, 1, vDSP_Length(window))
                 }
-                real.withUnsafeMutableBufferPointer { realPointer in
-                    imaginary.withUnsafeMutableBufferPointer { imaginaryPointer in
-                        var split = DSPSplitComplex(realp: realPointer.baseAddress!, imagp: imaginaryPointer.baseAddress!)
-                        frame.withUnsafeBytes { bytes in
-                            vDSP_ctoz(bytes.bindMemory(to: DSPComplex.self).baseAddress!, 2, &split, 1, vDSP_Length(half))
-                        }
-                        vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
-                        vDSP_zvmags(&split, 1, &power, 1, vDSP_Length(half))
-                    }
-                }
+                spectrum.power(of: frame, into: &power)
                 power[0] = 0
                 var flux: Float = 0
                 for bin in 1..<half {

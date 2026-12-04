@@ -298,6 +298,64 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     #expect(picture.beats.isEmpty && picture.duration > 3)
 }
 
+@Test func unifySoundtrackAnalysisIsRepeatable() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    // AVAssetReader's own conversion to the analysis rate moved with its run-dependent buffer boundaries; AAC at
+    // 48 kHz gave a different envelope on most runs, so a handful of repeats exposes any return of that path.
+    let movie = directory.appending(path: "clicks.mp4")
+    try await clip(movie, seconds: 6, audio: clicks(bpm: 120, offset: 0.1), in: directory)
+    let wav = directory.appending(path: "clicks.wav")
+    try wave(wav, seconds: 6, sample: clicks(bpm: 120, offset: 0.1))
+    for track in [movie, wav] {
+        let first = try await Unify.analyzeSoundtrack(track)
+        #expect(first.tempo != nil && !first.beats.isEmpty)
+        for _ in 0..<5 {
+            let again = try await Unify.analyzeSoundtrack(track)
+            #expect(again == first, "\(track.lastPathComponent): \(String(describing: again.tempo)) vs \(String(describing: first.tempo))")
+        }
+    }
+}
+
+@Test func unifyResamplerOutputIgnoresChunkBoundaries() throws {
+    let source = 48_000.0
+    let signal = (0..<Int(source)).map { clicks(bpm: 120, offset: 0.05)(Double($0) / source) }
+    func resampled(chunk: Int) throws -> [Float] {
+        let resampler = try UnifyResampler(from: source, to: UnifyBeatTracker.rate)
+        var output: [Float] = []
+        for start in stride(from: 0, to: signal.count, by: chunk) {
+            output += try resampler.convert(Array(signal[start..<min(signal.count, start + chunk)]))
+        }
+        return output + (try resampler.finish())
+    }
+    let whole = try resampled(chunk: signal.count)
+    #expect(abs(whole.count - Int(UnifyBeatTracker.rate)) <= 1)
+    #expect((whole.map(abs).max() ?? 0) > 0.3)
+    for chunk in [1, 333, 4_096, 5_662, 8_192] {
+        #expect(try resampled(chunk: chunk) == whole, "chunks of \(chunk)")
+    }
+    let same = try UnifyResampler(from: UnifyBeatTracker.rate, to: UnifyBeatTracker.rate)
+    #expect(try same.convert([0.25, -0.5]) == [0.25, -0.5] && (try same.finish()).isEmpty)
+}
+
+@Test func unifySpectrumKeepsItsFFTBuffersAligned() throws {
+    // vDSP_fft_zrip rounds differently for split buffers off 64-byte alignment, which made tempos heap-dependent.
+    let size = UnifyBeatTracker.window
+    let frame = (0..<size).map { Float(sin(Double($0) * 0.37) + 0.25 * cos(Double($0) * 2.9)) }
+    var reference: [Float]?
+    var ballast: [[Float]] = []
+    for extra in 0..<8 {
+        ballast.append([Float](repeating: 0, count: 200 + 4 * extra))
+        let spectrum = try #require(UnifySpectrum(size: size))
+        #expect(Int(bitPattern: spectrum.real) % UnifySpectrum.alignment == 0)
+        #expect(Int(bitPattern: spectrum.imaginary) % UnifySpectrum.alignment == 0)
+        var power = [Float](repeating: 0, count: size / 2)
+        spectrum.power(of: frame, into: &power)
+        if let reference { #expect(power == reference) } else { reference = power }
+    }
+    #expect(!ballast.isEmpty && UnifySpectrum(size: 500) == nil)
+}
+
 // MARK: Rendering
 
 @Test func unifyRendersPhotosToTheExpectedFile() async throws {
