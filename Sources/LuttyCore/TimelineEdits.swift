@@ -246,7 +246,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
     package func requireUnretimedPlayback() throws {
         guard !hasRetimeEdits else {
-            throw LuttyError.message("Playback, export, and frame capture do not yet support timeline speed changes or holds.")
+            throw LuttyError.message("This operation does not support timeline speed changes or holds.")
         }
     }
 

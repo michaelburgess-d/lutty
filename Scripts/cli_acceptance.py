@@ -1537,6 +1537,17 @@ def shared_selection_shortcuts(cli, root):
     assert applied["page"] == "automation" and applied["selected"] == [str(CHART)]
     assert applied["current"] == str(PHOTO) and digest(cli.workspace) == before
 
+    cli.call("media", "filter", "--kind", "all")
+    cli.call("view", "page", "media")
+    files = cli.call("media", "list")["items"]
+    arrow = "right" if files[0]["path"] == str(PHOTO) else "left"
+    browsed = cli.call("ui", "action", "key", "--value", dumps({"key": arrow}))["state"]
+    assert browsed["current"] == str(CHART) and browsed["selected"] == [str(PHOTO)]
+    found = cli.call("ui", "action", "palette",
+                     "--value", dumps({"query": CHART.name, "run": 0}))["state"]
+    assert found["current"] == str(CHART) and found["selected"] == [str(PHOTO)]
+
+
 def ui_shortcut_profile(cli, root):
     profile = root / "remapped.json"
     profile.write_text(dumps({"version": 1, "overrides": {

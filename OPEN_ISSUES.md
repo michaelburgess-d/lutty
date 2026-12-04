@@ -34,7 +34,7 @@ The private arm64 package installed successfully into a temporary Applications d
 
 Explicit **HLG / Rec.2020** and **PQ / Rec.2020** input use the same transfer decision for source decode and HDR highlight restoration. Display continues to follow each frame’s tag. The initial 42 focused Swift tests passed, covering generated HDR vectors, tagged and explicit input, shared frame decode and SDR delivery agreement, capture metadata and the AAC fixture. The follow-up ran 55 filtered Swift tests, including the forced PQ decode, viewer eligibility and shared grouping. A follow-up with a tagged, 10-bit HLG phone clip matched the explicit HLG setting pixel for pixel in both a decoded PNG capture and the first decoded frame of a native SDR H.264 delivery. Native EDR input switching and saturated samples with missing matrix tags still need measurement.
 
-Plan 53 now has a deadline-bound native metadata reader, an on-demand **Info** disclosure for the selected item, and additive `media info` fields. Both the Media inspector and the CLI support capture-date, duration and size ordering, day, event, camera and orientation grouping, and orientation, duration, audio, HDR and location filters. The CLI scenarios verify captured order, undated fallback, combined filters before grouping and unchanged default order. Group headers now select, collapse and add filtered items to Batch. Video tiles show available duration and add capture and camera facts to their tooltips. Default-order badge reads use the local cache and start after tile changes settle, in batches of eight without an initial folder-wide read. Reopening a folder revalidates badge metadata. The app built, 38 focused serial Swift tests and five CLI scenarios passed, and the header symbols resolved on the current macOS. Actual keyboard focus, VoiceOver, narrow layout and scroll performance still need hands-on checks. A second build passed 39 focused Swift tests and five CLI checks after adding `--flag too-short` and capture Info flags. An exact one-second clip and a still did not match the filter. Flags leave existing marks as set by the user.
+Plan 53 now has a deadline-bound native metadata reader, an on-demand **Info** disclosure for the selected item, and additive `media info` fields. Both the Media inspector and the CLI support capture-date, duration and size ordering, day, event, camera and orientation grouping, and orientation, duration, audio, HDR and location filters. The CLI scenarios verify captured order, undated fallback, combined filters before grouping and unchanged default order. Group headers select filtered items and collapse their tiles. Plan 55 makes this selection available in Batch. Video tiles show available duration and add capture and camera facts to their tooltips. Default-order badge reads use the local cache and start after tile changes settle, in batches of eight without an initial folder-wide read. Reopening a folder revalidates badge metadata. The app built, 38 focused serial Swift tests and five CLI scenarios passed, and the header symbols resolved on the current macOS. Actual keyboard focus, VoiceOver, narrow layout and scroll performance still need hands-on checks. A second build passed 39 focused Swift tests and five CLI checks after adding `--flag too-short` and capture Info flags. An exact one-second clip and a still did not match the filter. Flags leave existing marks as set by the user.
 
 ### On-device ML foundation
 
@@ -141,7 +141,7 @@ The renderer uses each grade's stored offset. Generated display and log frames m
 
 ### One selection, Batch and Workflows (plan 55)
 
-Branch `feature/multi-asset-overhaul` implements [plan 55](Plans/55-selection-batch-and-workflows.md):
+Merge `a0ee853` integrates `feature/multi-asset-overhaul` on the development branch and implements [plan 55](Plans/55-selection-batch-and-workflows.md):
 - one app-wide selection;
 - one library filter;
 - Batch's Selection / Apply / Export inspector, where Apply commits edits and Export renders committed edits;
@@ -149,14 +149,11 @@ Branch `feature/multi-asset-overhaul` implements [plan 55](Plans/55-selection-ba
 - one Workflows page under **Batch | Workflows**;
 - a Lutty Tools record and pause command.
 
-It also had a UX polish pass. Verification:
-- `Scripts/build.sh all` passed.
-- The fast tier ran 827 tests and one failed: `LUTModelTests.gradeWarnsAboutDoubledAndMismatchedLogTransforms`. That test covers LUT warning text, which this branch does not touch.
-- The full headless CLI suite passed: 137 scenarios.
+The overhaul also adds Batch, Workflows and Unify Help tutorials. The integration build passed and the full headless CLI run passed 141 scenarios. After the preview activation and guard checks were finalized, the app and CLI built again, 46 focused Swift tests passed, and nine focused CLI scenarios passed. Hands-on checks remain for the tray check badges, the Filtered chip, Batch’s Apply and Export, tutorial navigation, the Workflows layout, and the Lutty Tools record command.
 
-The app was verified only by building it. Hands-on checks remain for the tray check badges, the Filtered chip, Batch's Apply and Export, the Workflows layout, and the Lutty Tools record command.
+The pre-merge LUT test expected an obsolete phrase. The test now checks that the warning identifies the transform and advises choosing the camera log profile and Input Style. The updated retime test checks that legacy composition and direct export still refuse retime and that native frame capture refuses retimed MKV. The native export parity suite covers supported capture.
 
-The development-branch integration reproduced the LUT warning assertion before merging Plan 55. The test expects the phrase “input is display,” and the current warning advises choosing the camera log profile and Input Style. The merged shortcut registry checks shared-selection bindings on every tab. If an older profile used the same explicit chord on two previously separate pages, the page-specific binding takes precedence. Saved CLI workspaces on the old `workflows` page open the merged Workflows page.
+The merged shortcut registry checks shared-selection bindings on every tab. If an older profile used the same explicit chord on two previously separate pages, the page-specific binding takes precedence. Saved CLI workspaces on the old `workflows` page open the merged Workflows page.
 
 Open follow-ups:
 - **Unify reel shortcuts.** Clear Selection and Select Shown clear or fill the Unify reel on Unify (`WorkspaceShortcuts.swift`). Give them reel-specific titles, or make them act on the selection there. This needs the Unify thread.

@@ -122,7 +122,9 @@ private func sCurve(_ x: Float) -> Float {
 
         var display = Grade()
         display.look = technical
-        #expect(display.lutWarnings.first?.contains("input is display") == true)
+        let warning = try #require(display.lutWarnings.first)
+        #expect(warning.contains("set Input to the camera log profile"))
+        #expect(warning.contains("choose this LUT as the Input Style"))
     }
 
     // MARK: - Technical .3dl and Hald, metadata
