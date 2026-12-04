@@ -7,7 +7,7 @@ import SwiftUI
 /// are in `GenerationActionBar`, pinned below the scrolling page.
 ///
 /// Height budget: at 1280x820 with a clip selected, the page above the pinned bar is about 480 pt tall. The prompt,
-/// the Output header and all three mode rows fit in it with the disconnected banner, and with a connected model
+/// the Output header and all three mode rows fit in it with the combined connection and service notice, and with a connected model
 /// whose references show in the bar, because the prompt box is 60 pt (it scrolls for longer text) and each row is
 /// 64 pt. Smaller windows scroll the page; the bar stays put.
 struct GenerationComposer: View {

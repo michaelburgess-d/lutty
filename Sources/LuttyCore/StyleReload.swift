@@ -46,7 +46,7 @@ public struct StyleFileRevisions: Sendable {
     public enum Change: Equatable, Sendable {
         /// The file at the same path has a different identity, size or timestamps from the parsed revision.
         case modified(UnifyFileFingerprint)
-        /// The file cannot be found. Reported once until it returns.
+        /// The revision tracker reports a missing file once until it returns. Selecting a grade that uses it can repeat the notice.
         case missing
     }
 

@@ -29,9 +29,12 @@ struct GenerationPanel: View {
             VStack(spacing: 0) {
                 LuttyWorkspacePage(title: "AI Generation", scrollTarget: Self.cleanupSection,
                                    scrollRevision: presentation.revealCleanup) {
-                    if let message = model.message { notice(message) }
-                    if !model.hasCredential { connectBanner }
-                    GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode))
+                    // One status banner sits tight above the prompt, so a service error while disconnected costs no
+                    // more height than the connect banner alone and all three output rows stay above the pinned bar.
+                    VStack(alignment: .leading, spacing: 10) {
+                        statusBanner
+                        GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode))
+                    }
                     Divider()
                     InspectorSection(title: "Clean Up", symbol: "wand.and.stars", expanded: $cleanupOpen) {
                         cleanupControls
@@ -52,6 +55,10 @@ struct GenerationPanel: View {
                 cleanupOpen = true
                 presentation.revealCleanup += 1
             }
+        }
+        .onChange(of: model.message) { _, message in
+            // The banner may truncate a long message; VoiceOver hears all of it as it arrives.
+            if let message { AccessibilityNotification.Announcement(message).post() }
         }
         .onChange(of: model.focusRequest) {
             if model.activeDraft.cleanup {
@@ -94,21 +101,45 @@ struct GenerationPanel: View {
         }
     }
 
+    /// The page's one status line: a notice when connected; when disconnected, the connect banner, which also
+    /// carries any error or notice so the page never stacks two banners above the prompt.
+    @ViewBuilder private var statusBanner: some View {
+        if !model.hasCredential {
+            connectBanner(message: model.message)
+        } else if let message = model.message {
+            notice(message)
+        }
+    }
+
     /// What a key is for, in about one button's height so the three output rows stay above the pinned bar.
     /// OpenRouter lists models without a key, so the banner does not claim a key is needed to see them.
-    private var connectBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "key").accessibilityHidden(true)
-            // One literal, so the bold title interpolates as styled text rather than as a string.
-            let title = Text("OpenRouter is not connected.").fontWeight(.semibold).foregroundStyle(LuttyTheme.primary)
-            Text("\(title) Models are listed without a key. Connect one to review costs; nothing is sent until you approve a cost.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            LuttyIconButton(title: "Connect OpenRouter", systemImage: "key", prominent: true, showsTitle: true) {
-                presentation.sheet = .key
+    /// A message replaces the bold title and the sentence about listing models, keeping the banner at two lines
+    /// for a typical error; a long one gets a third line, with the full text in the tooltip and to VoiceOver.
+    /// In a narrow column the buttons move below the text rather than squeezing it.
+    private func connectBanner(message: String?) -> some View {
+        let detail = message == nil
+            ? "Models are listed without a key. Connect one to review costs; nothing is sent until you approve a cost."
+            : "OpenRouter is not connected. Connect a key to review costs; nothing is sent until you approve a cost."
+        let full = (message ?? "OpenRouter is not connected.") + " " + detail
+        let symbol = message == nil ? "key" : "info.circle"
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).accessibilityHidden(true)
+                connectText(message: message, detail: detail, full: full)
+                    .frame(minWidth: 240, idealWidth: 240, maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 8)
+                connectActions(dismissible: message != nil)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: symbol).accessibilityHidden(true)
+                    connectText(message: message, detail: detail, full: full)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    connectActions(dismissible: message != nil)
+                }
             }
         }
         .padding(.horizontal, 8)
@@ -116,6 +147,32 @@ struct GenerationPanel: View {
         .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.generation.connectBanner")
+    }
+
+    private func connectText(message: String?, detail: String, full: String) -> some View {
+        // One interpolated Text, so the bold title is styled text rather than a separate string.
+        let title = Text(message ?? "OpenRouter is not connected.")
+            .fontWeight(.semibold).foregroundStyle(LuttyTheme.primary)
+        return Text("\(title) \(detail)")
+            .font(LuttyTheme.secondaryFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            .lineLimit(message == nil ? 2 : 3)
+            .truncationMode(.tail)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .help(full)
+            .accessibilityLabel(full)
+            .accessibilityIdentifier(message == nil ? "lutty.generation.connectText" : "lutty.generation.notice")
+    }
+
+    /// The single Connect OpenRouter action, and Dismiss Notice when the banner carries a message.
+    @ViewBuilder private func connectActions(dismissible: Bool) -> some View {
+        LuttyIconButton(title: "Connect OpenRouter", systemImage: "key", prominent: true, showsTitle: true) {
+            presentation.sheet = .key
+        }
+        if dismissible {
+            LuttyIconButton(title: "Dismiss Notice", systemImage: "xmark") { model.message = nil }
+        }
     }
 
     @ViewBuilder private var cleanupControls: some View {
@@ -303,6 +360,9 @@ struct GenerationPanel: View {
     private func notice(_ message: String) -> some View {
         HStack {
             Label(message, systemImage: "info.circle").font(LuttyTheme.bodyFont)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("lutty.generation.notice")
             Spacer()
             LuttyIconButton(title: "Dismiss Notice", systemImage: "xmark") { model.message = nil }
         }

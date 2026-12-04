@@ -117,6 +117,8 @@ final class UnifyWorkspace: ObservableObject {
     @Published var showsDraft = false {
         didSet {
             guard showsDraft != oldValue else { return }
+            // Choosing Frame or Draft is deliberate navigation: the next Play starts from what is shown.
+            playbackPosition.navigate()
             if showsDraft {
                 seekPlayer(to: inspectTime)
             } else {
@@ -128,6 +130,8 @@ final class UnifyWorkspace: ObservableObject {
     }
     /// Whether the draft is playing, as the player reports it.
     @Published private(set) var playing = false
+    /// Whether the draft last stopped by reaching its end, so the next Play starts from the beginning.
+    private(set) var playbackPosition = UnifyPlaybackPosition()
     @Published private(set) var exports: [Export] = []
     /// Selected files that could not be read or rendered, with the reason. Each can be retried or removed.
     @Published private(set) var issues: [URL: String] = [:]
@@ -604,6 +608,7 @@ final class UnifyWorkspace: ObservableObject {
 
     private func publish(_ next: Prepared?) {
         prepared = next
+        playbackPosition.navigate()
         thumbnails = [:]
         thumbnailTask?.cancel()
         if let draftSignature, draftSignature != next?.signature { discardDraft() }
@@ -655,6 +660,7 @@ final class UnifyWorkspace: ObservableObject {
     /// otherwise the preview shows the segment's poster frame.
     func inspect(segment index: Int) {
         guard let plan, plan.segments.indices.contains(index) else { return }
+        playbackPosition.navigate()
         inspectedSegment = index
         if showsDraft, draftIsCurrent {
             seekDraft(to: plan.segments[index].start)
@@ -666,11 +672,13 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Move the storyboard time from the slider: the draft when it is on screen, the still otherwise.
     func scrub(to seconds: Double) {
+        playbackPosition.navigate()
         if showsDraft, draftIsCurrent { seekDraft(to: seconds) } else { inspect(time: seconds) }
     }
 
     func inspect(time seconds: Double) {
         guard let plan else { return }
+        playbackPosition.navigate()
         inspectTime = min(max(0, seconds), max(0, plan.duration - 1 / Double(plan.fps)))
         if let index = inspectedSegment, plan.segments.indices.contains(index),
            !(plan.segments[index].start...plan.segments[index].end).contains(inspectTime) {
@@ -818,7 +826,8 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     /// Play or pause, as Space and the preview's play button do. Paused, playback resumes where the draft stopped;
-    /// from the still, it starts at the selected segment. Without a current draft, one is rendered first.
+    /// from the still, it starts at the selected segment. After the draft has played to its end, and before any
+    /// navigation, it starts from the beginning. Without a current draft, one is rendered first.
     func togglePlayback() {
         guard canTogglePlayback, let plan else { return }
         if showsDraft, draftIsCurrent, playing {
@@ -826,15 +835,14 @@ final class UnifyWorkspace: ObservableObject {
             playing = false
             return
         }
-        let start: Double
-        if showsDraft, draftIsCurrent {
-            start = inspectTime >= plan.duration - 0.05 ? 0 : inspectTime
-        } else if let index = inspectedSegment, plan.segments.indices.contains(index),
-                  plan.segments.first(where: { $0.item != nil })?.index != index {
-            start = plan.segments[index].start
-        } else {
-            start = 0
+        var selectedStart: Double?
+        if let index = inspectedSegment, plan.segments.indices.contains(index),
+           plan.segments.first(where: { $0.item != nil })?.index != index {
+            selectedStart = plan.segments[index].start
         }
+        let start = playbackPosition.start(showingDraft: showsDraft && draftIsCurrent, time: inspectTime,
+                                           duration: plan.duration, selectedStart: selectedStart)
+        playbackPosition.navigate()
         playDraft(from: start)
     }
 
@@ -991,7 +999,8 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     /// At the end the preview returns to the last photo or clip's poster rather than the end card or a black frame,
-    /// and the next play starts from the beginning.
+    /// and the next play starts from the beginning. Selecting that poster is not a seek, so the end state is set
+    /// after it; choosing a segment, scrubbing, switching Frame and Draft or a new plan clears it.
     private func draftDidPlayToEnd() {
         playing = false
         guard let plan else { return }
@@ -1000,6 +1009,7 @@ final class UnifyWorkspace: ObservableObject {
         if let last = plan.segments.last(where: { $0.item != nil }) ?? plan.segments.last {
             inspect(segment: last.index)
         }
+        playbackPosition.reachEnd()
     }
 
     // MARK: Export
@@ -1217,4 +1227,25 @@ enum UnifyFormat {
 
     /// "1 photo", "3 photos".
     static func count(_ value: Int, _ noun: String) -> String { "\(value) \(noun)\(value == 1 ? "" : "s")" }
+}
+
+// MARK: Playback position policy
+
+/// Where the next Play starts. Self-contained so its transitions can be checked outside the app.
+struct UnifyPlaybackPosition: Equatable {
+    /// The draft played to its end and nothing has been navigated since.
+    private(set) var atEnd = false
+
+    mutating func reachEnd() { atEnd = true }
+
+    /// A deliberate seek, segment choice, Frame/Draft switch, new plan or a start of playback.
+    mutating func navigate() { atEnd = false }
+
+    /// After the end: the beginning. On a paused draft: where it stopped, or the beginning within 0.05 s of the end.
+    /// From the still: the selected segment's start, or the beginning when none is given.
+    func start(showingDraft: Bool, time: Double, duration: Double, selectedStart: Double?) -> Double {
+        if atEnd { return 0 }
+        if showingDraft { return time >= duration - 0.05 ? 0 : time }
+        return selectedStart ?? 0
+    }
 }

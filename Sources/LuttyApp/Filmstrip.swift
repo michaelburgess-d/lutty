@@ -154,7 +154,7 @@ struct Filmstrip: View {
     }
 
     private func activate(_ url: URL, role: TraySelectorRole, visible: [URL]) {
-        let modifiers = NSEvent.modifierFlags
+        let modifiers = Self.clickModifiers()
         switch role {
         case .choose:
             workspace.chooseMedia(url, modifiers: modifiers)
@@ -169,6 +169,20 @@ struct Filmstrip: View {
         case .storyboardMembership:
             unify?.toggle(url)
         }
+    }
+
+    /// The modifiers of the click that activated a tile: the mouse event being handled carries the keys held when
+    /// it was made, while the global state is read at the moment the action runs and can miss a posted or quick
+    /// click. Keyboard and accessibility activation fall back to the keys held now.
+    @MainActor private static func clickModifiers() -> NSEvent.ModifierFlags {
+        let mouse: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+                                             .otherMouseDown, .otherMouseUp]
+        let flags = if let event = NSApp.currentEvent, mouse.contains(event.type) {
+            event.modifierFlags
+        } else {
+            NSEvent.modifierFlags
+        }
+        return flags.intersection(.deviceIndependentFlagsMask)
     }
 
     private func toggleBatch(_ url: URL, visible: [URL], extends: Bool) {

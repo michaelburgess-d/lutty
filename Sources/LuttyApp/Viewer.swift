@@ -431,11 +431,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         // The viewing transform and surface preference are user defaults; moving to another display or
         // changing its settings can change EDR headroom. Each of these chooses the surface and redraws.
+        // The value at creation is the baseline, so the first real change reconfigures the viewer and
+        // notifications for unrelated defaults do not redraw.
+        let viewerSettings = {
+            ViewingTransform.viewerSetting().rawValue + "|"
+                + (UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey) ?? "")
+        }
         let settings = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .map { _ in
-                ViewingTransform.viewerSetting().rawValue + "|"
-                    + (UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey) ?? "")
-            }
+            .map { _ in viewerSettings() }
+            .prepend(viewerSettings())
             .removeDuplicates()
             .dropFirst()
             .map { _ in () }

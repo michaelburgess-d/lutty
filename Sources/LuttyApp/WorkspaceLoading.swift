@@ -386,7 +386,7 @@ extension Workspace {
         styleFileObservation = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadChangedStyleFiles() }
+            MainActor.assumeIsolated { _ = self?.reloadChangedStyleFiles() }
         }
     }
 
@@ -397,10 +397,13 @@ extension Workspace {
     /// unchanged while the editor, exports and Unify all render the new file. A file that is missing, or that no longer
     /// parses, keeps the version already loaded: the picture never changes silently, nothing is removed from any grade,
     /// and the file is loaded again when a readable revision appears at that path.
-    func reloadChangedStyleFiles() {
+    /// Starts reloading style files that changed on disk. Returns the warning for files newly found missing, which is
+    /// also shown in the status, so a caller that sets the status afterwards can keep it.
+    @discardableResult
+    func reloadChangedStyleFiles() -> String? {
         guard styleReloadTask == nil else {
             styleReloadRequested = true
-            return
+            return nil
         }
         var linked: [URL: Cube] = [:]
         for look in looks {
@@ -414,11 +417,9 @@ extension Workspace {
             case .missing: missing.append(url)
             }
         }
-        if let file = missing.first {
-            let subject = missing.count == 1 ? file.lastPathComponent : "\(missing.count) style files"
-            status = "\(subject) cannot be found. Lutty keeps using the version it loaded until the file returns."
-        }
-        guard !pending.isEmpty else { return }
+        let warning = Self.missingStyleWarning(missing)
+        if let warning { status = warning }
+        guard !pending.isEmpty else { return warning }
         let library = Array(importedLooks)
         styleReloadTask = Task { [weak self] in
             var results: [StyleReloadOutcome] = []
@@ -440,6 +441,23 @@ extension Workspace {
                 self.reloadChangedStyleFiles()
             }
         }
+        return warning
+    }
+
+    private static func missingStyleWarning(_ files: [URL]) -> String? {
+        guard let file = files.first else { return nil }
+        let subject = files.count == 1 ? file.lastPathComponent : "\(files.count) style files"
+        return "\(subject) cannot be found. Lutty keeps using the version it loaded until the file returns."
+    }
+
+    /// The warning for style files that `grade` uses and that are still missing. Revision tracking reports a missing
+    /// file once; this repeats it only while media whose grade depends on that file is being opened, and it stops
+    /// as soon as the file returns, because the check in `select` runs first.
+    func missingStyleWarning(for grade: Grade) -> String? {
+        guard !styleRevisions.missing.isEmpty else { return nil }
+        let used = [grade.look, grade.technicalLook].compactMap { $0 } + Array(grade.layerStyles.values)
+        let files = Set(used.compactMap { styleFiles[$0.id] }).intersection(styleRevisions.missing)
+        return Self.missingStyleWarning(files.sorted { $0.path < $1.path })
     }
 
     private func finishStyleReload(_ results: [StyleReloadOutcome]) {
@@ -491,7 +509,7 @@ extension Workspace {
             selectionAnchor = url
         }
         guard selection != url else { return }
-        reloadChangedStyleFiles()
+        let styleWarning = reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {
             let kind = url.map { GradeEngine.isVideo($0) ? "video" : "still" } ?? "none"
             profilePreviewRequest = profile.begin("media.select", page: page.automationName, outcome: kind)
@@ -557,7 +575,8 @@ extension Workspace {
         previewLoadFailed = false
         guard let url else { leavePreviewFullscreen(); return }
         grade = resolvedGrade(for: url, includingSelection: false)
-        status = url.lastPathComponent
+        // A missing style file keeps its loaded tables; say so rather than replacing the warning with the file name.
+        status = styleWarning ?? missingStyleWarning(for: grade) ?? url.lastPathComponent
         if isVideo { loadVideo(url) } else { loadStill(url) }
     }
 
@@ -672,7 +691,9 @@ extension Workspace {
                 requestViewerRedraw()
                 outcome = "ready"
                 if preparingMatroska {
-                    status = prepared.warnings.isEmpty ? url.lastPathComponent : prepared.warnings.joined(separator: " ")
+                    status = prepared.warnings.isEmpty
+                        ? missingStyleWarning(for: grade) ?? url.lastPathComponent
+                        : prepared.warnings.joined(separator: " ")
                 }
                 if let background { jobs.finish(background, detail: prepared.warnings.first) }
                 refreshAudioMix()
