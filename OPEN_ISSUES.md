@@ -10,8 +10,8 @@ The release worktree starts at fetched `origin/main` revision `2f27d598`. Use th
 | --- | --- | --- |
 | 1a.1, 4–7 build measurements and tooling | `Scripts/benchmark-build.sh debug --clean --profile` measured clean Core/App/CLI/CoreTests at 32.46/50.09/35.08/48.63 seconds. Repeated Core builds took 31.02 and 0.74 seconds. CLT 27.0 can change its internal TOOLCHAINS identifier despite identical flags. Universal packaging measured 136.85 seconds cold and 1.81 seconds cached before the resource change. Core-only Geometry/Picture coverage passed 56 tests. | Recheck packaged resources and compare after the source split and weights change. Keep CLT pinned to Swift 6.4.0.34.1 / SDK 26A425 pending a qualified Swift Build fix. |
 | 1a.2 workspace split | The integrated split compiles. A scan of 127 widened members found zero uses outside workspace files. Core and full package builds completed in 9.65 and 26.28 seconds respectively. | Compare incremental rebuild timings and exercise the app. |
-| 1a.3 RNNoise packaging | The proposed 2,849,789-byte compressed asset has SHA-256 `38d0e081c55abbe17916057a96a7b3e5bd49cc5a968189e52abe3794dbecb0b8`. The source patch applies cleanly. | Independent arm64 probes matched PCM and VAD over 60 frames. The integrated fallback sanitizes non-finite delayed samples at positive amount. Verify fallback and signed release packaging, and exercise Intel if available. |
-| 1b test tiers | Integrated fast tier passed 234 tests and skipped 63 in 49.973 seconds of test execution (73.46 seconds including compilation). | Full serial and media runs pending. The four-case parallel baseline passed in 28.1 seconds; the historical stall was intermittent. |
+| 1a.3 RNNoise packaging | The proposed 2,849,789-byte compressed asset has SHA-256 `38d0e081c55abbe17916057a96a7b3e5bd49cc5a968189e52abe3794dbecb0b8`. The source patch applies cleanly. | Independent arm64 probes matched PCM and VAD over 60 frames. The integrated fallback sanitizes non-finite delayed samples at positive amount. Two fallback tests passed in a fresh relocated bundle without weights across mono/stereo and 44.1/48 kHz. Verify signed release packaging and exercise Intel if available. |
+| 1b test tiers | Integrated fast tier passed 234 tests and skipped 63 in 49.973 seconds of test execution (73.46 seconds including compilation). | The full serial run completed in 112.570 seconds with six assertions failing across three Auto Frame tests. Media-only and final integrated checks remain pending. The four-case parallel baseline passed in 28.1 seconds; the historical stall was intermittent. |
 
 ## 1. Build and test speed (top priority)
 
@@ -239,6 +239,8 @@ No SCNet, HTDemucs, TransNetV2 or OpenCLIP checkpoint is declared in the baselin
 ## 7. Unify generator
 
 ### Playback, storyboard and controls
+
+The first playback/recovery implementation builds in the whole package (19.07 s). The earlier native captures predate it. New captures, gesture/audio checks and independent UX recheck are pending.
 
 - Connect the storyboard timeline to draft playback. The time readout and selected tile should follow the player, the play control should reflect playback state, Space should toggle playback on Unify, and reaching the end should return to a useful still.
 - Surface frame extraction errors per item with a retry action. Moving a file after analysis can leave the preview waiting for a frame.

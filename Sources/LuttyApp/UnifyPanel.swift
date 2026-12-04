@@ -21,7 +21,8 @@ struct UnifyPanel: View {
         section("Format") { format }
         if !unify.usesStyleDefaults {
             LuttyIconButton(title: "Use \(unify.options.style.title) Defaults", systemImage: "arrow.counterclockwise",
-                            showsTitle: true) { unify.choose(unify.options.style) }
+                            detail: "Return pacing, transitions, motion, Before / After, Beat Sync and clip audio to the style’s settings.",
+                            showsTitle: true, action: unify.useStyleDefaults)
         }
     }
 
@@ -29,8 +30,12 @@ struct UnifyPanel: View {
 
     @ViewBuilder
     private var actions: some View {
-        Text(statusText).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+        Text(statusText).font(LuttyTheme.secondaryFont).foregroundStyle(failed ? Color.yellow : LuttyTheme.secondary)
             .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+        if unify.isStale {
+            note("The storyboard shows the last plan that worked. Playing and exporting resume once it updates.")
+        }
         HStack(spacing: 8) {
             switch unify.draft {
             case let .rendering(fraction):
@@ -38,15 +43,16 @@ struct UnifyPanel: View {
                 LuttyIconButton(title: "Cancel Draft", systemImage: "xmark", action: unify.cancelDraft)
             default:
                 LuttyIconButton(title: unify.draftIsCurrent ? "Play Draft" : "Render and Play Draft", systemImage: "play.fill",
-                                detail: "Render a half-size preview of the storyboard and play it here.",
-                                showsTitle: true, action: unify.playDraft)
-                    .disabled(unify.plan == nil)
+                                detail: unify.draftIsCurrent ? "Play the draft from the beginning."
+                                    : "Render a half-size preview of the storyboard and play it here.",
+                                showsTitle: true) { unify.playDraft() }
+                    .disabled(!unify.canRender)
             }
             LuttyIconButton(title: "Export Video…", systemImage: "square.and.arrow.up",
                             detail: "Render the full-size MP4 in the background.", prominent: true, showsTitle: true) {
                 unify.chooseExportDestination(defaultFolder: workspace.currentFolder)
             }
-                .disabled(unify.plan == nil)
+                .disabled(!unify.canRender)
         }
         if case let .failed(message) = unify.draft {
             Label(message, systemImage: "exclamationmark.triangle").font(LuttyTheme.secondaryFont).foregroundStyle(.yellow)
@@ -54,23 +60,30 @@ struct UnifyPanel: View {
         ForEach(unify.exports) { export in exportRow(export) }
     }
 
+    private var failed: Bool {
+        if case .failed = unify.status { return true }
+        return false
+    }
+
     private var statusText: String {
         switch unify.status {
-        case .empty: "Select photos, videos or both in the browser, in the order they should play."
+        case .empty: "No photos or videos selected yet."
         case let .analyzing(done, total): "Analyzing \(min(done + 1, total)) of \(total)…"
         case .planning: "Planning the storyboard…"
         case let .failed(message): message
         case .ready:
-            unify.plan.map { "\($0.segments.count) segments · \(UnifyFormat.duration($0.duration)) · \($0.width)×\($0.height)" } ?? ""
+            unify.plan.map {
+                "\(UnifyFormat.count($0.segments.count, "segment")) · \(UnifyFormat.duration($0.duration)) · \($0.width)×\($0.height)"
+            } ?? ""
         }
     }
 
     private func exportRow(_ export: UnifyWorkspace.Export) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                Image(systemName: exportSymbol(export.state)).foregroundStyle(exportColor(export.state)).accessibilityHidden(true)
-                Text(export.destination.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                    .help(export.destination.path)
+                Image(systemName: exportSymbol(export.state)).foregroundStyle(exportColor(export)).accessibilityHidden(true)
+                Text(export.output.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                    .help(export.output.path)
                 Spacer(minLength: 0)
                 if export.state.isActive {
                     LuttyIconButton(title: "Cancel Export", systemImage: "xmark", detail: export.destination.lastPathComponent) {
@@ -78,17 +91,25 @@ struct UnifyPanel: View {
                     }
                 } else {
                     if export.state == .completed {
-                        LuttyIconButton(title: "Reveal in Finder", systemImage: "magnifyingglass") {
-                            NSWorkspace.shared.activateFileViewerSelecting([export.destination])
+                        LuttyIconButton(title: "Reveal in Finder", systemImage: "magnifyingglass",
+                                        detail: export.output.lastPathComponent) {
+                            NSWorkspace.shared.activateFileViewerSelecting([export.output])
                         }
                     }
-                    LuttyIconButton(title: "Dismiss", systemImage: "minus.circle") { unify.dismissExport(export.id) }
+                    LuttyIconButton(title: "Dismiss", systemImage: "minus.circle",
+                                    detail: "Remove this row. The file is not deleted.") { unify.dismissExport(export.id) }
                 }
             }
             switch export.state {
             case .preparing: ProgressView().controlSize(.small).accessibilityLabel("Preparing")
             case .rendering: ProgressView(value: export.fraction).accessibilityLabel("Export progress")
-            case .completed: Text(export.summary ?? "Finished").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+            case .completed:
+                if let notice = export.notice {
+                    Label(notice, systemImage: "arrow.turn.down.right").font(LuttyTheme.secondaryFont).foregroundStyle(.yellow)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                Text(export.summary ?? "Finished").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             case .cancelled: Text("Cancelled. Nothing was written.").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             case let .failed(message):
                 Text(message).font(LuttyTheme.secondaryFont).foregroundStyle(.yellow).textSelection(.enabled)
@@ -108,9 +129,9 @@ struct UnifyPanel: View {
         }
     }
 
-    private func exportColor(_ state: UnifyWorkspace.Export.State) -> Color {
-        switch state {
-        case .completed: .green
+    private func exportColor(_ export: UnifyWorkspace.Export) -> Color {
+        switch export.state {
+        case .completed: export.notice == nil ? .green : .yellow
         case .failed: .yellow
         default: LuttyTheme.secondary
         }
@@ -148,22 +169,45 @@ struct UnifyPanel: View {
 
     @ViewBuilder
     private var comparisonAndBeats: some View {
-        Toggle("Before / After wipe", isOn: Binding(get: { recipe.beforeAfter }, set: { unify.options.beforeAfter = $0 }))
-            .help("Show each shot as the original, then wipe to the finished grade. Works with any style.")
+        let style = unify.options.style
+        overridable(Toggle("Before / After wipe", isOn: Binding(get: { recipe.beforeAfter },
+                                                               set: { unify.options.beforeAfter = $0 }))
+                        .help("Show each shot as the original, then wipe to the finished grade. Works with any style."),
+                    name: "Before / After", isOverridden: unify.options.beforeAfter != nil,
+                    styleValue: style.recipe.beforeAfter) { unify.options.beforeAfter = nil }
         if recipe.beforeAfter {
             note(unify.options.styling == .vibe
                  ? "Files without edits show an automatic enhancement as their After."
                  : "Files without edits show no change, because Keep Each File’s Edits is on.")
         }
-        Toggle("Beat Sync", isOn: Binding(get: { recipe.beatSync }, set: { unify.options.beatSync = $0 }))
-            .help("Land every cut on a beat of the soundtrack. Works with any style.")
+        overridable(Toggle("Beat Sync", isOn: Binding(get: { recipe.beatSync }, set: { unify.options.beatSync = $0 }))
+                        .help("Land every cut on a beat of the soundtrack. Works with any style."),
+                    name: "Beat Sync", isOverridden: unify.options.beatSync != nil,
+                    styleValue: style.recipe.beatSync) { unify.options.beatSync = nil }
         if recipe.beatSync {
+            // The soundtrack is chosen here too, so Beat Sync can be set up in one place.
+            soundtrackRow(showsIssue: true).padding(.leading, 12)
             if unify.options.audio.soundtrack == nil {
-                note("Beat Sync needs a soundtrack. Choose one under Audio; until then cuts use regular pacing.")
-            } else if let plan = unify.plan {
+                note("Choose a soundtrack for the cuts to follow. Until then, cuts use regular pacing.")
+            } else if let plan = unify.plan, unify.soundtrackIssue == nil, !unify.isStale {
                 note(plan.beatSynced
                      ? "Cuts land on beats at \(plan.tempo.map { String(format: "%.0f BPM", $0) } ?? "the detected tempo")."
                      : "No steady beat was found in the soundtrack, so cuts use regular pacing.")
+            }
+        }
+    }
+
+    /// A choice that overrides the style. It is kept when the style changes, so offer to follow the style again.
+    private func overridable<Content: View>(_ content: Content, name: String, isOverridden: Bool, styleValue: Bool,
+                                            reset: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            content
+            if isOverridden {
+                Spacer(minLength: 0)
+                LuttyIconButton(title: "Follow Style for \(name)", systemImage: "arrow.uturn.backward",
+                                detail: "Your choice is kept when you change style. \(unify.options.style.title) has \(name) "
+                                    + (styleValue ? "on." : "off."),
+                                action: reset)
             }
         }
     }
@@ -274,8 +318,10 @@ struct UnifyPanel: View {
                 ))
                 TextField("Subtitle (optional)", text: Binding(
                     get: { current.subtitle ?? "" },
-                    set: { card.wrappedValue?.subtitle = $0.isEmpty ? nil : $0 }
+                    // Spaces alone are no subtitle, so the card does not reserve an empty line for one.
+                    set: { card.wrappedValue?.subtitle = $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
                 ))
+                .accessibilityLabel("\(title) subtitle")
                 secondsSlider("\(title) duration", value: current.seconds, range: UnifyCard.secondsRange,
                               set: { card.wrappedValue?.seconds = $0 }, reset: current.seconds == 3) {
                     card.wrappedValue?.seconds = 3
@@ -299,17 +345,7 @@ struct UnifyPanel: View {
             Text("Noise reduction")
         }
         .sliderReset("Noise Reduction", value: $unify.options.audio.noiseReduction, to: nil)
-        LabeledContent("Soundtrack") {
-            HStack(spacing: 6) {
-                Text(unify.options.audio.soundtrack?.lastPathComponent ?? "None").lineLimit(1).truncationMode(.middle)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .help(unify.options.audio.soundtrack?.path ?? "")
-                LuttyIconButton(title: "Choose Soundtrack", systemImage: "music.note", action: chooseSoundtrack)
-                if unify.options.audio.soundtrack != nil {
-                    LuttyIconButton(title: "Remove Soundtrack", systemImage: "xmark") { unify.options.audio.soundtrack = nil }
-                }
-            }
-        }
+        soundtrackRow(showsIssue: !recipe.beatSync)
         if unify.options.audio.soundtrack != nil {
             Slider(value: $unify.options.audio.soundtrackVolume, in: 0...1) { Text("Music volume") }
                 .sliderReset("Music Volume", value: $unify.options.audio.soundtrackVolume, to: 0.8)
@@ -335,6 +371,39 @@ struct UnifyPanel: View {
     }
 
     // MARK: Helpers
+
+    /// The soundtrack and its Choose and Remove buttons, with Retry when it could not be used.
+    @ViewBuilder
+    private func soundtrackRow(showsIssue: Bool) -> some View {
+        let soundtrack = unify.options.audio.soundtrack
+        LabeledContent("Soundtrack") {
+            HStack(spacing: 6) {
+                Text(soundtrack?.lastPathComponent ?? "None").lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(unify.soundtrackIssue == nil ? LuttyTheme.secondary : Color.yellow)
+                    .help(soundtrack?.path ?? "No soundtrack")
+                LuttyIconButton(title: soundtrack == nil ? "Choose Soundtrack" : "Change Soundtrack", systemImage: "music.note",
+                                detail: "Choose an audio or movie file to play under the video.", action: chooseSoundtrack)
+                if soundtrack != nil {
+                    LuttyIconButton(title: "Remove Soundtrack", systemImage: "xmark") { unify.options.audio.soundtrack = nil }
+                }
+            }
+        }
+        if showsIssue, let issue = unify.soundtrackIssue {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(issue, systemImage: "exclamationmark.triangle").font(LuttyTheme.secondaryFont).foregroundStyle(.yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                HStack(spacing: 8) {
+                    LuttyIconButton(title: "Retry Soundtrack", systemImage: "arrow.clockwise",
+                                    detail: "Check the soundtrack again, for example after replacing the file.",
+                                    showsTitle: true, action: unify.retrySoundtrack)
+                    LuttyIconButton(title: "Remove Soundtrack", systemImage: "xmark", showsTitle: true) {
+                        unify.options.audio.soundtrack = nil
+                    }
+                }
+            }
+        }
+    }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -375,12 +444,14 @@ struct UnifyPanel: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        unify.options.audio.soundtrack = url
+        // Choosing the same file again reads it again, as after replacing it on disk.
+        if unify.options.audio.soundtrack == url { unify.retrySoundtrack() } else { unify.options.audio.soundtrack = url }
     }
 }
 
 /// Card text edited locally: blank text is never handed to the options, so the storyboard and draft keep the
-/// last valid text while the field explains what is needed.
+/// last valid text while the field explains what is needed. Text is handed over without surrounding spaces.
+/// A change made elsewhere, such as Undo or turning the card off and on, replaces the field, even while it is blank.
 private struct UnifyCardTitleField: View {
     let name: String
     @Binding var title: String
@@ -403,20 +474,24 @@ private struct UnifyCardTitleField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             TextField("\(name) text", text: $field.text)
+                .accessibilityLabel("\(name) text")
                 .overlay {
                     if isBlank {
                         RoundedRectangle(cornerRadius: 5).strokeBorder(Color.yellow, lineWidth: 1).allowsHitTesting(false)
                     }
                 }
                 .onChange(of: text) { _, value in
-                    if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value != title { title = value }
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty, trimmed != title { title = trimmed }
                 }
                 .onChange(of: title) { _, value in
-                    if value != text, !isBlank { field.text = value }
+                    // Edits from this field arrive trimmed and leave it alone; anything else replaces it.
+                    if value != text.trimmingCharacters(in: .whitespacesAndNewlines) { field.text = value }
                 }
             if isBlank {
                 Label("\(name) text cannot be empty. The video keeps “\(title)” until you type new text.",
                       systemImage: "exclamationmark.triangle")
+                    .accessibilityLabel("\(name) text cannot be empty. The video keeps \(title) until you type new text.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(.yellow)
                     .fixedSize(horizontal: false, vertical: true)
             }

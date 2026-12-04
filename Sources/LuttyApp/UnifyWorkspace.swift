@@ -37,6 +37,12 @@ final class UnifyWorkspace: ObservableObject {
         var state = State.preparing
         var fraction = 0.0
         var summary: String?
+        /// Where the finished movie was saved when that differs from `destination`, and why.
+        var savedTo: URL?
+        var notice: String?
+
+        /// The file the finished movie is in.
+        var output: URL { savedTo ?? destination }
     }
 
     /// One source as it was when a plan was made: its grade and a fingerprint of that grade.
@@ -72,13 +78,34 @@ final class UnifyWorkspace: ObservableObject {
     @Published private(set) var thumbnails: [Int: CGImage] = [:]
     @Published private(set) var inspectedSegment: Int?
     @Published private(set) var inspectTime = 0.0
+    /// The last frame rendered for the storyboard. It stays on screen, marked out of date, while a new storyboard is
+    /// prepared or when planning fails, rather than giving way to a spinner.
     @Published private(set) var still: CGImage?
+    /// Why the storyboard frame could not be rendered, when it could not.
+    @Published private(set) var stillError: String?
     @Published private(set) var draft = Draft.none
-    /// Showing the frame instead of the draft also stops the draft's sound.
+    /// Showing the frame instead of the draft also stops the draft's sound. Switching between them keeps the time.
     @Published var showsDraft = false {
-        didSet { if !showsDraft { player.pause() } }
+        didSet {
+            guard showsDraft != oldValue else { return }
+            if showsDraft {
+                seekPlayer(to: inspectTime)
+            } else {
+                player.pause()
+                playing = false
+                renderStill()
+            }
+        }
     }
+    /// Whether the draft is playing, as the player reports it.
+    @Published private(set) var playing = false
     @Published private(set) var exports: [Export] = []
+    /// Selected files that could not be read or rendered, with the reason. Each can be retried or removed.
+    @Published private(set) var issues: [URL: String] = [:]
+    /// Why the soundtrack could not be used, when planning failed because of it.
+    @Published private(set) var soundtrackIssue: String?
+    /// Planning failed after a good storyboard: the storyboard shown is out of date and cannot be played or exported.
+    @Published private(set) var isStale = false
 
     var plan: UnifyPlan? { prepared?.plan }
     let player = AVPlayer()
@@ -101,13 +128,57 @@ final class UnifyWorkspace: ObservableObject {
     private var exportTasks: [UUID: Task<Void, Never>] = [:]
     /// Draft renders by job until they finish, including discarded ones still removing their files.
     private var draftTasks: [UUID: Task<Void, Never>] = [:]
+    /// A still render is under way, so the frame on screen may be for an earlier time or storyboard.
+    private var stillPending = false
+    /// Every storyboard poster has been rendered or has failed.
+    private var thumbnailsSettled = false
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
 
-    private static let draftFolder = FileManager.default.temporaryDirectory
+    private static let draftRoot = FileManager.default.temporaryDirectory
         .appending(path: "Lutty Unify Drafts", directoryHint: .isDirectory)
+    /// This app instance's drafts. Other running instances keep their own folders.
+    private let draftFolder: URL
+    /// The Unify tab's model once it has been created, so quitting can describe its work without creating it.
+    private(set) static weak var loaded: UnifyWorkspace?
 
     init(jobs: BackgroundJobs) {
         self.jobs = jobs
-        try? FileManager.default.removeItem(at: Self.draftFolder)
+        draftFolder = Self.draftRoot.appending(path: "\(getpid())-\(UUID().uuidString)", directoryHint: .isDirectory)
+        Self.removeAbandonedDrafts()
+        Self.loaded = self
+        // The player reports time jumps and every start and stop through this observer as well as playback progress.
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15), queue: .main) {
+            [weak self] time in
+            MainActor.assumeIsolated { self?.playerDidTick(time) }
+        }
+        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
+                                                             object: nil, queue: .main) { [weak self] note in
+            // Other players post this too; only the draft's item counts.
+            let sender = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self, let sender, let item = self.player.currentItem, ObjectIdentifier(item) == sender else { return }
+                self.draftDidPlayToEnd()
+            }
+        }
+    }
+
+    /// Remove draft folders left by instances that are no longer running, and loose drafts from earlier versions
+    /// that have not been touched for an hour. Folders of running instances are left alone.
+    private static func removeAbandonedDrafts() {
+        let manager = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey]
+        guard let entries = try? manager.contentsOfDirectory(at: draftRoot, includingPropertiesForKeys: keys) else { return }
+        for entry in entries {
+            let values = try? entry.resourceValues(forKeys: Set(keys))
+            if values?.isDirectory == true,
+               let owner = entry.lastPathComponent.split(separator: "-").first.flatMap({ pid_t($0) }), owner > 0 {
+                if kill(owner, 0) == 0 || errno == EPERM { continue }
+            } else if (values?.contentModificationDate ?? .distantPast) > Date().addingTimeInterval(-3600) {
+                continue
+            }
+            try? manager.removeItem(at: entry)
+        }
     }
 
     // MARK: Selection
@@ -130,12 +201,23 @@ final class UnifyWorkspace: ObservableObject {
 
     func remove(_ url: URL) {
         selection.removeAll { $0 == url }
+        issues[url] = nil
+        scheduleRefresh()
+    }
+
+    /// Remove several files at once, such as every selected file outside the current folder.
+    func remove(_ urls: [URL]) {
+        let removed = Set(urls)
+        guard selection.contains(where: removed.contains) else { return }
+        selection.removeAll { removed.contains($0) }
+        for url in removed { issues[url] = nil }
         scheduleRefresh()
     }
 
     func clear() {
         guard !selection.isEmpty else { return }
         selection = []
+        issues = [:]
         scheduleRefresh()
     }
 
@@ -176,36 +258,44 @@ final class UnifyWorkspace: ObservableObject {
 
     // MARK: Options
 
-    /// Choose a style and return every style-driven option to that style's recipe.
+    /// Choose a style and return its pacing, transitions, motion, target length and clip audio to the style's recipe.
+    /// A Before / After or Beat Sync choice the user made explicitly is kept until they reset it, unless the chosen
+    /// style is that feature, since choosing the Before / After or Beat Sync style asks for it.
     func choose(_ style: UnifyStyle) {
         var next = options
         next.style = style
-        next.photoSeconds = nil
-        next.maxClipSeconds = nil
-        next.transition = nil
-        next.transitionSeconds = nil
-        next.motion = nil
-        next.targetSeconds = nil
-        next.beforeAfter = nil
-        next.beatSync = nil
-        next.audio.clipAudio = .style
-        next.audio.noiseReduction = nil
+        let beforeAfter = style == .beforeAfter ? nil : next.beforeAfter
+        let beatSync = style == .beatSync ? nil : next.beatSync
+        Self.clearStyleOverrides(&next)
+        next.beforeAfter = beforeAfter
+        next.beatSync = beatSync
+        options = next
+    }
+
+    /// Return every style-driven option, including Before / After and Beat Sync, to the current style's recipe.
+    func useStyleDefaults() {
+        var next = options
+        Self.clearStyleOverrides(&next)
         options = next
     }
 
     var usesStyleDefaults: Bool {
         var defaults = options
-        defaults.photoSeconds = nil
-        defaults.maxClipSeconds = nil
-        defaults.transition = nil
-        defaults.transitionSeconds = nil
-        defaults.motion = nil
-        defaults.targetSeconds = nil
-        defaults.beforeAfter = nil
-        defaults.beatSync = nil
-        defaults.audio.clipAudio = .style
-        defaults.audio.noiseReduction = nil
+        Self.clearStyleOverrides(&defaults)
         return defaults == options
+    }
+
+    private static func clearStyleOverrides(_ options: inout UnifyOptions) {
+        options.photoSeconds = nil
+        options.maxClipSeconds = nil
+        options.transition = nil
+        options.transitionSeconds = nil
+        options.motion = nil
+        options.targetSeconds = nil
+        options.beforeAfter = nil
+        options.beatSync = nil
+        options.audio.clipAudio = .style
+        options.audio.noiseReduction = nil
     }
 
     // MARK: Planning
@@ -213,13 +303,46 @@ final class UnifyWorkspace: ObservableObject {
     /// Re-read grades and plan again. Call when the tab appears, since edits happen on other tabs.
     func refresh() { scheduleRefresh(after: .zero) }
 
-    private func scheduleRefresh(after delay: Duration = .milliseconds(160)) {
+    private func scheduleRefresh(after delay: Duration = .milliseconds(160), force: Bool = false) {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self else { return }
-            await self.rebuild()
+            await self.rebuild(force: force)
         }
+    }
+
+    /// Read a failed file again, or every file with a problem when `url` is nil, and plan again.
+    func retry(_ url: URL? = nil) {
+        let targets = Set(url.map { [$0] } ?? Array(issues.keys))
+        items = items.filter { !targets.contains($0.key.url) }
+        for target in targets { issues[target] = nil }
+        if url == nil, soundtrackIssue != nil { retrySoundtrack() }
+        thumbnailCache.removeAll()
+        stillError = nil
+        scheduleRefresh(after: .zero, force: true)
+    }
+
+    /// Check and analyze the soundtrack again, for example after replacing the file.
+    func retrySoundtrack() {
+        if let url = options.audio.soundtrack { soundtracks[url] = nil }
+        soundtrackIssue = nil
+        scheduleRefresh(after: .zero, force: true)
+    }
+
+    /// A file could not be read during analysis or rendering.
+    private struct ItemFailure: LocalizedError {
+        let names: [String]
+        var errorDescription: String? {
+            let subject = names.count == 1 ? names[0] : "\(names.count) files"
+            return "Could not read \(subject). Retry, or remove \(names.count == 1 ? "it" : "them") from the video."
+        }
+    }
+
+    /// The soundtrack could not be checked or analyzed.
+    private struct SoundtrackFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
     }
 
     private func snapshot(draft: Bool = false) -> Snapshot {
@@ -231,28 +354,44 @@ final class UnifyWorkspace: ObservableObject {
                         options: options)
     }
 
-    private func rebuild() async {
+    private func rebuild(force: Bool = false) async {
         let snapshot = snapshot()
+        let selected = Set(selection)
+        if issues.keys.contains(where: { !selected.contains($0) }) { issues = issues.filter { selected.contains($0.key) } }
         guard !snapshot.sources.isEmpty else {
             publish(nil)
+            still = nil
+            stillError = nil
+            isStale = false
+            soundtrackIssue = nil
             status = .empty
             return
         }
-        if let prepared, prepared.keys == snapshot.keys, prepared.options == snapshot.options {
+        if !force, let prepared, prepared.keys == snapshot.keys, prepared.options == snapshot.options {
+            isStale = false
             if status != .ready { status = .ready }
             return
         }
-        // A different order, selection or grade makes the storyboard and its frames stale; options only re-plan.
+        // A different order, selection or grade makes the storyboard stale; options only re-plan. The last frame
+        // stays on screen, marked out of date, until the new storyboard has one.
         if prepared != nil, prepared?.keys != snapshot.keys { publish(nil) }
         do {
-            let prepared = try await prepare(snapshot, reporting: true)
+            let next = try await prepare(snapshot, reporting: true)
             guard !Task.isCancelled else { return }
-            publish(prepared)
+            soundtrackIssue = nil
+            isStale = false
+            publish(next)
             status = .ready
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled else { return }
-            publish(nil)
+            soundtrackIssue = (error as? SoundtrackFailure)?.message
+            // Keep the last good storyboard visible but out of date. Its draft no longer matches what would be
+            // exported, so it goes, and playing or exporting waits for a plan that succeeds.
+            if prepared != nil {
+                isStale = true
+                discardDraft()
+            }
             status = .failed(error.localizedDescription)
         }
     }
@@ -261,27 +400,48 @@ final class UnifyWorkspace: ObservableObject {
     private func prepare(_ snapshot: Snapshot, reporting: Bool) async throws -> Prepared {
         try snapshot.options.validate()
         let missing = snapshot.keys.indices.filter { items[snapshot.keys[$0]] == nil }
+        // Every file is tried, so one unreadable file is reported alongside any others rather than hiding them.
+        var failed: [URL: String] = [:]
         for (done, index) in missing.enumerated() {
             if reporting { status = .analyzing(done: done, total: missing.count) }
             try Task.checkCancellation()
             let key = snapshot.keys[index]
             if items[key] != nil { continue }
-            guard let item = try await Unify.analyze([snapshot.sources[index]]).first else {
-                throw LuttyError.message("Could not read \(key.url.lastPathComponent).")
+            do {
+                guard let item = try await Unify.analyze([snapshot.sources[index]]).first else {
+                    throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
+                }
+                items[key] = item
+                if reporting { issues[key.url] = nil }
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                failed[key.url] = Self.describe(error, for: key.url)
             }
-            items[key] = item
+        }
+        if !failed.isEmpty {
+            if reporting { issues.merge(failed) { $1 } }
+            throw ItemFailure(names: snapshot.keys.map(\.url).filter { failed[$0] != nil }.map(\.lastPathComponent))
         }
         if reporting { status = .planning }
         var soundtrack: UnifySoundtrack?
-        // Match the CLI: a soundtrack the render cannot mix fails planning, with or without Beat Sync.
-        if let url = snapshot.options.audio.soundtrack { try await Unify.validateSoundtrack(url) }
-        if snapshot.options.recipe.beatSync, let url = snapshot.options.audio.soundtrack {
-            if let cached = soundtracks[url] {
-                soundtrack = cached
-            } else {
-                let analyzed = try await Unify.analyzeSoundtrack(url)
-                soundtracks[url] = analyzed
-                soundtrack = analyzed
+        if let url = snapshot.options.audio.soundtrack {
+            do {
+                // Match the CLI: a soundtrack the render cannot mix fails planning, with or without Beat Sync.
+                try await Unify.validateSoundtrack(url)
+                if snapshot.options.recipe.beatSync {
+                    if let cached = soundtracks[url] {
+                        soundtrack = cached
+                    } else {
+                        let analyzed = try await Unify.analyzeSoundtrack(url)
+                        soundtracks[url] = analyzed
+                        soundtrack = analyzed
+                    }
+                }
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                throw SoundtrackFailure(message: error.localizedDescription)
             }
         }
         try Task.checkCancellation()
@@ -302,10 +462,13 @@ final class UnifyWorkspace: ObservableObject {
         if case .failed = draft { draft = .none }
         guard let next else {
             inspectedSegment = nil
-            still = nil
             stillTask?.cancel()
+            stillPending = false
             return
         }
+        // Frame problems are found again by rendering the new storyboard; analysis problems were cleared by success.
+        issues = [:]
+        stillError = nil
         if let inspectedSegment, !next.plan.segments.indices.contains(inspectedSegment) { self.inspectedSegment = nil }
         // A new storyboard opens on its first photo or clip rather than a title card or fade-in, which are often black.
         if inspectedSegment == nil, let first = next.plan.segments.first(where: { $0.item != nil }) {
@@ -315,6 +478,27 @@ final class UnifyWorkspace: ObservableObject {
         if let inspectedSegment { inspectTime = Self.posterTime(next.plan.segments[inspectedSegment]) }
         renderStill()
         renderThumbnails(next)
+    }
+
+    /// A plain reason for a file that cannot be read, naming a file that is no longer where it was.
+    private nonisolated static func describe(_ error: Error, for url: URL) -> String {
+        if !FileManager.default.isReadableFile(atPath: url.path) {
+            return "\(url.lastPathComponent) can no longer be found. It may have been moved, renamed or deleted."
+        }
+        return error.localizedDescription
+    }
+
+    /// Attribute a frame that could not be rendered to the files it uses: those that are missing, or all of them.
+    private func noteFrameFailure(_ error: Error, items indices: [Int], in prepared: Prepared) {
+        let urls = Array(Set(indices.filter(prepared.keys.indices.contains).map { prepared.keys[$0].url }))
+        let missing = urls.filter { !FileManager.default.isReadableFile(atPath: $0.path) }
+        for url in missing.isEmpty ? urls : missing where selection.contains(url) {
+            issues[url] = Self.describe(error, for: url)
+        }
+    }
+
+    private static func itemIndices(_ segments: [UnifyPlan.Segment]) -> [Int] {
+        segments.flatMap { [$0.item, $0.backdropItem] }.compactMap { $0 }
     }
 
     // MARK: Stills
@@ -327,11 +511,22 @@ final class UnifyWorkspace: ObservableObject {
         return segment.start + segment.duration * 0.55
     }
 
+    /// Show a storyboard segment. While the draft is on screen it jumps there and keeps playing or paused;
+    /// otherwise the preview shows the segment's poster frame.
     func inspect(segment index: Int) {
         guard let plan, plan.segments.indices.contains(index) else { return }
         inspectedSegment = index
+        if showsDraft, draftIsCurrent {
+            seekDraft(to: plan.segments[index].start)
+            return
+        }
         showsDraft = false
         inspect(time: Self.posterTime(plan.segments[index]))
+    }
+
+    /// Move the storyboard time from the slider: the draft when it is on screen, the still otherwise.
+    func scrub(to seconds: Double) {
+        if showsDraft, draftIsCurrent { seekDraft(to: seconds) } else { inspect(time: seconds) }
     }
 
     func inspect(time seconds: Double) {
@@ -348,16 +543,38 @@ final class UnifyWorkspace: ObservableObject {
 
     private func renderStill() {
         stillTask?.cancel()
-        guard let prepared else { return }
+        guard let prepared else {
+            stillPending = false
+            return
+        }
+        stillPending = true
         let time = inspectTime
         let engine = engine
         stillTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled else { return }
-            let image = try? await Self.frame(prepared.sources, prepared.plan, prepared.options, at: time,
-                                              longEdge: 1600, engine: engine)
+            let result: Result<CGImage?, Error>
+            do {
+                result = .success(try await Self.frame(prepared.sources, prepared.plan, prepared.options, at: time,
+                                                       longEdge: 1600, engine: engine))
+            } catch {
+                result = .failure(error)
+            }
             guard !Task.isCancelled, let self, self.prepared?.plan == prepared.plan else { return }
-            self.still = image
+            self.stillPending = false
+            switch result {
+            case let .success(image):
+                // An empty frame keeps the previous still rather than blanking the preview.
+                if let image { self.still = image }
+                self.stillError = nil
+            case let .failure(error):
+                if error is CancellationError { return }
+                let active = prepared.plan.activeSegments(at: time)
+                self.stillError = active.compactMap(\.item).first.flatMap { item in
+                    prepared.keys.indices.contains(item) ? Self.describe(error, for: prepared.keys[item].url) : nil
+                } ?? error.localizedDescription
+                self.noteFrameFailure(error, items: Self.itemIndices(active), in: prepared)
+            }
         }
     }
 
@@ -388,15 +605,45 @@ final class UnifyWorkspace: ObservableObject {
         var cached: [Int: CGImage] = [:]
         for (index, key) in keys.enumerated() { cached[index] = thumbnailCache[key] }
         thumbnails = cached
+        thumbnailsSettled = false
         thumbnailTask = Task { [weak self] in
             for segment in prepared.plan.segments where cached[segment.index] == nil {
                 guard !Task.isCancelled else { return }
-                let image = try? await Self.frame(prepared.sources, prepared.plan, prepared.options,
-                                                  at: Self.posterTime(segment), longEdge: 320, engine: engine)
+                let image: CGImage?
+                do {
+                    image = try await Self.frame(prepared.sources, prepared.plan, prepared.options,
+                                                 at: Self.posterTime(segment), longEdge: 320, engine: engine)
+                } catch {
+                    guard !Task.isCancelled, !(error is CancellationError), let self,
+                          self.prepared?.plan == prepared.plan else { continue }
+                    self.noteFrameFailure(error, items: Self.itemIndices([segment]), in: prepared)
+                    continue
+                }
                 guard !Task.isCancelled, let self, self.prepared?.plan == prepared.plan, let image else { continue }
                 if self.thumbnailCache.count > 400 { self.thumbnailCache.removeAll() }
                 self.thumbnailCache[keys[segment.index]] = image
                 self.thumbnails[segment.index] = image
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.thumbnailsSettled = true
+            self.objectWillChange.send()
+        }
+    }
+
+    /// Whether a UI capture would show a settled Unify tab: nothing analysing or planning, and the preview frame
+    /// and the first storyboard posters have arrived or failed.
+    var isSettledForCapture: Bool {
+        if case .rendering = draft { return false }
+        switch status {
+        case .analyzing, .planning: return false
+        case .empty: return selection.isEmpty
+        case .failed: return true
+        case .ready:
+            guard let prepared, !stillPending, still != nil || stillError != nil else { return false }
+            return thumbnailsSettled || prepared.plan.segments.prefix(6).allSatisfy { segment in
+                thumbnails[segment.index] != nil || Self.itemIndices([segment]).contains { item in
+                    prepared.keys.indices.contains(item) && issues[prepared.keys[item].url] != nil
+                }
             }
         }
     }
@@ -416,14 +663,48 @@ final class UnifyWorkspace: ObservableObject {
 
     // MARK: Draft playback
 
-    var draftIsCurrent: Bool { draft == .ready && draftKeys?.keys == prepared?.keys && draftKeys?.options == prepared?.options }
+    var draftIsCurrent: Bool {
+        !isStale && draft == .ready && draftKeys?.keys == prepared?.keys && draftKeys?.options == prepared?.options
+    }
 
-    /// Render a half-size draft of the current storyboard to a private preview file and play it.
-    func playDraft() {
+    /// Whether the storyboard can be played or exported: a plan exists and is not out of date.
+    var canRender: Bool { plan != nil && !isStale }
+
+    var canTogglePlayback: Bool {
+        guard canRender else { return false }
+        if case .rendering = draft { return false }
+        return true
+    }
+
+    /// Play or pause, as Space and the preview's play button do. Paused, playback resumes where the draft stopped;
+    /// from the still, it starts at the selected segment. Without a current draft, one is rendered first.
+    func togglePlayback() {
+        guard canTogglePlayback, let plan else { return }
+        if showsDraft, draftIsCurrent, playing {
+            player.pause()
+            playing = false
+            return
+        }
+        let start: Double
+        if showsDraft, draftIsCurrent {
+            start = inspectTime >= plan.duration - 0.05 ? 0 : inspectTime
+        } else if let index = inspectedSegment, plan.segments.indices.contains(index),
+                  plan.segments.first(where: { $0.item != nil })?.index != index {
+            start = plan.segments[index].start
+        } else {
+            start = 0
+        }
+        playDraft(from: start)
+    }
+
+    /// Render a half-size draft of the current storyboard to a private preview file and play it from `start`.
+    func playDraft(from start: Double = 0) {
+        guard canRender else { return }
         if draftIsCurrent {
             showsDraft = true
-            player.seek(to: .zero)
+            seekDraft(to: start)
             player.play()
+            playing = true
             return
         }
         discardDraft()
@@ -436,13 +717,14 @@ final class UnifyWorkspace: ObservableObject {
         draft = .rendering(0)
         draftTask = Task { [weak self] in
             guard let self else { return }
-            let output = Self.draftFolder.appending(path: UUID().uuidString + ".mp4")
+            let folder = self.draftFolder
+            let output = folder.appending(path: UUID().uuidString + ".mp4")
             defer {
                 if self.draftJob == job { self.draftJob = nil }
                 self.draftTasks[job] = nil
             }
             do {
-                try FileManager.default.createDirectory(at: Self.draftFolder, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 let prepared = try await self.prepare(snapshot, reporting: false)
                 self.jobs.run(job, detail: "Rendering draft")
                 _ = try await Unify.render(sources: prepared.sources, plan: prepared.plan, options: prepared.options,
@@ -456,7 +738,9 @@ final class UnifyWorkspace: ObservableObject {
                 self.jobs.finish(job, detail: "Ready to play")
                 self.player.replaceCurrentItem(with: AVPlayerItem(url: output))
                 self.showsDraft = true
+                self.seekDraft(to: start)
                 self.player.play()
+                self.playing = true
             } catch {
                 try? FileManager.default.removeItem(at: output)
                 let cancelled = error is CancellationError || Task.isCancelled
@@ -496,10 +780,52 @@ final class UnifyWorkspace: ObservableObject {
         draftURL = nil
         draftKeys = nil
         showsDraft = false
+        playing = false
         draft = .none
     }
 
-    func pausePlayback() { player.pause() }
+    func pausePlayback() {
+        player.pause()
+        playing = false
+    }
+
+    private func seekPlayer(to seconds: Double) {
+        guard player.currentItem != nil else { return }
+        player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600), toleranceBefore: .zero,
+                    toleranceAfter: .zero)
+    }
+
+    /// Move the draft to `seconds` and keep the readout and selected segment with it.
+    private func seekDraft(to seconds: Double) {
+        guard let plan else { return }
+        let time = min(max(0, seconds), plan.duration)
+        inspectTime = time
+        inspectedSegment = plan.activeSegments(at: time).last?.index
+        seekPlayer(to: time)
+    }
+
+    /// Follow the draft: the time readout, slider and selected segment track the player while it is on screen.
+    private func playerDidTick(_ time: CMTime) {
+        let isPlaying = player.timeControlStatus != .paused
+        if playing != isPlaying { playing = isPlaying }
+        guard showsDraft, draftIsCurrent, let plan, time.seconds.isFinite else { return }
+        let seconds = min(max(0, time.seconds), plan.duration)
+        if abs(seconds - inspectTime) > 0.001 { inspectTime = seconds }
+        let segment = plan.activeSegments(at: seconds).last?.index
+        if inspectedSegment != segment { inspectedSegment = segment }
+    }
+
+    /// At the end the preview returns to the last photo or clip's poster rather than the end card or a black frame,
+    /// and the next play starts from the beginning.
+    private func draftDidPlayToEnd() {
+        playing = false
+        guard let plan else { return }
+        showsDraft = false
+        seekPlayer(to: 0)
+        if let last = plan.segments.last(where: { $0.item != nil }) ?? plan.segments.last {
+            inspect(segment: last.index)
+        }
+    }
 
     // MARK: Export
 
@@ -545,6 +871,9 @@ final class UnifyWorkspace: ObservableObject {
         guard let authorized = existing else {
             return refuse("\(target.lastPathComponent) is not a regular file and cannot be replaced.")
         }
+        guard !isStale else {
+            return refuse("The storyboard is out of date. Fix the problem shown above, then export again.")
+        }
         let snapshot = snapshot()
         guard !snapshot.sources.isEmpty else { return }
         let protected = snapshot.sources.map(\.url) + [snapshot.options.audio.soundtrack].compactMap { $0 }
@@ -585,23 +914,30 @@ final class UnifyWorkspace: ObservableObject {
                 return
             }
             // Published. A cancellation arriving after this point is too late to undo, so report success.
-            if let redirected = outcome.redirected {
-                self.updateExport(id) { $0.state = .failed(redirected) }
-                self.jobs.finish(job, state: .failed, detail: redirected)
-                return
-            }
+            // A movie saved under another name is still a finished export: say where it went and why.
             let summary = Self.summary(outcome.result)
+            let saved = outcome.result.url.standardizedFileURL
             self.updateExport(id) {
                 $0.state = .completed
                 $0.fraction = 1
                 $0.summary = summary
+                if saved != target {
+                    $0.savedTo = saved
+                    $0.notice = outcome.redirected ?? "Saved as \(saved.lastPathComponent)."
+                }
             }
-            self.jobs.finish(job, detail: summary)
+            if saved != target {
+                self.jobs.finish(job, detail: "Saved as \(saved.lastPathComponent) · \(summary)")
+            } else {
+                self.jobs.finish(job, detail: summary)
+            }
         }
     }
 
     /// True while an export or draft render is running or still cleaning up.
     var hasActiveWork: Bool { !exportTasks.isEmpty || !draftTasks.isEmpty }
+    var hasActiveExportWork: Bool { !exportTasks.isEmpty }
+    var hasActiveDraftWork: Bool { !draftTasks.isEmpty }
 
     /// Cancel every export and draft render and wait until each has removed its partial files.
     func cancelAllWork() async {
@@ -611,7 +947,9 @@ final class UnifyWorkspace: ObservableObject {
         for task in running { task.cancel() }
         for task in running { await task.value }
         player.replaceCurrentItem(with: nil)
+        playing = false
         if let draftURL { try? FileManager.default.removeItem(at: draftURL) }
+        try? FileManager.default.removeItem(at: draftFolder)
     }
 
     func cancelExport(_ id: UUID) {
@@ -650,4 +988,7 @@ enum UnifyFormat {
     }
 
     static func seconds(_ value: Double) -> String { String(format: "%.1f s", value) }
+
+    /// "1 photo", "3 photos".
+    static func count(_ value: Int, _ noun: String) -> String { "\(value) \(noun)\(value == 1 ? "" : "s")" }
 }

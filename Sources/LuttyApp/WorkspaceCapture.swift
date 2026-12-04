@@ -15,7 +15,13 @@ extension Workspace {
     var awaitingCapture: Bool {
         guard captureReceipt != nil, !captureComplete else { return false }
         if page == .export && exportPreviewPlan == nil { return false }
-        if page == .settings || page == .generation || page == .unify { return true }
+        if page == .settings || page == .generation { return true }
+        if page == .unify {
+            // A populated tab waits for the first picker posters and, once the tab exists, a settled preview
+            // and storyboard (or the errors that replace them).
+            let postersReady = media.isEmpty || posters.images.count >= min(3, media.count)
+            return postersReady && (UnifyWorkspace.loaded?.isSettledForCapture ?? true)
+        }
         if page == .batch {
             return media.isEmpty || posters.images.count >= min(3, media.count)
         }

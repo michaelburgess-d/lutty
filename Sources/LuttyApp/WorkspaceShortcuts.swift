@@ -36,7 +36,11 @@ extension Workspace {
         case .text: scopes.insert(.text)
         case .export: scopes.insert(.export)
         case .batch: scopes.insert(.batch)
-        case .unify: scopes.insert(.browser); return scopes
+        case .unify:
+            // Space plays and pauses the storyboard; the other transport keys are refused in canPerformShortcut.
+            scopes.insert(.browser)
+            if unify.plan != nil { scopes.insert(.video) }
+            return scopes
         case .generation: scopes.insert(.generation); return scopes
         case .automation, .workflows, .settings, .help: return scopes
         }
@@ -72,8 +76,9 @@ extension Workspace {
     }
 
     private func canPerformShortcut(_ action: ShortcutAction) -> Bool {
-        switch action {
-        case .focusSearch: [.media, .looks, .batch].contains(page)
+        if page == .unify, action.scope == .video { return action == .playPause && unify.canTogglePlayback }
+        return switch action {
+        case .focusSearch: [.media, .looks, .batch, .unify].contains(page)
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             page == .media && selection != nil
         case .deleteSection: canDeleteTimelineSegment
@@ -129,7 +134,7 @@ extension Workspace {
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
-        case .playPause: togglePlayback()
+        case .playPause: if page == .unify { unify.togglePlayback() } else { togglePlayback() }
         case .stop: stopTransport(); invalidateNavigation()
         case .previousFrame: step(-1)
         case .nextFrame: step(1)
