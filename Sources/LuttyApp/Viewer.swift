@@ -400,7 +400,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                             auto: grade.autoAdjustment, technical: grade.technicalLook?.id,
                             look: grade.look?.id, strength: grade.strength, crop: grade.crop,
                             area: grade.cropRectangle, customCropRatio: grade.customCropRatio,
-                            showFullCanvas: workspace.cropEditing, geometry: grade.geometry.normalized, exportSize: exportSize,
+                            showFullCanvas: workspace.cropEditing || workspace.brushEditing,
+                            geometry: grade.geometry.normalized, exportSize: exportSize,
                             exportPreservesAlpha: exportPlan?.preservesAlpha,
                             exportJPEGBackground: exportPlan?.jpegBackground,
                             exportFill: exportPlan?.fill, exportMatteWidth: exportPlan?.matteWidth,
@@ -446,7 +447,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       grade: workspace.showingTimelineGap ? workspace.gapGrade(from: grade) : grade,
                                       time: time, bounds: bounds, zoom: zoom, pan: pan,
                                       usesLanczos: usesLanczos, exportPlan: exportPlan,
-                                      showFullCanvas: workspace.cropEditing)
+                                      showFullCanvas: workspace.cropEditing || workspace.brushEditing)
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {

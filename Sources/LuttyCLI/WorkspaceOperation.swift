@@ -461,6 +461,7 @@ struct WorkspaceOperation {
             var decision = state.decision(file)
             var grade = try decision.grade(library: state.styleURLs)
             let size = try await Render().frame(file, at: nil, grade: grade).image.extent.size
+            let previous = grade.framing(in: CGRect(origin: .zero, size: size))
             switch id {
             case "picture rotate":
                 let direction = try command.choice(args[0], from: ["left", "right", "90", "180", "270"], label: "rotation")
@@ -478,7 +479,7 @@ struct WorkspaceOperation {
             case "picture straighten":
                 let degrees = try command.number(args[0], in: PictureGeometry.straightenRange, label: "straighten degrees")
                 grade.geometry.straighten = degrees
-                refitCrop(&grade, size: size)
+                refitCrop(&grade, size: size, from: previous)
             case "picture perspective":
                 guard command["vertical"] != nil || command["horizontal"] != nil || command["focal"] != nil else {
                     throw CLIError.usage("Provide --vertical, --horizontal, or --focal.")
@@ -491,16 +492,19 @@ struct WorkspaceOperation {
                 }
                 if let f = command["focal"] {
                     grade.geometry.focalLength35 = try command.number(f, in: PictureGeometry.focalLengthRange, label: "focal length")
+                } else if grade.geometry.hasPerspective, grade.geometry.focalLength35 == nil {
+                    // The app takes the lens from the photo's metadata the first time perspective is used.
+                    grade.geometry.focalLength35 = PictureMetadata.focalLength35(for: URL(fileURLWithPath: file))
                 }
-                refitCrop(&grade, size: size)
+                refitCrop(&grade, size: size, from: previous)
             case "picture stretch":
                 let factor = try command.number(args[0], in: PictureGeometry.stretchRange, label: "stretch factor")
                 grade.geometry.stretch = factor
-                refitCrop(&grade, size: size)
+                refitCrop(&grade, size: size, from: previous)
             case "picture distortion":
                 let amount = try command.number(args[0], in: PictureGeometry.distortionRange, label: "distortion")
                 grade.geometry.distortion = amount
-                refitCrop(&grade, size: size)
+                refitCrop(&grade, size: size, from: previous)
             case "picture lens":
                 guard command["vignetting"] != nil || command["fringing"] != nil || command["raw"] != nil else {
                     throw CLIError.usage("Provide --vignetting, --fringing, or --raw.")
@@ -524,6 +528,9 @@ struct WorkspaceOperation {
                 ? (grade.cropRectangle == nil ? "original" : "free") : grade.crop.rawValue
             decision.customCropRatio = grade.customCropRatio
             decision.rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+            // Turns and flips carry the saved crops with the picture.
+            decision.cropVariants = grade.cropVariants.isEmpty ? nil
+                : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
             state.decisions[file] = decision
             updated[file] = decision
         }
@@ -533,10 +540,11 @@ struct WorkspaceOperation {
         return (["files": files, "edits": try json(updated)], state)
     }
 
-    private func refitCrop(_ grade: inout Grade, size: CGSize) {
+    /// Keeps the crop on the same part of the picture when the geometry under it changes.
+    private func refitCrop(_ grade: inout Grade, size: CGSize, from previous: PictureFraming) {
         let framing = grade.framing(in: CGRect(origin: .zero, size: size))
         if let existing = grade.cropRectangle {
-            grade.cropRectangle = framing.fit(existing)
+            grade.cropRectangle = framing.carry(existing, from: previous, keepingAspect: grade.effectiveCropRatio != nil)
         } else if !framing.isRectilinear {
             grade.cropRectangle = framing.largest(aspect: grade.effectiveCropRatio ?? framing.baseAspect)
         }

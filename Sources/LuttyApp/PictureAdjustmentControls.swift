@@ -28,17 +28,17 @@ struct PictureAdjustmentControls: View {
             slider("Shadows", value: $adjustments.shadows,
                    detail: "Adjust the darkest tones.")
             slider("Black Point", value: $adjustments.blackPoint,
-                   detail: "Deepen or lift the deepest blacks.")
+                   detail: "Deepen the darkest tones toward black, or lift them for a faded look. Midtones and highlights stay put.")
             slider("Saturation", value: $adjustments.saturation,
                    detail: "Change the intensity of colors.")
             slider("Vibrance", value: $adjustments.vibrance,
-                   detail: "Boost muted colors while protecting already saturated tones.")
+                   detail: "Change the intensity of muted colors and leave already vivid colors alone.")
             slider("Warmth", value: $adjustments.warmth,
                    detail: "Shift the color balance toward blue or amber.")
             slider("Tint", value: $adjustments.tint,
-                   detail: "Shift the green–magenta color balance.")
+                   detail: "Shift the color balance toward green or magenta.")
             slider("Definition", value: $adjustments.definition, range: 0...1,
-                   detail: "Enhance local midtone clarity and texture.")
+                   detail: "Add local contrast to the midtones without clipping blacks or whites.")
             slider("Noise Reduction", value: $adjustments.noiseReduction, range: 0...1,
                    detail: "Smooth grain and color noise.")
             slider("Sharpness", value: $adjustments.sharpness, range: 0...1,

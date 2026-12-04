@@ -33,6 +33,19 @@ struct PicturePanel: View {
 
     private final class FormState: ObservableObject {
         @Published var customRatioText = "16:10"
+        /// The crop that the current run of geometry slider edits started from.
+        var carriedCrop: CarriedCrop?
+    }
+
+    /// A run of geometry slider edits carries the crop from where the run began, so moving a slider out and
+    /// back, or resetting it, returns the crop it started with instead of leaving it shrunk.
+    private struct CarriedCrop {
+        let asset: URL?
+        let reference: CGRect
+        let referenceGeometry: PictureGeometry
+        /// The draft this run last produced. Any other change to the draft starts a new run.
+        var rect: CGRect
+        var geometry: PictureGeometry
     }
 
     init(workspace: Workspace) {
@@ -61,7 +74,7 @@ struct PicturePanel: View {
                            readout: workspace.cropScale.formatted(.percent.precision(.fractionLength(0))),
                            resetTo: 1, detail: "Resize the delivered crop around its centre.")
                 .disabled(workspace.sourceSize == .zero)
-            geometrySlider("Straighten", value: workspace.geometryBinding(\.straighten),
+            geometrySlider("Straighten", value: geometryValue(\.straighten),
                            range: PictureGeometry.straightenRange, step: 0.1,
                            readout: String(format: "%.1f°", workspace.activeGeometry.straighten),
                            resetTo: 0, detail: "Level a tilted horizon without leaving empty corners.")
@@ -329,7 +342,7 @@ struct PicturePanel: View {
     private var perspectiveAndLens: some View {
         let geometry = workspace.activeGeometry
         let adjusted = geometry.hasPerspective || geometry.distortion != 0 || geometry.stretch != 1 ||
-            geometry.removeVignetting || geometry.removeFringing || geometry.rawLensCorrection
+            geometry.removeVignetting || geometry.removeFringing || !geometry.rawLensCorrection
         Button { showPerspective.toggle() } label: {
             HStack(spacing: 6) {
                 Image(systemName: showPerspective ? "chevron.down" : "chevron.right")
@@ -358,31 +371,31 @@ struct PicturePanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 groupLabel("Perspective")
                 geometrySlider("Vertical", accessibilityTitle: "Vertical Perspective",
-                               value: workspace.geometryBinding(\.vertical),
+                               value: geometryValue(\.vertical),
                                range: PictureGeometry.perspectiveRange, step: 0.5,
                                readout: String(format: "%.1f°", geometry.vertical),
                                resetTo: 0, detail: "Correct converging verticals when tilting the camera up or down.")
                 geometrySlider("Horizontal", accessibilityTitle: "Horizontal Perspective",
-                               value: workspace.geometryBinding(\.horizontal),
+                               value: geometryValue(\.horizontal),
                                range: PictureGeometry.perspectiveRange, step: 0.5,
                                readout: String(format: "%.1f°", geometry.horizontal),
                                resetTo: 0, detail: "Square off angled facades and screens.")
 
                 groupLabel("Lens").padding(.top, 2)
                 geometrySlider("Distortion", accessibilityTitle: "Lens Distortion",
-                               value: workspace.geometryBinding(\.distortion),
+                               value: geometryValue(\.distortion),
                                range: PictureGeometry.distortionRange, step: 0.01,
                                readout: geometry.distortion.formatted(.percent.precision(.fractionLength(0))),
                                resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature.")
-                geometrySlider("Anamorphic Stretch", value: workspace.geometryBinding(\.stretch),
+                geometrySlider("Anamorphic Stretch", value: geometryValue(\.stretch),
                                range: PictureGeometry.stretchRange, step: 0.01,
                                readout: String(format: "%.2f×", geometry.stretch),
                                resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels.")
                 HStack(spacing: 6) {
-                    ForEach([1.0, 1.33, 1.5, 2.0], id: \.self) { factor in
-                        let title = String(format: "%.2g×", factor)
+                    ForEach([1.0, 1.33, 1.5, 1.8, 2.0], id: \.self) { factor in
+                        let title = factor.formatted(.number.precision(.fractionLength(0...2))) + "×"
                         chip(title, selected: abs(geometry.stretch - factor) < 0.005) {
-                            workspace.setGeometryField(\.stretch, to: factor)
+                            setGeometry(\.stretch, to: factor)
                         }
                         .accessibilityLabel("Stretch \(title)")
                         .optionTooltip("\(title) Stretch", detail: factor == 1
@@ -397,10 +410,10 @@ struct PicturePanel: View {
                     Toggle("Remove Optical Vignetting", isOn: workspace.geometryBoolBinding(\.removeVignetting))
                         .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens.")
                     Toggle("Remove Color Fringing", isOn: workspace.geometryBoolBinding(\.removeFringing))
-                        .optionTooltip("Remove Color Fringing", detail: "Reduce coloured edges from chromatic aberration.")
+                        .optionTooltip("Remove Color Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges.")
                     if workspace.selection?.pathExtension.lowercased() == "arw" {
                         Toggle("RAW Lens Profile", isOn: workspace.geometryBoolBinding(\.rawLensCorrection))
-                            .optionTooltip("RAW Lens Profile", detail: "Apply the lens correction profile embedded in this RAW file.")
+                            .optionTooltip("RAW Lens Profile", detail: "Apply the lens correction profile embedded in this RAW file. Turn it off to see the uncorrected picture.")
                     }
                 }
                 .font(LuttyTheme.secondaryFont)
@@ -409,6 +422,40 @@ struct PicturePanel: View {
             .padding(.leading, 18)
             .disabled(workspace.selection == nil)
         }
+    }
+
+    /// A geometry value that carries the crop with the picture as it changes.
+    private func geometryValue(_ keyPath: WritableKeyPath<PictureGeometry, Double>) -> Binding<Double> {
+        Binding(get: { workspace.activeGeometry[keyPath: keyPath] }, set: { setGeometry(keyPath, to: $0) })
+    }
+
+    private func setGeometry(_ keyPath: WritableKeyPath<PictureGeometry, Double>, to value: Double) {
+        // Slider edits live in the crop draft: the whole picture stays in view while it moves, and Apply or
+        // Cancel settles them together with the crop.
+        if !workspace.cropEditing { workspace.beginCrop() }
+        let draft = workspace.cropRegion
+        let size = workspace.sourceSize
+        guard workspace.cropEditing, size.width > 0, size.height > 0 else {
+            workspace.setGeometryField(keyPath, to: value)
+            return
+        }
+        var run: CarriedCrop
+        if let current = form.carriedCrop, current.asset == workspace.selection, current.rect == draft.rect,
+           current.geometry == draft.geometry {
+            run = current
+        } else {
+            run = CarriedCrop(asset: workspace.selection, reference: draft.rect, referenceGeometry: draft.geometry,
+                              rect: draft.rect, geometry: draft.geometry)
+        }
+        workspace.setGeometryField(keyPath, to: value)
+        let source = CGRect(origin: .zero, size: size)
+        let carried = PictureFraming(source: source, geometry: draft.geometry)
+            .carry(run.reference, from: PictureFraming(source: source, geometry: run.referenceGeometry),
+                   keepingAspect: workspace.cropAspectLocked)
+        if carried != draft.rect { draft.rect = carried }
+        run.rect = draft.rect
+        run.geometry = draft.geometry
+        form.carriedCrop = run
     }
 
     // MARK: Shared pieces

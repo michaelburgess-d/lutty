@@ -34,12 +34,13 @@ public struct PictureGeometry: Codable, Equatable, Hashable, Sendable {
     public var straighten = 0.0
     /// Radial lens distortion correction, -1...1. Positive corrects barrel distortion; negative corrects pincushion.
     public var distortion = 0.0
-    /// Remove optical corner darkening before geometry.
+    /// Brighten corners darkened by the lens, as a linear-light gain following the cos⁴ falloff law.
     public var removeVignetting = false
-    /// Reduce lateral chromatic aberration near edges.
+    /// Pull thin coloured outlines at contrast edges back to the colour around them.
     public var removeFringing = false
-    /// Enable Apple's RAW lens profile correction when decoding supported ARW files.
-    public var rawLensCorrection = false
+    /// Apply the lens profile embedded in a RAW file. Core Image applies it by default, so this defaults to on
+    /// and existing edits keep rendering as they did. Turn it off to see the uncorrected sensor image.
+    public var rawLensCorrection = true
 
     public init() {}
 
@@ -61,7 +62,7 @@ public struct PictureGeometry: Codable, Equatable, Hashable, Sendable {
         distortion = try values.decodeIfPresent(Double.self, forKey: .distortion) ?? 0
         removeVignetting = try values.decodeIfPresent(Bool.self, forKey: .removeVignetting) ?? false
         removeFringing = try values.decodeIfPresent(Bool.self, forKey: .removeFringing) ?? false
-        rawLensCorrection = try values.decodeIfPresent(Bool.self, forKey: .rawLensCorrection) ?? false
+        rawLensCorrection = try values.decodeIfPresent(Bool.self, forKey: .rawLensCorrection) ?? true
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -77,7 +78,7 @@ public struct PictureGeometry: Codable, Equatable, Hashable, Sendable {
         if distortion != 0 { try values.encode(distortion, forKey: .distortion) }
         if removeVignetting { try values.encode(true, forKey: .removeVignetting) }
         if removeFringing { try values.encode(true, forKey: .removeFringing) }
-        if rawLensCorrection { try values.encode(true, forKey: .rawLensCorrection) }
+        if !rawLensCorrection { try values.encode(false, forKey: .rawLensCorrection) }
     }
 
     public var hasPerspective: Bool { vertical != 0 || horizontal != 0 }
@@ -87,7 +88,7 @@ public struct PictureGeometry: Codable, Equatable, Hashable, Sendable {
         let value = normalized
         return value.quarterTurns == 0 && !value.flipHorizontal && !value.flipVertical && value.stretch == 1 &&
             !value.hasPerspective && value.straighten == 0 && value.distortion == 0 &&
-            !value.removeVignetting && !value.removeFringing && !value.rawLensCorrection
+            !value.removeVignetting && !value.removeFringing && value.rawLensCorrection
     }
 
     /// True when no spatial warp or turn/flip/stretch changes pixel coordinates.
@@ -157,10 +158,15 @@ public struct PictureFraming: Sendable {
     public let isRectilinear: Bool
     private let matrix: simd_double3x3
     private let inverse: simd_double3x3
-    private let usesPerspective: Bool
-    /// Radial distortion strength `k = 0.30 * distortion`. Zero when unused.
+    /// True when the picture is resampled through the warp kernel. Turns, flips and stretch alone are exact.
+    private let warps: Bool
+    /// Radial distortion strength `k = 0.30 * distortion`: a canvas point at radius `r` (in half-diagonals of the
+    /// source) samples the source at `r · (1 − k · r²)`. This is the first radial term of the Brown–Conrady
+    /// model with `k₁ = −k`. Zero when unused.
     private let distortionK: Double
     private let sourceRadius: Double
+    /// Horizontal scale applied with a Lanczos filter ahead of the transform. Below 1 when Stretch narrows the picture.
+    private let prescale: Double
     private let edges: [(normal: SIMD2<Double>, offset: Double)]
 
     public init(source: CGRect, geometry: PictureGeometry) {
@@ -176,12 +182,14 @@ public struct PictureFraming: Sendable {
             isRectilinear = true
             matrix = matrix_identity_double3x3
             inverse = matrix_identity_double3x3
-            usesPerspective = false
+            warps = false
+            prescale = 1
             edges = []
             return
         }
         var transform = Self.translation(-source.midX, -source.midY)
         let stretchedWidth = geometry.stretch == 1 ? source.width : max(1, (source.width * geometry.stretch).rounded())
+        prescale = stretchedWidth < source.width ? stretchedWidth / source.width : 1
         transform = Self.rows(stretchedWidth / source.width, 0, 0, 0, 1, 0) * transform
         var frame = CGSize(width: stretchedWidth, height: source.height)
         for _ in 0..<geometry.quarterTurns {
@@ -216,8 +224,9 @@ public struct PictureFraming: Sendable {
             let angle = geometry.straighten * .pi / 180
             transform = Self.rows(cos(angle), -sin(angle), 0, sin(angle), cos(angle), 0) * transform
         }
-        isRectilinear = !perspective && geometry.straighten == 0 && distortionK == 0
-        usesPerspective = perspective
+        // Correcting barrel distortion pushes the corners outward, so the picture still covers the whole canvas.
+        isRectilinear = !perspective && geometry.straighten == 0 && distortionK >= 0
+        warps = perspective || geometry.straighten != 0 || distortionK != 0
 
         let projected = Self.corners(of: source).map { Self.project(transform, $0) }
         var minX = projected.map(\.x).min() ?? 0, maxX = projected.map(\.x).max() ?? 1
@@ -254,13 +263,19 @@ public struct PictureFraming: Sendable {
             let dy = (sourcePoint.y - source.midY) / sourceRadius
             let rs = hypot(dx, dy)
             if rs > 1e-9 {
-                // Invert rs = ru * (1 - k * ru^2) via Newton's method.
-                var ru = rs
-                for _ in 0..<8 {
-                    let f = ru * (1 - distortionK * ru * ru) - rs
-                    let df = 1 - 3 * distortionK * ru * ru
-                    guard abs(df) > 1e-6 else { break }
-                    ru -= f / df
+                // Invert rs = ru * (1 - k * ru^2) with Newton's method. With k > 0 the curve peaks at
+                // ru = 1 / sqrt(3k); source pixels past that peak are never shown and map to it.
+                let peak = distortionK > 0 ? 1 / (3 * distortionK).squareRoot() : Double.infinity
+                var ru = min(rs, peak)
+                if distortionK > 0, rs >= peak * 2 / 3 {
+                    ru = peak
+                } else {
+                    for _ in 0..<12 {
+                        let f = ru * (1 - distortionK * ru * ru) - rs
+                        let df = 1 - 3 * distortionK * ru * ru
+                        guard df > 1e-6 else { break }
+                        ru = min(peak, max(0, ru - f / df))
+                    }
                 }
                 let scale = ru / rs
                 undistorted = CGPoint(x: source.midX + (sourcePoint.x - source.midX) * scale,
@@ -304,46 +319,96 @@ public struct PictureFraming: Sendable {
 
     // MARK: Rendering
 
-    /// Optional optical vignetting and lateral chromatic aberration removal in source coordinates.
+    /// Optional corrections for optical vignetting and colour fringing, in source coordinates.
+    /// They belong ahead of the colour edits, on the normalized picture.
     public func applyLensCorrections(to image: CIImage, removeVignetting: Bool, removeFringing: Bool) -> CIImage {
         var result = image
         let extent = image.extent
         guard !extent.isInfinite, !extent.isEmpty else { return result }
+        if removeFringing, let kernel = Self.fringingRemovalKernel {
+            // The scale a fringe is judged at follows the picture, so previews match exports.
+            let scale = max(1.5, hypot(extent.width, extent.height) * 0.0006)
+            let reach = 4 * scale
+            let soft = result.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: scale]).cropped(to: extent)
+            result = kernel.apply(extent: extent, roiCallback: { index, rect in
+                index == 0 ? rect : rect.insetBy(dx: -reach - 2, dy: -reach - 2)
+            }, arguments: [result, soft.clampedToExtent(), NSNumber(value: scale), NSNumber(value: reach)]) ?? result
+        }
         if removeVignetting, let kernel = Self.vignettingRemovalKernel {
             result = kernel.apply(extent: extent, arguments: [
                 result, CIVector(x: extent.midX, y: extent.midY), NSNumber(value: hypot(extent.width, extent.height) / 2),
             ]) ?? result
         }
-        if removeFringing, let kernel = Self.fringingRemovalKernel {
-            result = kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -4, dy: -4) },
-                                  arguments: [result, CIVector(x: extent.midX, y: extent.midY),
-                                              NSNumber(value: hypot(extent.width, extent.height) / 2)]) ?? result
-        }
         return result
     }
 
     /// Transform an image whose extent is `source` onto the canvas. Pixels outside the picture are transparent.
+    /// Turns and flips copy pixels exactly. Everything else is resampled once, with a bicubic filter.
     public func apply(to image: CIImage) -> CIImage {
         if matrix == matrix_identity_double3x3 && distortionK == 0 { return image }
-        if distortionK != 0, let kernel = Self.combinedWarpKernel {
-            // Single-pass combined inverse homography + radial lens warp.
-            let c0 = inverse.columns.0, c1 = inverse.columns.1, c2 = inverse.columns.2
-            let row0 = CIVector(x: c0.x, y: c1.x, z: c2.x)
-            let row1 = CIVector(x: c0.y, y: c1.y, z: c2.y)
-            let row2 = CIVector(x: c0.z, y: c1.z, z: c2.z)
-            let params = CIVector(x: source.midX, y: source.midY, z: sourceRadius, w: distortionK)
-            return kernel.apply(extent: canvas, roiCallback: { _, _ in source }, image: image,
-                                arguments: [row0, row1, row2, params]) ?? image
+        var input = image
+        if prescale < 1 {
+            // Narrowing by interpolation alone would alias fine detail, so filter that step first.
+            let size = CGSize(width: (source.width * prescale).rounded(), height: source.height)
+            input = PreviewMedia.downscale(image, scaleX: prescale, scaleY: 1, targetSize: size)
+                .transformed(by: CGAffineTransform(translationX: source.minX, y: source.minY))
         }
-        guard usesPerspective else {
-            return image.transformed(by: CGAffineTransform(
-                a: matrix.columns.0.x, b: matrix.columns.0.y, c: matrix.columns.1.x, d: matrix.columns.1.y,
-                tx: matrix.columns.2.x, ty: matrix.columns.2.y))
+        guard warps, let kernel = Self.resampleKernel else {
+            let unscale = Self.rows(1 / prescale, 0, source.minX * (1 - 1 / prescale), 0, 1, 0)
+            let affine = matrix * unscale
+            return input.transformed(by: CGAffineTransform(
+                a: affine.columns.0.x, b: affine.columns.0.y, c: affine.columns.1.x, d: affine.columns.1.y,
+                tx: affine.columns.2.x, ty: affine.columns.2.y))
         }
-        return image.applyingFilter("CIPerspectiveTransform", parameters: [
-            "inputBottomLeft": CIVector(cgPoint: quad[0]), "inputBottomRight": CIVector(cgPoint: quad[1]),
-            "inputTopRight": CIVector(cgPoint: quad[2]), "inputTopLeft": CIVector(cgPoint: quad[3]),
-        ])
+        // Work relative to the two centres so 32-bit shader arithmetic keeps sub-pixel precision on large frames.
+        let centred = Self.translation(-source.midX, -source.midY) * inverse * Self.translation(canvas.midX, canvas.midY)
+        let c0 = centred.columns.0, c1 = centred.columns.1, c2 = centred.columns.2
+        return kernel.apply(extent: canvas, roiCallback: { _, rect in resampleRegion(for: rect) }, arguments: [
+            input.clampedToExtent(),
+            CIVector(x: c0.x, y: c1.x, z: c2.x), CIVector(x: c0.y, y: c1.y, z: c2.y), CIVector(x: c0.z, y: c1.z, z: c2.z),
+            CIVector(x: canvas.midX, y: canvas.midY, z: source.midX, w: source.midY),
+            CIVector(x: sourceRadius, y: distortionK),
+            CIVector(x: source.minX, y: source.minY, z: source.maxX, w: source.maxY),
+            CIVector(x: prescale, y: source.minX * (1 - prescale)),
+        ]) ?? image
+    }
+
+    /// Where the resampling kernel reads for a canvas point, in the coordinates of its (possibly narrowed) input.
+    /// Nil where the picture cannot be seen: behind the virtual camera, or past the fold of a strong barrel correction.
+    private func resampleSource(_ canvasPoint: CGPoint) -> SIMD2<Double>? {
+        let value = inverse * SIMD3(Double(canvasPoint.x), Double(canvasPoint.y), 1)
+        guard value.z > 1e-4 else { return nil }
+        let flat = SIMD2(value.x / value.z - source.midX, value.y / value.z - source.midY)
+        let bend = distortionK * simd_length_squared(flat) / (sourceRadius * sourceRadius)
+        guard 3 * bend < 0.999 else { return nil }
+        let point = flat * (1 - bend)
+        return SIMD2((source.midX + point.x - source.minX) * prescale + source.minX, source.midY + point.y)
+    }
+
+    /// The part of the kernel's input needed to draw a canvas rectangle, so large renders can be tiled.
+    private func resampleRegion(for rect: CGRect) -> CGRect {
+        let full = CGRect(x: source.minX, y: source.minY, width: source.width * prescale, height: source.height)
+            .insetBy(dx: -3, dy: -3)
+        guard !rect.isInfinite, !rect.isNull, rect.width > 0, rect.height > 0 else { return full }
+        // A homography maps the rectangle to a quadrilateral, so its corners bound it. Lens distortion bends
+        // the sides, so sample along them and allow for the bulge between samples.
+        let steps = distortionK == 0 ? 1 : 8
+        var low = SIMD2(Double.infinity, Double.infinity), high = -low
+        for step in 0...steps {
+            let along = Double(step) / Double(steps)
+            let x = rect.minX + rect.width * along, y = rect.minY + rect.height * along
+            for point in [CGPoint(x: x, y: rect.minY), CGPoint(x: x, y: rect.maxY),
+                          CGPoint(x: rect.minX, y: y), CGPoint(x: rect.maxX, y: y)] {
+                guard let mapped = resampleSource(point) else { return full }
+                low = simd_min(low, mapped)
+                high = simd_max(high, mapped)
+            }
+        }
+        let pad = 3 + (distortionK == 0 ? 0 : 0.01 * max(high.x - low.x, high.y - low.y))
+        let region = CGRect(x: low.x - pad, y: low.y - pad, width: high.x - low.x + 2 * pad, height: high.y - low.y + 2 * pad)
+            .intersection(full)
+        return region.isNull || region.isEmpty ? CGRect(x: full.minX, y: full.minY, width: 1, height: 1) : region
     }
 
     // MARK: Crops, normalized to the canvas
@@ -387,7 +452,9 @@ public struct PictureFraming: Sendable {
         let half = SIMD2<Double>(rect.width * canvas.width / 2, rect.height * canvas.height / 2)
         var best = Self.vector(anchor)
         var scale = 0.0
-        // Pull the centre toward the middle of the picture only as far as needed to leave room.
+        // Pull the centre toward the middle of the picture only as far as needed to keep half the crop's size.
+        // A crop that hangs over the edge shrinks in place; one that has drifted off the picture moves back
+        // instead of collapsing to a sliver.
         for step in 0...32 {
             let blend = Double(step) / 32
             let candidate = SIMD2<Double>(start.x + (anchor.x - start.x) * blend, start.y + (anchor.y - start.y) * blend)
@@ -396,7 +463,7 @@ public struct PictureFraming: Sendable {
                 best = candidate
                 scale = room
             }
-            if room >= 0.02 { break }
+            if room >= 0.5 { break }
         }
         return rectangle(centre: best, half: half * min(1, max(scale, 0)))
     }
@@ -419,6 +486,23 @@ public struct PictureFraming: Sendable {
     public func constrain(from start: CGRect, to target: CGRect) -> CGRect {
         if isRectilinear || margin(of: target) >= Self.inset - 0.001 { return target }
         guard margin(of: start) >= -0.75 else { return fit(target) }
+        var reached = furthest(from: start, to: target)
+        // A resize that keeps its shape has one direction to travel, so it stops where it first touches the edge.
+        // Moves and free resizes carry on along whichever axis is still clear, so the crop slides along the edge.
+        let resized = abs(target.width - start.width) > 1e-12 || abs(target.height - start.height) > 1e-12
+        let keepsShape = abs(start.width * target.height - target.width * start.height) <= 1e-9
+        if !resized || !keepsShape {
+            reached = furthest(from: reached, to: CGRect(x: target.minX, y: reached.minY,
+                                                         width: target.width, height: reached.height))
+            reached = furthest(from: reached, to: CGRect(x: reached.minX, y: target.minY,
+                                                         width: reached.width, height: target.height))
+        }
+        return reached
+    }
+
+    /// The last valid rectangle on the straight path from a valid rectangle toward another.
+    private func furthest(from start: CGRect, to target: CGRect) -> CGRect {
+        if start == target || margin(of: target) >= Self.inset - 0.001 { return target }
         func blend(_ amount: Double) -> CGRect {
             CGRect(x: start.minX + (target.minX - start.minX) * amount, y: start.minY + (target.minY - start.minY) * amount,
                    width: start.width + (target.width - start.width) * amount,
@@ -430,6 +514,38 @@ public struct PictureFraming: Sendable {
             if margin(of: blend(middle)) >= Self.inset - 0.001 { low = middle } else { high = middle }
         }
         return low == 0 ? start : blend(low)
+    }
+
+    /// Carry a crop made under another framing of the same source onto this one. The crop stays centred on the
+    /// same source pixel and spans the same stretch of picture, then shrinks about that centre until it fits.
+    /// Carrying from one fixed reference makes a slider reversible: back at the reference value, the crop is too.
+    public func carry(_ rect: CGRect, from old: PictureFraming, keepingAspect: Bool = true) -> CGRect {
+        guard CropGeometry.isValid(rect), old.canvas.width > 0, old.canvas.height > 0 else { return fit(rect) }
+        if old.matrix == matrix, old.distortionK == distortionK, old.source == source, old.canvas == canvas {
+            return fit(rect)
+        }
+        func moved(_ x: Double, _ y: Double) -> SIMD2<Double> {
+            let target = normalizedPoint(forSource: old.normalizedSourcePoint(for: CGPoint(x: x, y: y)))
+            return SIMD2(Double(target.x) * canvas.width, Double(target.y) * canvas.height)
+        }
+        let centre = moved(rect.midX, rect.midY)
+        let across = moved(rect.maxX, rect.midY) - moved(rect.minX, rect.midY)
+        let up = moved(rect.midX, rect.maxY) - moved(rect.midX, rect.minY)
+        var was = SIMD2<Double>(rect.width * old.canvas.width, rect.height * old.canvas.height) / 2
+        var half = SIMD2(simd_length(across), simd_length(up)) / 2
+        // A quarter turn between the two framings exchanges the crop's sides.
+        if abs(across.y) > abs(across.x) * 1.0001 {
+            half = SIMD2(half.y, half.x)
+            was = SIMD2(was.y, was.x)
+        }
+        guard [centre.x, centre.y, half.x, half.y].allSatisfy(\.isFinite), half.x > 0, half.y > 0 else { return fit(rect) }
+        if keepingAspect, was.x > 0, was.y > 0 {
+            half = was * ((half.x * half.y) / (was.x * was.y)).squareRoot()
+        }
+        let middle = SIMD2(centre.x / canvas.width, centre.y / canvas.height)
+        let room = limit(centre: middle, half: half)
+        guard room > 0 else { return fit(rectangle(centre: middle, half: half)) }
+        return rectangle(centre: middle, half: half * min(1, room))
     }
 
     /// A rectangle of a normalized size, placed as near the requested centre as the picture allows.
@@ -462,7 +578,7 @@ public struct PictureFraming: Sendable {
         let pixel = CGPoint(x: canvas.minX + normalizedPoint.x * canvas.width,
                             y: canvas.minY + normalizedPoint.y * canvas.height)
         var result = Double.infinity
-        if distortionK != 0 {
+        if distortionK < 0 {
             let src = sourcePoint(pixel)
             result = min(src.x - source.minX, source.maxX - src.x, src.y - source.minY, source.maxY - src.y)
         }
@@ -481,7 +597,7 @@ public struct PictureFraming: Sendable {
     private func margin(of rect: CGRect) -> Double {
         var points = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
                       CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
-        if distortionK != 0 {
+        if distortionK < 0 {
             points.append(contentsOf: [
                 CGPoint(x: rect.midX, y: rect.minY), CGPoint(x: rect.midX, y: rect.maxY),
                 CGPoint(x: rect.minX, y: rect.midY), CGPoint(x: rect.maxX, y: rect.midY),
@@ -495,6 +611,7 @@ public struct PictureFraming: Sendable {
         let pixel = SIMD2<Double>(canvas.minX + centre.x * canvas.width, canvas.minY + centre.y * canvas.height)
         var result = min((pixel.x - canvas.minX) / half.x, (canvas.maxX - pixel.x) / half.x,
                          (pixel.y - canvas.minY) / half.y, (canvas.maxY - pixel.y) / half.y)
+        if isRectilinear { return result }
         for edge in edges {
             let room = simd_dot(edge.normal, pixel) - edge.offset - Self.inset
             let reach = abs(edge.normal.x) * half.x + abs(edge.normal.y) * half.y
@@ -547,40 +664,99 @@ public struct PictureFraming: Sendable {
         return intrinsics * aboutY * aboutX * intrinsics.inverse
     }
 
-    private static let combinedWarpKernel = CIWarpKernel(source: """
-        kernel vec2 homographyAndRadial(vec3 row0, vec3 row1, vec3 row2, vec4 params) {
-            vec2 dest = destCoord();
-            vec3 p = vec3(dest.x, dest.y, 1.0);
+    /// One resample for the whole geometry: inverse homography, radial lens term, then a Catmull-Rom filter.
+    /// The input is edge-clamped and the picture's own outline is applied as coverage, so edges are
+    /// antialiased without darkening the pixels just inside them.
+    private static let resampleKernel = CIKernel(source: """
+        kernel vec4 resamplePicture(sampler image, vec3 row0, vec3 row1, vec3 row2, vec4 centres, vec2 lens,
+                                    vec4 bounds, vec2 post) {
+            vec2 d = destCoord() - centres.xy;
+            vec3 p = vec3(d.x, d.y, 1.0);
             float w = dot(row2, p);
-            vec2 undistorted = vec2(dot(row0, p) / w, dot(row1, p) / w);
-            vec2 delta = undistorted - params.xy;
-            vec2 norm = delta / params.z;
-            float r2 = dot(norm, norm);
-            float scale = 1.0 - params.w * r2;
-            return params.xy + delta * scale;
+            vec2 plane = vec2(dot(row0, p), dot(row1, p)) / max(w, 0.0001);
+            float bend = lens.y * dot(plane, plane) / (lens.x * lens.x);
+            vec2 src = centres.zw + plane * (1.0 - bend);
+            float inside = min(min(src.x - bounds.x, bounds.z - src.x), min(src.y - bounds.y, bounds.w - src.y));
+            float cover = clamp(inside + 0.5, 0.0, 1.0) * step(0.0001, w) * step(3.0 * bend, 0.999);
+            vec2 q = vec2(src.x * post.x + post.y, src.y);
+            vec2 base = floor(q - 0.5) + 0.5;
+            vec2 t = q - base;
+            vec4 wx = vec4(((-0.5 * t.x + 1.0) * t.x - 0.5) * t.x, (1.5 * t.x - 2.5) * t.x * t.x + 1.0,
+                           ((-1.5 * t.x + 2.0) * t.x + 0.5) * t.x, (0.5 * t.x - 0.5) * t.x * t.x);
+            vec4 wy = vec4(((-0.5 * t.y + 1.0) * t.y - 0.5) * t.y, (1.5 * t.y - 2.5) * t.y * t.y + 1.0,
+                           ((-1.5 * t.y + 2.0) * t.y + 0.5) * t.y, (0.5 * t.y - 0.5) * t.y * t.y);
+            vec4 r0 = sample(image, samplerTransform(image, base + vec2(-1.0, -1.0))) * wx.x
+                + sample(image, samplerTransform(image, base + vec2(0.0, -1.0))) * wx.y
+                + sample(image, samplerTransform(image, base + vec2(1.0, -1.0))) * wx.z
+                + sample(image, samplerTransform(image, base + vec2(2.0, -1.0))) * wx.w;
+            vec4 r1 = sample(image, samplerTransform(image, base + vec2(-1.0, 0.0))) * wx.x
+                + sample(image, samplerTransform(image, base)) * wx.y
+                + sample(image, samplerTransform(image, base + vec2(1.0, 0.0))) * wx.z
+                + sample(image, samplerTransform(image, base + vec2(2.0, 0.0))) * wx.w;
+            vec4 r2 = sample(image, samplerTransform(image, base + vec2(-1.0, 1.0))) * wx.x
+                + sample(image, samplerTransform(image, base + vec2(0.0, 1.0))) * wx.y
+                + sample(image, samplerTransform(image, base + vec2(1.0, 1.0))) * wx.z
+                + sample(image, samplerTransform(image, base + vec2(2.0, 1.0))) * wx.w;
+            vec4 r3 = sample(image, samplerTransform(image, base + vec2(-1.0, 2.0))) * wx.x
+                + sample(image, samplerTransform(image, base + vec2(0.0, 2.0))) * wx.y
+                + sample(image, samplerTransform(image, base + vec2(1.0, 2.0))) * wx.z
+                + sample(image, samplerTransform(image, base + vec2(2.0, 2.0))) * wx.w;
+            vec4 value = r0 * wy.x + r1 * wy.y + r2 * wy.z + r3 * wy.w;
+            value.a = clamp(value.a, 0.0, 1.0);
+            return value * cover;
         }
         """)
 
-    private static let vignettingRemovalKernel = CIColorKernel(source: """
+    /// Natural vignetting follows the cos⁴ law: a point at field angle θ receives cos⁴θ of the axial light.
+    /// With radius `r` in half-diagonals and tan²θ = 0.414 at the corner, the gain `(1 + 0.414 r²)²` restores
+    /// one stop there. It is applied to linear light, and held back where it would push a channel past white,
+    /// so highlights keep their hue instead of clipping.
+    private static let vignettingRemovalKernel = CIColorKernel(source: StyleKernels.rec709 + """
         kernel vec4 removeVignetting(__sample pixel, vec2 centre, float radius) {
             vec2 delta = (destCoord() - centre) / max(radius, 1.0);
-            float r2 = clamp(dot(delta, delta), 0.0, 1.5);
-            float gain = 1.0 + 0.28 * r2 + 0.14 * r2 * r2;
+            float falloff = 1.0 + 0.414 * min(dot(delta, delta), 1.0);
             vec4 p = unpremultiply(pixel);
-            return premultiply(vec4(min(vec3(1.0), p.rgb * gain), p.a));
+            vec3 light = linearRGB(p.rgb);
+            float peak = max(light.r, max(light.g, light.b));
+            float gain = max(1.0, min(falloff * falloff, 1.0 / max(peak, 0.0001)));
+            vec3 corrected = gain > 1.0 ? displayRGB(light * gain) : p.rgb;
+            return premultiply(vec4(corrected, p.a));
         }
         """)
 
-    private static let fringingRemovalKernel = CIKernel(source: """
-        kernel vec4 removeFringing(sampler image, vec2 centre, float radius) {
-            vec2 pos = destCoord();
-            vec2 delta = pos - centre;
-            float r2 = dot(delta, delta) / max(radius * radius, 1.0);
-            vec2 shift = delta * (0.0022 * r2);
-            vec4 rSample = sample(image, samplerTransform(image, pos - shift));
-            vec4 gSample = sample(image, samplerTransform(image, pos));
-            vec4 bSample = sample(image, samplerTransform(image, pos + shift));
-            return vec4(rSample.r, gSample.g, bSample.b, gSample.a);
+    /// Defringing by the rule that a pixel beside a brightness edge is some mixture of the colours on either
+    /// side of that edge. In chromaticity (colour divided by brightness) every such mixture lies on the line
+    /// between the two sides, so a pixel off that line, whose colour is also too thin to register once the
+    /// picture is blurred, is a fringe and is moved onto the line with its brightness kept. This needs no
+    /// lens data, treats either direction of chromatic aberration and purple fringing alike, and leaves clean
+    /// edges, flat colour and coloured objects as they are. `scale` is the blur radius of `soft`; `reach` is
+    /// how far across the edge the side colours are read.
+    private static let fringingRemovalKernel = CIKernel(source: StyleKernels.rec709 + """
+        kernel vec4 removeFringing(sampler image, sampler soft, float scale, float reach) {
+            vec2 at = destCoord();
+            vec4 p = unpremultiply(sample(image, samplerCoord(image)));
+            vec3 here = sample(soft, samplerTransform(soft, at)).rgb;
+            vec2 slope = vec2(
+                luma(sample(soft, samplerTransform(soft, at + vec2(1.0, 0.0))).rgb)
+                    - luma(sample(soft, samplerTransform(soft, at - vec2(1.0, 0.0))).rgb),
+                luma(sample(soft, samplerTransform(soft, at + vec2(0.0, 1.0))).rgb)
+                    - luma(sample(soft, samplerTransform(soft, at - vec2(0.0, 1.0))).rgb));
+            float edge = length(slope);
+            vec2 across = slope / max(edge, 0.00001) * reach;
+            vec3 sideA = sample(soft, samplerTransform(soft, at + across)).rgb;
+            vec3 sideB = sample(soft, samplerTransform(soft, at - across)).rgb;
+            float y = max(luma(p.rgb), 0.02);
+            vec3 c = p.rgb / y;
+            vec3 ca = sideA / max(luma(sideA), 0.02);
+            vec3 cb = sideB / max(luma(sideB), 0.02);
+            vec3 cs = here / max(luma(here), 0.02);
+            vec3 span = cb - ca;
+            vec3 onLine = ca + span * clamp(dot(c - ca, span) / max(dot(span, span), 0.000001), 0.0, 1.0);
+            float stray = length(c - onLine);
+            float thin = length(c - cs) / max(stray, 0.0001);
+            float amount = smoothstep(0.04, 0.12, edge * scale) * smoothstep(0.06, 0.18, stray) * smoothstep(0.25, 0.5, thin);
+            vec3 corrected = amount > 0.0 ? y * mix(c, onLine, amount) : p.rgb;
+            return premultiply(vec4(corrected, p.a));
         }
         """)
 }
@@ -622,17 +798,21 @@ public extension FrameCrop {
         case .portrait5x7, .panorama, .cinema, .custom: nil
         }
     }
+
+    /// The named tile whose ratio is within half a percent of a value.
+    static func named(_ ratio: Double) -> FrameCrop? {
+        guard ratio.isFinite, ratio > 0 else { return nil }
+        return allCases.first { tile in tile.ratio.map { abs($0 - ratio) <= 0.005 * max($0, ratio) } ?? false }
+    }
 }
 
 public extension Grade {
-    /// Turn the framed picture by 90°, carrying the crop with it.
-    /// Aspect tiles without a named counterpart become `.custom` with the inverted ratio so every tile turns cleanly.
+    /// Turn the framed picture by 90°, carrying the crop and the saved crops with it.
+    /// A tile without a named counterpart becomes the named tile of the inverted ratio when there is one,
+    /// and `.custom` otherwise, so every tile turns cleanly and four turns return the original.
     mutating func turnPicture(clockwise: Bool, sourceSize: CGSize) {
         var rectangle = cropRectangle
-        let invertedCustom: Double? = {
-            if let turned = crop.turned { return turned == .custom ? customCropRatio.map { 1 / $0 } : nil }
-            return effectiveCropRatio.map { 1 / $0 }
-        }()
+        let inverted = crop.turned == nil ? effectiveCropRatio.map { 1 / $0 } : nil
         if rectangle == nil, crop.turned == nil || !geometry.isIdentity && crop != .original {
             rectangle = normalizedCrop(for: sourceSize)
         }
@@ -641,57 +821,74 @@ public extension Grade {
         cropRectangle = rectangle.map { Self.turned($0, clockwise: clockwise) }
         if let turned = crop.turned {
             crop = turned
-            if turned != .custom { customCropRatio = nil }
-        } else if let invertedCustom, FrameCrop.customRatioRange.contains(invertedCustom) {
+            customCropRatio = nil
+        } else if let inverted, let named = FrameCrop.named(inverted) {
+            crop = named
+            customCropRatio = nil
+        } else if let inverted, FrameCrop.customRatioRange.contains(inverted) {
             crop = .custom
-            customCropRatio = invertedCustom
+            customCropRatio = inverted
         } else {
             crop = .original
             customCropRatio = nil
         }
+        // A crop saved for 16:9 covers a 9:16 shape once the picture is on its side.
+        var variants: [String: CGRect] = [:]
+        for key in cropVariants.keys.sorted() {
+            guard let rect = cropVariants[key] else { continue }
+            var name = key
+            if let tile = FrameCrop(rawValue: key), let counterpart = tile.turned {
+                name = counterpart.rawValue
+            } else if let ratio = FrameCrop(rawValue: key)?.ratio ?? FrameCrop.parseRatio(key) {
+                name = FrameCrop.named(1 / ratio)?.rawValue ?? FrameCrop.formatRatio(1 / ratio)
+            }
+            if variants[name] == nil { variants[name] = Self.turned(rect, clockwise: clockwise) }
+        }
+        cropVariants = variants
     }
 
-    /// Mirror the framed picture, carrying the crop with it.
+    /// Mirror the framed picture, carrying the crop and the saved crops with it.
     mutating func flipPicture(horizontal: Bool) {
         geometry.flip(horizontal: horizontal)
         geometry = geometry.normalized
         cropRectangle = cropRectangle.map { Self.flipped($0, horizontal: horizontal) }
+        cropVariants = cropVariants.mapValues { Self.flipped($0, horizontal: horizontal) }
     }
 
-    /// Exchange portrait and landscape orientation of the crop about its centre and re-fit inside the picture quad.
+    /// Exchange portrait and landscape orientation of the crop about its centre.
+    /// The crop keeps its share of the largest crop that fits at that centre, so a full-frame crop stays as large
+    /// as the picture allows and swapping twice returns the same rectangle.
     mutating func swapCropOrientation(sourceSize: CGSize) {
-        guard sourceSize.width > 0, sourceSize.height > 0 else { return }
+        guard sourceSize.width > 0, sourceSize.height > 0, crop != .square else { return }
         let framing = framing(in: CGRect(origin: .zero, size: sourceSize))
         let current = normalizedCrop(in: framing)
-        let currentPixelRect = framing.pixels(current)
-        let currentAspect = currentPixelRect.height > 0 ? currentPixelRect.width / currentPixelRect.height : framing.baseAspect
+        let width = current.width * framing.canvas.width, height = current.height * framing.canvas.height
+        guard width > 0, height > 0 else { return }
+        let currentAspect = width / height
         let targetAspect: Double
-        if let turned = crop.turned, turned != .original, turned != .square, let ratio = turned.ratio {
+        if let turned = crop.turned, turned != .original, let ratio = turned.ratio {
             crop = turned
             customCropRatio = nil
             targetAspect = ratio
-        } else if crop == .square {
-            return
         } else if let ratio = effectiveCropRatio {
-            let swapped = 1 / ratio
-            if let matching = FrameCrop.allCases.first(where: { $0.ratio.map { abs($0 - swapped) < 0.002 } ?? false }) {
-                crop = matching
+            targetAspect = 1 / ratio
+            if let named = FrameCrop.named(targetAspect) {
+                crop = named
                 customCropRatio = nil
-            } else if FrameCrop.customRatioRange.contains(swapped) {
+            } else {
                 crop = .custom
-                customCropRatio = swapped
+                customCropRatio = min(FrameCrop.customRatioRange.upperBound,
+                                      max(FrameCrop.customRatioRange.lowerBound, targetAspect))
             }
-            targetAspect = swapped
         } else {
             targetAspect = 1 / max(0.2, min(5.0, currentAspect))
         }
-        // Keep the same area as closely as possible about the current centre, then fit inside the quad.
-        let area = currentPixelRect.width * currentPixelRect.height
-        let newWidth = sqrt(area * targetAspect) / framing.canvas.width
-        let newHeight = sqrt(area / targetAspect) / framing.canvas.height
-        let candidate = CGRect(x: current.midX - newWidth / 2, y: current.midY - newHeight / 2,
-                               width: newWidth, height: newHeight)
-        cropRectangle = framing.fit(candidate)
+        let centre = CGPoint(x: current.midX, y: current.midY)
+        let before = framing.largest(aspect: currentAspect, centre: centre)
+        let after = framing.largest(aspect: targetAspect, centre: centre)
+        let share = before.width > 0 ? min(1, current.width / before.width) : 1
+        cropRectangle = framing.fit(CGRect(x: centre.x - after.width * share / 2, y: centre.y - after.height * share / 2,
+                                           width: after.width * share, height: after.height * share))
     }
 
     static func turned(_ rect: CGRect, clockwise: Bool) -> CGRect {

@@ -419,30 +419,37 @@ public enum ProductionExport {
             adjusted.cropRectangle = plan.normalizedCrop
             let graded = engine.render(image, with: adjusted, at: time, includeText: false)
             let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
-            if !opaque && size == graded.extent.size {
+            // The cover rule is measured in output pixels, so a scaled preview makes the same choice.
+            let coverTolerance = 2.0 * min(1, size.width / outputSize.width)
+            if opaque, plan.fill == .matte, matteBorder(for: size, plan: plan) > 0 {
+                // A matte is a border, so it frames the picture whether or not padding is needed.
+                canvas = composeFill(graded, size: size, plan: plan)
+            } else if !opaque && size == graded.extent.size {
                 canvas = graded
             } else if size == graded.extent.size {
                 let bounds = CGRect(origin: .zero, size: size)
                 let aligned = graded.extent.origin == .zero ? graded
                     : graded.transformed(by: CGAffineTransform(translationX: -graded.extent.minX, y: -graded.extent.minY))
                 canvas = aligned.composited(over: CIImage(color: background).cropped(to: bounds)).cropped(to: bounds)
-            } else if plan.backend != "imageio", shouldCover(graded.extent.size, in: size) {
+            } else if plan.backend != "imageio", shouldCover(graded.extent.size, in: size, tolerance: coverTolerance) {
                 canvas = cover(graded, size: size, opaque: opaque, background: background)
             } else if !opaque {
-                canvas = engine.viewport(graded, size: size, zoom: 1, pan: .zero, background: .clear)
+                let bounds = CGRect(origin: .zero, size: size)
+                let clear = CIImage(color: .clear).cropped(to: bounds)
+                canvas = fitted(graded, in: bounds).map { $0.composited(over: clear).cropped(to: bounds) } ?? clear
             } else {
-                canvas = composeFill(graded, size: size, plan: plan, engine: engine)
+                canvas = composeFill(graded, size: size, plan: plan)
             }
         }
         return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
                                     layoutSize: size == outputSize ? nil : outputSize)
     }
 
-    static func shouldCover(_ source: CGSize, in target: CGSize) -> Bool {
+    static func shouldCover(_ source: CGSize, in target: CGSize, tolerance: CGFloat = 2.0) -> Bool {
         guard source.width > 0, source.height > 0, target.width > 0, target.height > 0 else { return false }
         let widthError = abs(target.width - source.width * (target.height / source.height))
         let heightError = abs(target.height - source.height * (target.width / source.width))
-        return min(widthError, heightError) <= 2.0
+        return min(widthError, heightError) <= tolerance
     }
 
     private static func cover(_ graded: CIImage, size: CGSize, opaque: Bool, background: CIColor) -> CIImage {
@@ -468,43 +475,80 @@ public enum ProductionExport {
         return cropped.composited(over: CIImage(color: background).cropped(to: bounds)).cropped(to: bounds)
     }
 
-    private static func composeFill(_ graded: CIImage, size: CGSize, plan: Plan, engine: GradeEngine) -> CIImage {
+    public static let defaultMatteWidth = 0.04
+    public static let defaultMatteColor = "ffffff"
+
+    /// The matte border in pixels of `size`: a fraction of the short edge, on whole pixels.
+    static func matteBorder(for size: CGSize, plan: Plan) -> CGFloat {
+        let fraction = min(0.20, max(0, plan.matteWidth ?? defaultMatteWidth))
+        return (min(size.width, size.height) * fraction).rounded()
+    }
+
+    /// The whole-pixel rectangle a picture of `source` size occupies when fitted inside `rect`.
+    /// The margins on opposite sides are equal, and a margin under half a pixel collapses to
+    /// none, so the picture never leaves a partly covered row or column for the fill to show through.
+    static func fittedRect(for source: CGSize, in rect: CGRect) -> CGRect? {
+        guard source.width > 0, source.height > 0, source.width.isFinite, source.height.isFinite,
+              rect.width >= 1, rect.height >= 1 else { return nil }
+        let scale = min(rect.width / source.width, rect.height / source.height)
+        func margin(_ available: CGFloat, _ wanted: CGFloat) -> CGFloat {
+            min(max(0, ((available - wanted) / 2).rounded()), ((available - 1) / 2).rounded(.down))
+        }
+        return rect.insetBy(dx: margin(rect.width, source.width * scale),
+                            dy: margin(rect.height, source.height * scale))
+    }
+
+    /// Resamples `image` to exactly fill its fitted rectangle, with Lanczos when shrinking. The
+    /// picture's edge pixels are extended before resampling, so its border keeps full strength
+    /// instead of fading into the fill.
+    private static func fitted(_ image: CIImage, in rect: CGRect) -> CIImage? {
+        let extent = image.extent
+        guard !extent.isInfinite, let target = fittedRect(for: extent.size, in: rect) else { return nil }
+        let scaleX = target.width / extent.width
+        let scaleY = target.height / extent.height
+        let clamped = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .clampedToExtent()
+        let scaled = min(scaleX, scaleY) < 1
+            ? clamped.applyingFilter("CILanczosScaleTransform", parameters: [
+                "inputScale": Double(scaleY),
+                "inputAspectRatio": Double(scaleX / scaleY),
+            ])
+            : clamped.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        return scaled.transformed(by: CGAffineTransform(translationX: target.minX, y: target.minY)).cropped(to: target)
+    }
+
+    /// Places the picture in an opaque frame whose aspect it does not share, or inside a matte.
+    private static func composeFill(_ graded: CIImage, size: CGSize, plan: Plan) -> CIImage {
         let bounds = CGRect(origin: .zero, size: size)
+        // Shows through any transparent pixels of the picture itself.
+        let backdrop = CIImage(color: jpegBackground(plan.jpegBackground)).cropped(to: bounds)
         switch plan.fill ?? .color {
         case .color:
-            let background = jpegBackground(plan.jpegBackground)
-            return engine.viewport(graded, size: size, zoom: 1, pan: .zero, background: background)
+            guard let picture = fitted(graded, in: bounds) else { return backdrop }
+            return picture.composited(over: backdrop).cropped(to: bounds)
         case .blur:
             let extent = graded.extent
-            guard extent.width > 0, extent.height > 0 else {
-                return CIImage(color: .black).cropped(to: bounds)
-            }
+            guard !extent.isInfinite, extent.width > 0, extent.height > 0,
+                  let picture = fitted(graded, in: bounds) else { return backdrop }
+            // The same picture scaled to cover the frame. Its edges are extended before the blur,
+            // so the frame edges stay as bright as the picture instead of fading toward black.
             let cover = max(size.width / extent.width, size.height / extent.height)
             let dx = (size.width - extent.width * cover) / 2 - extent.minX * cover
             let dy = (size.height - extent.height * cover) / 2 - extent.minY * cover
             let radius = max(1, max(size.width, size.height) * 0.04)
-            let covered = graded.transformed(by: CGAffineTransform(a: cover, b: 0, c: 0, d: cover, tx: dx, ty: dy))
+            let covered = graded.composited(over: CIImage(color: jpegBackground(plan.jpegBackground)).cropped(to: extent))
+                .transformed(by: CGAffineTransform(a: cover, b: 0, c: 0, d: cover, tx: dx, ty: dy))
                 .clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": radius])
                 .cropped(to: bounds)
             let darkened = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.35)).cropped(to: bounds)
                 .composited(over: covered)
-            guard let transform = GradeEngine.viewportTransform(for: extent, in: size, zoom: 1, pan: .zero) else {
-                return darkened
-            }
-            return graded.transformed(by: transform).composited(over: darkened).cropped(to: bounds)
+            return picture.composited(over: darkened).cropped(to: bounds)
         case .matte:
-            let matteColor = jpegBackground(plan.matteColor ?? plan.jpegBackground ?? "ffffff")
-            let background = CIImage(color: matteColor).cropped(to: bounds)
-            let borderFraction = min(0.20, max(0, plan.matteWidth ?? 0.04))
-            let border = min(size.width, size.height) * borderFraction
-            let inner = bounds.insetBy(dx: border, dy: border)
-            guard inner.width > 1, inner.height > 1,
-                  let transform = GradeEngine.viewportTransform(for: graded.extent, in: inner.size, zoom: 1, pan: .zero) else {
-                return engine.viewport(graded, size: size, zoom: 1, pan: .zero, background: matteColor)
-            }
-            let placed = graded.transformed(by: transform.concatenating(CGAffineTransform(translationX: inner.minX, y: inner.minY)))
-            return placed.composited(over: background).cropped(to: bounds)
+            let matte = CIImage(color: jpegBackground(plan.matteColor ?? defaultMatteColor)).cropped(to: bounds)
+            let border = matteBorder(for: size, plan: plan)
+            guard let picture = fitted(graded, in: bounds.insetBy(dx: border, dy: border)) else { return matte }
+            return picture.composited(over: matte).cropped(to: bounds)
         }
     }
 
@@ -719,16 +763,24 @@ extension ProductionExport {
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
             var crop: CGRect
+            var trims = aspect == "set" && targetAspect != nil
+            crop = grade.cropBounds(in: bounds)
             if aspect == "set", let targetAspect, let variant = grade.cropVariant(matchingAspect: targetAspect) {
-                crop = framing.pixels(framing.fit(variant))
-            } else {
-                crop = grade.cropBounds(in: bounds)
-                if aspect == "set", let targetAspect {
-                    let width = min(crop.width, crop.height * targetAspect).rounded(.down)
-                    let height = min(crop.height, crop.width / targetAspect).rounded(.down)
-                    crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
-                                  width: width, height: height)
+                // A saved crop is normalized to the canvas it was drawn on. If the geometry has changed since,
+                // its shape has drifted from the ratio it was saved for: trim a small drift like any other
+                // crop, and pass over a saved crop that no longer resembles its ratio at all.
+                let saved = framing.pixels(framing.fit(variant))
+                let drift = abs(saved.width / saved.height - targetAspect) / targetAspect
+                if drift <= 0.1 {
+                    crop = saved
+                    trims = drift > 0.005
                 }
+            }
+            if trims, let targetAspect {
+                let width = min(crop.width, crop.height * targetAspect).rounded(.down)
+                let height = min(crop.height, crop.width / targetAspect).rounded(.down)
+                crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
+                              width: width, height: height)
             }
             guard crop.width > 0, crop.height > 0 else { throw LuttyError.message("Export crop is empty.") }
 
@@ -869,6 +921,8 @@ extension ProductionExport {
                 throw LuttyError.message("Export dimensions exceed the pixel budget for this format.")
             }
             let stillFormat = MediaFormats.StillFormat(name: ext) ?? .jpeg
+            // Formats that keep transparency leave their padding transparent, so no fill applies.
+            let planFill = fill == .color || (!isVideo && stillFormat.preservesAlpha) ? nil : fill
             let normalizedCrop = CGRect(x: (crop.minX - canvas.minX) / canvas.width,
                                         y: (crop.minY - canvas.minY) / canvas.height,
                                         width: crop.width / canvas.width, height: crop.height / canvas.height)
@@ -878,8 +932,8 @@ extension ProductionExport {
                         backend: isVideo ? (ext == "mkv" ? "ffmpeg" : "avfoundation") : "imageio",
                         preservesAlpha: !isVideo && stillFormat.preservesAlpha,
                         jpegBackground: !isVideo && stillFormat == .jpeg ? (jpegBackground ?? "000000") : nil,
-                        fill: fill == .color ? nil : fill, matteWidth: fill == .matte ? matteWidth : nil,
-                        matteColor: fill == .matte ? matteColor : nil,
+                        fill: planFill, matteWidth: planFill == .matte ? (matteWidth ?? ProductionExport.defaultMatteWidth) : nil,
+                        matteColor: planFill == .matte ? (matteColor ?? ProductionExport.defaultMatteColor) : nil,
                         framesPerSecond: outputFPS, frameRate: outputRate, regridsFrameRate: regridsFrameRate,
                         duration: outputDuration, videoBitrate: bitrate,
                         audioBitrate: aac, audioMode: audioMode, jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,
