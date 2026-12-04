@@ -196,15 +196,18 @@ enum MatroskaMedia {
         let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                     appropriateFor: nil, create: true)
             .appending(path: "com.michaelburgess-d.lutty/matroska")
-        return try await cache.value(for: identity) {
+        let diskCache = MatroskaDiskCache(directory: directory)
+        return try await cache.value(for: identity, onHit: {
+            diskCache.reuse(key: identity, source: canonical)
+        }) {
             let inspection = try await inspect(canonical, ffprobe: tools.ffprobe)
             guard inspection.canPrepare, let video = inspection.primary else {
                 throw LuttyError.message("The primary MKV video track needs to be H.264 or HEVC.")
             }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            let output = directory.appending(path: identity + ".mov")
-            if FileManager.default.isReadableFile(atPath: output.path) {
+            let output = diskCache.outputURL(for: identity)
+            if diskCache.reuse(key: identity, source: canonical) {
                 return .init(url: output, warnings: inspection.warnings)
             }
             let working = directory.appending(path: UUID().uuidString + ".mov")
@@ -248,12 +251,7 @@ enum MatroskaMedia {
             guard try cacheKey(canonical, tools: tools) == identity else {
                 throw LuttyError.message("The MKV source changed during preparation. Reopen the updated clip.")
             }
-            do {
-                try ProductionExport.publish(working, to: output)
-            } catch {
-                // The CLI and app can race on the same original. Both stage and validate independently.
-                guard FileManager.default.isReadableFile(atPath: output.path) else { throw error }
-            }
+            try diskCache.install(working, key: identity, source: canonical)
             return .init(url: output, warnings: inspection.warnings)
         }
     }
@@ -334,11 +332,11 @@ private actor MatroskaPreparationCache {
     private var completed: [String: Prepared] = [:]
     private var flights: [String: Flight] = [:]
 
-    func value(for key: String, prepare: @escaping @Sendable () async throws -> Prepared) async throws -> Prepared {
+    func value(for key: String, onHit: @Sendable () -> Bool,
+               prepare: @escaping @Sendable () async throws -> Prepared) async throws -> Prepared {
         try Task.checkCancellation()
-        if let cached = completed[key], FileManager.default.isReadableFile(atPath: cached.url.path) {
-            return cached
-        }
+        if let cached = completed[key], onHit() { return cached }
+        completed[key] = nil
         let waiter = UUID()
         let result = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Prepared, Error>) in
@@ -381,5 +379,150 @@ private actor MatroskaPreparationCache {
             completed[key] = value
         }
         for waiter in flight.waiters.values { waiter.resume(with: result) }
+    }
+}
+
+struct MatroskaDiskCache: Sendable {
+    static let defaultByteLimit: Int64 = 10 * 1024 * 1024 * 1024
+
+    private struct Entry {
+        let key: String
+        let url: URL
+        let bytes: Int64
+        let date: Date
+    }
+
+    let directory: URL
+    let byteLimit: Int64
+
+    init(directory: URL, byteLimit: Int64 = defaultByteLimit) {
+        self.directory = directory
+        self.byteLimit = max(0, byteLimit)
+    }
+
+    func outputURL(for key: String) -> URL {
+        directory.appending(path: key + ".mov")
+    }
+
+    func sourceURL(for key: String) -> URL {
+        directory.appending(path: key + ".source")
+    }
+
+    func reuse(key: String, source: URL) -> Bool {
+        (try? locked {
+            guard FileManager.default.isReadableFile(atPath: outputURL(for: key).path) else { return false }
+            recordUse(key: key, source: source)
+            return true
+        }) ?? false
+    }
+
+    func install(_ staging: URL, key: String, source: URL) throws {
+        try locked {
+            let output = outputURL(for: key)
+            if !FileManager.default.isReadableFile(atPath: output.path) {
+                try ProductionExport.publish(staging, to: output)
+            }
+            recordUse(key: key, source: source)
+        }
+    }
+
+    private func recordUse(key: String, source: URL) {
+        touchFile(outputURL(for: key))
+        let sidecar = sourceURL(for: key)
+        if !FileManager.default.fileExists(atPath: sidecar.path) {
+            try? Data(source.path.utf8).write(to: sidecar, options: .atomic)
+        }
+        // Keep the file being handed to AVFoundation even if it alone exceeds the budget.
+        try? pruneUnlocked(protecting: key)
+    }
+
+    private func pruneUnlocked(protecting protectedKey: String) throws {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        let contents = try FileManager.default.contentsOfDirectory(at: directory,
+                                                                   includingPropertiesForKeys: Array(keys),
+                                                                   options: .skipsHiddenFiles)
+        var entries: [Entry] = []
+        var sidecars: [String: URL] = [:]
+        for url in contents {
+            let stem = url.deletingPathExtension().lastPathComponent
+            guard isCacheKey(stem) else { continue }
+            let values = try? url.resourceValues(forKeys: keys)
+            guard values?.isRegularFile == true, values?.isSymbolicLink != true else { continue }
+            switch url.pathExtension {
+            case "mov":
+                entries.append(Entry(key: stem, url: url, bytes: Int64(values?.fileSize ?? 0),
+                                     date: values?.contentModificationDate ?? .distantPast))
+            case "source":
+                sidecars[stem] = url
+            default:
+                break
+            }
+        }
+
+        let files = FileManager.default
+        var remaining: [Entry] = []
+        var survivingKeys = Set<String>()
+        var totalBytes: Int64 = 0
+        for entry in entries {
+            let sourcePath = sidecars[entry.key].flatMap {
+                try? String(contentsOf: $0, encoding: .utf8)
+            }
+            // Older cache files have no source record. Reusing one records its source.
+            let sourceExists = sourcePath.map { files.fileExists(atPath: $0) } ?? false
+            if entry.key != protectedKey, !sourceExists,
+               (try? files.removeItem(at: entry.url)) != nil { continue }
+            remaining.append(entry)
+            survivingKeys.insert(entry.key)
+            totalBytes += entry.bytes
+        }
+
+        let evictionOrder = remaining.sorted {
+            if $0.date != $1.date { return $0.date < $1.date }
+            return $0.key < $1.key
+        }
+        for entry in evictionOrder where totalBytes > byteLimit && entry.key != protectedKey {
+            if (try? files.removeItem(at: entry.url)) != nil {
+                survivingKeys.remove(entry.key)
+                totalBytes -= entry.bytes
+            }
+        }
+
+        for (key, sidecar) in sidecars where !survivingKeys.contains(key) {
+            try? files.removeItem(at: sidecar)
+        }
+    }
+
+    private func isCacheKey(_ stem: String) -> Bool {
+        stem.count == 64 && stem.allSatisfy(\.isHexDigit)
+    }
+
+    private func touchFile(_ url: URL) {
+        let descriptor = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        }
+        guard descriptor >= 0 else { return }
+        defer { close(descriptor) }
+        _ = futimens(descriptor, nil)
+    }
+
+    private func locked<T>(_ operation: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let lock = directory.appending(path: ".lock")
+        let descriptor = lock.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return open(path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
+        }
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw POSIXError(.EPERM)
+        }
+        while flock(descriptor, LOCK_EX) != 0 {
+            if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        return try operation()
     }
 }

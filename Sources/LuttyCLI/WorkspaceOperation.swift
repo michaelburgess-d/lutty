@@ -265,7 +265,10 @@ struct WorkspaceOperation {
             let targets = try state.scope(command["scope"] ?? "current")
             let include = command["include-input"] != nil
             let changes = targets.filter {
-                include && GradeEngine.isVideo(URL(fileURLWithPath: $0)) && (state.decision($0).input != source.input || state.decision($0).inputLut != source.inputLut)
+                let target = state.decision($0)
+                return include && GradeEngine.isVideo(URL(fileURLWithPath: $0)) &&
+                    (target.input != source.input || target.inputLut != source.inputLut ||
+                        (target.rendering ?? "standard") != (source.rendering ?? "standard"))
             }
             let changedInputs = Set(changes)
             if command["dry-run"] != nil {
@@ -277,7 +280,11 @@ struct WorkspaceOperation {
                 target.strength = source.strength
                 target.styleLayers = source.styleLayers
                 target.auto = source.auto
-                if changedInputs.contains(file) { target.input = source.input; target.inputLut = source.inputLut }
+                if changedInputs.contains(file) {
+                    target.input = source.input
+                    target.inputLut = source.inputLut
+                    target.rendering = source.rendering
+                }
                 state.decisions[file] = target
             }
             return (["targets": targets, "inputChanges": changes], state)
@@ -302,6 +309,10 @@ struct WorkspaceOperation {
                 }
                 grade.inputLut = selected.path
             } else { grade.inputLut = nil }
+            if let rendering = command["rendering"] {
+                guard profile != "display" else { throw CLIError.usage("Rendering applies to S-Log3 input.") }
+                grade.rendering = try command.choice(rendering, from: LogRendering.allCases.map(\.rawValue), label: "rendering")
+            }
             grade.input = profile == "display" ? "display" : profile == "slog3-cine" ? "slog3Cine" : "slog3Gamut3"
         case "grade auto":
             let mode = try command.choice(args[0], from: ["off", "default", "auto", "color", "tone"], label: "Auto mode")
@@ -715,11 +726,10 @@ struct WorkspaceOperation {
         case "timeline split":
             let time = try command.number(args[0], in: 0...timeline.duration(sourceDuration: sourceDuration), label: "time")
             let frames = try await VideoFrameTimeline.load(from: video)
-            guard let snapped = try await frames.nearestCut(to: time, edits: timeline, sourceDuration: sourceDuration),
-                  let split = timeline.split(at: snapped, sourceDuration: sourceDuration) else {
+            guard let split = try await timeline.split(at: time, using: frames) else {
                 throw CLIError.usage("Split inside a playable section.")
             }
-            newSection = split
+            newSection = split.id
         case "timeline delete":
             guard let segment = UUID(uuidString: args[0]) else { throw CLIError.usage("Use the section ID from timeline list.") }
             timeline.rippleDelete = command["keep-gap"] == nil

@@ -89,6 +89,20 @@ import Testing
     #expect(result.styleLayers.first?.styleKey == moved.path)
 }
 
+@Test func automationRecordsAndReplaysTheLogRendering() throws {
+    var before = Grade()
+    before.input = .slog3Cine
+    var after = before
+    after.rendering = .punchy
+    let step = try #require(try AutomationStep.capture(before: before, after: after, title: "Punchy"))
+    let encoded = try JSONEncoder().encode(AutomationWorkflow(name: "Rendering", steps: [step]))
+    let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
+    let result = try decoded.prepared(availableStyles: [:]).apply(to: before, isVideo: true)
+    #expect(result.rendering == .punchy)
+    #expect(result.input == .slog3Cine)
+    #expect(try AutomationStep.capture(before: after, after: after, title: "Nothing") == nil)
+}
+
 @Test func automationReplaysTimelineOperationsInSourceTime() throws {
     let start = Grade()
     var cut = start

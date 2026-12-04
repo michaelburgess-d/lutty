@@ -51,8 +51,7 @@ actor StyleThumbnailRenderer {
         if let currentPhoto, currentPhoto.revision == photo.revision { return currentPhoto.image }
         let size = photo.image.extent.size
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
-        let scale = min(1, 260 / max(size.width, size.height))
-        let resized = photo.image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let resized = PreviewMedia.scaled(photo.image, longEdge: 260)
         guard let bitmap = engine.context.createCGImage(resized, from: resized.extent,
                                                         format: .RGBA8, colorSpace: GradeEngine.sRGB) else { return nil }
         let image = CIImage(cgImage: bitmap)

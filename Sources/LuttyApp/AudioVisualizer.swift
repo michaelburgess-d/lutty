@@ -1,30 +1,39 @@
 import LuttyCore
+import QuartzCore
 import SwiftUI
 
 /// Stereo signal view for the bottom of the Audio inspector.
 ///
-/// Everything drawn comes from `Workspace.audioWaveform` (per-bin sample peaks of the edited
-/// timeline's primary audio track) sampled at the playhead. It is not a live meter: the peak
-/// bars show the decoded peak envelope under the playhead, before gain, EQ, loudness and
-/// noise-reduction adjustments.
+/// The scrolling scope and overview draw `Workspace.audioWaveform` (per-bin timeline peaks for
+/// visual navigation). The peak meters on the right read live post-processing output levels from
+/// `Workspace.audioPlaybackSession` (after EQ, gain, normalization, denoise, and the limiter).
 struct AudioVisualizer: View {
     @ObservedObject var workspace: Workspace
     @StateObject private var clock = AudioVisualizerClock()
+    @StateObject private var meterState = AudioLiveMeterState()
 
     var body: some View {
         let edits = workspace.grade.audio
         let transportRunning = workspace.playing && !workspace.scrubbing
         let active = workspace.playing || workspace.scrubbing
         let waveform = edits.removed ? nil : workspace.audioWaveform
-        TimelineView(AudioVisualizerSchedule(live: active && waveform != nil)) { context in
+        let mono = (waveform?.channelCount ?? workspace.audioChannelCount) == 1
+        let hasAudio = waveform != nil || workspace.audioPlaybackSession != nil
+        TimelineView(AudioVisualizerSchedule(live: active && hasAudio)) { context in
             let rate = transportRunning && workspace.speed > 0 && workspace.speed <= 3 ? workspace.speed : nil
+            let metering = rate != nil && !edits.muted && !edits.removed
+            let meter = meterState.sample(
+                reading: metering ? workspace.audioPlaybackSession?.pollMeter() : nil,
+                playing: metering
+            )
             AudioVisualizerCanvas(
                 waveform: waveform,
                 time: clock.time(raw: workspace.playhead, at: context.date, rate: rate, duration: workspace.duration),
                 duration: workspace.duration,
                 active: active,
-                leftMuted: edits.muted || edits.leftMuted,
-                rightMuted: edits.muted || edits.rightMuted || (waveform?.channelCount == 1 && edits.leftMuted))
+                leftMuted: edits.muted || edits.leftMuted || (mono && edits.rightMuted),
+                rightMuted: edits.muted || edits.rightMuted || (mono && edits.leftMuted),
+                liveMeter: meter)
                 .equatable()
         }
         .frame(minHeight: 84, idealHeight: 116, maxHeight: 116)
@@ -40,8 +49,70 @@ struct AudioVisualizer: View {
             return workspace.audioLaneStatus.isEmpty ? "No audio" : workspace.audioLaneStatus
         }
         guard let waveform else { return workspace.audioLaneStatus.isEmpty ? "Reading audio" : workspace.audioLaneStatus }
-        let layout = waveform.channelCount == 1 ? "Mono" : "Stereo"
+        let layout = switch waveform.channelCount {
+        case 1: "Mono"
+        case 2: "Stereo"
+        default: "\(waveform.channelCount)-channel"
+        }
         return "\(layout) waveform, \(workspace.playing ? "playing" : "paused")"
+    }
+}
+
+/// Ballistics and peak-hold state for the live post-processing output meters.
+private final class AudioLiveMeterState: ObservableObject {
+    private var leftLevel = 0.0
+    private var rightLevel = 0.0
+    private var leftHold = 0.0
+    private var rightHold = 0.0
+    private var leftHoldTime = 0.0
+    private var rightHoldTime = 0.0
+    private var limitingUntil = 0.0
+    private var clippedUntil = 0.0
+    private var lastTick = 0.0
+
+    func sample(reading: AudioMeterReading?, playing: Bool) -> AudioVisualizerCanvas.LiveMeter {
+        let now = CACurrentMediaTime()
+        let dt = lastTick > 0 ? min(0.1, max(0, now - lastTick)) : 1.0 / 30.0
+        lastTick = now
+
+        if playing, let reading, now - reading.timestamp < 0.25 {
+            let l = AudioVisualizerCanvas.display(reading.leftPeak)
+            let r = AudioVisualizerCanvas.display(reading.rightPeak)
+            leftLevel = max(l, max(0, leftLevel - dt * 0.55))
+            rightLevel = max(r, max(0, rightLevel - dt * 0.55))
+            if leftLevel >= leftHold {
+                leftHold = leftLevel
+                leftHoldTime = now
+            } else if now - leftHoldTime > 1.5 {
+                leftHold = max(leftLevel, leftHold - dt * 0.35)
+            }
+            if rightLevel >= rightHold {
+                rightHold = rightLevel
+                rightHoldTime = now
+            } else if now - rightHoldTime > 1.5 {
+                rightHold = max(rightLevel, rightHold - dt * 0.35)
+            }
+            if reading.limiting { limitingUntil = now + 0.8 }
+            if reading.clipped { clippedUntil = now + 1.5 }
+        } else {
+            let decay = dt * 1.4
+            leftLevel = max(0, leftLevel - decay)
+            rightLevel = max(0, rightLevel - decay)
+            leftHold = max(leftLevel, leftHold - decay)
+            rightHold = max(rightLevel, rightHold - decay)
+            if !playing {
+                limitingUntil = 0
+                clippedUntil = 0
+            }
+        }
+        return AudioVisualizerCanvas.LiveMeter(
+            leftLevel: leftLevel,
+            rightLevel: rightLevel,
+            leftHold: leftHold,
+            rightHold: rightHold,
+            limiting: now < limitingUntil,
+            clipped: now < clippedUntil
+        )
     }
 }
 
@@ -78,16 +149,27 @@ private struct AudioVisualizerSchedule: TimelineSchedule {
 }
 
 struct AudioVisualizerCanvas: View, Equatable {
+    struct LiveMeter: Equatable {
+        let leftLevel: Double
+        let rightLevel: Double
+        let leftHold: Double
+        let rightHold: Double
+        let limiting: Bool
+        let clipped: Bool
+    }
+
     let waveform: StereoWaveform?
     let time: Double
     let duration: Double
     let active: Bool
     let leftMuted: Bool
     let rightMuted: Bool
+    let liveMeter: LiveMeter
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.time == rhs.time && lhs.duration == rhs.duration && lhs.active == rhs.active &&
             lhs.leftMuted == rhs.leftMuted && lhs.rightMuted == rhs.rightMuted &&
+            lhs.liveMeter == rhs.liveMeter &&
             lhs.waveform?.channelCount == rhs.waveform?.channelCount &&
             lhs.waveform?.left == rhs.waveform?.left && lhs.waveform?.right == rhs.waveform?.right
     }
@@ -130,7 +212,7 @@ struct AudioVisualizerCanvas: View, Equatable {
                                              startPoint: CGPoint(x: main.maxX - fade, y: 0),
                                              endPoint: CGPoint(x: main.maxX, y: 0)))
         }
-        drawMeters(in: &context, rect: meters, channels: channels)
+        drawMeters(in: &context, rect: meters)
         drawOverview(in: &context, rect: overview, channels: channels)
     }
 
@@ -231,9 +313,9 @@ struct AudioVisualizerCanvas: View, Equatable {
         context.stroke(grid, with: .color(.white.opacity(0.045)), lineWidth: 1)
     }
 
-    // MARK: Peak envelope bars
+    // MARK: Live post-processing output meters
 
-    private func drawMeters(in context: inout GraphicsContext, rect: CGRect, channels: Channels?) {
+    private func drawMeters(in context: inout GraphicsContext, rect: CGRect) {
         let gap: CGFloat = 3
         let barWidth = (rect.width - gap) / 2
         let bars = [CGRect(x: rect.minX, y: rect.minY, width: barWidth, height: rect.height),
@@ -241,28 +323,19 @@ struct AudioVisualizerCanvas: View, Equatable {
         let segment: CGFloat = 3
         let segmentGap: CGFloat = 1
 
-        var levels: [(level: Double, hold: Double)?] = [nil, nil]
-        if let channels, active, time >= 0, time <= duration {
-            let binSeconds = duration / Double(channels.count)
-            let position = time / binSeconds - 0.5
-            let holdFrom = max(0, Int(floor((time - 1.5) / binSeconds)))
-            let holdTo = min(channels.count - 1, max(holdFrom, Int(floor(time / binSeconds))))
-            for (index, samples) in [channels.left, channels.right].enumerated() {
-                let level = Self.display(Self.sample(samples, at: position, inRange: true))
-                let hold = Self.display(samples[holdFrom...holdTo].max() ?? 0)
-                levels[index] = (level, max(level, hold))
-            }
-        }
+        let levels: [(level: Double, hold: Double)] = [
+            (liveMeter.leftLevel, liveMeter.leftHold),
+            (liveMeter.rightLevel, liveMeter.rightHold),
+        ]
 
         for (index, bar) in bars.enumerated() {
-            let muted = index == 0 ? leftMuted : rightMuted
             var y = bar.maxY - segment
             var unlit = Path()
             var lit = Path()
-            let litHeight = CGFloat(levels[index]?.level ?? 0) * bar.height
+            let litHeight = CGFloat(levels[index].level) * bar.height
             while y >= bar.minY - 0.01 {
                 let cell = CGRect(x: bar.minX, y: y, width: bar.width, height: segment)
-                if !muted, bar.maxY - y <= litHeight + segment * 0.5, litHeight > 0 {
+                if bar.maxY - y <= litHeight + segment * 0.5, litHeight > 0 {
                     lit.addRoundedRect(in: cell, cornerSize: CGSize(width: 0.8, height: 0.8))
                 } else {
                     unlit.addRoundedRect(in: cell, cornerSize: CGSize(width: 0.8, height: 0.8))
@@ -272,11 +345,19 @@ struct AudioVisualizerCanvas: View, Equatable {
             context.fill(unlit, with: .color(.white.opacity(0.06)))
             context.fill(lit, with: .linearGradient(Palette.meter, startPoint: CGPoint(x: 0, y: bar.maxY),
                                                     endPoint: CGPoint(x: 0, y: bar.minY)))
-            if !muted, let hold = levels[index]?.hold, hold > 0.02 {
+            let hold = levels[index].hold
+            if hold > 0.02 {
                 let holdY = max(bar.minY, bar.maxY - CGFloat(hold) * bar.height)
                 context.fill(Path(CGRect(x: bar.minX, y: holdY, width: bar.width, height: 1.5)),
                              with: .color(Self.meterColor(at: hold)))
             }
+        }
+
+        // Latching clip / limiter-engaged cap at the top of the meters.
+        if liveMeter.clipped || liveMeter.limiting {
+            let capColor = liveMeter.clipped ? Palette.hot : Palette.warm
+            let cap = CGRect(x: rect.minX, y: rect.minY - 3, width: rect.width, height: 2)
+            context.fill(Path(roundedRect: cap, cornerRadius: 1), with: .color(capColor))
         }
 
         // Unlabelled reference ticks at -6, -12, -24 and -36 dBFS.

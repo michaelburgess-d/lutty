@@ -14,6 +14,7 @@ struct Decision: Codable {
     var geometry: PictureGeometry?
     var auto = "default"
     var inputLut: String?
+    var rendering: String?
     var picture: PictureAdjustments?
     var styleLayers: [StyleLayerDecision]?
     var textOverlays: [TextOverlay]?
@@ -42,6 +43,7 @@ struct Decision: Codable {
         }
         grade.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
         grade.input = InputProfile(rawValue: input) ?? .display
+        grade.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         grade.strength = strength
         if let named = FrameCrop(rawValue: crop == "original" ? "Original" : crop) {
             grade.crop = named
@@ -274,7 +276,7 @@ struct WorkspaceState: Codable {
         }
     }
 
-    private static let lookExtensions: Set<String> = ["cube", "3dl", "png", "xmp", "dtstyle", "pp3", "icc", "look", "drx"]
+    private static let lookExtensions = Cube.supportedExtensions.union(["icc", "look", "drx"])
 
     private static func lookFiles(in folder: URL) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
@@ -288,6 +290,7 @@ struct WorkspaceState: Codable {
             let url = URL(fileURLWithPath: Self.path(path))
             return try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true ? Self.lookFiles(in: url) : [url]
         }
+        let library = styleURLs + files
         for url in files {
             let path = url.path
             let kind = url.pathExtension.lowercased()
@@ -295,9 +298,9 @@ struct WorkspaceState: Codable {
             let entry: Look
             if Cube.supportedExtensions.contains(kind) {
                 do {
-                    let cube = try Cube(file: url, library: styleURLs + files)
+                    let cube = try Cube(file: url, library: library)
                     guard role != "input" || cube.canBeTechnical else {
-                        throw LuttyError.message("Input styles require a .cube transform.")
+                        throw LuttyError.message("Input styles require a .cube, .clf, or .ctf transform.")
                     }
                     entry = Look(path: path, title: cube.title, status: cube.status, reason: nil,
                                  role: role, gamut: gamut, applied: cube.applied, skipped: cube.skipped)

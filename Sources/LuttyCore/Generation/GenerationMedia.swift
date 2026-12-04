@@ -47,14 +47,47 @@ enum GenerationMedia {
         return "data:\(mime);base64,\((bytes as Data).base64EncodedString())"
     }
 
-    static func frameReference(_ file: URL, frame: GenerationReference.VideoFrame) async throws -> String {
-        let decoded = try await VideoScrubber(source: file, longEdge: 1600, input: frame.input)
-            .frame(at: frame.seconds, precision: .exact)
+    static func grade(for frame: GenerationReference.VideoFrame) throws -> Grade {
+        guard frame.seconds.isFinite, frame.seconds >= 0,
+              frame.exposure.isFinite, frame.warmth.isFinite else {
+            throw GenerationError.invalidRequest("Choose a valid video frame reference.")
+        }
         var grade = Grade()
         grade.input = frame.input
+        grade.rendering = frame.rendering
         grade.autoMode = .off
+        grade.picture.exposure = frame.exposure
+        grade.picture.warmth = frame.warmth
+        if let lutURL = frame.technicalLUT {
+            guard lutURL.isFileURL else {
+                throw GenerationError.invalidRequest("Technical LUT must be a local file.")
+            }
+            if frame.input.isLog {
+                let cube: Cube
+                do { cube = try Cube(file: lutURL) }
+                catch { throw GenerationError.invalidRequest("Could not load the technical LUT for the reference frame.") }
+                guard cube.canBeTechnical else {
+                    throw GenerationError.invalidRequest("Choose a supported technical LUT for the reference frame.")
+                }
+                grade.technicalLook = cube
+            }
+        }
+        return grade
+    }
+
+    static func renderedFrame(_ file: URL, frame: GenerationReference.VideoFrame,
+                              engine: GradeEngine = GradeEngine()) async throws -> CIImage {
+        let grade = try Self.grade(for: frame)
+        let timeline = try await VideoFrameTimeline.load(from: file)
+        let decoded = try await timeline.frame(at: frame.seconds, input: grade.input)
+        let rendered = engine.render(decoded.image, with: grade, includeText: false)
+        return PreviewMedia.scaled(rendered, longEdge: 1600)
+    }
+
+    static func frameReference(_ file: URL, frame: GenerationReference.VideoFrame) async throws -> String {
         let engine = GradeEngine()
-        return try imageReference(engine.render(decoded.image, with: grade), context: engine.context)
+        let rendered = try await renderedFrame(file, frame: frame, engine: engine)
+        return try imageReference(rendered, context: engine.context)
     }
 
     private static func imageReference(_ pixels: CIImage, context: CIContext) throws -> String {

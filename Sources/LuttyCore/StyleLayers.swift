@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import Foundation
+import simd
 
 public enum StyleMaskMode: String, Codable, CaseIterable, Sendable {
     case whole
@@ -92,6 +93,8 @@ extension GradeEngine {
     public func applyStyleLayers(
         _ source: CIImage,
         layers: [StyleLayerDecision],
+        at time: Double? = nil,
+        cropBounds: CGRect? = nil,
         resolve: (String) -> Cube?
     ) -> CIImage {
         var image = source
@@ -107,7 +110,9 @@ extension GradeEngine {
                 mask = nil
             }
             var styled = style.apply(to: image, strength: strength)
-            if let texture = layer.texture { styled = texture.apply(to: styled, strength: strength) }
+            if let texture = layer.texture {
+                styled = texture.apply(to: styled, strength: strength, at: time, referenceBounds: cropBounds)
+            }
             if let mask {
                 image = styled.applyingFilter("CIBlendWithMask", parameters: [
                     "inputBackgroundImage": image,
@@ -121,7 +126,7 @@ extension GradeEngine {
     }
 }
 
-private final class StyleMaskCache: Sendable {
+final class StyleMaskCache: Sendable {
     static let shared = StyleMaskCache()
 
     private let storage = Storage()
@@ -129,7 +134,7 @@ private final class StyleMaskCache: Sendable {
     func mask(for layer: StyleLayerDecision, extent: CGRect) -> CIImage? {
         guard !layer.strokes.isEmpty, !extent.isInfinite, !extent.isEmpty,
               extent.width.isFinite, extent.height.isFinite else { return nil }
-        let scale = min(1, 768 / max(extent.width, extent.height))
+        let scale = min(1, 1024 / max(extent.width, extent.height))
         let width = max(1, Int((extent.width * scale).rounded()))
         let height = max(1, Int((extent.height * scale).rounded()))
         let key = "\(layer.id.uuidString)/\(width)x\(height)" as NSString
@@ -140,57 +145,122 @@ private final class StyleMaskCache: Sendable {
             guard let newBitmap = Self.draw(layer.strokes, width: width, height: height) else { return nil }
             let entry = Entry(strokes: layer.strokes, bitmap: newBitmap)
             let pointCount = layer.strokes.reduce(0) { $0 + $1.points.count }
-            storage.cache.setObject(entry, forKey: key, cost: width * height + pointCount * MemoryLayout<StyleMaskPoint>.stride)
+            storage.cache.setObject(
+                entry, forKey: key,
+                cost: width * height * MemoryLayout<UInt16>.stride + pointCount * MemoryLayout<StyleMaskPoint>.stride
+            )
             bitmap = newBitmap
         }
         return CIImage(cgImage: bitmap, options: [.colorSpace: NSNull()])
+            .clampedToExtent()
             .transformed(by: CGAffineTransform(a: extent.width / CGFloat(width), b: 0, c: 0,
                                               d: extent.height / CGFloat(height), tx: extent.minX, ty: extent.minY))
+            .cropped(to: extent)
     }
 
     private static func draw(_ strokes: [StyleBrushStroke], width: Int, height: Int) -> CGImage? {
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
-                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
-        context.setFillColor(gray: 0, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
+        var mask = [Float](repeating: 0, count: width * height)
+        let shortEdge = Double(min(width, height))
+
         for stroke in strokes {
             guard stroke.radius.isFinite, stroke.radius > 0 else { continue }
-            let points = stroke.points.compactMap { point -> CGPoint? in
+            let points: [SIMD2<Float>] = stroke.points.compactMap { point in
                 guard point.x.isFinite, point.y.isFinite else { return nil }
-                return CGPoint(x: PictureAdjustments.clamp(point.x, to: 0...1) * Double(width),
-                               y: PictureAdjustments.clamp(point.y, to: 0...1) * Double(height))
+                let x = PictureAdjustments.clamp(point.x, to: 0...1)
+                let y = PictureAdjustments.clamp(point.y, to: 0...1)
+                // The bitmap's first row is at the top. Stroke coordinates start at the bottom.
+                return SIMD2(Float(x * Double(width)), Float((1 - y) * Double(height)))
             }
             guard let first = points.first else { continue }
-            let path = CGMutablePath()
-            path.addLines(between: points)
-            let radius = min(0.5, stroke.radius) * Double(min(width, height))
-            let hardness = PictureAdjustments.clamp(stroke.hardness, to: 0...1)
-            let featherWidth = radius * PictureAdjustments.clamp(stroke.feather ?? 0, to: 0...1)
-            let outerRadius = radius + featherWidth
-            let softWidth = radius * (1 - hardness) + featherWidth
-            let bandLimit = featherWidth > 0 ? 24 : 12
-            let bands = max(1, min(bandLimit, Int(ceil(softWidth))))
-            let color: CGFloat = stroke.erases ? 0 : 1
-            for band in 1...bands {
-                let inset = Double(band) / Double(bands)
-                let alpha = 1 / CGFloat(bands - band + 1)
-                let bandRadius = max(0.5, outerRadius - softWidth * inset)
-                if points.count == 1 {
-                    context.setFillColor(gray: color, alpha: alpha)
-                    context.fillEllipse(in: CGRect(x: first.x - bandRadius, y: first.y - bandRadius,
-                                                  width: 2 * bandRadius, height: 2 * bandRadius))
-                } else {
-                    context.setStrokeColor(gray: color, alpha: alpha)
-                    context.setLineWidth(2 * bandRadius)
-                    context.addPath(path)
-                    context.strokePath()
+
+            let radius = Float(min(0.5, stroke.radius) * shortEdge)
+            let hardness = Float(PictureAdjustments.clamp(stroke.hardness, to: 0...1))
+            let feather = Float(PictureAdjustments.clamp(stroke.feather ?? 0, to: 0...1))
+            let core = radius * hardness
+            let edge = max(0.5, radius * (1 + feather))
+            // A one-pixel transition also antialiases a hard brush.
+            let inner = min(core, max(0, edge - 0.5))
+            let outer = max(edge, inner + 1)
+            let innerSquared = inner * inner
+            let outerSquared = outer * outer
+
+            func columns(_ lower: Float, _ upper: Float) -> ClosedRange<Int> {
+                max(0, Int(floor(lower - outer)))...min(width - 1, Int(ceil(upper + outer)))
+            }
+            func rows(_ lower: Float, _ upper: Float) -> ClosedRange<Int> {
+                max(0, Int(floor(lower - outer)))...min(height - 1, Int(ceil(upper + outer)))
+            }
+
+            var lower = first
+            var upper = first
+            for point in points.dropFirst() {
+                lower = simd_min(lower, point)
+                upper = simd_max(upper, point)
+            }
+            let columnsInStroke = columns(lower.x, upper.x)
+            let rowsInStroke = rows(lower.y, upper.y)
+            let boxWidth = columnsInStroke.count
+            let firstColumn = columnsInStroke.lowerBound
+            let firstRow = rowsInStroke.lowerBound
+            var distances = [Float](repeating: outerSquared, count: boxWidth * rowsInStroke.count)
+
+            // Find the distance to the nearest point on the polyline. Applying
+            // coverage once per stroke keeps overlapping segments from building opacity.
+            var start = first
+            for end in points.count == 1 ? points[...] : points.dropFirst() {
+                let segment = end - start
+                let lengthSquared = simd_length_squared(segment)
+                let inverseLengthSquared = lengthSquared > 1e-8 ? 1 / lengthSquared : 0
+                let segmentColumns = columns(min(start.x, end.x), max(start.x, end.x))
+                let segmentRows = rows(min(start.y, end.y), max(start.y, end.y))
+                for row in segmentRows {
+                    let rowOffset = (row - firstRow) * boxWidth
+                    for column in segmentColumns {
+                        let index = rowOffset + column - firstColumn
+                        if distances[index] <= innerSquared { continue }
+                        let offset = SIMD2(Float(column) + 0.5, Float(row) + 0.5) - start
+                        let t = min(1, max(0, simd_dot(offset, segment) * inverseLengthSquared))
+                        let distanceSquared = simd_length_squared(offset - t * segment)
+                        distances[index] = min(distances[index], distanceSquared)
+                    }
+                }
+                start = end
+            }
+
+            let inverseSpan = 1 / (outer - inner)
+            let target: Float = stroke.erases ? 0 : 1
+            for row in rowsInStroke {
+                let distanceRow = (row - firstRow) * boxWidth
+                for column in columnsInStroke {
+                    let distanceSquared = distances[distanceRow + column - firstColumn]
+                    if distanceSquared >= outerSquared { continue }
+                    let t = max(0, (distanceSquared.squareRoot() - inner) * inverseSpan)
+                    let coverage = 1 - t * t * (3 - 2 * t)
+                    let index = row * width + column
+                    mask[index] += coverage * (target - mask[index])
                 }
             }
         }
-        return context.makeImage()
+
+        let pixels = mask.map { UInt16((min(1, max(0, $0)) * 65535).rounded()) }
+        let data = pixels.withUnsafeBytes { Data($0) }
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        let byteOrder: CGBitmapInfo = (Int(CFByteOrderGetCurrent()) == Int(CFByteOrderLittleEndian.rawValue))
+            ? .byteOrder16Little : .byteOrder16Big
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | byteOrder.rawValue)
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 16,
+            bitsPerPixel: 16,
+            bytesPerRow: width * MemoryLayout<UInt16>.stride,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
     }
 
     private final class Storage: @unchecked Sendable {

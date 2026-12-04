@@ -171,6 +171,17 @@ def grade_and_view(cli, root):
     cli.call("view", "render", moved, "--width", 640, "--height", 480)
     assert digest(render) != digest(moved)
     assert cli.call("view", "zoom", "fit")["pan"] == [0, 0]
+    renderings = {}
+    for rendering in ("neutral", "standard", "punchy"):
+        assert cli.call("grade", "input", "slog3-cine", "--rendering", rendering)["rendering"] == rendering
+        renderings[rendering] = root / f"{rendering}.png"
+        cli.call("look", "compare", "normalized", renderings[rendering])
+    assert len({digest(path) for path in renderings.values()}) == 3
+    assert digest(renderings["standard"]) == digest(normalized)
+    assert cli.call("grade", "input", "slog3-gamut3")["rendering"] == "punchy"
+    cli.call("grade", "input", "slog3-cine", "--rendering", "vivid", expected=("E_USAGE", 2))
+    cli.call("grade", "input", "display", "--rendering", "punchy", expected=("E_USAGE", 2))
+    cli.call("grade", "input", "slog3-cine", "--rendering", "standard")
     cli.call("look", "remove", "Warm")
     assert cli.call("grade", "show").get("look") is None
 

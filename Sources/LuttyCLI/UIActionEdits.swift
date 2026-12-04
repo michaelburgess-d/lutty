@@ -89,10 +89,9 @@ struct UIActionEdits {
         lengths[file] = length
         let previous = try grade(for: file, in: state)
         var next = previous
-        guard let cut = try await frames.nearestCut(to: time, edits: next.timeline, sourceDuration: length),
-              next.timeline.split(at: cut, sourceDuration: length) != nil else { return nil }
+        guard let cut = try await next.timeline.split(at: time, using: frames) else { return nil }
         record(file, previous: previous, next: next, label: "Split Section", scope: .timeline)
-        return cut
+        return cut.time.seconds
     }
 
     mutating func deleteSection(at time: Double, ripple: Bool, in state: WorkspaceState) async throws -> Double? {

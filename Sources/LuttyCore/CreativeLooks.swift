@@ -53,19 +53,40 @@ struct CreativePreset {
         ]) ?? image
     }
 
-    private static let kernel = CIColorKernel(source: """
+    private static let kernel = CIColorKernel(source: StyleKernels.rec709 + """
+        float cbrtSafe(float x) {
+            return x > 0.0 ? pow(x, 1.0 / 3.0) : 0.0;
+        }
+        float skinKey(vec3 encodedRGB) {
+            vec3 lin = linearRGB(max(encodedRGB, vec3(0.0)));
+            float l = 0.4122214708 * lin.r + 0.5363325363 * lin.g + 0.0514459929 * lin.b;
+            float m = 0.2119034982 * lin.r + 0.6806995451 * lin.g + 0.1073969566 * lin.b;
+            float s = 0.0883024619 * lin.r + 0.2817188376 * lin.g + 0.6299787005 * lin.b;
+            float lc = cbrtSafe(l);
+            float mc = cbrtSafe(m);
+            float sc = cbrtSafe(s);
+            float lightness = 0.2104542553 * lc + 0.7936177850 * mc - 0.0040720468 * sc;
+            float a = 1.9779984951 * lc - 2.4285922050 * mc + 0.4505937099 * sc;
+            float b = 0.0259040371 * lc + 0.7827717662 * mc - 0.8086757660 * sc;
+            float chroma = length(vec2(a, b));
+            if (lightness <= 0.0 || chroma <= 0.0) { return 0.0; }
+            float hue = atan(b, a) * 57.2957795;
+            float hueWeight = smoothstep(18.0, 34.0, hue) * (1.0 - smoothstep(60.0, 76.0, hue));
+            // Oklab hue and chroma / lightness stay constant under a change in linear exposure.
+            float relativeChroma = chroma / lightness;
+            float chromaWeight = smoothstep(0.015, 0.040, relativeChroma)
+                               * (1.0 - smoothstep(0.125, 0.165, relativeChroma));
+            return hueWeight * chromaWeight;
+        }
         kernel vec4 creative(__sample pixel, vec4 tone, vec4 shadows, vec4 highlights) {
             vec4 original = unpremultiply(pixel);
             vec3 value = original.rgb;
-            float luma = dot(value, vec3(0.2126, 0.7152, 0.0722));
-            float t = clamp(luma, 0.0, 1.0);
+            float luminance = luma(value);
+            float t = clamp(luminance, 0.0, 1.0);
             float curve = mix(t, t * t * (3.0 - 2.0 * t), tone.x - 1.0);
             curve += tone.y * (1.0 - t) + tone.z * 4.0 * t * (1.0 - t);
-            float skin = smoothstep(0.015, 0.20, value.r - value.b)
-                       * smoothstep(-0.04, 0.07, value.g - value.b)
-                       * smoothstep(0.08, 0.30, t);
-            float protection = skin * shadows.w;
-            vec3 chroma = (value - luma) * mix(tone.w, 1.0, protection);
+            float protection = shadows.w > 0.0 ? skinKey(value) * shadows.w : 0.0;
+            vec3 chroma = (value - luminance) * mix(tone.w, 1.0, protection);
             float shadowWeight = 1.0 - smoothstep(0.02, 0.66, t);
             float lightWeight = smoothstep(0.26, 0.92, t);
             vec3 tint = mix(vec3(0.0), shadows.xyz * shadowWeight + highlights.xyz * lightWeight,

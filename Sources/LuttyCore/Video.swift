@@ -4,18 +4,68 @@ import CoreVideo
 import Foundation
 
 public extension GradeEngine {
+    /// Legacy settings for callers without a source track. Use the track overload for decoding.
     static var videoPixelSettings: [String: NSNumber] {
-        [kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: kCVPixelFormatType_420YpCbCr10BiPlanarFullRange),
-         kCVPixelBufferMetalCompatibilityKey as String: NSNumber(value: true)]
+        videoPixelSettings(fullRange: true)
+    }
+
+    static func videoPixelSettings(fullRange: Bool, pixelFormat422: Bool = false) -> [String: NSNumber] {
+        let format: OSType = if pixelFormat422 {
+            fullRange ? kCVPixelFormatType_422YpCbCr10BiPlanarFullRange : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+        } else {
+            fullRange ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        }
+        return [kCVPixelBufferPixelFormatTypeKey as String: NSNumber(value: format),
+                kCVPixelBufferMetalCompatibilityKey as String: NSNumber(value: true)]
+    }
+
+    static func isFullRangeVideo(_ track: AVAssetTrack) async throws -> Bool {
+        isFullRangeVideo(try await track.load(.formatDescriptions))
+    }
+
+    private static func isFullRangeVideo(_ descriptions: [CMFormatDescription]) -> Bool {
+        descriptions.contains { format in
+            (CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo) as? NSNumber)?.boolValue == true
+        }
+    }
+
+    static func videoPixelSettings(for descriptions: [CMFormatDescription], pixelFormat422: Bool = false) -> [String: NSNumber] {
+        videoPixelSettings(fullRange: isFullRangeVideo(descriptions), pixelFormat422: pixelFormat422)
+    }
+
+    static func videoPixelSettings(for track: AVAssetTrack, pixelFormat422: Bool = false) async throws -> [String: NSNumber] {
+        videoPixelSettings(for: try await track.load(.formatDescriptions), pixelFormat422: pixelFormat422)
+    }
+
+    static func videoPixelSettings(for asset: AVAsset, pixelFormat422: Bool = false) async throws -> [String: NSNumber] {
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            return videoPixelSettings(fullRange: false, pixelFormat422: pixelFormat422)
+        }
+        return try await videoPixelSettings(for: track, pixelFormat422: pixelFormat422)
     }
 
     func videoFrame(_ pixels: CVPixelBuffer, orientation: CGAffineTransform, input: InputProfile) -> CIImage {
-        // Decode Rec.709 and Sony log into the same numeric working space. The Sony cube
-        // interprets the log RGB codes before any display transfer conversion.
-        let transfer = CVBufferCopyAttachment(pixels, kCVImageBufferTransferFunctionKey, nil)
-        let isRec709 = (transfer as? String) == (kCVImageBufferTransferFunction_ITU_R_709_2 as String)
-        let options: [CIImageOption: Any] = input.isLog || isRec709 ? [.colorSpace: Self.rec709] : [:]
-        return CIImage(cvPixelBuffer: pixels, options: options).transformed(by: orientation)
+        var image: CIImage
+        if input.isLog {
+            // Decode camera log directly into the working numeric space without display
+            // colour matching so S-Log3 kernels and technical LUTs receive raw codes.
+            image = CIImage(cvPixelBuffer: pixels, options: [.colorSpace: Self.rec709])
+            if let range = VideoDecode.videoRangeScaleOffset(for: CVPixelBufferGetPixelFormatType(pixels)) {
+                image = VideoDecode.applyRangeAffine(image, scale: range.scale, offset: range.offset)
+            }
+        } else {
+            let transfer = CVBufferCopyAttachment(pixels, kCVImageBufferTransferFunctionKey, nil) as? String
+            let primaries = CVBufferCopyAttachment(pixels, kCVImageBufferColorPrimariesKey, nil) as? String
+            if let transfer, VideoDecode.colorMatchedTransfers.contains(transfer) {
+                // Only convert HLG, PQ, sRGB and linear transfers through Core Image colour matching.
+                image = CIImage(cvPixelBuffer: pixels)
+            } else {
+                // Treat 709, 601, xvYCC (iec61966-2-4), BT.2020-10/12 and unknown transfers as
+                // 709-encoded while honouring the source primaries tag.
+                image = VideoDecode.rec709EncodedImage(pixels, primaries: primaries, workingSpace: Self.rec709)
+            }
+        }
+        return image.transformed(by: orientation)
     }
 
     func firstVideoFrame(from url: URL, input: InputProfile) async throws -> CIImage {
@@ -136,10 +186,74 @@ public extension GradeEngine {
             throw LuttyError.message("This file has no video track.")
         }
         let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: Self.videoPixelSettings)
+        let settings = try await Self.videoPixelSettings(for: track)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw LuttyError.message("Could not set up video decoding.") }
         reader.add(output)
         return (reader, output, track)
     }
+}
+
+extension SonyColor {
+    /// Decodes a normalized S-Log3 value from either a full-range buffer (`code / 1023`)
+    /// or a 10-bit video-range buffer (`(code - 64) / 876`).
+    static func decode(_ encoded: Float, videoRange: Bool) -> Float {
+        decode(videoRange ? (encoded * 876 + 64) / 1023 : encoded)
+    }
+}
+
+enum VideoDecode {
+    static let colorMatchedTransfers: Set<String> = [
+        kCVImageBufferTransferFunction_ITU_R_2100_HLG as String,
+        kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String,
+        kCVImageBufferTransferFunction_sRGB as String,
+        kCVImageBufferTransferFunction_Linear as String,
+    ]
+
+    /// Maps Core Image's video-range YCbCr→RGB output (`(Y - 64) / 876` for 10-bit,
+    /// `(Y - 16) / 219` for 8-bit) back to normalized camera code (`Y / 1023` or `Y / 255`).
+    static func videoRangeScaleOffset(for pixelFormat: OSType) -> (scale: Double, offset: Double)? {
+        switch pixelFormat {
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr10:
+            return (876.0 / 1023.0, 64.0 / 1023.0)
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr8,
+             kCVPixelFormatType_422YpCbCr8_yuvs:
+            return (219.0 / 255.0, 16.0 / 255.0)
+        default:
+            return nil
+        }
+    }
+
+    static func applyRangeAffine(_ image: CIImage, scale: Double, offset: Double) -> CIImage {
+        rangeAffineKernel.apply(extent: image.extent,
+                                arguments: [image, NSNumber(value: scale), NSNumber(value: offset)]) ?? image
+    }
+
+    static func rec709EncodedImage(_ pixels: CVPixelBuffer, primaries: String?, workingSpace: CGColorSpace) -> CIImage {
+        guard let primaries, primaries != (kCVImageBufferColorPrimaries_ITU_R_709_2 as String) else {
+            return CIImage(cvPixelBuffer: pixels, options: [.colorSpace: workingSpace])
+        }
+        let attachments: [CFString: Any] = [
+            kCVImageBufferColorPrimariesKey: primaries as CFString,
+            kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+        ]
+        if let space = CVImageBufferCreateColorSpaceFromAttachments(attachments as CFDictionary)?.takeRetainedValue() {
+            return CIImage(cvPixelBuffer: pixels, options: [.colorSpace: space])
+        }
+        return CIImage(cvPixelBuffer: pixels, options: [.colorSpace: workingSpace])
+    }
+
+    private static let rangeAffineKernel = CIColorKernel(source: """
+        kernel vec4 videoRangeToFullCode(__sample pixel, float scale, float offset) {
+            vec4 p = unpremultiply(pixel);
+            vec3 rgb = p.rgb * scale + vec3(offset);
+            return premultiply(vec4(rgb, p.a));
+        }
+        """)!
 }

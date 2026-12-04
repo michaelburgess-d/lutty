@@ -3,6 +3,122 @@ import CoreImage
 import Darwin
 import Foundation
 
+public struct FrameRate: Codable, Equatable, Hashable, Sendable {
+    public let numerator: Int
+    public let denominator: Int
+
+    public init(numerator: Int, denominator: Int = 1) {
+        precondition(numerator > 0 && denominator > 0, "Frame rate must be positive.")
+        let divisor = Self.gcd(numerator, denominator)
+        self.numerator = numerator / divisor
+        self.denominator = denominator / divisor
+    }
+
+    public var value: Double { Double(numerator) / Double(denominator) }
+
+    /// Exact frame duration as a rational CMTime (denominator / numerator).
+    public var frameDuration: CMTime {
+        CMTime(value: CMTimeValue(denominator), timescale: CMTimeScale(numerator))
+    }
+
+    public func divided(by divisor: Int) -> FrameRate {
+        precondition(divisor > 0, "Frame rate divisor must be positive.")
+        return FrameRate(numerator: numerator, denominator: denominator * divisor)
+    }
+
+    public static let ntsc23_976 = FrameRate(numerator: 24_000, denominator: 1001)
+    public static let rate24 = FrameRate(numerator: 24)
+    public static let rate25 = FrameRate(numerator: 25)
+    public static let ntsc29_97 = FrameRate(numerator: 30_000, denominator: 1001)
+    public static let rate30 = FrameRate(numerator: 30)
+    public static let ntsc47_952 = FrameRate(numerator: 48_000, denominator: 1001)
+    public static let rate48 = FrameRate(numerator: 48)
+    public static let rate50 = FrameRate(numerator: 50)
+    public static let ntsc59_94 = FrameRate(numerator: 60_000, denominator: 1001)
+    public static let rate60 = FrameRate(numerator: 60)
+    public static let rate100 = FrameRate(numerator: 100)
+    public static let ntsc119_88 = FrameRate(numerator: 120_000, denominator: 1001)
+    public static let rate120 = FrameRate(numerator: 120)
+    public static let ntsc239_76 = FrameRate(numerator: 240_000, denominator: 1001)
+    public static let rate240 = FrameRate(numerator: 240)
+
+    public static let standardRates: [FrameRate] = [
+        FrameRate(numerator: 12_000, denominator: 1001),
+        FrameRate(numerator: 12),
+        FrameRate(numerator: 25, denominator: 2),
+        FrameRate(numerator: 15_000, denominator: 1001),
+        FrameRate(numerator: 15),
+        .ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30,
+        .ntsc47_952, .rate48, .rate50, .ntsc59_94, .rate60,
+        .rate100, .ntsc119_88, .rate120, .ntsc239_76, .rate240,
+    ]
+
+    public static func relativeDifference(_ lhs: Double, _ rhs: Double) -> Double {
+        guard lhs > 0, rhs > 0, lhs.isFinite, rhs.isFinite else { return .infinity }
+        return abs(lhs - rhs) / max(lhs, rhs)
+    }
+
+    public static func closestMatch(to fps: Double, in candidates: [FrameRate], tolerance: Double = 0.002) -> FrameRate? {
+        guard fps.isFinite, fps > 0 else { return nil }
+        return candidates
+            .map { (rate: $0, diff: relativeDifference(fps, $0.value)) }
+            .filter { $0.diff <= tolerance }
+            .min(by: { $0.diff < $1.diff })?.rate
+    }
+
+    public static func matching(_ fps: Double, tolerance: Double = 0.002) -> FrameRate {
+        guard fps.isFinite, fps > 0 else { return .rate30 }
+        if let standard = closestMatch(to: fps, in: standardRates, tolerance: tolerance) {
+            return standard
+        }
+        let rounded = fps.rounded()
+        if rounded >= 1, relativeDifference(fps, rounded) <= tolerance {
+            return FrameRate(numerator: Int(rounded), denominator: 1)
+        }
+        return FrameRate(numerator: max(1, Int((fps * 1000).rounded())), denominator: 1000)
+    }
+
+    /// Resolves a source frame rate against an optional list of accepted rates without changing cadence.
+    public static func resolve(sourceFPS: Double, acceptedRates: [FrameRate]?,
+                               tolerance: Double = 0.002, frameDuration: CMTime? = nil)
+        -> (rate: FrameRate, regrids: Bool) {
+        let source: FrameRate
+        if let step = frameDuration, step.isNumeric, step > .zero,
+           let denominator = Int(exactly: step.value),
+           relativeDifference(1 / step.seconds, sourceFPS) <= 0.00001 {
+            source = FrameRate(numerator: Int(step.timescale), denominator: denominator)
+        } else {
+            source = matching(sourceFPS, tolerance: tolerance)
+        }
+        guard let acceptedRates, !acceptedRates.isEmpty else {
+            return (source, false)
+        }
+        let maxAccepted = acceptedRates.map(\.value).max() ?? source.value
+        let limit = maxAccepted * (1 + tolerance)
+        if source.value <= limit { return (source, false) }
+
+        let minimumDivisor = Int(ceil(source.value / limit))
+        for divisor in minimumDivisor...(minimumDivisor + 16) {
+            let divided = source.divided(by: divisor)
+            if closestMatch(to: divided.value, in: acceptedRates, tolerance: tolerance) != nil {
+                return (divided, true)
+            }
+        }
+        return (source.divided(by: minimumDivisor), true)
+    }
+
+    private static func gcd(_ a: Int, _ b: Int) -> Int {
+        var x = abs(a)
+        var y = abs(b)
+        while y != 0 {
+            let r = x % y
+            x = y
+            y = r
+        }
+        return max(1, x)
+    }
+}
+
 public enum ProductionExport {
     public enum Progress: Sendable {
         case encoding(Double)
@@ -38,6 +154,8 @@ public enum ProductionExport {
         public let matteWidth: Double?
         public let matteColor: String?
         public let framesPerSecond: Double?
+        public let frameRate: FrameRate?
+        let regridsFrameRate: Bool
         public let duration: Double?
         public let videoBitrate: Int?
         /// Requested AAC bitrate per audio track. PCM masters have no AAC bitrate.
@@ -49,6 +167,89 @@ public enum ProductionExport {
         public let compressionRatio: Double?
         public let qualityLoss: DeliveryBudget.QualityLoss?
         public let warnings: [String]
+
+        var frameStep: CMTime? {
+            regridsFrameRate ? frameRate?.frameDuration : nil
+        }
+
+        func outputTimeScale(sourceTimeScale: CMTimeScale, hasGaps: Bool) -> CMTimeScale {
+            guard regridsFrameRate || hasGaps else { return max(1, sourceTimeScale) }
+            if let step = frameStep {
+                if step.timescale > 0, 120_000 % Int(step.timescale) == 0 { return 120_000 }
+                return max(1, step.timescale)
+            }
+            return 120_000
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case width, height, crop, normalizedCrop, codec, container, backend, preservesAlpha, jpegBackground
+            case fill, matteWidth, matteColor
+            case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, jpegQuality
+            case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            width = try container.decode(Int.self, forKey: .width)
+            height = try container.decode(Int.self, forKey: .height)
+            crop = try container.decode(CGRect.self, forKey: .crop)
+            normalizedCrop = try container.decode(CGRect.self, forKey: .normalizedCrop)
+            codec = try container.decode(String.self, forKey: .codec)
+            self.container = try container.decode(String.self, forKey: .container)
+            backend = try container.decode(String.self, forKey: .backend)
+            preservesAlpha = try container.decode(Bool.self, forKey: .preservesAlpha)
+            jpegBackground = try container.decodeIfPresent(String.self, forKey: .jpegBackground)
+            fill = try container.decodeIfPresent(FillMode.self, forKey: .fill)
+            matteWidth = try container.decodeIfPresent(Double.self, forKey: .matteWidth)
+            matteColor = try container.decodeIfPresent(String.self, forKey: .matteColor)
+            framesPerSecond = try container.decodeIfPresent(Double.self, forKey: .framesPerSecond)
+            frameRate = try container.decodeIfPresent(FrameRate.self, forKey: .frameRate)
+            regridsFrameRate = false
+            duration = try container.decodeIfPresent(Double.self, forKey: .duration)
+            videoBitrate = try container.decodeIfPresent(Int.self, forKey: .videoBitrate)
+            audioBitrate = try container.decodeIfPresent(Int.self, forKey: .audioBitrate)
+            audioMode = try container.decode(DeliveryBudget.Audio.self, forKey: .audioMode)
+            jpegQuality = try container.decodeIfPresent(Double.self, forKey: .jpegQuality)
+            estimatedBytes = try container.decodeIfPresent(Int64.self, forKey: .estimatedBytes)
+            targetBytes = try container.decodeIfPresent(Int64.self, forKey: .targetBytes)
+            compressionRatio = try container.decodeIfPresent(Double.self, forKey: .compressionRatio)
+            qualityLoss = try container.decodeIfPresent(DeliveryBudget.QualityLoss.self, forKey: .qualityLoss)
+            warnings = try container.decode([String].self, forKey: .warnings)
+        }
+
+        init(width: Int, height: Int, crop: CGRect, normalizedCrop: CGRect, codec: String, container: String,
+             backend: String, preservesAlpha: Bool, jpegBackground: String?, fill: FillMode? = nil,
+             matteWidth: Double? = nil, matteColor: String? = nil, framesPerSecond: Double?,
+             frameRate: FrameRate?, regridsFrameRate: Bool, duration: Double?, videoBitrate: Int?,
+             audioBitrate: Int?, audioMode: DeliveryBudget.Audio, jpegQuality: Double?,
+             estimatedBytes: Int64?, targetBytes: Int64?, compressionRatio: Double?,
+             qualityLoss: DeliveryBudget.QualityLoss?, warnings: [String]) {
+            self.width = width
+            self.height = height
+            self.crop = crop
+            self.normalizedCrop = normalizedCrop
+            self.codec = codec
+            self.container = container
+            self.backend = backend
+            self.preservesAlpha = preservesAlpha
+            self.jpegBackground = jpegBackground
+            self.fill = fill
+            self.matteWidth = matteWidth
+            self.matteColor = matteColor
+            self.framesPerSecond = framesPerSecond
+            self.frameRate = frameRate
+            self.regridsFrameRate = regridsFrameRate
+            self.duration = duration
+            self.videoBitrate = videoBitrate
+            self.audioBitrate = audioBitrate
+            self.audioMode = audioMode
+            self.jpegQuality = jpegQuality
+            self.estimatedBytes = estimatedBytes
+            self.targetBytes = targetBytes
+            self.compressionRatio = compressionRatio
+            self.qualityLoss = qualityLoss
+            self.warnings = warnings
+        }
     }
 
     /// Extensions for the requested preset, or an empty array if the preset excludes this media type.
@@ -84,7 +285,7 @@ public enum ProductionExport {
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                     duration: video.duration.seconds, fps: video.fps,
                                                     audioTrackCount: grade.audio.removed ? 0 : video.audio.count,
-                                                    sourceWarnings: video.warnings)
+                                                    sourceWarnings: video.warnings, frameDuration: video.frameDuration)
             try ExportVideoSource.validateWriter(for: result)
             return result
         }
@@ -120,7 +321,7 @@ public enum ProductionExport {
                 let plan = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                      duration: video.duration.seconds, fps: video.fps,
                                                      audioTrackCount: audioTrackCount, planningBytes: planningBytes,
-                                                     sourceWarnings: video.warnings)
+                                                     sourceWarnings: video.warnings, frameDuration: video.frameDuration)
                 if plan.audioMode != .none, loudness == nil {
                     loudness = try await AudioEditing.measureLoudness(for: video.asset, edits: grade.audio)
                 }
@@ -217,8 +418,16 @@ public enum ProductionExport {
             adjusted.crop = .original
             adjusted.cropRectangle = plan.normalizedCrop
             let graded = engine.render(image, with: adjusted, at: time, includeText: false)
+            let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
             if !opaque && size == graded.extent.size {
                 canvas = graded
+            } else if size == graded.extent.size {
+                let bounds = CGRect(origin: .zero, size: size)
+                let aligned = graded.extent.origin == .zero ? graded
+                    : graded.transformed(by: CGAffineTransform(translationX: -graded.extent.minX, y: -graded.extent.minY))
+                canvas = aligned.composited(over: CIImage(color: background).cropped(to: bounds)).cropped(to: bounds)
+            } else if plan.backend != "imageio", shouldCover(graded.extent.size, in: size) {
+                canvas = cover(graded, size: size, opaque: opaque, background: background)
             } else if !opaque {
                 canvas = engine.viewport(graded, size: size, zoom: 1, pan: .zero, background: .clear)
             } else {
@@ -227,6 +436,36 @@ public enum ProductionExport {
         }
         return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
                                     layoutSize: size == outputSize ? nil : outputSize)
+    }
+
+    static func shouldCover(_ source: CGSize, in target: CGSize) -> Bool {
+        guard source.width > 0, source.height > 0, target.width > 0, target.height > 0 else { return false }
+        let widthError = abs(target.width - source.width * (target.height / source.height))
+        let heightError = abs(target.height - source.height * (target.width / source.width))
+        return min(widthError, heightError) <= 2.0
+    }
+
+    private static func cover(_ graded: CIImage, size: CGSize, opaque: Bool, background: CIColor) -> CIImage {
+        let extent = graded.extent
+        let bounds = CGRect(origin: .zero, size: size)
+        let scale = max(size.width / extent.width, size.height / extent.height)
+        let tx = (size.width - extent.width * scale) / 2
+        let ty = (size.height - extent.height * scale) / 2
+        let aligned = extent.origin == .zero ? graded
+            : graded.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        let clamped = aligned.clampedToExtent()
+        let scaled: CIImage
+        if scale < 1 {
+            scaled = clamped.applyingFilter("CILanczosScaleTransform", parameters: [
+                "inputScale": Double(scale),
+                "inputAspectRatio": 1.0,
+            ]).transformed(by: CGAffineTransform(translationX: tx, y: ty))
+        } else {
+            scaled = clamped.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty))
+        }
+        let cropped = scaled.cropped(to: bounds)
+        guard opaque else { return cropped }
+        return cropped.composited(over: CIImage(color: background).cropped(to: bounds)).cropped(to: bounds)
     }
 
     private static func composeFill(_ graded: CIImage, size: CGSize, plan: Plan, engine: GradeEngine) -> CIImage {
@@ -302,7 +541,7 @@ extension ProductionExport {
         var fill: FillMode?
         var matteWidth: Double?
         var matteColor: String?
-        var acceptedRates: [Int]?
+        var acceptedRates: [FrameRate]?
 
         init(source: URL, preset: String, settings: [String: String]) throws {
             self.source = source
@@ -348,7 +587,7 @@ extension ProductionExport {
                 videoBitrate = story ? 10_000_000 : 8_000_000
                 audioBitrate = 160_000
                 jpegQuality = 0.85
-                acceptedRates = [30]
+                acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30]
             case "youtube-1080p", "youtube-4k":
                 try Self.checkKeys(settings, allowed: [])
                 extensions = isVideo ? ["mp4"] : []
@@ -357,7 +596,9 @@ extension ProductionExport {
                 videoCodec = "h264"
                 videoBitrate = uhd ? 45_000_000 : 8_000_000
                 audioBitrate = 320_000
-                acceptedRates = uhd ? [24, 25, 30, 50, 60] : [24, 25, 30]
+                acceptedRates = uhd
+                    ? [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30, .rate50, .ntsc59_94, .rate60]
+                    : [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30]
             case "whatsapp", "whatsapp-480p":
                 try Self.checkKeys(settings, allowed: [])
                 let compact = id == "whatsapp-480p"
@@ -367,7 +608,7 @@ extension ProductionExport {
                 videoBitrate = compact ? 1_000_000 : 2_500_000
                 audioBitrate = compact ? 64_000 : 96_000
                 jpegQuality = 0.75
-                if compact { acceptedRates = [24, 25, 30] }
+                if compact { acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30] }
             case "high-def-image":
                 try Self.checkKeys(settings, allowed: [])
                 extensions = isVideo ? [] : ["tiff", "jpg"]
@@ -473,7 +714,8 @@ extension ProductionExport {
 
         func resolve(bounds: CGRect, grade: Grade, aspect: String, ext: String, duration: Double? = nil,
                      fps: Double? = nil, audioTrackCount: Int = 0, planningBytes: Int64? = nil,
-                     imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = []) throws -> Plan {
+                     imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = [],
+                     frameDuration: CMTime? = nil) throws -> Plan {
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
             var crop: CGRect
@@ -514,10 +756,11 @@ extension ProductionExport {
                   max(size.width, size.height) <= CGFloat(Int32.max) else {
                 throw LuttyError.message("Export dimensions are out of range.")
             }
-            var outputFPS = fps.map { rate in
-                guard let acceptedRates else { return rate }
-                return Double(acceptedRates.first { abs(Double($0) - rate) < 0.005 } ?? 30)
+            let resolvedRate = fps.map {
+                FrameRate.resolve(sourceFPS: $0, acceptedRates: acceptedRates, frameDuration: frameDuration)
             }
+            var outputRate = resolvedRate?.rate
+            var regridsFrameRate = resolvedRate?.regrids ?? false
             let outputDuration = id == "prototype" ? duration.map { min(3, $0) } : duration
             var bitrate = isVideo ? videoBitrate : nil
             let hasAudio = audioTrackCount > 0 && id != "prototype" && delivery.audio != .none
@@ -530,18 +773,24 @@ extension ProductionExport {
             if ext == "mkv" {
                 warnings.append("MKV export needs temporary disk space for the encoded MP4 and the final MKV.")
             }
+            for overlay in grade.textOverlays where overlay.enabled && !overlay.content.isEmpty && overlay.usesFallbackFont {
+                warnings.append("Text overlay font \"\(overlay.fontName)\" is unavailable; using \(overlay.resolvedFontName).")
+            }
             var compressionRatio: Double?
             var qualityLoss: DeliveryBudget.QualityLoss?
             var stillQuality = jpegQuality
             if let target = delivery.targetBytes {
                 let sourceBytes = try ProductionExport.outputSize(source.resolvingSymlinksInPath())
-                if isVideo, let outputDuration, let fps = outputFPS {
-                    let result = try delivery.video(size: size, fps: fps, duration: outputDuration,
+                if isVideo, let outputDuration, let rate = outputRate {
+                    let result = try delivery.video(size: size, frameRate: rate, duration: outputDuration,
                                                     audioTrackCount: audioTrackCount, sourceBytes: sourceBytes,
                                                     targetBytes: target, planningBytes: planningBytes ?? target,
                                                     efficientCodec: videoCodec.flatMap(MediaFormats.VideoCodec.init(rawValue:))?.isHEVC == true)
                     size = result.size
-                    outputFPS = result.fps
+                    if result.frameRate != rate {
+                        outputRate = result.frameRate
+                        regridsFrameRate = true
+                    }
                     bitrate = result.videoBitrate
                     audioMode = result.audioMode
                     aac = result.audioBitrate
@@ -558,11 +807,40 @@ extension ProductionExport {
                     warnings += result.warnings
                 }
             }
-            let alignment = isVideo ? 2 : 1
-            let width = Int(size.width.rounded()) / alignment * alignment
-            let height = Int(size.height.rounded()) / alignment * alignment
+            let width: Int
+            let height: Int
+            if isVideo {
+                let unscaled = abs(size.width - crop.width) < 0.5 && abs(size.height - crop.height) < 0.5
+                if unscaled {
+                    width = Int(crop.width.rounded(.down)) / 2 * 2
+                    height = Int(crop.height.rounded(.down)) / 2 * 2
+                    if width > 0, height > 0, (CGFloat(width) != crop.width || CGFloat(height) != crop.height) {
+                        crop = CGRect(x: (crop.midX - CGFloat(width) / 2).rounded(.down),
+                                      y: (crop.midY - CGFloat(height) / 2).rounded(.down),
+                                      width: CGFloat(width), height: CGFloat(height))
+                    }
+                } else {
+                    let maxWidth: Int? = if let fixedSize { Int(fixedSize.width.rounded(.down)) / 2 * 2 }
+                        else if id == "whatsapp-480p" { crop.width >= crop.height ? 854 : 480 }
+                        else if id == "prototype" { 1920 }
+                        else if let longEdge, crop.width >= crop.height { max(2, longEdge / 2 * 2) }
+                        else { nil }
+                    let maxHeight: Int? = if let fixedSize { Int(fixedSize.height.rounded(.down)) / 2 * 2 }
+                        else if id == "whatsapp-480p" { crop.height > crop.width ? 854 : 480 }
+                        else if id == "prototype" { 1080 }
+                        else if let longEdge, crop.height > crop.width { max(2, longEdge / 2 * 2) }
+                        else { nil }
+                    let pair = Self.evenDimensions(for: size, maxWidth: maxWidth, maxHeight: maxHeight)
+                    width = pair.width
+                    height = pair.height
+                }
+            } else {
+                width = Int(size.width.rounded())
+                height = Int(size.height.rounded())
+            }
             guard width > 0, height > 0 else { throw LuttyError.message("Export dimensions are too small.") }
 
+            let outputFPS = outputRate?.value
             if id == "high-def-video", videoCodec == "hevc-10bit", let outputFPS {
                 let bitsPerSecond = (Double(width) * Double(height) * outputFPS * 0.5).rounded()
                 guard (1...Double(Int32.max)).contains(bitsPerSecond) else {
@@ -602,10 +880,47 @@ extension ProductionExport {
                         jpegBackground: !isVideo && stillFormat == .jpeg ? (jpegBackground ?? "000000") : nil,
                         fill: fill == .color ? nil : fill, matteWidth: fill == .matte ? matteWidth : nil,
                         matteColor: fill == .matte ? matteColor : nil,
-                        framesPerSecond: outputFPS, duration: outputDuration, videoBitrate: bitrate,
+                        framesPerSecond: outputFPS, frameRate: outputRate, regridsFrameRate: regridsFrameRate,
+                        duration: outputDuration, videoBitrate: bitrate,
                         audioBitrate: aac, audioMode: audioMode, jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,
                         estimatedBytes: estimatedBytes, targetBytes: delivery.targetBytes,
                         compressionRatio: compressionRatio, qualityLoss: qualityLoss, warnings: warnings)
+        }
+
+        private static func evenDimensions(for size: CGSize, maxWidth: Int?, maxHeight: Int?) -> (width: Int, height: Int) {
+            func candidates(for value: CGFloat, limit: Int?) -> [Int] {
+                let lower = Int(floor(value / 2)) * 2
+                let upper = Int(ceil(value / 2)) * 2
+                var values = Array(Set([lower, upper].filter { $0 >= 2 })).sorted()
+                if let limit { values = values.filter { $0 <= limit } }
+                if values.isEmpty {
+                    let fallback = Int(value.rounded(.down)) / 2 * 2
+                    return fallback >= 2 ? [fallback] : []
+                }
+                return values
+            }
+            let widths = candidates(for: size.width, limit: maxWidth)
+            let heights = candidates(for: size.height, limit: maxHeight)
+            guard !widths.isEmpty, !heights.isEmpty else {
+                return (Int(size.width.rounded()) / 2 * 2, Int(size.height.rounded()) / 2 * 2)
+            }
+            let targetAspect = Double(size.width / size.height)
+            var best = (width: widths[0], height: heights[0])
+            var bestAspectError = Double.infinity
+            var bestDistance = Double.infinity
+            for w in widths {
+                for h in heights {
+                    let aspectError = abs(Double(w) / Double(h) - targetAspect) / max(targetAspect, 1e-9)
+                    let distance = abs(Double(w) - Double(size.width)) + abs(Double(h) - Double(size.height))
+                    if aspectError < bestAspectError - 1e-9 ||
+                        (abs(aspectError - bestAspectError) <= 1e-9 && distance < bestDistance) {
+                        best = (w, h)
+                        bestAspectError = aspectError
+                        bestDistance = distance
+                    }
+                }
+            }
+            return best
         }
 
         private static func hexColor(_ value: String, label: String) throws -> String {

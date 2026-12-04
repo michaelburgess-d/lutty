@@ -35,7 +35,10 @@ public struct EditHistoryChange: Sendable {
         let fields = changedFields
         guard fields.count == 1, let field = fields.first else { return "Edit Media" }
         switch field {
-        case .input: return "Change Input Profile"
+        case .input:
+            let onlyRendering = before.input == after.input && before.rendering != after.rendering &&
+                before.technicalLook?.id == after.technicalLook?.id
+            return onlyRendering ? "Change Log Rendering" : "Change Input Profile"
         case .auto: return "Change Auto"
         case .picture: return "Adjust Picture"
         case .crop:
@@ -333,7 +336,7 @@ private enum Field: CaseIterable, Sendable {
 
     func value(in grade: Grade) -> Value {
         switch self {
-        case .input: return .input(grade.input, grade.technicalLook)
+        case .input: return .input(grade.input, grade.rendering, grade.technicalLook)
         case .auto: return .auto(grade.autoMode)
         case .styles: return .styles(grade.look, grade.strength, grade.styleLayers)
         case .picture: return .picture(grade.picture)
@@ -349,7 +352,7 @@ private enum Field: CaseIterable, Sendable {
 }
 
 private enum Value: Sendable, Equatable {
-    case input(InputProfile, Cube?)
+    case input(InputProfile, LogRendering, Cube?)
     case auto(AutoMode)
     case styles(Cube?, Double, [StyleLayerDecision])
     case picture(PictureAdjustments)
@@ -368,7 +371,7 @@ private enum Value: Sendable, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
-        case let (.input(a, x), .input(b, y)): a == b && sameLook(x, y)
+        case let (.input(a, m, x), .input(b, n, y)): a == b && m == n && sameLook(x, y)
         case let (.auto(a), .auto(b)): a == b
         case let (.styles(a, x, i), .styles(b, y, j)): sameLook(a, b) && x == y && i == j
         case let (.picture(a), .picture(b)): a == b
@@ -382,13 +385,16 @@ private enum Value: Sendable, Equatable {
 
     func apply(to grade: inout Grade) {
         switch self {
-        case .input(let input, let technical):
+        case .input(let input, let rendering, let technical):
+            let invalidatesAuto = grade.input != input || !Self.sameLook(grade.technicalLook, technical)
             grade.input = input
+            grade.rendering = rendering
             grade.technicalLook = technical
-            grade.autoAdjustment = nil
+            if invalidatesAuto { grade.autoAdjustment = nil }
         case .auto(let auto):
+            let invalidatesAuto = grade.autoMode != auto
             grade.autoMode = auto
-            grade.autoAdjustment = nil
+            if invalidatesAuto { grade.autoAdjustment = nil }
         case .styles(let look, let strength, let layers):
             grade.look = look
             grade.strength = strength

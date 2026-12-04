@@ -1,4 +1,5 @@
 import CoreImage
+import CoreVideo
 import Foundation
 import ImageIO
 
@@ -24,6 +25,49 @@ public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable 
         case .display: "Display"
         case .slog3Cine: "S-Log3 / S-Gamut3.Cine"
         case .slog3Gamut3: "S-Log3 / S-Gamut3"
+        }
+    }
+}
+
+/// The base contrast of Lutty's built-in log rendering. A technical input LUT
+/// supplies its own rendering and ignores this choice.
+public enum LogRendering: String, CaseIterable, Codable, Identifiable, Sendable {
+    case neutral
+    case standard
+    case punchy
+
+    public var id: Self { self }
+    public var title: String {
+        switch self {
+        case .neutral: "Neutral"
+        case .standard: "Standard"
+        case .punchy: "Punchy"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .neutral: "Scene contrast with a soft highlight shoulder."
+        case .standard: "Camera-like contrast and color."
+        case .punchy: "Deeper shadows and richer color."
+        }
+    }
+
+    /// Slope of the tone curve at middle gray, in stops out per stop in.
+    var contrast: Double {
+        switch self {
+        case .neutral: 1
+        case .standard: 1.3
+        case .punchy: 1.5
+        }
+    }
+
+    /// Display-linear saturation applied after the per-channel curve.
+    var saturation: Double {
+        switch self {
+        case .neutral: 1
+        case .standard: 1
+        case .punchy: 1.08
         }
     }
 }
@@ -102,6 +146,7 @@ public enum FrameCrop: String, CaseIterable, Identifiable, Sendable {
 
 public struct Grade: Sendable {
     public var input: InputProfile = .display
+    public var rendering: LogRendering = .standard
     public var technicalLook: Cube?
     public var autoMode: AutoMode = .folderDefault
     public var autoAdjustment: AutoAdjustment?
@@ -170,12 +215,25 @@ public struct Grade: Sendable {
                       width: bounds.width / size.width, height: bounds.height / size.height)
     }
 
+    /// Lutty's own rendering develops log sources that have no technical input LUT.
+    public var rendersScene: Bool { input.isLog && technicalLook?.canBeTechnical != true }
+
     public init() {}
 }
 
 public struct GradeEngine: Sendable {
-    public static let rec709 = CGColorSpace(name: CGColorSpace.itur_709)!
+    /// Stable Rec.709 color space matching AVFoundation's CoreMedia709 viewing profile,
+    /// avoiding CGColorSpace.itur_709's linked-SDK transfer shift.
+    public static let rec709: CGColorSpace = {
+        let attachments: [CFString: Any] = [
+            kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2,
+            kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+            kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        ]
+        return CVImageBufferCreateColorSpaceFromAttachments(attachments as CFDictionary)!.takeRetainedValue()
+    }()
     public static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+    static let rawPreviewLongEdge: CGFloat = 2400
     public let context: CIContext
 
     public init(context: CIContext? = nil) {
@@ -197,7 +255,9 @@ public struct GradeEngine: Sendable {
             if preview {
                 let size = filter.nativeSize
                 let longEdge = max(size.width, size.height)
-                if longEdge > 2400 { filter.scaleFactor = Float(2400 / longEdge) }
+                if longEdge > Self.rawPreviewLongEdge {
+                    filter.scaleFactor = Float(Self.rawPreviewLongEdge / longEdge)
+                }
             }
             guard let image = filter.outputImage else {
                 throw LuttyError.message("macOS could not develop this Sony RAW file.")
@@ -212,20 +272,31 @@ public struct GradeEngine: Sendable {
 
     public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,
                        showFullCanvas: Bool = false) -> CIImage {
-        var result = normalize(image, with: grade)
+        var result: CIImage
+        var picture = grade.picture
+        var auto: AutoAdjustment?
         if grade.autoMode != .off, let adjustment = grade.autoAdjustment,
            grade.autoMode == .folderDefault || grade.autoMode == adjustment.mode {
-            result = adjustment.apply(to: result)
+            auto = adjustment
         }
-        result = adjustPicture(result, with: grade.picture, includeVignette: false)
+        if grade.rendersScene {
+            // Auto, exposure and warmth act on scene light, ahead of the rendering curve.
+            result = renderScene(image, with: grade, auto: auto)
+            picture.exposure = 0
+            picture.warmth = 0
+        } else {
+            result = normalize(image, with: grade)
+            if let auto { result = auto.apply(to: result) }
+        }
+        result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.strength.isFinite, grade.strength > 0 {
             result = look.apply(to: result, strength: min(1, grade.strength))
         }
-        result = applyStyleLayers(result, layers: grade.styleLayers) { key in
-            grade.layerStyles[key] ?? StockLook.namedLayerStyles[key]
-        }
         let framing = grade.framing(in: result.extent)
         let crop = showFullCanvas ? framing.canvas : grade.cropBounds(in: result.extent)
+        result = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop) { key in
+            grade.layerStyles[key] ?? StockLook.namedLayerStyles[key]
+        }
         if grade.geometry.removeVignetting || grade.geometry.removeFringing {
             result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
                                                   removeFringing: grade.geometry.removeFringing)

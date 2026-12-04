@@ -120,6 +120,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let crop: CropChange?
     private let auto: AutoMode?
     private let input: String?
+    private let rendering: LogRendering?
     private let technical: StyleChange?
     private let look: StyleChange?
     private let strength: Double?
@@ -208,6 +209,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
         auto = before.autoMode == after.autoMode ? nil : after.autoMode
         input = before.input == after.input ? nil : after.input.rawValue
+        rendering = before.rendering == after.rendering ? nil : after.rendering
         text = try .capture(before: before.textOverlays, after: after.textOverlays, fields: Self.textFields)
         timeline = after.timeline.automationChange(from: before.timeline, resetCuts: resetCuts)
         audio = .init(before: before.audio, after: after.audio)
@@ -255,8 +257,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     private var isEmpty: Bool {
-        picture == nil && crop == nil && auto == nil && input == nil && technical == nil && look == nil &&
-            strength == nil && styles == nil && text == nil && timeline == nil && audio == nil
+        picture == nil && crop == nil && auto == nil && input == nil && rendering == nil && technical == nil &&
+            look == nil && strength == nil && styles == nil && text == nil && timeline == nil && audio == nil
     }
 
     fileprivate func validate() throws {
@@ -310,6 +312,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             grade.input = profile
             grade.autoAdjustment = nil
         }
+        if let rendering { grade.rendering = rendering }
         if let technical {
             grade.technicalLook = try resolve(technical, styles: resolved, into: &grade)
             if grade.technicalLook?.canBeTechnical == false {

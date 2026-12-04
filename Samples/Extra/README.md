@@ -20,7 +20,7 @@ The source is a 1920 × 1080, 8-bit VP8 WebM. The SDR and log versions use the f
 
 The log derivative uses an inverse Rec.709 transfer, a linear D65 gamut conversion from Rec.709 to S-Gamut3.Cine, and Sony's S-Log3 encoding formula. The MP4 signals the BT.709 YCbCr matrix and full range. Its primaries and transfer tags are unspecified, so use the named Lutty profile for normalization. [Sony technical summary](https://pro.sony/s3/cms-static-content/uploadfile/06/1237494271406.pdf#page=6)
 
-The log clip supports normalization, LUT, playback and export tests on real motion. Its source is already SDR and compressed, so the conversion cannot recover camera latitude, highlight detail beyond the SDR source, or original sensor noise. Camera metadata and native XAVC decoding require a separately sourced camera original. The SDR clip is a visual reference for the same scene. Independent encodes and chroma subsampling make pixel-exact comparison inappropriate.
+The log clip supports normalization, LUT, playback and export tests on real motion. Its source is already SDR and compressed, so the conversion cannot recover camera latitude, highlight detail beyond the SDR source, or original sensor noise. Camera metadata and native XAVC decoding require a separately sourced camera original. The SDR clip is a visual reference for the same scene. The derived scene values already carry the SDR picture's contrast, so Lutty's Standard rendering looks more contrasty than the reference. Neutral is the closest match. Independent encodes and chroma subsampling make pixel-exact comparison inappropriate.
 
 ## Photo provenance
 

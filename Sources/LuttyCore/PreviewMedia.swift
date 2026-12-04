@@ -1,4 +1,5 @@
 import CoreImage
+import CoreVideo
 import Foundation
 import ImageIO
 
@@ -6,6 +7,90 @@ public enum PreviewMedia {
     public struct Poster: Sendable {
         public let image: CIImage
         public let time: Double?
+    }
+
+    /// Keeps developed Sony RAW previews resident across grade changes and media switches.
+    public final class RawPreviewCache: @unchecked Sendable {
+        private static let workingSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) ?? GradeEngine.rec709
+
+        private let lock = NSLock()
+        private var entries: [(key: PreviewCache.Key, image: CIImage)] = []
+        private var generation = 0
+
+        public init() {}
+
+        public func clear() {
+            lock.withLock {
+                generation += 1
+                entries.removeAll()
+            }
+        }
+
+        public func openStill(_ url: URL, using engine: GradeEngine, lensCorrection: Bool = false) throws -> CIImage {
+            guard url.pathExtension.lowercased() == "arw" else {
+                return try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
+            }
+            // The recipe represents GradeEngine's default RAW development at its preview scale.
+            let key = try? PreviewCache.Key(source: url, variant: lensCorrection ? "developed-raw-lens-v1" : "developed-raw-v1",
+                                            longEdge: Int(GradeEngine.rawPreviewLongEdge))
+            let (cached, revision) = lock.withLock {
+                (key.flatMap(cachedImage(for:)), generation)
+            }
+            if let cached { return cached }
+
+            let developed = try engine.openStill(url, preview: true, lensCorrection: lensCorrection)
+            try Task.checkCancellation()
+            let image = Self.materializeHalfFloat(developed, using: engine)
+            guard let key else { return image }
+            return lock.withLock {
+                guard revision == generation else { return image }
+                if let cached = cachedImage(for: key) { return cached }
+                entries.append((key, image))
+                if entries.count > 2 { entries.removeFirst() }
+                return image
+            }
+        }
+
+        private func cachedImage(for key: PreviewCache.Key) -> CIImage? {
+            guard let index = entries.firstIndex(where: { $0.key == key }) else { return nil }
+            let entry = entries.remove(at: index)
+            entries.append(entry)
+            return entry.image
+        }
+
+        private static func materializeHalfFloat(_ image: CIImage, using engine: GradeEngine) -> CIImage {
+            let extent = image.extent.integral
+            guard !extent.isEmpty, !extent.isInfinite else { return image.insertingIntermediate(cache: true) }
+            let width = Int(extent.width)
+            let height = Int(extent.height)
+            let aligned = extent.origin == .zero
+                ? image
+                : image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                kCVPixelBufferMetalCompatibilityKey: true,
+            ]
+            var pixelBuffer: CVPixelBuffer?
+            let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                                             kCVPixelFormatType_64RGBAHalf,
+                                             attributes as CFDictionary, &pixelBuffer)
+            guard status == kCVReturnSuccess, let buffer = pixelBuffer else {
+                return image.insertingIntermediate(cache: true)
+            }
+            engine.context.render(aligned, to: buffer,
+                                  bounds: CGRect(origin: .zero, size: extent.size),
+                                  colorSpace: workingSpace)
+            let resident = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: workingSpace])
+            return resident.transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                .cropped(to: image.extent)
+        }
+    }
+
+    /// Returns the default input profile for a media file when opening or resetting edits.
+    /// Stills always stay Display so preview and export never develop a still as video log.
+    public static func defaultInput(for source: URL, inherited: InputProfile?) -> InputProfile {
+        guard GradeEngine.isVideo(source) else { return .display }
+        return inherited ?? MediaFiles.input(for: source)
     }
 
     /// Uses the embedded photo thumbnail when available, or the first displayed video frame.
@@ -36,15 +121,35 @@ public enum PreviewMedia {
         return Poster(image: scaled(CIImage(cgImage: image), longEdge: longEdge), time: nil)
     }
 
-    static func scaled(_ image: CIImage, longEdge: Int) -> CIImage {
+    public static func scaled(_ image: CIImage, longEdge: Int) -> CIImage {
         let extent = image.extent
         let edge = max(extent.width, extent.height)
+        guard extent.width > 0, extent.height > 0, edge.isFinite, longEdge > 0 else { return image }
         if extent.origin == .zero, edge <= CGFloat(longEdge) { return image }
         let scale = min(1, CGFloat(longEdge) / edge)
         let size = CGSize(width: max(1, (extent.width * scale).rounded()),
                           height: max(1, (extent.height * scale).rounded()))
-        let fitted = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-            .transformed(by: CGAffineTransform(scaleX: size.width / extent.width, y: size.height / extent.height))
-        return fitted.cropped(to: CGRect(origin: .zero, size: size))
+        return downscale(image, scaleX: size.width / extent.width, scaleY: size.height / extent.height,
+                         targetSize: size)
+    }
+
+    /// Resamples from a zero origin and clamps source edges during minification.
+    public static func downscale(_ image: CIImage, scaleX: CGFloat, scaleY: CGFloat,
+                                 targetSize: CGSize? = nil) -> CIImage {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0, extent.width.isFinite, extent.height.isFinite,
+              scaleX.isFinite, scaleY.isFinite, scaleX > 0, scaleY > 0 else { return image }
+        let size = targetSize ?? CGSize(width: extent.width * scaleX, height: extent.height * scaleY)
+        let aligned = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        let scaled: CIImage
+        if scaleX < 1 || scaleY < 1 {
+            scaled = aligned.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [
+                "inputScale": scaleY,
+                "inputAspectRatio": scaleX / scaleY,
+            ])
+        } else {
+            scaled = aligned.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        }
+        return scaled.cropped(to: CGRect(origin: .zero, size: size))
     }
 }

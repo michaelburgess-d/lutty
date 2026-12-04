@@ -264,7 +264,10 @@ public actor GenerationService {
         guard refs.count <= 16, refs.allSatisfy({ reference in
             guard reference.file.isFileURL else { return false }
             if let frame = reference.videoFrame {
-                return frame.seconds.isFinite && frame.seconds >= 0 && reference.role != .sourceVideo &&
+                return frame.seconds.isFinite && frame.seconds >= 0 &&
+                    frame.exposure.isFinite && frame.warmth.isFinite &&
+                    frame.technicalLUT?.isFileURL != false &&
+                    reference.role != .sourceVideo &&
                     GradeEngine.isVideo(reference.file)
             }
             return true

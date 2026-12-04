@@ -65,6 +65,11 @@ struct StylesPanel: View {
                         set: { id in workspace.grade.technicalLook = workspace.looks.first { $0.id == id } }
                     ), choices: [.init(nil, "Built-in")] +
                         workspace.looks.filter(\.canBeTechnical).map { .init($0.id, $0.title) })
+                    if workspace.grade.rendersScene {
+                        LuttyPicker("Rendering", selection: $workspace.grade.rendering,
+                                    choices: LogRendering.allCases.map { .init($0, $0.title) })
+                            .help(workspace.grade.rendering.detail)
+                    }
                 }
             }
             HStack {

@@ -86,6 +86,33 @@ public struct TextOverlay: Codable, Equatable, Identifiable, Sendable {
         return CGSize(width: resolve(scaleX), height: resolve(scaleY))
     }
 
+    public var resolvedFontName: String {
+        let font = coreTextFont(size: 12)
+        return CTFontCopyPostScriptName(font) as String
+    }
+
+    public var usesFallbackFont: Bool {
+        let requested = fontName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !requested.isEmpty else { return true }
+        let font = coreTextFont(size: 12)
+        let candidates = [
+            CTFontCopyPostScriptName(font) as String,
+            CTFontCopyFamilyName(font) as String,
+            CTFontCopyFullName(font) as String,
+            CTFontCopyDisplayName(font) as String,
+        ]
+        let normalize: (String) -> String = {
+            $0.lowercased().filter { !$0.isWhitespace && $0 != "-" }
+        }
+        let target = normalize(requested)
+        return !candidates.contains { normalize($0) == target }
+    }
+
+    fileprivate func coreTextFont(size: CGFloat) -> CTFont {
+        let name = fontName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return CTFontCreateWithName(name as CFString, size, nil)
+    }
+
     public func layout(in bounds: CGRect) -> TextOverlayLayout? {
         glyphLayout(in: bounds)?.layout
     }
@@ -130,7 +157,7 @@ public extension GradeEngine {
 
 }
 
-private enum OverlayGlyphs {
+enum OverlayGlyphs {
     private struct RasterKey: Hashable {
         let text: String
         let font: String
@@ -149,11 +176,17 @@ private enum OverlayGlyphs {
         return cache
     }()
 
+    static func shadowMetrics(fontSize: CGFloat) -> (offset: CGSize, blur: CGFloat) {
+        let scale = fontSize / 81 // Default 7.5% text size on a 1080 px short edge.
+        return (CGSize(width: 0, height: -scale), 2 * scale)
+    }
+
     static func image(_ overlay: TextOverlay, bounds: CGRect) -> CGImage? {
         let scale = max(1, max(bounds.width, bounds.height) / 4096)
         let maximumWidth = max(1, floor(bounds.width * 0.9 / scale))
         let maximumHeight = max(1, floor(bounds.height * 0.95 / scale))
         let fontSize = max(1, (min(bounds.width, bounds.height) * min(0.45, max(0.005, overlay.fontScale)) / scale).rounded())
+        let shadow = shadowMetrics(fontSize: fontSize)
         var color = overlay.color
         color.alpha *= min(1, overlay.opacity)
         let text = String(overlay.content.prefix(2000))
@@ -172,23 +205,44 @@ private enum OverlayGlyphs {
             return CTParagraphStyleCreate(&setting, 1)
         }
         let attributed = NSAttributedString(string: text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName(overlay.fontName as CFString, fontSize, nil),
+            NSAttributedString.Key(kCTFontAttributeName as String): overlay.coreTextFont(size: fontSize),
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
         ])
         let framesetter = CTFramesetterCreateWithAttributedString(attributed)
         let measure = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRangeMake(0, 0), nil,
             CGSize(width: maximumWidth, height: .greatestFiniteMagnitude), nil)
-        let width = Int(min(maximumWidth, ceil(measure.width) + 4))
-        let height = Int(min(maximumHeight, ceil(measure.height) + 4))
-        guard width > 0, height > 0,
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+        let frameWidth = max(1, min(maximumWidth, ceil(measure.width) + 2))
+        let frameHeight = max(1, min(maximumHeight, ceil(measure.height) + 2))
+
+        let frameBounds = CGRect(x: 0, y: 0, width: frameWidth, height: frameHeight)
+        let path = CGPath(rect: frameBounds, transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), path, nil)
+        let lines = CTFrameGetLines(frame) as? [CTLine] ?? []
+        guard !lines.isEmpty else { return nil }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), &origins)
+
+        var inkBounds = CGRect.null
+        for (line, origin) in zip(lines, origins) {
+            let ink = CTLineGetImageBounds(line, nil)
+            if !ink.isEmpty {
+                inkBounds = inkBounds.union(ink.offsetBy(dx: origin.x, dy: origin.y))
+            }
+        }
+        guard !inkBounds.isEmpty else { return nil }
+        let shadowSpread = ceil(2 * shadow.blur) + 2
+        let shadowBounds = inkBounds.offsetBy(dx: shadow.offset.width, dy: shadow.offset.height)
+            .insetBy(dx: -shadowSpread, dy: -shadowSpread)
+        let raster = frameBounds.union(inkBounds.insetBy(dx: -1, dy: -1)).union(shadowBounds).integral
+        let width = Int(raster.width)
+        let height = Int(raster.height)
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: 0, space: GradeEngine.sRGB,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.textMatrix = .identity
-        context.setShadow(offset: CGSize(width: 0, height: -1), blur: 2, color: CGColor(gray: 0, alpha: 0.7))
-        let path = CGPath(rect: CGRect(x: 1, y: 1, width: width - 2, height: height - 2), transform: nil)
-        let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), path, nil)
+        context.translateBy(x: -raster.minX, y: -raster.minY)
+        context.setShadow(offset: shadow.offset, blur: shadow.blur, color: CGColor(gray: 0, alpha: 0.7))
         CTFrameDraw(frame, context)
         guard let image = context.makeImage() else { return nil }
         cache.setObject(image, forKey: lookup, cost: image.bytesPerRow * image.height)

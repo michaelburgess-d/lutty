@@ -10,7 +10,16 @@ let package = Package(
         .executable(name: "lutty-cli", targets: ["LuttyCLI"]),
     ],
     targets: [
-        .target(name: "LuttyCore"),
+        .target(
+            name: "CRNNoise",
+            exclude: ["COPYING", "README.md"],
+            cSettings: [
+                .headerSearchPath("src"),
+                .define("DISABLE_DEBUG_FLOAT", to: "1"),
+                .define("RNNOISE_BUILD"),
+            ]
+        ),
+        .target(name: "LuttyCore", dependencies: ["CRNNoise"]),
         .executableTarget(name: "LuttyApp", dependencies: ["LuttyCore"], exclude: ["Resources"]),
         .executableTarget(name: "LuttyCLI", dependencies: ["LuttyCore"]),
         .testTarget(name: "LuttyCoreTests", dependencies: ["LuttyCore"]),

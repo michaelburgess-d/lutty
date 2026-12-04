@@ -45,14 +45,15 @@ public struct TextOverlayLayout: Sendable {
                           height: min(canvas.height, naturalSize.height * scale.height))
         let target = CGPoint(x: canvas.minX + overlay.position.x * canvas.width,
                              y: canvas.minY + overlay.position.y * canvas.height)
-        rect = Self.placed(size, center: target, in: canvas)
+        rect = Self.placed(size, center: target, in: canvas, snapToPixels: scale == CGSize(width: 1, height: 1))
     }
 
     public func moved(_ overlay: TextOverlay, by delta: CGVector) -> TextOverlay {
         guard delta != .zero else { return overlay }
         var moved = overlay
         let center = CGPoint(x: rect.midX + delta.dx, y: rect.midY + delta.dy)
-        moved.position = normalizedCenter(of: Self.placed(rect.size, center: center, in: canvas))
+        let snap = overlay.canvasScale == CGSize(width: 1, height: 1)
+        moved.position = normalizedCenter(of: Self.placed(rect.size, center: center, in: canvas, snapToPixels: snap))
         return moved
     }
 
@@ -92,10 +93,16 @@ public struct TextOverlayLayout: Sendable {
         return resized
     }
 
-    private static func placed(_ size: CGSize, center: CGPoint, in bounds: CGRect) -> CGRect {
-        CGRect(x: clamp(center.x - size.width / 2, bounds.minX, bounds.maxX - size.width),
-               y: clamp(center.y - size.height / 2, bounds.minY, bounds.maxY - size.height),
-               width: size.width, height: size.height)
+    private static func placed(_ size: CGSize, center: CGPoint, in bounds: CGRect, snapToPixels: Bool) -> CGRect {
+        var x = clamp(center.x - size.width / 2, bounds.minX, bounds.maxX - size.width)
+        var y = clamp(center.y - size.height / 2, bounds.minY, bounds.maxY - size.height)
+        if snapToPixels {
+            let minX = ceil(bounds.minX), maxX = floor(bounds.maxX - size.width)
+            let minY = ceil(bounds.minY), maxY = floor(bounds.maxY - size.height)
+            if minX <= maxX { x = clamp(x.rounded(), minX, maxX) }
+            if minY <= maxY { y = clamp(y.rounded(), minY, maxY) }
+        }
+        return CGRect(x: x, y: y, width: size.width, height: size.height)
     }
 
     private func normalizedCenter(of rect: CGRect) -> CGPoint {
