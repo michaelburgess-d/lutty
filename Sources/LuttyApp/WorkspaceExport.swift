@@ -227,27 +227,18 @@ extension Workspace {
             let profile = LuttyProfiler.active
             let trace = profile?.begin("export.start", page: page.automationName, outcome: job.preset.rawValue)
             exportTasks[job.id] = Task.detached(priority: .userInitiated) { [weak self] in
-                var outcome = "cancelled"
-                defer { profile?.record("export.end", trace: trace, since: trace, outcome: outcome) }
-                do {
+                // A published export is a success even if cancelled afterwards. Anything an interrupted export
+                // may have left keeps its reason and location, and a file-system failure keeps its cause, even
+                // when a cancellation was pending; only a clean cancellation is reported as cancelled.
+                let outcome = await ExportJobOutcome.run(destination: job.destination) {
                     try await ProductionExport.run(source: job.source, grade: job.grade, destination: job.destination,
                         preset: job.preset.rawValue, aspect: job.aspect.rawValue, includeLocation: job.location,
                         settings: job.settings) { [weak self] progress in
                             await self?.reportExportProgress(progress, id: job.id)
                         }
-                    await self?.finishExport(job.id, status: .done, error: nil)
-                    outcome = "done"
-                } catch is CancellationError {
-                    await self?.finishExport(job.id, status: .cancelled, error: nil)
-                } catch {
-                    if Task.isCancelled {
-                        await self?.finishExport(job.id, status: .cancelled, error: nil)
-                    } else {
-                        outcome = "failed"
-                        await self?.finishExport(job.id, status: .failed, error: error.localizedDescription,
-                                                 diskFull: ExportFailure.isDiskFull(error))
-                    }
                 }
+                profile?.record("export.end", trace: trace, since: trace, outcome: String(describing: outcome.state))
+                await self?.finishExport(job.id, outcome)
             }
         }
         exporting = !exportTasks.isEmpty
@@ -291,6 +282,7 @@ extension Workspace {
         pausedExportVolumes.remove(ExportFailure.volume(for: path))
         exportJobs[index].status = .waiting
         exportJobs[index].error = nil
+        exportJobs[index].remaining = nil
         trackQueuedExports([exportJobs[index]])
         scheduleExports()
     }
@@ -299,35 +291,49 @@ extension Workspace {
         !exportTasks.isEmpty || exportJobs.contains { $0.status == .waiting } || (unifyLoaded && unify.hasActiveWork)
     }
 
-    /// Cancel every export and wait for each to stop. Returns what interrupted Unify exports may have left
-    /// on disk for the user to check.
+    /// Cancel every export and wait for each to stop. Returns what interrupted ordinary and Unify exports may
+    /// have left on disk for the user to check. A job that finished publishing first keeps its success.
     @discardableResult
     func cancelAllExports() async -> [UnifyWorkspace.Remaining] {
         let active = Array(exportTasks.values)
         let pending = exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.id)
         for id in pending { cancelExport(id) }
-        let remaining = unifyLoaded ? await unify.cancelAllWork() : []
+        let unifyRemaining = unifyLoaded ? await unify.cancelAllWork() : []
         for task in active { await task.value }
-        return remaining
+        let interrupted = Set(pending)
+        let ordinary = exportJobs.compactMap { job -> UnifyWorkspace.Remaining? in
+            guard interrupted.contains(job.id), job.status == .failed, let url = job.remaining,
+                  let message = job.error else { return nil }
+            return UnifyWorkspace.Remaining(message: message, url: url)
+        }
+        return ordinary + unifyRemaining
     }
 
-    private func finishExport(_ id: UUID, status result: AppExportJob.Status, error: String?, diskFull: Bool = false) {
+    private func finishExport(_ id: UUID, _ outcome: ExportJobOutcome) {
         exportTasks[id] = nil
-        switch result {
-        case .done: jobs.finish(id)
-        case .failed: jobs.finish(id, state: .failed, detail: error)
-        case .cancelled: jobs.finish(id, state: .cancelled)
-        case .waiting, .rendering: break
+        let result: AppExportJob.Status
+        switch outcome.state {
+        case .done:
+            result = .done
+            jobs.finish(id)
+        case .failed:
+            result = .failed
+            jobs.finish(id, state: .failed, detail: outcome.detail)
+        case .cancelled:
+            result = .cancelled
+            jobs.finish(id, state: .cancelled)
         }
         if let index = exportJobs.firstIndex(where: { $0.id == id }) {
             exportJobs[index].status = result
-            exportJobs[index].error = error
+            exportJobs[index].error = outcome.detail
+            exportJobs[index].remaining = outcome.remaining
             if result == .done,
                let bytes = try? exportJobs[index].destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                 exportJobs[index].actualBytes = Int64(bytes)
             }
-            if diskFull { pausedExportVolumes.insert(ExportFailure.volume(for: exportJobs[index].destination)) }
-            status = error ?? "\(result.rawValue.capitalized) · \(exportJobs[index].destination.lastPathComponent)"
+            if outcome.diskFull { pausedExportVolumes.insert(ExportFailure.volume(for: exportJobs[index].destination)) }
+            status = outcome.detail
+                ?? "\(result.rawValue.capitalized) · \(exportJobs[index].destination.lastPathComponent)"
         }
         scheduleExports()
     }

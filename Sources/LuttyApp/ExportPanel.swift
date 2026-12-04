@@ -126,6 +126,8 @@ struct AppExportJob: Identifiable {
     let settings: [String: String]
     var status = Status.waiting
     var error: String?
+    /// Something an interrupted export may have left, shown on the row and before quitting.
+    var remaining: URL?
     var actualBytes: Int64?
 }
 
@@ -423,8 +425,13 @@ struct ExportPanel: View {
                 }
             }
         }
-        .help(job.destination.path)
+        .help(job.remaining?.path ?? job.destination.path)
         .contextMenu {
+            if let remaining = job.remaining, job.status == .failed {
+                Button("Show Remaining File in Finder", systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([remaining])
+                }
+            }
             if hasOutput {
                 Button("Reveal in Finder", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([job.destination])

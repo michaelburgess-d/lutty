@@ -135,17 +135,43 @@ public struct UnifyExportOutcome: Sendable {
     public var isRedirected: Bool { redirected != nil }
 }
 
-/// A replacement moved an item away from the destination and could not prove the destination holds the
-/// finished movie with only the authorized file displaced, or put the item back. Nothing was deleted and
-/// nothing unverified was presented as the movie; whatever was moved away is kept in `folder` as
-/// `movie.mp4`. Always reported, even when the export was cancelled, because the user must find it.
+/// A publication could not be verified, so its staging folder was kept for the user. Nothing was deleted
+/// and nothing unverified was presented as the movie. Always reported, even when the export was cancelled,
+/// because the user must find it.
+///
+/// With `displaced`, a replacement moved an item away from the destination and could not prove the
+/// destination holds the finished movie with only the authorized file displaced, or put the item back;
+/// whatever was moved away went to `folder` as `movie.mp4`. Without it, the staged movie changed before
+/// anything was moved, and the destination was not changed. `kept` says whether that item (or the folder)
+/// was still there when this was reported; otherwise `folder` is only its last known location.
 public struct UnifyPublicationRecovery: LocalizedError, Sendable {
     public let destination: URL
     public let folder: URL
+    public let displaced: Bool
+    public let kept: Bool
+
+    public init(destination: URL, folder: URL, displaced: Bool = true, kept: Bool = true) {
+        self.destination = destination
+        self.folder = folder
+        self.displaced = displaced
+        self.kept = kept
+    }
 
     public var errorDescription: String? {
-        "\(destination.lastPathComponent) changed while it was being replaced, and Lutty could not confirm the result. "
-            + "Nothing was deleted: the item moved away from \(destination.lastPathComponent) is kept as movie.mp4 in "
+        let name = destination.lastPathComponent
+        guard displaced else {
+            return "Lutty did not save the video because the rendered copy changed before it could be saved. "
+                + "\(name) was not changed. Nothing was deleted: the staging folder "
+                + (kept ? "is kept at \(folder.path)." : "was last at \(folder.path), and Lutty could not confirm it is still there.")
+                + " Check it before removing anything."
+        }
+        guard kept else {
+            return "\(name) changed while it was being replaced, and Lutty could not confirm the result. "
+                + "Nothing was deleted, but Lutty could not find the item moved away from \(name). It was last "
+                + "moved to movie.mp4 in \(folder.path). Check both before removing anything."
+        }
+        return "\(name) changed while it was being replaced, and Lutty could not confirm the result. "
+            + "Nothing was deleted: the item moved away from \(name) is kept as movie.mp4 in "
             + "\(folder.path). Check both before removing anything."
     }
 }
@@ -576,7 +602,7 @@ extension Unify {
         for _ in 0..<2 {
             // Only the movie this job rendered is ever swapped in or published.
             guard UnifyFileIdentity.item(at: staged) == movie else {
-                throw UnifyPublicationRecovery(destination: destination, folder: staging.preserve(for: destination))
+                throw recovery(staging, destination, displaced: false)
             }
             switch fileSystem.lookup(destination) {
             case let .unreadable(code):
@@ -590,7 +616,7 @@ extension Unify {
                 case .failed(EEXIST):
                     return try sibling(staging, destination, because: changedReason(destination), using: fileSystem)
                 case let .failed(code):
-                    throw failure("Could not save \(name)", code)
+                    throw UnifyPublicationFailure("Could not save \(name)", url: destination, code: code)
                 }
             case let .present(current):
                 guard current == authorized else {
@@ -623,7 +649,7 @@ extension Unify {
         let published = UnifyFileIdentity.item(at: destination)
         if displaced == authorized {
             guard published == movie else {
-                throw UnifyPublicationRecovery(destination: destination, folder: staging.preserve(for: destination))
+                throw recovery(staging, destination, displaced: true)
             }
             staging.moviePublished()
             staging.own(authorized)
@@ -632,7 +658,7 @@ extension Unify {
         guard let displaced, published == movie,
               fileSystem.rename(staged, destination, UInt32(RENAME_SWAP)) == 0,
               UnifyFileIdentity.item(at: staged) == movie, UnifyFileIdentity.item(at: destination) == displaced else {
-            throw UnifyPublicationRecovery(destination: destination, folder: staging.preserve(for: destination))
+            throw recovery(staging, destination, displaced: true)
         }
         return try sibling(staging, destination, because: changedReason(destination), using: fileSystem)
     }
@@ -641,8 +667,9 @@ extension Unify {
     /// Never publishes anything whose identity is not the rendered movie.
     private static func sibling(_ staging: UnifyStaging, _ destination: URL, because reason: String,
                                 using fileSystem: UnifyFileSystem) throws -> UnifyPublication {
+        // Reached before any swap, or after a swap-back verified the destination, so nothing is displaced.
         guard let movie = staging.movieIdentity, UnifyFileIdentity.item(at: staging.movie) == movie else {
-            throw UnifyPublicationRecovery(destination: destination, folder: staging.preserve(for: destination))
+            throw recovery(staging, destination, displaced: false)
         }
         var names = ExportNames(reserving: [destination])
         for _ in 0..<8 {
@@ -651,7 +678,9 @@ extension Unify {
             case .failed(EEXIST):
                 continue
             case let .failed(code):
-                throw failure("Could not save the video beside \(destination.lastPathComponent) after \(reason)", code)
+                throw UnifyPublicationFailure(
+                    "Could not save the video as \(alternative.lastPathComponent) beside \(destination.lastPathComponent) "
+                        + "after \(reason)", url: alternative, code: code)
             case let .published(_, copied):
                 if !copied { staging.moviePublished() }
                 return UnifyPublication(url: alternative, replaced: false,
@@ -688,13 +717,18 @@ extension Unify {
         guard UnifyFileIdentity.regularFile(at: url) == movie else { throw UnifyUnconfirmedPublication(url: url) }
     }
 
+    /// Keep the staging folder and report where it, or what a swap moved into it, was last seen.
+    private static func recovery(_ staging: UnifyStaging, _ destination: URL,
+                                 displaced: Bool) -> UnifyPublicationRecovery {
+        let folder = staging.preserve(for: destination)
+        let kept = displaced ? UnifyFileIdentity.item(at: folder.appending(path: UnifyStaging.movieName)) != nil
+            : UnifyFileIdentity.item(at: folder) != nil
+        return UnifyPublicationRecovery(destination: destination, folder: folder, displaced: displaced, kept: kept)
+    }
+
     private static func changedReason(_ destination: URL) -> String {
         "\(destination.lastPathComponent) changed after it was chosen for replacement"
     }
 
     private static func describe(_ code: Int32) -> String { String(cString: strerror(code)) }
-
-    static func failure(_ message: String, _ code: Int32) -> LuttyError {
-        .message("\(message): \(describe(code)).")
-    }
 }

@@ -54,7 +54,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    /// Before quitting, say where interrupted Unify exports left something, so the location is not lost.
+    /// Before quitting, say where interrupted exports left something, so the location is not lost.
     private static func showRemaining(_ remaining: [UnifyWorkspace.Remaining]) {
         let alert = NSAlert()
         alert.alertStyle = .warning

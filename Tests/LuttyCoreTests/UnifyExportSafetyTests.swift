@@ -708,6 +708,8 @@ private final class RenameScript: @unchecked Sendable {
     let recovery = try #require(throws: UnifyPublicationRecovery.self) { try stage.publish(script) }
     #expect(script.flags == [swapFlag])
     #expect(recovery.destination == stage.target && recovery.errorDescription?.contains(recovery.folder.path) == true)
+    #expect(recovery.displaced && recovery.kept)
+    #expect(recovery.errorDescription?.contains("is kept as movie.mp4") == true)
     // The authorized original is never deleted when the result cannot be confirmed.
     let kept = recovery.folder.appending(path: "movie.mp4")
     #expect(stage.holds(kept, Data("old movie".utf8), stage.authorized))
@@ -828,7 +830,8 @@ func unifyPublicationCopiesExclusivelyWhereExclusiveRenameIsUnsupported(code: In
         let stage = try Stage()
         defer { try? FileManager.default.removeItem(at: stage.directory) }
         let script = RenameScript(copy: { _, _, _ in .failure(UnifyErrno(EIO)) }) { _, _, _ in code }
-        let error = try #require(throws: LuttyError.self) { try stage.publish(script) }
+        let error = try #require(throws: UnifyPublicationFailure.self) { try stage.publish(script) }
+        #expect(error.url == stage.sibling && error.errnoCode == EIO)
         #expect(error.localizedDescription.contains(String(cString: strerror(EIO))))
         #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && !stage.exists(stage.sibling))
         stage.staging.finish()
@@ -1201,6 +1204,11 @@ func unifyExclusiveCopyReportsFlushOrCloseFailureEvenWhenCancelled(failClose: Bo
     let script = RenameScript()
     let recovery = try #require(throws: UnifyPublicationRecovery.self) { try stage.publish(script) }
     #expect(script.flags.isEmpty)
+    // Nothing was moved: the wording must not claim that an item was displaced from the destination.
+    #expect(!recovery.displaced && recovery.kept)
+    #expect(recovery.errorDescription?.contains("Reel.mp4 was not changed") == true)
+    #expect(recovery.errorDescription?.contains("moved away") == false)
+    #expect(recovery.errorDescription?.contains(recovery.folder.path) == true)
     #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized))
     stage.staging.finish()
     #expect(stage.holds(recovery.folder.appending(path: "movie.mp4"), Data("impostor".utf8), impostor))
@@ -1328,4 +1336,83 @@ func unifyExclusiveCopyReportsFlushOrCloseFailureEvenWhenCancelled(failClose: Bo
     let observed = try #require(UnifyObservedFile.regularFile(at: file))
     #expect(observed.identity == second && observed.size == 5)
     #expect(UnifyObservedFile.regularFile(at: soft) == nil && UnifyObservedFile.regularFile(at: directory) == nil)
+}
+
+// Pre-creation I/O errors in the missing-authorized-name and sibling branches keep their cause and attempted
+// location through the shared classifier, even with a cancellation pending, and never claim retained bytes.
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyMissingNameCreationErrorKeepsItsCauseWhenCancelled() async throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    // The authorized file was deleted, so the movie is published exclusively at the requested name.
+    try FileManager.default.removeItem(at: stage.target)
+    let script = RenameScript { _, flags, _ in flags == exclusiveFlag ? EIO : ENOTSUP }
+    let task = Task.detached {
+        cancelCurrentTask()
+        return try stage.publish(script)
+    }
+    let error = try await #require(throws: UnifyPublicationFailure.self) { try await task.value }
+    let reason = String(cString: strerror(EIO))
+    let message = "Could not save Reel.mp4: \(reason). Lutty did not leave a file at \(stage.target.path)."
+    #expect(script.flags == [exclusiveFlag])
+    #expect(error.url == stage.target && error.errnoCode == EIO && error.localizedDescription == message)
+    #expect(UnifyInterruption.classify(error, cancelRequested: true, destination: stage.target) == .failed(message))
+    #expect(ExportJobOutcome.interrupted(by: error, cancelRequested: true, destination: stage.target)
+        == ExportJobOutcome(state: .failed, detail: message, remaining: nil, diskFull: false))
+    #expect(!stage.exists(stage.target) && !stage.exists(stage.sibling))
+    stage.staging.finish()
+    #expect(stage.hidden.isEmpty && stage.recoveries.isEmpty && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifySiblingCreationErrorNamesTheAttemptedSiblingWhenCancelled() async throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    // The volume cannot swap, and creating the sibling fails before anything is created.
+    let script = RenameScript { _, flags, _ in flags == swapFlag ? ENOTSUP : EIO }
+    let task = Task.detached {
+        cancelCurrentTask()
+        return try stage.publish(script)
+    }
+    let error = try await #require(throws: UnifyPublicationFailure.self) { try await task.value }
+    let reason = String(cString: strerror(EIO))
+    let message = "Could not save the video as Reel-2.mp4 beside Reel.mp4 after this volume cannot replace Reel.mp4 "
+        + "atomically: \(reason). Lutty did not leave a file at \(stage.sibling.path)."
+    #expect(script.flags == [swapFlag, exclusiveFlag])
+    #expect(error.url == stage.sibling && error.errnoCode == EIO && error.localizedDescription == message)
+    #expect(UnifyInterruption.classify(error, cancelRequested: true, destination: stage.target) == .failed(message))
+    #expect(!message.contains("may remain"))
+    #expect(stage.holds(stage.target, Data("old movie".utf8), stage.authorized) && !stage.exists(stage.sibling))
+    stage.staging.finish()
+    #expect(stage.hidden.isEmpty && stage.recoveries.isEmpty && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPublicationCreationErrorReportsDiskFull() throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let script = RenameScript { _, flags, _ in flags == swapFlag ? ENOTSUP : ENOSPC }
+    let error = try #require(throws: UnifyPublicationFailure.self) { try stage.publish(script) }
+    #expect(ExportFailure.isDiskFull(error))
+    #expect(UnifyInterruption.fileSystemReason(error) == String(cString: strerror(ENOSPC)))
+    stage.staging.finish()
+    #expect(stage.hidden.isEmpty && stage.sentinelIntact())
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyRecoveryReportsLastKnownLocationWhenTheDisplacedItemIsGone() throws {
+    let stage = try Stage()
+    defer { try? FileManager.default.removeItem(at: stage.directory) }
+    let script = RenameScript { index, _, live in
+        let code = live()
+        // The swap succeeded, then whatever it moved into staging disappeared before it was verified.
+        if index == 0 { unlink(stage.staging.movie.path) }
+        return code
+    }
+    let recovery = try #require(throws: UnifyPublicationRecovery.self) { try stage.publish(script) }
+    #expect(script.flags == [swapFlag])
+    #expect(recovery.displaced && !recovery.kept)
+    let description = try #require(recovery.errorDescription)
+    #expect(description.contains("could not find the item moved away from Reel.mp4"))
+    #expect(description.contains("last moved to movie.mp4 in \(recovery.folder.path)"))
+    #expect(!description.contains("is kept as"))
+    #expect(stage.holds(stage.target, movieBytes, stage.movie) && stage.recoveries == [recovery.folder.lastPathComponent])
+    #expect(!stage.exists(stage.sibling) && stage.sentinelIntact())
 }
