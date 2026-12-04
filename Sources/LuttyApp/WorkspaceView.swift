@@ -143,7 +143,6 @@ struct WorkspaceView: View {
     }
 
     private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .export]
-    private static let utilityTabs: [Page] = [.unify, .batch]
 
     private var navigationRail: some View {
         VStack(spacing: 6) {
@@ -153,7 +152,6 @@ struct WorkspaceView: View {
                         VStack(spacing: 6) {
                             ForEach(Self.editingTabs, id: \.self) { tab($0) }
                             Divider().padding(.horizontal, 5)
-                            ForEach(Self.utilityTabs, id: \.self) { tab($0) }
                             tab(.settings)
                             tab(.help)
                             Spacer(minLength: 6)
@@ -207,7 +205,7 @@ struct WorkspaceView: View {
             RailIcon(symbol: page.icon, selected: active)
         }
         .buttonStyle(.plain)
-        .optionTooltip(page.rawValue, detail: page.detail, placement: .left, action: page.shortcut)
+        .optionTooltip(page.rawValue, detail: page.railDetail, placement: .left, action: page.shortcut)
         .accessibilityLabel(page.rawValue)
         .accessibilityAddTraits(active ? .isSelected : [])
         .tutorialTarget(.tab(page))
