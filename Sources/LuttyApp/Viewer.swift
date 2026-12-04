@@ -42,14 +42,18 @@ struct Viewer: NSViewRepresentable {
         }
         if onDemand { view.needsDisplay = true }
     }
+
+    static func dismantleNSView(_ view: CanvasView, coordinator: Renderer) {
+        view.cancelPreviewClick()
+    }
 }
 
 final class CanvasView: MTKView {
     weak var renderer: Renderer?
     let textInteraction = TextCanvasInteraction()
     private var speedScrollDistance = 0.0
-    private var previewPress: CGPoint?
-    private var pendingPause: Task<Void, Never>?
+    private var previewPress: (location: CGPoint, source: URL)?
+    private var pendingPreviewClick: Task<Void, Never>?
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -57,10 +61,10 @@ final class CanvasView: MTKView {
         if let workspace = renderer?.workspace, workspace.page == .media {
             previewPress = nil
             if event.clickCount >= 2 {
-                pendingPause?.cancel()
+                cancelPreviewClick()
                 if event.clickCount == 2 { workspace.doubleClickPreview() }
-            } else {
-                previewPress = event.locationInWindow
+            } else if let source = workspace.selection, workspace.isVideo {
+                previewPress = (event.locationInWindow, source)
             }
             return
         }
@@ -75,17 +79,17 @@ final class CanvasView: MTKView {
 
     override func mouseUp(with event: NSEvent) {
         if let workspace = renderer?.workspace, workspace.page == .media {
-            let click = previewPress != nil && event.clickCount == 1 &&
-                bounds.contains(convert(event.locationInWindow, from: nil))
+            let press = previewPress
             previewPress = nil
-            if click, workspace.isVideo, workspace.playing {
-                pendingPause?.cancel()
-                let source = workspace.selection
-                pendingPause = Task { [weak workspace] in
-                    try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
-                    guard !Task.isCancelled, let workspace, workspace.selection == source else { return }
-                    workspace.pauseMediaPreview()
-                }
+            guard let press, workspace.selection == press.source,
+                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            cancelPreviewClick()
+            pendingPreviewClick = Task { [weak self, weak workspace] in
+                try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+                guard !Task.isCancelled, let self else { return }
+                pendingPreviewClick = nil
+                guard let workspace, workspace.page == .media, workspace.selection == press.source else { return }
+                workspace.togglePlayback()
             }
             return
         }
@@ -96,6 +100,11 @@ final class CanvasView: MTKView {
         } else {
             super.mouseUp(with: event)
         }
+    }
+
+    func cancelPreviewClick() {
+        pendingPreviewClick?.cancel()
+        pendingPreviewClick = nil
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -204,7 +213,8 @@ final class CanvasView: MTKView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if let press = previewPress, hypot(press.x - event.locationInWindow.x, press.y - event.locationInWindow.y) > 4 {
+        if let press = previewPress,
+           hypot(press.location.x - event.locationInWindow.x, press.location.y - event.locationInWindow.y) > 4 {
             previewPress = nil
         }
         if textInteraction.move(to: textPoint(for: event), shift: event.modifierFlags.contains(.shift)) {

@@ -37,7 +37,8 @@ struct StylesPanel: View {
             if let notice = workspace.styleNotice {
                 Text(notice).font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 7)], spacing: 7) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: StyleTile.libraryWidth, maximum: StyleTile.libraryWidth),
+                                        spacing: 7)], alignment: .leading, spacing: 7) {
                 StyleTile(title: "Original", look: nil, workspace: workspace)
                 ForEach(styles) { StyleTile(title: $0.title, look: $0, workspace: workspace) }
                 ForEach(workspace.unsupportedStyles.keys.sorted { $0.path < $1.path }, id: \.self) { url in

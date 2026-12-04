@@ -327,7 +327,6 @@ struct WorkspaceView: View {
                             ForEach(Self.editingTabs, id: \.self) { tab($0) }
                             Divider().padding(.horizontal, 5)
                             ForEach(Self.utilityTabs, id: \.self) { tab($0) }
-                            backgroundJobsButton
                             tab(.automation)
                             tab(.workflows)
                             tab(.settings)
@@ -342,6 +341,7 @@ struct WorkspaceView: View {
                     .modifier(TutorialAutoScroll(tutorials: workspace.tutorials, area: .rail, proxy: scroll))
                 }
             }
+            backgroundJobsButton
             Divider().padding(.horizontal, 5)
             HistoryBar(history: workspace.editHistory, scope: workspace.currentEditScope,
                        showHistory: $workspace.showEditHistory,
@@ -517,12 +517,6 @@ final class Workspace: ObservableObject {
     func doubleClickPreview() {
         guard page == .media, selection != nil else { return }
         togglePreviewFullscreen()
-    }
-
-    func pauseMediaPreview() {
-        guard page == .media, isVideo, playing else { return }
-        stopTransport()
-        invalidateNavigation()
     }
 
     func openCleanup() { openCleanup(at: playhead) }

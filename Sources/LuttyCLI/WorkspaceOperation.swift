@@ -642,7 +642,13 @@ struct WorkspaceOperation {
             layout["canvasHeight"] = preview.canvasHeight
             layout["filmstripHeight"] = preview.filmstripHeight
             layout["styleCarouselHeight"] = preview.styleCarouselHeight
-            if let gallery { layout["previewGallery"] = gallery.rawValue }
+            if let gallery {
+                layout["previewGallery"] = gallery.rawValue
+                if preview.filmstripHeight > 0 {
+                    layout["galleryRows"] = gallery.rowCount
+                    layout["galleryThumbnailScale"] = gallery.thumbnailScale
+                }
+            }
             if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.canvasHeight }
             if video {
                 layout["transportTop"] = preview.canvasHeight

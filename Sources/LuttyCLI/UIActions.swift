@@ -203,7 +203,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
         case .previewSingleClick:
             if state.view.page == "media", let current = state.current, GradeEngine.isVideo(URL(fileURLWithPath: current)) {
-                state.transport.playing = false
+                state.transport.playing.toggle()
             }
         case .toggleMediaGrid:
             if state.view.page == "media" {

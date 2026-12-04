@@ -3,6 +3,10 @@ import LuttyCore
 import SwiftUI
 
 struct StyleTile: View {
+    private static let scale: CGFloat = 0.8
+    static let libraryWidth = 96 * scale
+    static let carouselWidth = 116 * scale
+
     let title: String
     let look: Cube?
     @ObservedObject var workspace: Workspace
@@ -25,9 +29,9 @@ struct StyleTile: View {
         let selected = layer.map { $0.id == workspace.selectedStyleLayer } ?? false
         tile(enabled: enabled, strength: enabled ? layer?.strength : nil)
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: 8 * Self.scale)
                 .strokeBorder(selected ? Color.accentColor : .white.opacity(enabled ? 0.45 : 0.15),
-                              lineWidth: selected ? 1.7 : 1)
+                              lineWidth: (selected ? 1.7 : 1) * Self.scale)
         }
         .contentShape(Rectangle())
         .overlay {
@@ -115,15 +119,15 @@ struct StyleTile: View {
     private func tile(enabled: Bool, strength: Double?) -> some View {
         VStack(spacing: 0) {
             Text(title.uppercased())
-                .font(.system(size: 14, weight: .semibold))
-                .tracking(0.3)
+                .font(.system(size: 14 * Self.scale, weight: .semibold))
+                .tracking(0.3 * Self.scale)
                 .lineLimit(2)
                 .minimumScaleFactor(0.85)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white)
-                .padding(.horizontal, 5)
+                .padding(.horizontal, 5 * Self.scale)
                 .frame(maxWidth: .infinity)
-                .frame(height: 40)
+                .frame(height: 40 * Self.scale)
                 .background(Color(white: 0.065))
 
             GeometryReader { bounds in
@@ -137,40 +141,40 @@ struct StyleTile: View {
                     Color(white: 0.13)
                 }
             }
-            .frame(height: 55)
+            .frame(height: 55 * Self.scale)
             .overlay(alignment: .bottom) {
                 HStack(spacing: 0) {
                     Image(systemName: symbol)
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 21, height: 20)
-                        .background(.black.opacity(0.83), in: .rect(cornerRadius: 4))
-                    Spacer(minLength: 2)
+                        .font(.system(size: 11 * Self.scale, weight: .semibold))
+                        .frame(width: 21 * Self.scale, height: 20 * Self.scale)
+                        .background(.black.opacity(0.83), in: .rect(cornerRadius: 4 * Self.scale))
+                    Spacer(minLength: 2 * Self.scale)
                     if enabled || look?.partial == true {
                         stateBadge(enabled: enabled, strength: strength)
                     }
                 }
                 .foregroundStyle(.white)
-                .padding(4)
+                .padding(4 * Self.scale)
             }
         }
-        .clipShape(.rect(cornerRadius: 8))
+        .clipShape(.rect(cornerRadius: 8 * Self.scale))
     }
 
     private func stateBadge(enabled: Bool, strength: Double?) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 3 * Self.scale) {
             if enabled {
                 if let strength {
                     Text(strength, format: .percent.precision(.fractionLength(0)))
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 12 * Self.scale, weight: .semibold, design: .monospaced))
                 }
                 Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 10 * Self.scale, weight: .bold))
             } else if look?.partial == true {
-                Circle().fill(.orange).frame(width: 5, height: 5)
+                Circle().fill(.orange).frame(width: 5 * Self.scale, height: 5 * Self.scale)
             }
         }
-        .padding(.horizontal, 4)
-        .frame(height: 20)
-        .background(.black.opacity(0.83), in: .rect(cornerRadius: 4))
+        .padding(.horizontal, 4 * Self.scale)
+        .frame(height: 20 * Self.scale)
+        .background(.black.opacity(0.83), in: .rect(cornerRadius: 4 * Self.scale))
     }
 }

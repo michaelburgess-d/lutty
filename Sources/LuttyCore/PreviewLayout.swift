@@ -8,6 +8,9 @@ public enum PreviewMode: String, Codable, Sendable {
 
 public enum PreviewGallery: String, Codable, CaseIterable, Sendable {
     case filmstrip, grid
+
+    public var rowCount: Int { self == .grid ? 2 : 1 }
+    public var thumbnailScale: CGFloat { self == .grid ? 0.5 : 1 }
 }
 
 public struct PreviewLayout {
@@ -17,7 +20,6 @@ public struct PreviewLayout {
     public static let audioLaneHeight: CGFloat = 58
     public static let videoShelfHeight = transportHeight + videoLaneHeight + audioLaneHeight
     private static let mediaFilmstripHeight: CGFloat = 112
-    private static let mediaGridHeight: CGFloat = 186
 
     public let canvasHeight: CGFloat
     public let filmstripHeight: CGFloat
@@ -29,11 +31,7 @@ public struct PreviewLayout {
         let usable = max(1, bounds.height - videoControls)
         let showsFilmstrip = mode.showsEditorChrome && hasFilmstrip
         let fixedGallery = mode.showsEditorChrome ? mediaGallery : nil
-        let stripHeight = switch fixedGallery {
-        case .filmstrip: Self.mediaFilmstripHeight
-        case .grid: Self.mediaGridHeight
-        case nil: Self.minimumFilmstripHeight
-        }
+        let stripHeight = fixedGallery != nil ? Self.mediaFilmstripHeight : Self.minimumFilmstripHeight
         let minimumStrip = showsFilmstrip ? min(stripHeight, max(0, usable - (hasPhotoStyles ? Self.videoShelfHeight : 0) - 1)) : 0
         styleCarouselHeight = mode.showsEditorChrome && hasPhotoStyles && !video ?
             min(Self.videoShelfHeight, usable - minimumStrip - 1) : 0

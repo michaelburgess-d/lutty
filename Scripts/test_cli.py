@@ -380,9 +380,12 @@ def media_preview_layout(cli, root):
     assert video["audioLaneTop"] - video["timelineTop"] == 40
     click = {"action": "preview-double-click", "value": None}
     play = {"action": "key", "value": {"key": "space"}}
-    pause = {"action": "preview-single-click", "value": None}
-    paused = cli.call("ui", "action", "sequence", "--value", json.dumps([play, pause]))["state"]
+    single = {"action": "preview-single-click", "value": None}
+    assert cli.call("ui", "action", "preview-single-click")["state"]["playing"]
+    paused = cli.call("ui", "action", "sequence", "--value", json.dumps([play, single]))["state"]
     assert not paused["playing"] and paused["previewMode"] == "editor"
+    two_singles = cli.call("ui", "action", "sequence", "--value", json.dumps([single, single]))["state"]
+    assert not two_singles["playing"] and two_singles["previewMode"] == "editor"
     playing = cli.call("ui", "action", "sequence", "--value", json.dumps([play, click]))["state"]
     assert playing["playing"] and playing["previewMode"] == "fullscreen"
     assert cli.call("ui", "action", "preview-double-click")["state"]["previewMode"] == "fullscreen"
@@ -393,6 +396,7 @@ def media_preview_layout(cli, root):
     assert cli.call("ui", "action", "preview-double-click")["state"]["previewMode"] == "editor"
     cli.call("view", "page", "media")
     cli.call("media", "select", photo)
+    assert not cli.call("ui", "action", "preview-single-click")["state"]["playing"]
     layout = cli.call("view", "layout", "--width", 840, "--height", 700)
     assert layout["showsStyleCarousel"] and layout["styleCarouselHeight"] > 100
     assert layout["styleCarouselTop"] == video["transportTop"]
@@ -406,7 +410,15 @@ def media_preview_layout(cli, root):
     assert cli.call("ui", "action", "toggle-media-grid")["state"]["previewGallery"] == "grid"
     assert cli.call("view", "gallery", "grid")["previewGallery"] == "grid"
     grid = cli.call("view", "layout", "--width", 840, "--height", 700)
-    assert grid["previewGallery"] == "grid" and grid["filmstripHeight"] > layout["filmstripHeight"]
+    assert grid["previewGallery"] == "grid"
+    assert grid["filmstripHeight"] == layout["filmstripHeight"] and grid["canvasHeight"] == layout["canvasHeight"]
+    assert layout["galleryRows"] == 1 and layout["galleryThumbnailScale"] == 1
+    assert grid["galleryRows"] == 2 and grid["galleryThumbnailScale"] == 0.5
+    cli.call("media", "select", clip)
+    video_grid = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert video_grid["filmstripHeight"] == video["filmstripHeight"]
+    assert video_grid["timelineTop"] == video["timelineTop"] and video_grid["galleryRows"] == 2
+    cli.call("media", "select", photo)
     cli.call("view", "fullscreen", "on")
     focused = cli.call("view", "layout", "--height", 700)
     assert focused["canvasHeight"] == 700 and not focused["showsStyleCarousel"] and not focused["showsFilmstrip"]
