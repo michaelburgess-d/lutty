@@ -9,27 +9,21 @@ The repo builds with Command Line Tools and no Xcode. That needs one workaround:
 Every build and test command must pass **exactly the same flags**. Changing the flag set between commands makes SwiftPM recompile the whole package, including the unchanged 15 MB RNNoise C file. That is why `swift build` below also passes the plugin path, even though only tests need it.
 
 ```sh
-FLAGS=(--jobs 4 -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing)
-
-# Fast compile check for core-only changes
-swift build --target LuttyCore "${FLAGS[@]}"
-
-# Whole package (app, CLI, core)
-swift build "${FLAGS[@]}"
-
-# Focused tests: always filter
-swift test "${FLAGS[@]}" --filter 'GeometryTests|PictureControlsTests'
-
-# Whole suite (coordinator only, serial, expect several minutes)
-swift test --no-parallel "${FLAGS[@]}"
+Scripts/build.sh core
+Scripts/build.sh all
+Scripts/test.sh fast
+Scripts/test.sh all --filter 'GeometryTests|PictureControlsTests'
+# Coordinator only
+Scripts/test.sh media
+Scripts/test.sh all
 ```
 
-- **Use the worktree's default `.build` folder.** Don't pass `--scratch-path` to a private folder. When two processes use the same `.build`, SwiftPM makes the second wait, which serialises builds for free. A private folder per agent forces a full 3–8 minute build for each one, all at the same time.
+- **Use the worktree's default `.build` folder.** Don't pass `--scratch-path` to a private folder. When two processes use the same `.build`, SwiftPM makes the second wait, which serialises builds for free. The build and test wrappers share a worktree lock. A private folder per agent forces a full 3–8 minute build for each one, all at the same time.
 - **Cap `--jobs`.** `FLAGS` uses `--jobs 4` on this 8-core machine. Don't change it per command, because that changes the flag set too. Wait for other builds instead.
 - **Run the whole suite serially.** Parallel runs can hang on AVFoundation reads; serial runs of the same tests finish in seconds. Only the coordinator runs the whole suite or `Scripts/test_cli.py`.
 - **Stop anything that runs too long.** Give up on a filtered test run after 5 minutes. A test using a full core for minutes is hung or doing too much: kill it, find the test, and bound it or move it to a script.
 - **Check load before building.** `uptime` should show a load average below about 12. If it doesn't, wait.
-- **Rebuild only what changed.** Changing `LuttyApp.swift` (about 3,700 lines) recompiles much of the app target. Touch it only when needed, and group those edits.
+- **Rebuild only what changed.** Workspace code is split across Workspace.swift and its extensions in LuttyApp. Group related changes before rebuilding the app.
 
 ## Batching development
 
@@ -42,7 +36,7 @@ Compile and test cycles are the expensive part. Do more thinking and editing per
 5. **Write tests that are small and bounded.**
    - Use tiny generated images and clips, such as 64×36 pixels and one second, rather than the bundled 1080p, 4K or RAW samples, unless the test needs real footage.
    - Give each suite a `.timeLimit`.
-   - Stress runs, accuracy sweeps and benchmarks belong in `Scripts/` and print numbers. They are not tests. If one must live in the test target, gate it behind an environment variable, as `AutoFrameProbeTests` does with `LUTTY_AUTOFRAME_PROBE`.
+   - Use LUTTY_EXPORT_SOAK=1 with the media tier to opt into the repeated export test. Stress runs, accuracy sweeps and benchmarks belong in `Scripts/` and print numbers. They are not tests. If one must live in the test target, gate it behind an environment variable, as `AutoFrameProbeTests` does with `LUTTY_AUTOFRAME_PROBE`.
 6. **Don't busy-wait.** If the build is broken by someone else's in-progress code, wait a few minutes before retrying. Don't loop rebuilds.
 
 ## Using subagents

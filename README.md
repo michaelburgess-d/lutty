@@ -14,7 +14,7 @@ The installer verifies the release archive's SHA-256 checksum, signs Lutty ad ho
 
 ## Build from source
 
-Requires macOS 14 or later and a Swift 6 toolchain. The package script uses `rsvg-convert` from librsvg to build the icon and empty-viewer artwork. The app uses an ad hoc signature for local use.
+Requires macOS 14 or later and a Swift 6 toolchain. Release builds use Command Line Tools 27.0, Apple Swift 6.4.0.34.1 and macOS SDK build 26A425. For development, run `Scripts/build.sh core` or `Scripts/build.sh all`, and use `Scripts/test.sh fast` for the default test tier. The package script uses `rsvg-convert` from librsvg to build the icon and empty-viewer artwork. The app uses an ad hoc signature for local use.
 
 ```sh
 ./Scripts/fetch-samples.sh
