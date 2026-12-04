@@ -10,11 +10,14 @@ The fixture media are small generated stills and a 3 s clip from cli_unify.media
 
 from json import dumps, loads
 from pathlib import Path
+import os
+import shutil
 import sys
+import tempfile
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cli_unify import check_movie, media, rgb  # noqa: E402
+from cli_unify import check_movie, click_track, ffmpeg, media, rgb  # noqa: E402
 
 
 def step(title, **change):
@@ -157,10 +160,57 @@ def ui_undo(cli, root):
     cli.call("ui", "action", "unify", "--value", dumps({"style": "noir", "defaults": True}), expected=("E_USAGE", 2))
 
 
+def recipe_options_and_errors(cli, root):
+    folder = root / "recipe"
+    folder.mkdir()
+    bright = folder / "bright.png"
+    ffmpeg("-f", "lavfi", "-i", "color=c=white:s=64x36", "-frames:v", "1", bright)
+    click_track(folder / "music.wav", seconds=1)
+    files = folder / "files.json"
+    options = folder / "options.json"
+    files.write_text(dumps([str(bright)]))
+    cli.call("workspace", "init")
+    plan = ("unify", "plan", "--files-from", files, "--options-file", options)
+    opened = ("ui", "action", "unify", "--value", dumps({"recipe": str(folder)}))
+    options.write_text("[]")
+    assert "JSON object" in cli.call(*plan, without_workspace=True, expected=("E_USAGE", 2))
+    assert "JSON object" in cli.call(*opened, expected=("E_UNIFY", 1))
+    options.write_text("{}")
+    assert cli.call(*opened)["state"]["unify"]["options"] == cli.call(*plan, without_workspace=True)["options"]
+    options.write_text(dumps({"audio": {"soundtrack": "music.wav"}}))
+    assert cli.call(*opened)["state"]["unify"]["options"] == cli.call(*plan, without_workspace=True)["options"]
+    # Use an isolated home-relative target and delete it through the fixture context manager.
+    home = Path.home()
+    with tempfile.TemporaryDirectory(prefix=".lutty-recipe-test-", dir=home) as temporary:
+        music = Path(temporary) / "music.wav"
+        shutil.copyfile(folder / "music.wav", music)
+        options.write_text(dumps({"audio": {"soundtrack": "~/" + str(music.relative_to(home))}}))
+        planned = cli.call(*plan, without_workspace=True)["options"]
+        assert cli.call(*opened)["state"]["unify"]["options"] == planned
+        assert planned["audio"]["soundtrack"] == str(music)
+
+    output = root / "output"
+    output.mkdir()
+    if os.geteuid() != 0:
+        output.chmod(0o500)
+        try:
+            error = cli.call("unify", "recipe", output, bright, without_workspace=True, expected=("E_IO", 1))
+            assert "denied" in error.lower() or "permission" in error.lower(), error
+            assert not list(output.iterdir())
+        finally:
+            output.chmod(0o700)
+    # A dangling symlink still occupies a recipe filename.
+    (output / "options.json").symlink_to(output / "missing")
+    cli.call("unify", "recipe", output, bright, without_workspace=True, expected=("E_EXISTS", 1))
+    assert list(output.iterdir()) == [output / "options.json"]
+    assert (output / "options.json").is_symlink()
+
+
 def scenarios():
     return [
         ("unify-automation-compatibility", workflow_compatibility),
         ("unify-automation-plan-parity", workflow_plan_parity),
         ("unify-automation-grades-and-render", workflow_grades_and_render),
         ("unify-automation-ui-undo", ui_undo),
+        ("unify-automation-recipe-options-and-errors", recipe_options_and_errors),
     ]

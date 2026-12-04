@@ -12,6 +12,12 @@ enum UnifyCommands {
     static func run(_ command: Invocation, workspace: String?) async throws -> Any {
         if command.command.id == "unify styles" { return try styles() }
         if command.command.id == "unify recipe" { return try await recipe(command, input: Input(command, workspace: workspace)) }
+        if command.command.id == "unify run" {
+            return try await withRunSignals {
+                let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
+                return try await render(command, input: input)
+            }
+        }
         let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
         switch command.command.id {
         case "unify plan":
@@ -19,8 +25,6 @@ enum UnifyCommands {
             return try describe(input, project: project)
         case "unify frame":
             return try await frame(command, input: input)
-        case "unify run":
-            return try await render(command, input: input)
         default:
             throw CLIError.usage("Unsupported Unify command.")
         }
@@ -89,10 +93,19 @@ enum UnifyCommands {
                 throw CLIError.usage("--scope needs --workspace FILE before the command.")
             }
             // Read a streamed manifest before touching the workspace (its producer may need the workspace).
-            var files = try manifest.map(BatchInput.paths(from:)) ?? UnifyCommands.ordered(paths)
-            var options = try UnifyCommands.options(command)
+            let readInput = {
+                let files = try manifest.map { try BatchInput.paths(from: $0, interruptible: id == "unify run") }
+                    ?? UnifyCommands.ordered(paths)
+                return (files, try UnifyCommands.options(command))
+            }
+            var (files, options) = if let folder = UnifyCommands.recipeFolder(command) {
+                try UnifyCommit.withRecipeRead(in: folder, readInput)
+            } else {
+                try readInput()
+            }
+            try Task.checkCancellation()
             // Hold the workspace lock only while reading the snapshot, never while rendering.
-            let state = try workspace.map { try WorkspaceLock(WorkspaceState.path($0)).load() }
+            let state = try workspace.map { try WorkspaceLock(WorkspaceState.path($0), interruptible: id == "unify run").load() }
             if let scope, let state { files = try state.scope(scope) }
             if let workflow {
                 // The same replay the app's "Apply to Unify" uses, from the reel these arguments describe.
@@ -109,12 +122,16 @@ enum UnifyCommands {
                 try UnifyCommands.checkSoundtrack(options)
             }
             guard !files.isEmpty else { throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.") }
-            for file in files { try UnifyCommands.checkSource(file) }
+            for file in files {
+                try Task.checkCancellation()
+                try UnifyCommands.checkSource(file)
+            }
             let library = state?.styleURLs ?? []
             // Never-opened clips default to their camera log tag, as in the app.
             await CameraTagIngest.prepare(files, state: state)
             let decisions = files.map { state?.decision($0) ?? Decision(file: $0) }
             let sources = try zip(files, decisions).map { file, decision in
+                try Task.checkCancellation()
                 do {
                     return UnifySource(url: URL(fileURLWithPath: file), grade: try decision.grade(library: library))
                 } catch {
@@ -140,6 +157,7 @@ enum UnifyCommands {
             let replay = try AutomationCommands.Replay(workflow: workflow, library: library, allowingUnifyOnly: true)
             var graded: [UnifySource] = []
             for (source, decision) in zip(sources, decisions) {
+                try Task.checkCancellation()
                 do {
                     let edited = try await replay.apply(to: decision, file: source.url.path)
                     graded.append(UnifySource(url: source.url, grade: try edited.grade(library: library)))
@@ -176,10 +194,15 @@ enum UnifyCommands {
         let commit = UnifyCommit(files: input.sources.map(\.url), options: input.options)
         let files = folder.appending(path: UnifyCommit.filesName)
         let options = folder.appending(path: UnifyCommit.optionsName)
-        try Render.requireNewFile(files)
-        try Render.requireNewFile(options)
-        do { try commit.write(to: folder, replacing: false) }
-        catch { throw CLIError.failed("E_EXISTS", error.localizedDescription) }
+        do {
+            try commit.write(to: folder, replacing: false)
+        } catch {
+            let failure = error as NSError
+            let path = failure.userInfo[NSFilePathErrorKey] as? String
+            let collision = failure.domain == NSPOSIXErrorDomain && failure.code == Int(EEXIST)
+                && (path == files.path || path == options.path)
+            throw CLIError.failed(collision ? "E_EXISTS" : "E_IO", error.localizedDescription)
+        }
         var result: [String: Any] = [
             "directory": folder.path, "filesPath": files.path, "optionsPath": options.path,
             "inputs": commit.files.map(\.path), "options": try json(commit.options),
@@ -238,17 +261,8 @@ enum UnifyCommands {
     }
 
     static func decodeOptions(_ data: Data, base: URL) throws -> UnifyOptions {
-        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw CLIError.usage("Unify options must be a JSON object.")
-        }
-        if var audio = object["audio"] as? [String: Any], let path = audio["soundtrack"] as? String, !path.isEmpty {
-            let expanded = (path as NSString).expandingTildeInPath
-            audio["soundtrack"] = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded).standardizedFileURL.path
-                : URL(fileURLWithPath: expanded, relativeTo: base).standardizedFileURL.path
-            object["audio"] = audio
-        }
         do {
-            return try JSONDecoder().decode(UnifyOptions.self, from: JSONSerialization.data(withJSONObject: object))
+            return try UnifyCommit.decodeOptions(data, base: base)
         } catch let error as LuttyError {
             throw CLIError.usage(error.localizedDescription)
         } catch {
@@ -256,11 +270,22 @@ enum UnifyCommands {
         }
     }
 
+    private static func recipeFolder(_ command: Invocation) -> URL? {
+        guard let files = command["files-from"], files != "-", let options = command["options-file"] else { return nil }
+        let manifest = URL(fileURLWithPath: WorkspaceState.path(files))
+        let settings = URL(fileURLWithPath: WorkspaceState.path(options))
+        guard manifest.lastPathComponent == UnifyCommit.filesName, settings.lastPathComponent == UnifyCommit.optionsName else {
+            return nil
+        }
+        let folder = manifest.deletingLastPathComponent().resolvingSymlinksInPath()
+        return folder.path == settings.deletingLastPathComponent().resolvingSymlinksInPath().path ? folder : nil
+    }
+
     // MARK: Commands
 
-    static func prepare(_ input: Input) async throws -> UnifyProject {
+    static func prepare(_ input: Input, progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
         do {
-            return try await Unify.prepare(input.sources, options: input.options)
+            return try await Unify.prepare(input.sources, options: input.options, progress: progress)
         } catch is CancellationError {
             throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
         } catch {
@@ -355,26 +380,11 @@ enum UnifyCommands {
               isFolder.boolValue else {
             throw CLIError.usage("The output folder does not exist: \(output.deletingLastPathComponent().path).")
         }
-        let project = try await prepare(input)
+        let project = try await prepare(input, progress: analysisTestPause)
         let plan = project.plan
         let (sources, options) = (input.sources, input.options)
-        let job = Task { try await Unify.render(sources: sources, plan: plan, options: options, to: output) }
-        // Interrupting the command cancels the render, which removes its staging file.
-        let interrupts = [SIGINT, SIGTERM].map { number -> DispatchSourceSignal in
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-            source.setEventHandler { job.cancel() }
-            source.resume()
-            return source
-        }
-        defer {
-            for (number, source) in zip([SIGINT, SIGTERM], interrupts) {
-                source.cancel()
-                signal(number, SIG_DFL)
-            }
-        }
         do {
-            _ = try await job.value
+            _ = try await Unify.render(sources: sources, plan: plan, options: options, to: output)
         } catch is CancellationError {
             throw CLIError.failed("E_CANCELLED", "The Unify render was cancelled.")
         } catch let failure as UnifyPublicationFailure where failure.errnoCode == EEXIST && failure.url == output {
@@ -394,8 +404,83 @@ enum UnifyCommands {
         return result
     }
 
+    /// Both signal sources cancel the task that owns input, analysis and rendering. Gate that task
+    /// until dispatch has registered the sources, and restore the exact previous dispositions.
+    private static func withRunSignals(
+        _ run: @escaping @Sendable () async throws -> [String: Any]
+    ) async throws -> [String: Any] {
+        let (start, gate) = AsyncStream<Void>.makeStream()
+        // JSON is only emitted by the caller. Transfer ownership of the result across the task boundary.
+        let job = Task { () throws -> Data in
+            for await _ in start { break }
+            try Task.checkCancellation()
+            let result = try await run()
+            return try JSONSerialization.data(withJSONObject: result)
+        }
+        var interrupts: [(Int32, sigaction, DispatchSourceSignal)] = []
+        defer {
+            gate.finish()
+            job.cancel()
+            for (number, previous, source) in interrupts.reversed() {
+                source.cancel()
+                var previous = previous
+                sigaction(number, &previous, nil)
+            }
+        }
+        for number in [SIGINT, SIGTERM] {
+            var previous = sigaction()
+            var ignored = sigaction()
+            ignored.__sigaction_u.__sa_handler = SIG_IGN
+            sigemptyset(&ignored.sa_mask)
+            guard sigaction(number, &ignored, &previous) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler { job.cancel() }
+            interrupts.append((number, previous, source))
+            await withCheckedContinuation { (registered: CheckedContinuation<Void, Never>) in
+                source.setRegistrationHandler { registered.resume() }
+                source.resume()
+            }
+        }
+        gate.yield(())
+        gate.finish()
+        do {
+            let result = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+            guard let object = try JSONSerialization.jsonObject(with: result) as? [String: Any] else {
+                throw CLIError.failed("E_UNIFY", "Could not read the Unify result.")
+            }
+            return object
+        } catch is CancellationError {
+            throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
+        }
+    }
+
+    private static var analysisTestPause: (@Sendable (Double) async -> Void)? {
+        #if DEBUG
+        // CLI acceptance synchronizes after the first completed source, while analysis owns the task.
+        if ProcessInfo.processInfo.environment["LUTTY_TEST_UNIFY_ANALYSIS_PAUSE"] == "1" {
+            return { progress in
+                guard progress < 0.75 else { return }
+                FileHandle.standardError.write(Data("Unify analysis paused\n".utf8))
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+        #endif
+        return nil
+    }
+
     /// What was actually written, read back from the movie rather than taken from the plan.
     static func inspect(_ movie: URL) async throws -> [String: Any] {
+        do {
+            return try await inspectTracks(movie)
+        } catch where Task.isCancelled {
+            // Publication already succeeded. Keep the saved path in the error if cancellation interrupts readback.
+            throw CLIError.failed("E_UNIFY", "The movie was saved at \(movie.path), but its metadata could not be read. \(error.localizedDescription)")
+        }
+    }
+
+    private static func inspectTracks(_ movie: URL) async throws -> [String: Any] {
         let asset = AVURLAsset(url: movie)
         let duration = try await asset.load(.duration).seconds
         guard let video = try await asset.loadTracks(withMediaType: .video).first else {

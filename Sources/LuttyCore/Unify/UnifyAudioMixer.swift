@@ -11,6 +11,10 @@ final class UnifyAudioMixer {
     private(set) var position = 0
     private let plan: UnifyPlan
     private let clips: [ClipVoice]
+    private var started = UnifyTimelineBoundary()
+    private var ended = UnifyTimelineBoundary()
+    private var duckStarted = UnifyTimelineBoundary()
+    private var duckEnded = UnifyTimelineBoundary()
     private var active: [Int: ClipStream] = [:]
     private var music: LoopingStream?
     private let musicVolume: Double
@@ -155,7 +159,18 @@ final class UnifyAudioMixer {
         let end = Double(mixed + count) / Self.rate
         defer { mixed += count }
         var clipBus = [Float](repeating: 0, count: count * 2)
-        for voice in clips {
+        let candidates: Range<Int>
+        if plan.hasOrderedBoundaries {
+            started.advance(upTo: clips.count) { clips[$0].segment.start < end }
+            let previous = ended.index
+            ended.advance(upTo: started.index) { clips[$0].segment.end <= start }
+            for index in previous..<ended.index { active[clips[index].segment.index] = nil }
+            candidates = ended.index..<started.index
+        } else {
+            candidates = clips.indices
+        }
+        for index in candidates {
+            let voice = clips[index]
             let segment = voice.segment
             if segment.end <= start || segment.start >= end {
                 if segment.end <= start { active[segment.index] = nil }
@@ -186,8 +201,7 @@ final class UnifyAudioMixer {
             for frame in 0..<count {
                 let time = Double(mixed + frame) / Self.rate
                 if frame % 480 == 0 {
-                    duckTarget = ducks && clips.contains { $0.segment.start <= time + 0.25 && time < $0.segment.end - 0.1 }
-                        ? Self.duckGain : 1
+                    duckTarget = ducks && shouldDuck(at: time) ? Self.duckGain : 1
                 }
                 let coefficient = duckTarget < duck ? attack : release
                 duck = duckTarget + (duck - duckTarget) * coefficient
@@ -200,6 +214,15 @@ final class UnifyAudioMixer {
             }
         }
         return mix
+    }
+
+    private func shouldDuck(at time: Double) -> Bool {
+        guard plan.hasOrderedBoundaries else {
+            return clips.contains { $0.segment.start <= time + 0.25 && time < $0.segment.end - 0.1 }
+        }
+        duckStarted.advance(upTo: clips.count) { clips[$0].segment.start <= time + 0.25 }
+        duckEnded.advance(upTo: duckStarted.index) { clips[$0].segment.end - 0.1 <= time }
+        return duckEnded.index < duckStarted.index
     }
 
     /// The shared look-ahead true-peak limiter (−1 dBFS), delayed by its look-ahead.

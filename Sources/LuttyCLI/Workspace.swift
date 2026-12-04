@@ -376,15 +376,22 @@ struct WorkspaceLock {
     let url: URL
     private let file: FileHandle
 
-    init(_ path: String) throws {
+    init(_ path: String, interruptible: Bool = false) throws {
         url = URL(fileURLWithPath: WorkspaceState.path(path))
         let descriptor = open(url.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else {
             throw CLIError.failed("E_WORKSPACE", "Could not open the workspace lock.")
         }
         file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        while flock(descriptor, LOCK_EX) != 0 {
-            if errno != EINTR { throw CLIError.failed("E_WORKSPACE", "Could not lock the workspace.") }
+        let operation = interruptible ? LOCK_EX | LOCK_NB : LOCK_EX
+        while flock(descriptor, operation) != 0 {
+            let code = errno
+            if code == EINTR { continue }
+            guard interruptible, code == EWOULDBLOCK else {
+                throw CLIError.failed("E_WORKSPACE", "Could not lock the workspace.")
+            }
+            try Task.checkCancellation()
+            usleep(10_000)
         }
     }
 

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// One committed state of a Unify reel: its ordered sources and its options. The Unify tab records these for undo
@@ -70,30 +71,41 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
     /// Write `files.json` and `options.json` into `folder`. With `replacing` false, an existing file is an error and
     /// nothing is written over it.
     public func write(to folder: URL, replacing: Bool = true) throws {
-        let (filesData, optionsData) = try encoded()
-        let targets = [folder.appending(path: Self.filesName), folder.appending(path: Self.optionsName)]
-        if !replacing, let existing = targets.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-            throw LuttyError.message("\(existing.lastPathComponent) already exists in \(folder.path).")
-        }
-        let mode: Data.WritingOptions = replacing ? .atomic : .withoutOverwriting
-        try filesData.write(to: targets[0], options: mode)
-        try optionsData.write(to: targets[1], options: mode)
+        try write(to: folder, replacing: replacing, beforePublishing: { _ in })
     }
 
-    /// Read a commit written by `write(to:)`. A relative soundtrack path resolves against `folder`, as the CLI does.
+    func write(to folder: URL, replacing: Bool, beforePublishing: (URL) throws -> Void) throws {
+        let (filesData, optionsData) = try encoded()
+        try UnifyRecipeTransaction.write([(Self.filesName, filesData), (Self.optionsName, optionsData)],
+                                         in: folder, replacing: replacing, beforePublishing: beforePublishing)
+    }
+
+    /// Read the two recipe files under the same shared lease as the CLI's manifest/options pair.
     public static func read(from folder: URL) throws -> Self {
-        let decoder = JSONDecoder()
-        let paths = try decoder.decode([String].self, from: Data(contentsOf: folder.appending(path: filesName)))
-        var object = try JSONSerialization.jsonObject(with: Data(contentsOf: folder.appending(path: optionsName)))
-            as? [String: Any] ?? [:]
-        if var audio = object["audio"] as? [String: Any], let path = audio["soundtrack"] as? String, !path.isEmpty,
-           !path.hasPrefix("/") {
-            audio["soundtrack"] = folder.appending(path: path).standardizedFileURL.path
+        try withRecipeRead(in: folder) {
+            let paths = try JSONDecoder().decode([String].self, from: Data(contentsOf: folder.appending(path: filesName)))
+            let options = try decodeOptions(Data(contentsOf: folder.appending(path: optionsName)), base: folder)
+            try options.validate()
+            let files = paths.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : folder.appending(path: $0) }
+            return Self(files: files, options: options)
+        }
+    }
+
+    package static func withRecipeRead<T>(in folder: URL, _ read: () throws -> T) throws -> T {
+        try UnifyRecipeTransaction.withDirectory(folder, lock: LOCK_SH) { _ in try read() }
+    }
+
+    /// Decode partial options. Callers validate after applying any overrides of their own.
+    package static func decodeOptions(_ data: Data, base: URL) throws -> UnifyOptions {
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw LuttyError.message("Unify options must be a JSON object.")
+        }
+        if var audio = object["audio"] as? [String: Any], let path = audio["soundtrack"] as? String, !path.isEmpty {
+            let expanded = (path as NSString).expandingTildeInPath
+            let directory = URL(fileURLWithPath: base.path, isDirectory: true)
+            audio["soundtrack"] = URL(fileURLWithPath: expanded, relativeTo: directory).standardizedFileURL.path
             object["audio"] = audio
         }
-        let options = try decoder.decode(UnifyOptions.self, from: JSONSerialization.data(withJSONObject: object))
-        try options.validate()
-        let files = paths.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : folder.appending(path: $0) }
-        return Self(files: files, options: options)
+        return try JSONDecoder().decode(UnifyOptions.self, from: JSONSerialization.data(withJSONObject: object))
     }
 }

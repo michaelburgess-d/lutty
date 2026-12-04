@@ -14,6 +14,7 @@ import math
 import os
 from pathlib import Path
 import shlex
+import selectors
 import signal
 import subprocess
 import sys
@@ -346,13 +347,41 @@ def cancel(cli, root):
         list(root.iterdir())
 
 
+def cancel_during_analysis(cli, root):
+    # A debug-only pause in the real preparation progress callback leaves the second source pending.
+    bright, dark = root / "bright.png", root / "dark.png"
+    for color, photo in [("white", bright), ("black", dark)]:
+        ffmpeg("-f", "lavfi", "-i", f"color=c={color}:s=64x36", "-frames:v", "1", photo)
+    for interrupt in (signal.SIGINT, signal.SIGTERM):
+        output = root / f"cancel-{interrupt.name}.mp4"
+        command = [cli.binary, "--json", "unify", "run", str(output), str(bright), str(dark)]
+        env = dict(os.environ, LUTTY_TEST_UNIFY_ANALYSIS_PAUSE="1")
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(process.stderr, selectors.EVENT_READ)
+                assert ready.select(timeout=10), "Unify did not reach its analysis checkpoint (requires a debug CLI)"
+                assert process.stderr.readline().strip() == "Unify analysis paused"
+            process.send_signal(interrupt)
+            stdout, stderr = process.communicate(timeout=10)
+            envelope = loads(stdout)
+            assert not stderr and process.returncode == 1 and envelope["error"]["code"] == "E_CANCELLED", (
+                process.returncode, envelope, stderr)
+            assert not output.exists() and not list(root.glob(".lutty-*")), list(root.iterdir())
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=5)
+
+
 def scenarios():
     return [
         ("unify-styles", styles), ("unify-plan-order-and-partial-options", plan_order_and_options),
         ("unify-invalid-options", invalid_options), ("unify-saved-grades", saved_grades),
         ("unify-frame", frame), ("unify-run-mixed-audio", run_with_audio), ("unify-beat-sync", beat_sync),
         ("unify-cancel", cancel),
-    ]
+    ] + ([("unify-cancel-during-analysis", cancel_during_analysis)]
+         if os.environ.get("LUTTY_TEST_UNIFY_ANALYSIS_PAUSE") == "1" else [])
 
 
 def fixture(directory, binary):

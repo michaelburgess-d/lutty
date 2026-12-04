@@ -110,7 +110,12 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
     public var fps: Int
     public var duration: Double
     public var frameCount: Int
-    public var segments: [Segment]
+    public var segments: [Segment] {
+        didSet { hasOrderedBoundaries = Self.ordered(segments) }
+    }
+
+    // Derived once per edit or decode. Kept out of the encoded storyboard.
+    private(set) var hasOrderedBoundaries: Bool
     public var warnings: [String]
     public var hasAudio: Bool
     public var letterbox: Bool
@@ -119,11 +124,108 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
     /// Cuts were snapped to soundtrack beats.
     public var beatSynced: Bool
 
+    private enum CodingKeys: String, CodingKey {
+        case style, width, height, fps, duration, frameCount, segments, warnings, hasAudio, letterbox, tempo, beatSynced
+    }
+
+    init(style: UnifyStyle, width: Int, height: Int, fps: Int, duration: Double, frameCount: Int,
+         segments: [Segment], warnings: [String], hasAudio: Bool, letterbox: Bool, tempo: Double?, beatSynced: Bool) {
+        self.style = style
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.duration = duration
+        self.frameCount = frameCount
+        self.segments = segments
+        self.warnings = warnings
+        self.hasAudio = hasAudio
+        self.letterbox = letterbox
+        self.tempo = tempo
+        self.beatSynced = beatSynced
+        hasOrderedBoundaries = Self.ordered(segments)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(style: values.decode(UnifyStyle.self, forKey: .style),
+                      width: values.decode(Int.self, forKey: .width),
+                      height: values.decode(Int.self, forKey: .height),
+                      fps: values.decode(Int.self, forKey: .fps),
+                      duration: values.decode(Double.self, forKey: .duration),
+                      frameCount: values.decode(Int.self, forKey: .frameCount),
+                      segments: values.decode([Segment].self, forKey: .segments),
+                      warnings: values.decode([String].self, forKey: .warnings),
+                      hasAudio: values.decode(Bool.self, forKey: .hasAudio),
+                      letterbox: values.decode(Bool.self, forKey: .letterbox),
+                      tempo: values.decodeIfPresent(Double.self, forKey: .tempo),
+                      beatSynced: values.decode(Bool.self, forKey: .beatSynced))
+    }
+
+    private static func ordered(_ segments: [Segment]) -> Bool {
+        var start = -Double.infinity
+        var end = -Double.infinity
+        for segment in segments {
+            guard segment.start.isFinite, segment.end.isFinite, segment.duration > 0,
+                  start <= segment.start, end <= segment.end else { return false }
+            start = segment.start
+            end = segment.end
+        }
+        return true
+    }
+
     /// Segments visible at `seconds`, in timeline order (at most two).
     public func activeSegments(at seconds: Double) -> [Segment] {
         let time = max(0, seconds)
+        guard hasOrderedBoundaries else { return scanSegments(at: time) }
+        return activeSegments(at: time, through: startBoundary(time + 1e-9))
+    }
+
+    // One start boundary lookup per monotonic render frame. A backward seek repositions it by binary search.
+    func activeSegments(at seconds: Double, cursor: inout UnifyTimelineBoundary, previousTime: Double?) -> [Segment] {
+        let time = max(0, seconds)
+        guard hasOrderedBoundaries else { return scanSegments(at: time) }
+        if let previousTime, time >= previousTime {
+            cursor.advance(upTo: segments.count) { segments[$0].start <= time + 1e-9 }
+        } else {
+            cursor.index = startBoundary(time + 1e-9)
+        }
+        return activeSegments(at: time, through: cursor.index)
+    }
+
+    private func activeSegments(at time: Double, through boundary: Int) -> [Segment] {
+        let active = segments[max(0, boundary - 2)..<boundary].filter { time < $0.end - 1e-9 }
+        if !active.isEmpty { return active }
+        let fallback = boundary > 0 && segments[boundary - 1].start > time ? startBoundary(time) : boundary
+        return fallback > 0 ? [segments[fallback - 1]] : []
+    }
+
+    private func startBoundary(_ time: Double) -> Int {
+        var low = 0
+        var high = segments.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if segments[mid].start <= time {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    /// Retain the legacy behavior of old or externally edited plans without ordered boundaries.
+    private func scanSegments(at time: Double) -> [Segment] {
         let active = segments.filter { $0.start <= time + 1e-9 && time < $0.end - 1e-9 }.suffix(2)
         if active.isEmpty, let last = segments.last(where: { $0.start <= time }) { return [last] }
         return Array(active)
+    }
+}
+
+/// First segment past a boundary that moves forward on the timeline. Each retired segment is visited once.
+struct UnifyTimelineBoundary {
+    var index = 0
+
+    mutating func advance(upTo end: Int, while matches: (Int) -> Bool) {
+        while index < end, matches(index) { index += 1 }
     }
 }

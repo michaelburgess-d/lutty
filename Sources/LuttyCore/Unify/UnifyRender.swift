@@ -33,12 +33,20 @@ extension Unify {
                                       to destination: URL,
                                       progress: (@Sendable (Double) async -> Void)? = nil) async throws
         -> (result: UnifyResult, identity: UnifyFileIdentity) {
-        try await render(sources: sources, plan: plan, options: options, to: destination, progress: progress,
-                         on: MediaReaderQueue("unify.render"))
+        try await renderVerified(sources: sources, plan: plan, options: options, to: destination,
+                                 pump: UnifyWriterPump(), progress: progress)
+    }
+
+    static func renderVerified(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions,
+                               to destination: URL, pump: UnifyWriterPump,
+                               progress: (@Sendable (Double) async -> Void)? = nil) async throws
+        -> (result: UnifyResult, identity: UnifyFileIdentity) {
+        try await render(sources: sources, plan: plan, options: options, to: destination, pump: pump,
+                         progress: progress, on: MediaReaderQueue("unify.render"))
     }
 
     private static func render(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
-                               progress: (@Sendable (Double) async -> Void)?,
+                               pump: UnifyWriterPump, progress: (@Sendable (Double) async -> Void)?,
                                on queue: isolated MediaReaderQueue) async throws
         -> (result: UnifyResult, identity: UnifyFileIdentity) {
         try Task.checkCancellation()
@@ -66,7 +74,7 @@ extension Unify {
             folder.removeIfEmpty()
         }
         try await UnifyWriter(plan: plan, options: options, compositor: compositor, mixer: mixer)
-            .write(in: folder, owned: &owned, on: queue) {
+            .write(in: folder, owned: &owned, pump: pump, on: queue) {
                 await progress?(preparation + $0 * (0.99 - preparation))
             }
         guard let movie = folder.regularFile(movieName), movie.identity == owned[movieName] else {
@@ -122,7 +130,7 @@ private struct UnifyWriter {
     private static let timeScale: CMTimeScale = 600
 
     func write(in folder: UnifyPrivateFolder, owned: inout [String: UnifyFileIdentity],
-               on queue: isolated MediaReaderQueue,
+               pump: UnifyWriterPump, on queue: isolated MediaReaderQueue,
                progress: @Sendable (Double) async -> Void) async throws {
         try Task.checkCancellation()
         let movieName = UnifyStaging.movieName
@@ -192,13 +200,12 @@ private struct UnifyWriter {
         var soundFinished = soundInput == nil
         var nextProgress = ContinuousClock.now
         // Service both inputs as the muxer asks, to keep audio and video interleaved with bounded buffering.
-        while !pictureFinished || !soundFinished {
-            try Task.checkCancellation()
+        try await pump.run(isolation: queue) {
             guard writer.status == .writing else {
                 throw writer.error ?? LuttyError.message("Video export stopped.")
             }
             var progressed = false
-            if !pictureFinished && pictureInput.isReadyForMoreMediaData {
+            if !pictureFinished && pump.permitsInput && pictureInput.isReadyForMoreMediaData {
                 if frame < plan.frameCount {
                     let seconds = Double(frame) / Double(plan.fps)
                     try await compositor.prepare(at: seconds, on: queue)
@@ -232,7 +239,7 @@ private struct UnifyWriter {
                 }
                 progressed = true
             }
-            if let soundInput, let mixer, !soundFinished, soundInput.isReadyForMoreMediaData {
+            if let soundInput, let mixer, !soundFinished, pump.permitsInput, soundInput.isReadyForMoreMediaData {
                 try autoreleasepool {
                     let start = mixer.position
                     if let samples = try mixer.next() {
@@ -247,7 +254,7 @@ private struct UnifyWriter {
                 }
                 progressed = true
             }
-            if !progressed { try await Task.sleep(for: .milliseconds(2)) }
+            return (progressed, pictureFinished && soundFinished)
         }
         compositor.removeLayers()
         try Task.checkCancellation()
@@ -320,5 +327,30 @@ private struct UnifyWriter {
             packetDescriptions: nil, sampleBufferOut: &sample)
         guard status == noErr, let sample else { throw LuttyError.message("Could not prepare audio for encoding.") }
         return sample
+    }
+}
+
+
+/// The muxer can keep reporting .writing even when neither input will accept data again.
+struct UnifyWriterPump: Sendable {
+    var timeout: Duration = .seconds(30)
+    var permitsInput = true
+
+    func run(isolation: isolated (any Actor)? = #isolation, now: () -> ContinuousClock.Instant = { .now },
+             step: () async throws -> (progressed: Bool, finished: Bool)) async throws {
+        var deadline = now().advanced(by: timeout)
+        while true {
+            try Task.checkCancellation()
+            let (progressed, finished) = try await step()
+            if finished { return }
+            if progressed {
+                deadline = now().advanced(by: timeout)
+            } else {
+                guard now() < deadline else {
+                    throw LuttyError.message("The Unify encoder stalled. Neither input made progress for \(timeout).")
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+        }
     }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import LuttyCore
 
@@ -7,10 +8,15 @@ enum BatchInput {
     private static let readChunkSize = 64 * 1024
 
     static func paths(from value: String) throws -> [String] {
+        try paths(from: value, interruptible: false)
+    }
+
+    static func paths(from value: String, interruptible: Bool) throws -> [String] {
         let (data, base): (Data, URL)
         let limitMessage = "The file manifest must be 16 MiB or smaller."
         if value == "-" {
-            data = try readBounded(from: FileHandle.standardInput, limit: manifestByteLimit, message: limitMessage)
+            data = try readBounded(from: FileHandle.standardInput, limit: manifestByteLimit, message: limitMessage,
+                                   interruptible: interruptible)
             base = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         } else {
             let manifest = URL(fileURLWithPath: WorkspaceState.path(value))
@@ -59,16 +65,40 @@ enum BatchInput {
         return try readBounded(from: handle, limit: limit, message: message)
     }
 
-    private static func readBounded(from handle: FileHandle, limit: Int, message: String) throws -> Data {
+    private static func readBounded(from handle: FileHandle, limit: Int, message: String,
+                                    interruptible: Bool = false) throws -> Data {
         var data = Data()
         while data.count <= limit {
             let remaining = limit + 1 - data.count
-            guard let chunk = try handle.read(upToCount: min(remaining, readChunkSize)), !chunk.isEmpty else { break }
+            let count = min(remaining, readChunkSize)
+            let chunk = if interruptible { try readAvailable(from: handle.fileDescriptor, count: count) }
+                else { try handle.read(upToCount: count) ?? Data() }
+            guard !chunk.isEmpty else { break }
             data.append(chunk)
         }
         guard data.count <= limit else {
             throw CLIError.usage(message)
         }
         return data
+    }
+
+    /// Poll a streamed Unify manifest so an idle producer cannot prevent signal cancellation.
+    private static func readAvailable(from descriptor: Int32, count: Int) throws -> Data {
+        var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        while true {
+            try Task.checkCancellation()
+            let result = poll(&ready, 1, 50)
+            if result == 0 { continue }
+            if result < 0 {
+                let code = errno
+                if code == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
+            var chunk = Data(count: count)
+            let length = chunk.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, count) }
+            if length >= 0 { return chunk.prefix(length) }
+            let code = errno
+            if code != EINTR && code != EAGAIN { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+        }
     }
 }

@@ -13,6 +13,9 @@ final class UnifyCompositor {
     let engine: GradeEngine
     let canvas: CGRect
     private let recipe: UnifyRecipe
+    private var boundary = UnifyTimelineBoundary()
+    private var previousTime: Double?
+    private var active: [UnifyPlan.Segment] = []
     private var layers: [Int: UnifyLayer] = [:]
 
     init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine) throws {
@@ -25,7 +28,12 @@ final class UnifyCompositor {
         }
         for (index, segment) in plan.segments.enumerated() {
             guard segment.index == index, segment.start.isFinite, segment.start >= 0,
-                  segment.duration.isFinite, segment.duration > 0, segment.end.isFinite else {
+                  segment.duration.isFinite, segment.duration > 0, segment.end.isFinite,
+                  // The audio mixer converts these times and differences to sample positions.
+                  segment.end < Double(Int.max) / (UnifyAudioMixer.rate * 2),
+                  [segment.sourceStart, segment.sourceDuration].compactMap({ $0 }).allSatisfy({
+                      $0.isFinite && $0 >= 0 && $0 < Double(Int.max) / (UnifyAudioMixer.rate * 2)
+                  }) else {
                 throw LuttyError.message("The Unify plan has an invalid segment. Plan the video again.")
             }
             if let item = segment.item {
@@ -49,7 +57,8 @@ final class UnifyCompositor {
 
     /// Open the layers visible at `time` and release the others.
     func prepare(at time: Double, on queue: isolated MediaReaderQueue) async throws {
-        let active = plan.activeSegments(at: time)
+        active = plan.activeSegments(at: time, cursor: &boundary, previousTime: previousTime)
+        previousTime = max(0, time)
         let visible = Set(active.map(\.index))
         layers = layers.filter { visible.contains($0.key) }
         for segment in active where layers[segment.index] == nil {
@@ -64,7 +73,6 @@ final class UnifyCompositor {
 
     /// The finished canvas at `time`. Call `prepare(at:)` first.
     func image(at time: Double) throws -> CIImage {
-        let active = plan.activeSegments(at: time)
         let black = CIImage(color: .black).cropped(to: canvas)
         guard let incoming = active.last else { return black }
         var frame: CIImage

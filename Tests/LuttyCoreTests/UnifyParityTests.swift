@@ -492,3 +492,83 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     let result = try await Unify.render(sources: sources, plan: project.plan, options: silent, to: output)
     #expect(result.hasAudio && abs(result.duration - project.plan.duration) < 1e-9)
 }
+
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyIndexedAudioMatchesScanAcrossOverlapCutAndEnd() async throws {
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let video = folder.appending(path: "clip.mov")
+    try await toneClip(video, seconds: 1, pcm: true) { Float(0.15 * sin($0 * 440 * 2 * .pi)) }
+    let music = folder.appending(path: "music.wav")
+    try wav(music, seconds: 1) { Float(0.08 * sin($0 * 200 * 2 * .pi)) }
+    let sources = [UnifySource(url: video)]
+    var options = draft(.slideshow)
+    options.audio.soundtrack = music
+    options.audio.clipAudio = .keep
+    options.audio.normalize = false
+    options.audio.duck = true
+    let item = UnifyItem(url: video, kind: .clip, width: 160, height: 96, duration: 1, fps: 30, hasAudio: true)
+    var plan = try Unify.plan(items: [item, item, item], options: options)
+    for index in plan.segments.indices { plan.segments[index].item = 0 }
+    plan.segments[1].start = 0.75
+    plan.segments[1].transition = .dissolve
+    plan.segments[1].transitionSeconds = 0.25
+    plan.segments[2].start = 1.75
+    plan.segments[2].transition = .cut
+    plan.segments[2].transitionSeconds = 0
+    plan.duration = 2.75
+    #expect(plan.hasOrderedBoundaries)
+    let indexed = try await mixed(sources, plan: plan, options: options)
+
+    // A legacy out-of-order silent segment selects the full scan without changing the clip voices.
+    var scan = plan
+    var silent = plan.segments[2]
+    silent.index = 3
+    silent.start = 0
+    silent.playsAudio = false
+    scan.segments.append(silent)
+    #expect(!scan.hasOrderedBoundaries)
+    let reference = try await mixed(sources, plan: scan, options: options)
+    #expect(indexed == reference)
+    #expect(indexed.contains { abs($0) > 0.02 })
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyIndexedFramesMatchScanAcrossOverlapCutAndEnd() async throws {
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var items: [UnifyItem] = []
+    for (index, color) in [(1.0, 0.0, 0.0), (0, 1, 0), (0, 0, 1)].enumerated() {
+        let photo = folder.appending(path: "photo-\(index).png")
+        try bandedStill(photo, width: 64, height: 36, bands: [color])
+        items.append(UnifyItem(url: photo, kind: .photo, width: 64, height: 36))
+    }
+    let sources = items.map { UnifySource(url: $0.url) }
+    var options = draft(.slideshow)
+    options.styling = .keepEdits
+    options.photoSeconds = 1
+    options.transition = .cut
+    var indexed = try Unify.plan(items: items, options: options)
+    indexed.width = 64
+    indexed.height = 36
+    indexed.segments[0].duration = 1.25
+    indexed.segments[1].transition = .dissolve
+    indexed.segments[1].transitionSeconds = 0.25
+    #expect(indexed.hasOrderedBoundaries)
+
+    var scan = indexed
+    var past = indexed.segments[2]
+    past.index = 3
+    past.start = 0
+    past.duration = 0.1
+    scan.segments.append(past)
+    #expect(!scan.hasOrderedBoundaries)
+
+    let engine = GradeEngine()
+    for time in [1.125, 2, indexed.duration, 1] {
+        let frame = try await Unify.frame(sources: sources, plan: indexed, options: options, at: time, engine: engine)
+        let reference = try await Unify.frame(sources: sources, plan: scan, options: options, at: time, engine: engine)
+        let actual = pixel(frame, x: 0.5, y: 0.5, engine: engine)
+        #expect(actual == pixel(reference, x: 0.5, y: 0.5, engine: engine))
+        #expect(actual.contains { $0 > 0.05 })
+    }
+}
