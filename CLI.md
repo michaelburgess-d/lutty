@@ -23,7 +23,7 @@ session="$scratch/session.json"
 "$cli" --workspace "$session" export run "$scratch/exports" --scope filtered
 ```
 
-The original `frame SOURCE OUTPUT` and `export SOURCE OUTPUT` commands also work without a workspace. They accept `--lut FILE` and `--slog3`. The frame command also accepts `--time SECONDS`.
+The original `frame SOURCE OUTPUT` and `export SOURCE OUTPUT` commands also work without a workspace. They accept `--lut FILE` and an optional `--input PROFILE` override. The older `--slog3` option is an alternative to `--input`. Without an override, both commands read the camera tag and apply the same media defaults as the viewer. The frame command also accepts `--time SECONDS`.
 
 ## Automation protocol
 
@@ -83,7 +83,7 @@ MKV playback can create a prepared MOV in the macOS cache directory. MKV export 
 
 For a target-size export, pass a byte cap in the production preset settings, for example `--settings '{"targetBytes":100000000,"audioMode":"mono","audioKbps":64}'`. Video settings accept `audioMode` values `automatic`, `stereo`, `mono`, and `none`. Use `audioKbps` to set the AAC rate per audio track. If the exact bitrate is unavailable, the encoder uses the highest supported rate within the budget. Passthrough requires neutral audio edits, an unchanged playback timeline, full duration and automatic channel selection. AAC also needs a known source bitrate within the target. Linear PCM can pass through to a MOV master without an AAC target. Target-size plans report the source-to-target ratio, estimated video size, planned dimensions and frame rate, and a quality-loss category. Target-size photos use JPEG. Select PNG with a pixel dimension to constrain a lossless image. A completed job reports the measured file size in `metadata.actualBytes`.
 
-For scene rendering of a Sony RAW still, use `grade input camera-raw`. Video generation frame references accept `tint`, with zero as the default for older requests. A style layer can include `halation` beside glow and grain. Look-import results expose ramp analysis, a suggested role, warnings and approximated preset operations. Input styles accept 3DL and Hald tables as well as cube and CLF/CTF files.
+For scene rendering of a Sony RAW still, use `grade input camera-raw`. Video generation frame references with no explicit input inherit the media default, including a detected Apple Log tag. They accept `tint`, with zero as the default for older requests. A style layer can include `halation` beside glow and grain. Look-import results expose ramp analysis, a suggested role, warnings and approximated preset operations. Input styles accept 3DL and Hald tables as well as cube and CLF/CTF files.
 
 Export settings accept `fillColor` for colour fill and `matteColor` and `matteWidth` for borders. A matte sets `padding` even when source and output aspects match. Supported plans accept `dynamicRange=hlg` for HDR video, `colorSpace=display-p3` for stills, `bitDepth=16` for PNG, and `viewing=bt1886` for still viewing. Set `codec=h264` to select eight-bit SDR on YouTube presets.
 
