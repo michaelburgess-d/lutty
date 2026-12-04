@@ -184,9 +184,9 @@ These were planned after the first fixes and deferred when the work was wrapped 
 
 ## 4. Documentation not yet updated
 
-None of the merged review work is reflected in the docs yet.
+The README update was checked against PictureAdjustments, AudioEditing, AudioLoudness and AudioProcessing on the v0.3.0 branch. Recheck its descriptions when the colour and audio follow-on changes land.
 
-- **README.md**
+- **README.md** (documented for the integrated baseline)
   - Picture: Black Point, Vibrance, Tint and Definition.
   - Exposure, warmth and tint act on scene light for log clips.
   - Grain is animated in video and deterministic in stills.
