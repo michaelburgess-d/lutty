@@ -60,10 +60,11 @@ public extension GradeEngine {
         guard ["png", "jpg", "jpeg"].contains(ext) else { throw LuttyError.message("Save the frame as PNG or JPEG.") }
         let staging = destination.deletingLastPathComponent().appending(path: ".lutty-\(UUID().uuidString).\(ext)")
         defer { try? FileManager.default.removeItem(at: staging) }
+        let dithered = ExportDither.apply8Bit(image, seed: 0)
         if ext == "png" {
-            try context.writePNGRepresentation(of: image, to: staging, format: .RGBA8, colorSpace: Self.sRGB)
+            try context.writePNGRepresentation(of: dithered, to: staging, format: .RGBA8, colorSpace: Self.sRGB)
         } else {
-            try context.writeJPEGRepresentation(of: image, to: staging, colorSpace: Self.sRGB)
+            try context.writeJPEGRepresentation(of: dithered, to: staging, colorSpace: Self.sRGB)
         }
         try Task.checkCancellation()
         try ProductionExport.publish(staging, to: destination)

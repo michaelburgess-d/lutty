@@ -66,6 +66,10 @@ enum GenerationCommands {
                 if let frame = quote.request.references?.first?.videoFrame {
                     result["frameSeconds"] = frame.seconds
                     result["input"] = frame.input.rawValue
+                    result["rendering"] = frame.rendering.rawValue
+                    if let technicalLUT = frame.technicalLUT { result["technicalLUT"] = technicalLUT.path }
+                    if frame.exposure != 0 { result["exposure"] = frame.exposure }
+                    if frame.warmth != 0 { result["warmth"] = frame.warmth }
                 }
                 return result
             case "generate jobs":
@@ -116,8 +120,18 @@ enum GenerationCommands {
         catch { throw CLIError.usage("Invalid generation request JSON. See the request fields in CLI.md.") }
         let folder = file.deletingLastPathComponent()
         request.references = try request.references?.map { reference in
-            GenerationReference(file: try localURL(reference.file, relativeTo: folder), role: reference.role,
-                                videoFrame: reference.videoFrame)
+            let videoFrame = try reference.videoFrame.map { frame in
+                GenerationReference.VideoFrame(
+                    seconds: frame.seconds,
+                    input: frame.input,
+                    rendering: frame.rendering,
+                    technicalLUT: try frame.technicalLUT.map { try localURL($0, relativeTo: folder) },
+                    exposure: frame.exposure,
+                    warmth: frame.warmth
+                )
+            }
+            return GenerationReference(file: try localURL(reference.file, relativeTo: folder), role: reference.role,
+                                       videoFrame: videoFrame)
         }
         if let destination = request.outputDirectory {
             request.outputDirectory = try localURL(destination, relativeTo: folder)
@@ -154,15 +168,25 @@ enum GenerationCommands {
                   time.isFinite, time >= 0 else {
                 throw CLIError.usage("Frame cleanup requires a video and --time with nonnegative source seconds.")
             }
+            let decision = try workspace.map { try WorkspaceLock($0).load().decision(path) }
             let input: InputProfile
-            switch command["input"] ?? "display" {
+            switch command["input"] ?? decision?.input ?? "display" {
             case "display": input = .display
             case "slog3-cine", "slog3Cine": input = .slog3Cine
             case "slog3-gamut3", "slog3Gamut3": input = .slog3Gamut3
             default: throw CLIError.usage("Use --input display, slog3-cine, or slog3-gamut3.")
             }
+            let matchesWorkspaceInput = decision.flatMap { InputProfile(rawValue: $0.input) } == input
+            let rendering: LogRendering = matchesWorkspaceInput
+                ? (decision?.rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard) : .standard
+            let technicalLUT: URL? = input.isLog && matchesWorkspaceInput
+                ? decision?.inputLut.map { URL(fileURLWithPath: $0) } : nil
+            let exposure = decision?.picture?.exposure ?? 0
+            let warmth = decision?.picture?.warmth ?? 0
             kind = .image
-            reference = .init(file: file, role: .reference, videoFrame: .init(seconds: time, input: input))
+            reference = .init(file: file, role: .reference,
+                              videoFrame: .init(seconds: time, input: input, rendering: rendering,
+                                                technicalLUT: technicalLUT, exposure: exposure, warmth: warmth))
         case "clip":
             guard file.pathExtension.lowercased() == "mp4" else {
                 throw CLIError.usage("Full-clip cleanup requires an MP4 file.")

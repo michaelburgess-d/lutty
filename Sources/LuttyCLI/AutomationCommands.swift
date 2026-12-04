@@ -142,6 +142,7 @@ private extension Decision {
         input = grade.input.rawValue
         look = try grade.look.map(key(for:))
         inputLut = try grade.technicalLook.map(key(for:))
+        rendering = grade.rendering == .standard && original.rendering == nil ? nil : grade.rendering.rawValue
         strength = grade.strength
         crop = grade.crop == .original ? "original" : grade.crop.rawValue
         rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }

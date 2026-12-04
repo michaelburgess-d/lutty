@@ -34,10 +34,47 @@ public struct GenerationReference: Sendable, Codable, Equatable {
     public struct VideoFrame: Sendable, Codable, Equatable {
         public let seconds: Double
         public let input: InputProfile
+        public let rendering: LogRendering
+        public let technicalLUT: URL?
+        public let exposure: Double
+        public let warmth: Double
 
-        public init(seconds: Double, input: InputProfile = .display) {
+        public init(seconds: Double,
+                    input: InputProfile = .display,
+                    rendering: LogRendering = .standard,
+                    technicalLUT: URL? = nil,
+                    exposure: Double = 0,
+                    warmth: Double = 0) {
             self.seconds = seconds
             self.input = input
+            self.rendering = rendering
+            self.technicalLUT = technicalLUT
+            self.exposure = exposure
+            self.warmth = warmth
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case seconds, input, rendering, technicalLUT, exposure, warmth
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            seconds = try container.decode(Double.self, forKey: .seconds)
+            input = try container.decodeIfPresent(InputProfile.self, forKey: .input) ?? .display
+            rendering = try container.decodeIfPresent(LogRendering.self, forKey: .rendering) ?? .standard
+            technicalLUT = try container.decodeIfPresent(URL.self, forKey: .technicalLUT)
+            exposure = try container.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+            warmth = try container.decodeIfPresent(Double.self, forKey: .warmth) ?? 0
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(seconds, forKey: .seconds)
+            try container.encode(input, forKey: .input)
+            if rendering != .standard { try container.encode(rendering, forKey: .rendering) }
+            if let technicalLUT { try container.encode(technicalLUT, forKey: .technicalLUT) }
+            if exposure != 0 { try container.encode(exposure, forKey: .exposure) }
+            if warmth != 0 { try container.encode(warmth, forKey: .warmth) }
         }
     }
 

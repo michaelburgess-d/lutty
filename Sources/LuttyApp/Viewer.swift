@@ -15,12 +15,12 @@ struct Viewer: NSViewRepresentable {
         let view = CanvasView(frame: .zero, device: context.coordinator.device)
         view.renderer = context.coordinator
         view.delegate = context.coordinator
+        context.coordinator.view = view
         view.framebufferOnly = false
         view.colorPixelFormat = .bgra8Unorm
         view.colorspace = GradeEngine.sRGB
         view.preferredFramesPerSecond = 60
-        view.enableSetNeedsDisplay = !workspace.isVideo
-        view.isPaused = !workspace.isVideo
+        context.coordinator.updateDrawing(in: view)
         let decoration = view.textInteraction.decoration
         decoration.frame = view.bounds
         decoration.autoresizingMask = [.width, .height]
@@ -33,13 +33,7 @@ struct Viewer: NSViewRepresentable {
     }
 
     func updateNSView(_ view: CanvasView, context: Context) {
-        context.coordinator.controlsChanged = true
-        let onDemand = !workspace.isVideo
-        if view.isPaused != onDemand {
-            view.enableSetNeedsDisplay = onDemand
-            view.isPaused = onDemand
-        }
-        if onDemand { view.needsDisplay = true }
+        context.coordinator.updateDrawing(in: view)
     }
 }
 
@@ -156,8 +150,7 @@ final class CanvasView: MTKView {
     }
 
     private func redrawText() {
-        renderer?.controlsChanged = true
-        needsDisplay = true
+        renderer?.updateDrawing(in: self)
     }
 
     override func magnify(with event: NSEvent) {
@@ -225,7 +218,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     let engine: GradeEngine
     unowned let workspace: Workspace
 
-    fileprivate var controlsChanged = true
+    fileprivate weak var view: MTKView?
+    private var controlsChanged = true
     private var lastPan = CGSize.zero
     private var lastOverlayTime: Double?
     private var lastRender: RenderKey?
@@ -235,6 +229,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let renderQueue = DispatchQueue(label: "Lutty.Viewer.Render", qos: .userInitiated)
     private let renderVersion = OSAllocatedUnfairLock(initialState: RenderVersion())
     private var sourceChange: AnyCancellable?
+    private var redrawRequest: AnyCancellable?
     private var retryDraw: Task<Void, Never>?
     private var profileLastTrace: UInt64?
     private var profileLastSample: UInt64 = 0
@@ -257,6 +252,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let zoom: Double
         let pan: CGSize
         let profile: InputProfile
+        let rendering: LogRendering
+        let usesLanczos: Bool
         let autoMode: AutoMode
         let auto: AutoAdjustment?
         let technical: UUID?
@@ -282,6 +279,20 @@ final class Renderer: NSObject, MTKViewDelegate {
         sourceChange = workspace.$selection.removeDuplicates().dropFirst().sink { [renderVersion] _ in
             renderVersion.withLock { $0.source &+= 1 }
         }
+        redrawRequest = workspace.viewerRedraw.sink { [weak self] in
+            guard let self, let view = self.view else { return }
+            self.updateDrawing(in: view)
+        }
+    }
+
+    fileprivate func updateDrawing(in view: MTKView) {
+        controlsChanged = true
+        let onDemand = !workspace.viewerPlaysContinuously
+        if view.isPaused != onDemand {
+            view.enableSetNeedsDisplay = onDemand
+            view.isPaused = onDemand
+        }
+        if onDemand { view.needsDisplay = true }
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -295,6 +306,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let bounds = CGRect(origin: .zero, size: view.drawableSize)
         guard bounds.width > 0, bounds.height > 0 else { return }
         let source = workspace.frame(using: engine)
+        let usesLanczos = !workspace.viewerPlaysContinuously
         // Keep the surface's previous frame while the next asset is still decoding.
         guard source != nil || workspace.previewLoadFailed else { return }
         let page = profile.map { _ in workspace.page.automationName }
@@ -314,13 +326,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let capture = workspace.awaitingCapture
         let time = workspace.overlayTime
-        // Video output must still be polled while paused to pick up seeks and the initial frame.
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
-           lastRender.size == bounds.size, lastPan == workspace.pan,
+           lastRender.size == bounds.size, lastRender.usesLanczos == usesLanczos, lastPan == workspace.pan,
            workspace.grade.textOverlays.isEmpty || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
+        if !workspace.isVideo {
+            grade.input = .display
+            grade.technicalLook = nil
+        }
         let canvasView = view as? CanvasView
         if let preview = canvasView?.textInteraction.preview(in: workspace),
            let index = grade.textOverlays.firstIndex(where: { $0.id == preview.id }) {
@@ -331,7 +346,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             grade.look = nil
             grade.styleLayers = []
         }
-        if workspace.compareMode == "normalized" { grade.autoAdjustment = nil }
+        grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
         let exportPlan = workspace.page == .export ? workspace.exportPreviewPlan : nil
         var zoom = workspace.zoom
         var pan = workspace.pan
@@ -362,7 +377,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             } else { canvasView.textInteraction.clear() }
         }
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
-                            profile: grade.input, autoMode: grade.autoMode, auto: grade.autoAdjustment, technical: grade.technicalLook?.id,
+                            profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
+                            autoMode: grade.autoMode,
+                            auto: grade.autoAdjustment, technical: grade.technicalLook?.id,
                             look: grade.look?.id, strength: grade.strength, crop: grade.crop,
                             area: grade.cropRectangle, exportSize: exportSize,
                             exportPreservesAlpha: exportPlan?.preservesAlpha,
@@ -381,7 +398,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             return
         }
         // Acquiring a Metal drawable can block the main thread when the GPU is backed up.
-        // Let video retry on its next tick and request one redraw for an on-demand still.
+        // While paused, request another draw if the render queue is full.
         guard frameSlots.wait(timeout: .now()) == .success else {
             outcome = "backpressure"
             if let started, started >= profileLastSample + 250_000_000 {
@@ -406,7 +423,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let submission = Submission(drawable: drawable, commands: commands)
         let frame = ViewerRenderFrame(source: source,
                                       grade: workspace.showingTimelineGap ? workspace.gapGrade(from: grade) : grade,
-                                      time: time, bounds: bounds, zoom: zoom, pan: pan, exportPlan: exportPlan)
+                                      time: time, bounds: bounds, zoom: zoom, pan: pan,
+                                      usesLanczos: usesLanczos, exportPlan: exportPlan)
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {
@@ -509,13 +527,22 @@ struct ViewerRenderFrame: Sendable {
     let bounds: CGRect
     let zoom: Double
     let pan: CGSize
+    let usesLanczos: Bool
     let exportPlan: ProductionExport.Plan?
 
     func image(using engine: GradeEngine) -> CIImage {
         guard let source else { return CIImage(color: .black).cropped(to: bounds) }
         guard let exportPlan else {
             let graded = engine.render(source, with: grade, at: time)
-            return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan)
+            guard usesLanczos,
+                  let transform = GradeEngine.viewportTransform(for: graded.extent, in: bounds.size,
+                                                                zoom: zoom, pan: pan),
+                  transform.a < 1 else {
+                return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan)
+            }
+            let scaled = PreviewMedia.downscale(graded, scaleX: transform.a, scaleY: transform.d)
+            let positioned = scaled.transformed(by: CGAffineTransform(translationX: transform.tx, y: transform.ty))
+            return positioned.composited(over: CIImage(color: .black).cropped(to: bounds)).cropped(to: bounds)
         }
         let ratio = Double(exportPlan.width) / Double(exportPlan.height)
         let width = min(bounds.width, bounds.height * ratio)

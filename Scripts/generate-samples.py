@@ -31,10 +31,8 @@ def encoded_pixel(rgb):
     return channels.tobytes()
 
 
-def write_clip():
-    media = ROOT / "Media"
-    media.mkdir(parents=True, exist_ok=True)
-    output = media / "SLog3-Cine-MovingChart.mp4"
+def _write_chart_video(output, limited_range=False):
+    output.parent.mkdir(parents=True, exist_ok=True)
     ramps = b"".join(encoded_pixel((x / (WIDTH - 1),) * 3) for x in range(WIDTH))
     chart_rows = [
         b"".join(encoded_pixel(PATCHES[j * 6 + x * 6 // WIDTH]) for x in range(WIDTH))
@@ -42,14 +40,31 @@ def write_clip():
     ]
     marker = encoded_pixel((0.7, 0.28, 0.18)) * 32
     background = encoded_pixel((0.04,) * 3)
+    if limited_range:
+        # Keep unscaled 10-bit S-Log3 codes and tag the stream limited/tv range,
+        # matching real Sony tv-flagged S-Log3 recordings.
+        vf = (
+            "scale=out_color_matrix=bt709:out_range=full,"
+            "format=yuv420p10le,"
+            "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+        )
+        color_args = [
+            "-x265-params",
+            "log-level=error:range=limited:colormatrix=bt709:colorprim=bt709:transfer=bt709",
+        ]
+    else:
+        vf = "scale=out_color_matrix=bt709:out_range=full,format=yuv420p10le"
+        color_args = [
+            "-color_range", "pc", "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-x265-params", "log-level=error",
+        ]
     command = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pixel_format", "rgb48le", "-video_size", f"{WIDTH}x{HEIGHT}",
         "-framerate", str(FPS), "-i", "-", "-an",
-        "-vf", "scale=out_color_matrix=bt709:out_range=full,format=yuv420p10le",
+        "-vf", vf,
         "-c:v", "libx265", "-preset", "fast", "-crf", "15", "-tag:v", "hvc1",
-        "-color_range", "pc", "-colorspace", "bt709", "-color_primaries", "bt709",
-        "-color_trc", "bt709", "-x265-params", "log-level=error", "-movflags", "+faststart",
+        *color_args, "-movflags", "+faststart",
         str(output),
     ]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
@@ -59,7 +74,15 @@ def write_clip():
             process.stdin.write(chart_rows[0] * 120 + chart_rows[1] * 120 + ramps * 60 + marker_row * 60)
         process.stdin.close()
         if process.wait():
-            raise SystemExit("FFmpeg could not generate the moving chart")
+            raise SystemExit(f"FFmpeg could not generate {output.name}")
+
+
+def write_clip():
+    _write_chart_video(ROOT / "Media" / "SLog3-Cine-MovingChart.mp4", limited_range=False)
+
+
+def write_tv_clip():
+    _write_chart_video(ROOT / "Fixtures" / "SLog3-Cine-MovingChart-TV.mp4", limited_range=True)
 
 
 def write_cubes():
@@ -80,5 +103,9 @@ def write_cubes():
 
 
 if __name__ == "__main__":
-    write_clip()
-    write_cubes()
+    if "--tv-only" in sys.argv[1:]:
+        write_tv_clip()
+    else:
+        write_clip()
+        write_tv_clip()
+        write_cubes()

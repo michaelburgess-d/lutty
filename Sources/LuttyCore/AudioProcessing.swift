@@ -2,201 +2,842 @@ import AudioToolbox
 import Foundation
 
 struct AudioBiquad {
-    enum Shape { case highPass, lowPass, lowShelf, peak, highShelf }
+    enum Shape { case highPass, lowPass, lowShelf, peak, highShelf, allPass }
 
-    private let b0, b1, b2, a1, a2: Double
+    struct Coefficients: Equatable {
+        var b0, b1, b2, a1, a2: Double
+
+        static let identity = Coefficients(b0: 1, b1: 0, b2: 0, a1: 0, a2: 0)
+        static let zero = Coefficients(b0: 0, b1: 0, b2: 0, a1: 0, a2: 0)
+
+        static func make(_ shape: Shape, frequency: Double, sampleRate: Double,
+                         q: Double = 0.7071067811865476, gainDB: Double = 0) -> Coefficients {
+            if (shape == .peak || shape == .lowShelf || shape == .highShelf), gainDB == 0 {
+                return .identity
+            }
+            let omega = 2 * .pi * min(frequency, sampleRate * 0.45) / sampleRate
+            let c = cos(omega)
+            let s = sin(omega)
+            let alpha = s / (2 * q)
+            let a = pow(10, gainDB / 40)
+            let numerator: (Double, Double, Double)
+            let denominator: (Double, Double, Double)
+            switch shape {
+            case .highPass:
+                numerator = ((1 + c) / 2, -(1 + c), (1 + c) / 2)
+                denominator = (1 + alpha, -2 * c, 1 - alpha)
+            case .lowPass:
+                numerator = ((1 - c) / 2, 1 - c, (1 - c) / 2)
+                denominator = (1 + alpha, -2 * c, 1 - alpha)
+            case .peak:
+                numerator = (1 + alpha * a, -2 * c, 1 - alpha * a)
+                denominator = (1 + alpha / a, -2 * c, 1 - alpha / a)
+            case .lowShelf:
+                let beta = 2 * alpha * sqrt(a)
+                numerator = (a * ((a + 1) - (a - 1) * c + beta), 2 * a * ((a - 1) - (a + 1) * c),
+                             a * ((a + 1) - (a - 1) * c - beta))
+                denominator = ((a + 1) + (a - 1) * c + beta, -2 * ((a - 1) + (a + 1) * c),
+                               (a + 1) + (a - 1) * c - beta)
+            case .highShelf:
+                let beta = 2 * alpha * sqrt(a)
+                numerator = (a * ((a + 1) + (a - 1) * c + beta), -2 * a * ((a - 1) + (a + 1) * c),
+                             a * ((a + 1) + (a - 1) * c - beta))
+                denominator = ((a + 1) - (a - 1) * c + beta, 2 * ((a - 1) - (a + 1) * c),
+                               (a + 1) - (a - 1) * c - beta)
+            case .allPass:
+                numerator = (1 - alpha, -2 * c, 1 + alpha)
+                denominator = (1 + alpha, -2 * c, 1 - alpha)
+            }
+            return Coefficients(
+                b0: numerator.0 / denominator.0,
+                b1: numerator.1 / denominator.0,
+                b2: numerator.2 / denominator.0,
+                a1: denominator.1 / denominator.0,
+                a2: denominator.2 / denominator.0
+            )
+        }
+    }
+
+    private var current: Coefficients
+    private var target: Coefficients
+    private var step: Coefficients = .zero
+    private var rampRemaining = 0
     private var z1 = 0.0
     private var z2 = 0.0
 
-    init(_ shape: Shape, frequency: Double, sampleRate: Double, q: Double = 0.707, gainDB: Double = 0) {
-        let omega = 2 * .pi * min(frequency, sampleRate * 0.45) / sampleRate
-        let c = cos(omega)
-        let s = sin(omega)
-        let alpha = s / (2 * q)
-        let a = pow(10, gainDB / 40)
-        let numerator: (Double, Double, Double)
-        let denominator: (Double, Double, Double)
-        switch shape {
-        case .highPass:
-            numerator = ((1 + c) / 2, -(1 + c), (1 + c) / 2)
-            denominator = (1 + alpha, -2 * c, 1 - alpha)
-        case .lowPass:
-            numerator = ((1 - c) / 2, 1 - c, (1 - c) / 2)
-            denominator = (1 + alpha, -2 * c, 1 - alpha)
-        case .peak:
-            numerator = (1 + alpha * a, -2 * c, 1 - alpha * a)
-            denominator = (1 + alpha / a, -2 * c, 1 - alpha / a)
-        case .lowShelf:
-            let beta = 2 * alpha * sqrt(a)
-            numerator = (a * ((a + 1) - (a - 1) * c + beta), 2 * a * ((a - 1) - (a + 1) * c),
-                         a * ((a + 1) - (a - 1) * c - beta))
-            denominator = ((a + 1) + (a - 1) * c + beta, -2 * ((a - 1) + (a + 1) * c),
-                           (a + 1) + (a - 1) * c - beta)
-        case .highShelf:
-            let beta = 2 * alpha * sqrt(a)
-            numerator = (a * ((a + 1) + (a - 1) * c + beta), -2 * a * ((a - 1) + (a + 1) * c),
-                         a * ((a + 1) + (a - 1) * c - beta))
-            denominator = ((a + 1) - (a - 1) * c + beta, 2 * ((a - 1) - (a + 1) * c),
-                           (a + 1) - (a - 1) * c - beta)
+    init(_ shape: Shape, frequency: Double, sampleRate: Double, q: Double = 0.7071067811865476, gainDB: Double = 0) {
+        let coeffs = Coefficients.make(shape, frequency: frequency, sampleRate: sampleRate, q: q, gainDB: gainDB)
+        current = coeffs
+        target = coeffs
+    }
+
+    init(b0: Double, b1: Double, b2: Double, a1: Double, a2: Double) {
+        let coeffs = Coefficients(b0: b0, b1: b1, b2: b2, a1: a1, a2: a2)
+        current = coeffs
+        target = coeffs
+    }
+
+    init(coefficients: Coefficients) {
+        current = coefficients
+        target = coefficients
+    }
+
+    var isBypassed: Bool {
+        rampRemaining == 0 && current == .identity && z1 == 0 && z2 == 0
+    }
+
+    mutating func setTarget(_ next: Coefficients, rampFrames: Int) {
+        guard next != target else { return }
+        target = next
+        guard rampFrames > 1 else {
+            current = next
+            rampRemaining = 0
+            return
         }
-        b0 = numerator.0 / denominator.0
-        b1 = numerator.1 / denominator.0
-        b2 = numerator.2 / denominator.0
-        a1 = denominator.1 / denominator.0
-        a2 = denominator.2 / denominator.0
+        let inv = 1.0 / Double(rampFrames)
+        step = Coefficients(
+            b0: (next.b0 - current.b0) * inv,
+            b1: (next.b1 - current.b1) * inv,
+            b2: (next.b2 - current.b2) * inv,
+            a1: (next.a1 - current.a1) * inv,
+            a2: (next.a2 - current.a2) * inv
+        )
+        rampRemaining = rampFrames
     }
 
     mutating func reset() {
         z1 = 0
         z2 = 0
+        current = target
+        rampRemaining = 0
     }
 
     mutating func next(_ sample: Double) -> Double {
-        let output = b0 * sample + z1
-        z1 = b1 * sample - a1 * output + z2
-        z2 = b2 * sample - a2 * output
+        if rampRemaining > 0 {
+            current.b0 += step.b0
+            current.b1 += step.b1
+            current.b2 += step.b2
+            current.a1 += step.a1
+            current.a2 += step.a2
+            rampRemaining -= 1
+            if rampRemaining == 0 { current = target }
+        }
+        let output = current.b0 * sample + z1
+        z1 = current.b1 * sample - current.a1 * output + z2
+        z2 = current.b2 * sample - current.a2 * output
         return output
+    }
+
+    /// Complex magnitude response |H(e^(j*omega))| at the given frequency in Hz.
+    func magnitudeResponse(at frequency: Double, sampleRate: Double) -> Double {
+        let omega = 2.0 * .pi * frequency / sampleRate
+        let c1 = cos(omega)
+        let s1 = -sin(omega)
+        let c2 = cos(2.0 * omega)
+        let s2 = -sin(2.0 * omega)
+        let numRe = current.b0 + current.b1 * c1 + current.b2 * c2
+        let numIm = current.b1 * s1 + current.b2 * s2
+        let denRe = 1.0 + current.a1 * c1 + current.a2 * c2
+        let denIm = current.a1 * s1 + current.a2 * s2
+        let numSq = numRe * numRe + numIm * numIm
+        let denSq = denRe * denRe + denIm * denIm
+        return denSq > 0 ? sqrt(numSq / denSq) : 0
+    }
+}
+
+/// Phase-coherent 3-band Linkwitz-Riley 4th-order (LR4) crossover for mid/center vocal shaping.
+/// Splits at 200 Hz (low/voice) and 4.5 kHz (voice/high) with an all-pass phase-aligned low band
+/// so unity band gains reconstruct an exact flat 0 dB response across the full spectrum.
+private struct VoiceBandSplitter {
+    private static let butterworthQ = 0.7071067811865476
+    static let lowCutoffHz = 200.0
+    static let highCutoffHz = 4_500.0
+
+    private var lowLP1: AudioBiquad
+    private var lowLP2: AudioBiquad
+    private var lowHP1: AudioBiquad
+    private var lowHP2: AudioBiquad
+    private var lowPhaseAlign: AudioBiquad
+    private var highLP1: AudioBiquad
+    private var highLP2: AudioBiquad
+    private var highHP1: AudioBiquad
+    private var highHP2: AudioBiquad
+
+    init(rate: Double) {
+        let q = Self.butterworthQ
+        lowLP1 = .init(.lowPass, frequency: Self.lowCutoffHz, sampleRate: rate, q: q)
+        lowLP2 = .init(.lowPass, frequency: Self.lowCutoffHz, sampleRate: rate, q: q)
+        lowHP1 = .init(.highPass, frequency: Self.lowCutoffHz, sampleRate: rate, q: q)
+        lowHP2 = .init(.highPass, frequency: Self.lowCutoffHz, sampleRate: rate, q: q)
+        lowPhaseAlign = .init(.allPass, frequency: Self.highCutoffHz, sampleRate: rate, q: q)
+        highLP1 = .init(.lowPass, frequency: Self.highCutoffHz, sampleRate: rate, q: q)
+        highLP2 = .init(.lowPass, frequency: Self.highCutoffHz, sampleRate: rate, q: q)
+        highHP1 = .init(.highPass, frequency: Self.highCutoffHz, sampleRate: rate, q: q)
+        highHP2 = .init(.highPass, frequency: Self.highCutoffHz, sampleRate: rate, q: q)
+    }
+
+    mutating func reset() {
+        lowLP1.reset()
+        lowLP2.reset()
+        lowHP1.reset()
+        lowHP2.reset()
+        lowPhaseAlign.reset()
+        highLP1.reset()
+        highLP2.reset()
+        highHP1.reset()
+        highHP2.reset()
+    }
+
+    mutating func next(_ sample: Double, lowGain: Double, voiceGain: Double, highGain: Double, wet: Double) -> Double {
+        guard wet > 1e-6 else { return sample }
+        let low = lowPhaseAlign.next(lowLP2.next(lowLP1.next(sample)))
+        let aboveLow = lowHP2.next(lowHP1.next(sample))
+        let voice = highLP2.next(highLP1.next(aboveLow))
+        let high = highHP2.next(highHP1.next(aboveLow))
+        let shaped = low * lowGain + voice * voiceGain + high * highGain
+        return wet >= 1.0 - 1e-6 ? shaped : sample + wet * (shaped - sample)
+    }
+}
+
+/// Multi-channel linked, smoothed, adaptive-floor downward expander placed post-gain.
+private struct NoiseExpander {
+    private static let minFloor = pow(10.0, -72.0 / 20.0)
+    private static let initFloor = pow(10.0, -60.0 / 20.0)
+    private static let maxFloor = pow(10.0, -48.0 / 20.0)
+    private static let maxThresholdDB = -39.0
+    private static let kneeDB = 6.0
+
+    private var rumbleHPF: [AudioBiquad]
+    private let rmsCoeff: Double
+    private let floorDownCoeff: Double
+    private let floorUpCoeff: Double
+    private let attackCoeff: Double
+    private let releaseCoeff: Double
+    private var rmsEnergy = 0.0
+    private var noiseFloor = NoiseExpander.initFloor
+    private var gain = 1.0
+
+    init(rate: Double, channels: Int) {
+        rumbleHPF = (0..<channels).map { _ in
+            AudioBiquad(.highPass, frequency: 50.0, sampleRate: rate, q: 0.7071067811865476)
+        }
+        rmsCoeff = exp(-1.0 / (0.015 * rate))
+        floorDownCoeff = exp(-1.0 / (0.050 * rate))
+        floorUpCoeff = exp(-1.0 / (0.400 * rate))
+        attackCoeff = exp(-1.0 / (0.005 * rate))
+        releaseCoeff = exp(-1.0 / (0.150 * rate))
+    }
+
+    mutating func reset() {
+        for index in rumbleHPF.indices { rumbleHPF[index].reset() }
+        rmsEnergy = 0
+        noiseFloor = Self.initFloor
+        gain = 1
+    }
+
+    mutating func processFrame(_ samples: inout [Double], channelCount: Int, amount: Double) {
+        guard amount > 1e-6 else {
+            gain = 1.0
+            return
+        }
+        var maxPower = 0.0
+        for channel in 0..<channelCount {
+            let dry = samples[channel]
+            let filtered = rumbleHPF[channel].next(dry)
+            let value = dry + amount * (filtered - dry)
+            samples[channel] = value
+            let p = value * value
+            if p > maxPower { maxPower = p }
+        }
+        rmsEnergy = rmsCoeff * rmsEnergy + (1.0 - rmsCoeff) * maxPower
+        let level = sqrt(rmsEnergy)
+
+        if level < noiseFloor {
+            noiseFloor = floorDownCoeff * noiseFloor + (1.0 - floorDownCoeff) * max(level, Self.minFloor)
+        } else if level < Self.maxFloor {
+            noiseFloor = floorUpCoeff * noiseFloor + (1.0 - floorUpCoeff) * level
+        }
+
+        let levelDB = 20.0 * log10(max(level, 1e-7))
+        let floorDB = 20.0 * log10(max(noiseFloor, Self.minFloor))
+        let thresholdDB = min(Self.maxThresholdDB, floorDB + 3.0 + 7.0 * amount)
+        let ratio = 1.0 + 2.0 * amount
+        let maxReductionDB = 18.0 * amount
+
+        let targetGainDB: Double
+        if levelDB >= thresholdDB + Self.kneeDB * 0.5 {
+            targetGainDB = 0.0
+        } else if levelDB <= thresholdDB - Self.kneeDB * 0.5 {
+            targetGainDB = max(-maxReductionDB, (levelDB - thresholdDB) * (ratio - 1.0))
+        } else {
+            let below = (thresholdDB + Self.kneeDB * 0.5) - levelDB
+            let raw = -(ratio - 1.0) * (below * below) / (2.0 * Self.kneeDB)
+            targetGainDB = max(-maxReductionDB, raw)
+        }
+        let targetGain = pow(10.0, targetGainDB / 20.0)
+        let coeff = targetGain > gain ? attackCoeff : releaseCoeff
+        gain = coeff * gain + (1.0 - coeff) * targetGain
+
+        for channel in 0..<channelCount {
+            samples[channel] *= gain
+        }
+    }
+}
+
+/// Stereo/multi-channel linked look-ahead peak limiter with 4× cubic true-peak detection,
+/// zero-overshoot sliding-window attack, 10 ms hold, 80 ms smooth release, and −1.0 dBFS ceiling.
+/// Transparent (exact 1.0 gain) whenever signal remains below ceiling.
+private struct LookAheadLimiter {
+    let ceiling: Double
+    let delayLength: Int
+    private let channels: Int
+    private let smoothLength: Int
+    private let maxWindow: Int
+    private let holdSamples: Int
+    private let releaseCoeff: Double
+
+    // Delay line stored channel-interleaved: delayBuffer[slot * channels + ch]
+    private var delayBuffer: [Double]
+    private var delayIndex = 0
+
+    // 3-sample history per channel for 4× Catmull-Rom true-peak estimation
+    private var h0: [Double]
+    private var h1: [Double]
+    private var h2: [Double]
+
+    // Fixed-capacity monotonic deque for O(1) sliding window maximum (zero heap allocations)
+    private let dequeCapacity: Int
+    private var dequeIndices: [Int]
+    private var dequeValues: [Double]
+    private var dequeHead = 0
+    private var dequeTail = 0
+    private var sampleCounter = 0
+
+    // Gain envelope & moving average smoother
+    private var envGain = 1.0
+    private var holdCounter = 0
+    private var gainRing: [Double]
+    private var gainIndex = 0
+    private var gainSum: Double
+
+    private(set) var limitingInBlock = false
+
+    init(rate: Double, channels: Int, ceilingDB: Double = -1.0, lookAheadSeconds: Double = 0.0015,
+         releaseSeconds: Double = 0.080, holdSeconds: Double = 0.010) {
+        self.channels = max(1, channels)
+        ceiling = pow(10.0, ceilingDB / 20.0)
+        smoothLength = max(1, Int((lookAheadSeconds * rate).rounded()))
+        delayLength = smoothLength + 1
+        maxWindow = smoothLength + 2
+        holdSamples = max(1, Int((holdSeconds * rate).rounded()))
+        releaseCoeff = exp(-1.0 / (releaseSeconds * rate))
+
+        delayBuffer = [Double](repeating: 0, count: delayLength * self.channels)
+        h0 = [Double](repeating: 0, count: self.channels)
+        h1 = [Double](repeating: 0, count: self.channels)
+        h2 = [Double](repeating: 0, count: self.channels)
+
+        dequeCapacity = maxWindow + 2
+        dequeIndices = [Int](repeating: 0, count: dequeCapacity)
+        dequeValues = [Double](repeating: 0, count: dequeCapacity)
+
+        gainRing = [Double](repeating: 1.0, count: smoothLength)
+        gainSum = Double(smoothLength)
+    }
+
+    mutating func reset() {
+        for i in delayBuffer.indices { delayBuffer[i] = 0 }
+        delayIndex = 0
+        for i in h0.indices { h0[i] = 0; h1[i] = 0; h2[i] = 0 }
+        dequeHead = 0
+        dequeTail = 0
+        sampleCounter = 0
+        envGain = 1.0
+        holdCounter = 0
+        for i in gainRing.indices { gainRing[i] = 1.0 }
+        gainIndex = 0
+        gainSum = Double(smoothLength)
+        limitingInBlock = false
+    }
+
+    mutating func beginBlock() {
+        limitingInBlock = false
+    }
+
+    mutating func processFrame(_ samples: inout [Double], channelCount: Int, engaged: Bool) {
+        let count = min(channelCount, channels)
+        var linkedPeak = 0.0
+
+        // 1. Detect linked true peak (4× Catmull-Rom interpolation) and push into delay line.
+        let base = delayIndex * channels
+        for ch in 0..<count {
+            let x = samples[ch]
+            if engaged {
+                let y0 = h0[ch]
+                let y1 = h1[ch]
+                let y2 = h2[ch]
+                var p = max(abs(x), abs(y2))
+                let p50 = abs((-y0 + 9.0 * y1 + 9.0 * y2 - x) * (1.0 / 16.0))
+                if p50 > p { p = p50 }
+                let p25 = abs((-9.0 * y0 + 111.0 * y1 + 29.0 * y2 - 3.0 * x) * (1.0 / 128.0))
+                if p25 > p { p = p25 }
+                let p75 = abs((-3.0 * y0 + 29.0 * y1 + 111.0 * y2 - 9.0 * x) * (1.0 / 128.0))
+                if p75 > p { p = p75 }
+                if p > linkedPeak { linkedPeak = p }
+            }
+            h0[ch] = h1[ch]
+            h1[ch] = h2[ch]
+            h2[ch] = x
+
+            let delayed = delayBuffer[base + ch]
+            delayBuffer[base + ch] = x
+            samples[ch] = delayed
+        }
+        delayIndex += 1
+        if delayIndex == delayLength { delayIndex = 0 }
+
+        // 2. Sliding-window maximum over `maxWindow` samples via monotonic deque.
+        let currentIndex = sampleCounter
+        sampleCounter &+= 1
+        while dequeHead != dequeTail {
+            let prev = (dequeTail == 0 ? dequeCapacity : dequeTail) - 1
+            if dequeValues[prev] <= linkedPeak {
+                dequeTail = prev
+            } else {
+                break
+            }
+        }
+        dequeIndices[dequeTail] = currentIndex
+        dequeValues[dequeTail] = linkedPeak
+        dequeTail += 1
+        if dequeTail == dequeCapacity { dequeTail = 0 }
+
+        let expiry = currentIndex &- maxWindow
+        while dequeHead != dequeTail, (dequeIndices[dequeHead] &- expiry) <= 0 {
+            dequeHead += 1
+            if dequeHead == dequeCapacity { dequeHead = 0 }
+        }
+        let windowPeak = dequeHead != dequeTail ? dequeValues[dequeHead] : 0.0
+
+        // 3. Instantaneous attack into hold + smooth exponential release.
+        let windowGain = (engaged && windowPeak > ceiling) ? (ceiling / windowPeak) : 1.0
+        if windowGain <= envGain {
+            envGain = windowGain
+            holdCounter = holdSamples
+        } else if holdCounter > 0 {
+            holdCounter -= 1
+        } else {
+            envGain = releaseCoeff * envGain + (1.0 - releaseCoeff) * windowGain
+            if envGain > 0.9999999, windowGain == 1.0 { envGain = 1.0 }
+        }
+
+        // 4. Moving-average smoothing over `smoothLength` samples (guarantees smooth ramp + zero overshoot).
+        gainSum += envGain - gainRing[gainIndex]
+        gainRing[gainIndex] = envGain
+        gainIndex += 1
+        if gainIndex == smoothLength {
+            gainIndex = 0
+            var exact = 0.0
+            for v in gainRing { exact += v }
+            gainSum = exact
+        }
+        var smoothGain = gainSum / Double(smoothLength)
+        if envGain == 1.0, smoothGain > 0.9999999 { smoothGain = 1.0 }
+
+        if smoothGain < 0.999 { limitingInBlock = true }
+
+        if smoothGain < 1.0 {
+            for ch in 0..<count {
+                samples[ch] *= smoothGain
+            }
+        }
+    }
+}
+
+/// Snapshot of processed output levels captured after the full DSP chain (including limiter).
+public struct AudioMeterReading: Equatable, Sendable {
+    public var leftPeak: Float
+    public var rightPeak: Float
+    public var leftRMS: Float
+    public var rightRMS: Float
+    public var clipped: Bool
+    public var limiting: Bool
+    public var channelCount: Int
+    public var timestamp: Double
+
+    public init(leftPeak: Float = 0, rightPeak: Float = 0, leftRMS: Float = 0, rightRMS: Float = 0,
+                clipped: Bool = false, limiting: Bool = false, channelCount: Int = 0, timestamp: Double = 0) {
+        self.leftPeak = leftPeak
+        self.rightPeak = rightPeak
+        self.leftRMS = leftRMS
+        self.rightRMS = rightRMS
+        self.clipped = clipped
+        self.limiting = limiting
+        self.channelCount = channelCount
+        self.timestamp = timestamp
     }
 }
 
 /// A streaming processor shared by the player tap, loudness analysis and export.
+/// Signal chain: Mid/Side Voice Mode, 5-band EQ, channel mutes, gain, denoise, look-ahead limiter.
 struct AudioProcessor {
-    private struct Channel {
-        var equalizer: [AudioBiquad]
-        var noiseHighPass: AudioBiquad?
-        var envelope = 0.0
+    private struct ChannelEQState {
+        var bands: [AudioBiquad]
 
-        init(edits: AudioEdits, channel: AudioEdits.EQChannel, rate: Double, noise: Double) {
-            equalizer = AudioEdits.EQBand.allCases.compactMap { band in
-                let gain = edits.eqGain(for: band, channel: channel)
-                guard gain != 0 else { return nil }
-                let shape: AudioBiquad.Shape = switch band {
-                case .bass: .lowShelf
-                case .treble: .highShelf
-                case .lowMid, .mid, .highMid: .peak
-                }
-                return AudioBiquad(shape, frequency: band.frequencyHz, sampleRate: rate, gainDB: gain)
+        init(edits: AudioEdits, channel: AudioEdits.EQChannel, rate: Double) {
+            bands = AudioEdits.EQBand.allCases.map { band in
+                AudioBiquad(coefficients: Self.coefficients(for: band, edits: edits, channel: channel, rate: rate))
             }
-            if noise > 0 { noiseHighPass = .init(.highPass, frequency: 40 + 45 * noise, sampleRate: rate) }
+        }
+
+        mutating func update(edits: AudioEdits, channel: AudioEdits.EQChannel, rate: Double, rampFrames: Int) {
+            for (index, band) in AudioEdits.EQBand.allCases.enumerated() {
+                let next = Self.coefficients(for: band, edits: edits, channel: channel, rate: rate)
+                bands[index].setTarget(next, rampFrames: rampFrames)
+            }
         }
 
         mutating func reset() {
-            for index in equalizer.indices { equalizer[index].reset() }
-            noiseHighPass?.reset()
-            envelope = 0
+            for index in bands.indices { bands[index].reset() }
         }
 
-        mutating func next(_ sample: Double, noise: Double, release: Double) -> Double {
-            var value = noiseHighPass?.next(sample) ?? sample
-            if noise > 0 {
-                envelope = max(abs(value), envelope * release)
-                let quiet = max(0, 1 - envelope / (0.007 + 0.018 * noise))
-                value *= 1 - (0.88 * noise * quiet * quiet)
+        mutating func next(_ sample: Double) -> Double {
+            var value = sample
+            for index in bands.indices where !bands[index].isBypassed {
+                value = bands[index].next(value)
             }
-            for index in equalizer.indices { value = equalizer[index].next(value) }
             return value
+        }
+
+        private static func coefficients(for band: AudioEdits.EQBand, edits: AudioEdits,
+                                         channel: AudioEdits.EQChannel, rate: Double) -> AudioBiquad.Coefficients {
+            let gain = edits.eqGain(for: band, channel: channel)
+            guard gain != 0 else { return .identity }
+            let shape: AudioBiquad.Shape = switch band {
+            case .bass: .lowShelf
+            case .treble: .highShelf
+            case .lowMid, .mid, .highMid: .peak
+            }
+            return AudioBiquad.Coefficients.make(shape, frequency: band.frequencyHz, sampleRate: rate, gainDB: gain)
         }
     }
 
-    private let edits: AudioEdits
-    private let gain: Double
-    private let noise: Double
-    private let release: Double
-    private var channels: [Channel]
-    private var voiceHighPass: AudioBiquad
-    private var voiceLowPass: AudioBiquad
+    private struct VoiceGains {
+        var low: Double
+        var voice: Double
+        var high: Double
+        var side: Double
+        var wet: Double
 
-    init(edits: AudioEdits, rate: Double, channels: Int, normalizedGain: Double = 1) {
-        self.edits = edits
-        gain = pow(10, edits.gainDB / 20) * normalizedGain
-        let noise = max(edits.noiseReduction, edits.voiceMode == .off ? 0 : 0.28)
-        self.noise = noise
-        release = exp(-1 / (0.09 * rate))
-        self.channels = (0..<channels).map { index in
-            let channel: AudioEdits.EQChannel = switch index {
-            case 0: .left
-            case 1: .right
-            default: .both
+        static func forMode(_ mode: AudioEdits.VoiceMode) -> VoiceGains {
+            switch mode {
+            case .off:
+                VoiceGains(low: 1.0, voice: 1.0, high: 1.0, side: 1.0, wet: 0.0)
+            case .isolate:
+                VoiceGains(low: 0.35, voice: 1.35, high: 0.65, side: 0.22, wet: 1.0)
+            case .reduce:
+                VoiceGains(low: 1.0, voice: 0.25, high: 0.95, side: 1.12, wet: 1.0)
             }
-            return Channel(edits: edits, channel: channel, rate: rate, noise: noise)
         }
-        voiceHighPass = .init(.highPass, frequency: 115, sampleRate: rate)
-        voiceLowPass = .init(.lowPass, frequency: 4_500, sampleRate: rate)
+    }
+
+    private let rate: Double
+    private let channelCount: Int
+    private let leftIndex: Int?
+    private let rightIndex: Int?
+    private let centerIndex: Int?
+    private let paramSmoothCoeff: Double
+    private let muteSmoothCoeff: Double
+    private let eqRampFrames: Int
+
+    private var edits: AudioEdits
+    private var normalizedGain: Double
+    private var limiterTransitionFrames = 0
+
+    // Smoothed linear parameters
+    private var currentGain: Double
+    private var targetGain: Double
+    private var currentNoise: Double
+    private var targetNoise: Double
+    private var currentVoice: VoiceGains
+    private var targetVoice: VoiceGains
+    private var currentMutes: [Double]
+    private var targetMutes: [Double]
+
+    private var channels: [ChannelEQState]
+    private var sideLowPhase: AudioBiquad
+    private var sideHighPhase: AudioBiquad
+    private var midVoice: VoiceBandSplitter
+    private var centerVoice: VoiceBandSplitter?
+    private var denoiser: NoiseExpander
+    private var limiter: LookAheadLimiter?
+    private var work: [Double]
+
+    var isLimiting: Bool { limiter?.limitingInBlock ?? false }
+    var latencyFrames: Int { limiter?.delayLength ?? 0 }
+
+    init(edits: AudioEdits, rate: Double, channels: Int, normalizedGain: Double = 1,
+         applyLimiter: Bool = true, channelLabels: [AudioChannelLabel]? = nil) {
+        self.rate = rate
+        let count = max(1, channels)
+        self.channelCount = count
+        let labels = channelLabels.flatMap { $0.count == count ? $0 : nil }
+        let assumesStereoOrder = count == 2 || (count > 2 && labels == nil)
+        let left = count == 1 ? nil
+            : labels?.firstIndex(of: kAudioChannelLabel_Left) ?? (assumesStereoOrder ? 0 : nil)
+        let right = count == 1 ? nil
+            : labels?.firstIndex(of: kAudioChannelLabel_Right) ?? (assumesStereoOrder ? 1 : nil)
+        let center = labels == nil ? ([3, 5, 6].contains(count) ? 2 : nil)
+            : labels?.firstIndex(of: kAudioChannelLabel_Center)
+        leftIndex = left
+        rightIndex = right
+        centerIndex = center
+        self.edits = edits
+        self.normalizedGain = normalizedGain
+
+        paramSmoothCoeff = exp(-1.0 / (0.025 * rate))
+        muteSmoothCoeff = exp(-1.0 / (0.015 * rate))
+        eqRampFrames = max(1, Int((0.025 * rate).rounded()))
+
+        let initialGain = pow(10.0, edits.gainDB / 20.0) * normalizedGain
+        currentGain = initialGain
+        targetGain = initialGain
+        currentNoise = edits.noiseReduction
+        targetNoise = edits.noiseReduction
+        let initialVoice = VoiceGains.forMode(edits.voiceMode)
+        currentVoice = initialVoice
+        targetVoice = initialVoice
+
+        currentMutes = (0..<count).map { index in
+            Self.muteTarget(edits: edits, channel: Self.eqChannel(for: index, left: left, right: right), mono: count == 1)
+        }
+        targetMutes = currentMutes.map { $0 }
+
+        self.channels = (0..<count).map { index in
+            ChannelEQState(edits: edits, channel: Self.eqChannel(for: index, left: left, right: right), rate: rate)
+        }
+        sideLowPhase = AudioBiquad(.allPass, frequency: VoiceBandSplitter.lowCutoffHz, sampleRate: rate)
+        sideHighPhase = AudioBiquad(.allPass, frequency: VoiceBandSplitter.highCutoffHz, sampleRate: rate)
+        midVoice = VoiceBandSplitter(rate: rate)
+        centerVoice = count > 1 && center != nil ? VoiceBandSplitter(rate: rate) : nil
+        denoiser = NoiseExpander(rate: rate, channels: count)
+        limiter = applyLimiter ? LookAheadLimiter(rate: rate, channels: count) : nil
+        work = [Double](repeating: 0, count: count)
+    }
+
+    /// Smoothly updates parameters on the existing processor without resetting filter or envelope state.
+    mutating func update(edits newEdits: AudioEdits, normalizedGain newNormalizedGain: Double = 1) {
+        if !edits.isNeutral || normalizedGain != 1 {
+            // Keep detecting peaks while the filters and gains ramp back to neutral.
+            limiterTransitionFrames = Int((0.4 * rate).rounded())
+        }
+        edits = newEdits
+        normalizedGain = newNormalizedGain
+        targetGain = pow(10.0, newEdits.gainDB / 20.0) * newNormalizedGain
+        targetNoise = newEdits.noiseReduction
+        targetVoice = VoiceGains.forMode(newEdits.voiceMode)
+        for index in 0..<channelCount {
+            let channel = Self.eqChannel(for: index, left: leftIndex, right: rightIndex)
+            targetMutes[index] = Self.muteTarget(edits: newEdits, channel: channel, mono: channelCount == 1)
+            channels[index].update(edits: newEdits, channel: channel, rate: rate, rampFrames: eqRampFrames)
+        }
     }
 
     mutating func reset() {
-        for channel in channels.indices { channels[channel].reset() }
-        voiceHighPass.reset()
-        voiceLowPass.reset()
+        for index in channels.indices { channels[index].reset() }
+        sideLowPhase.reset()
+        sideHighPhase.reset()
+        midVoice.reset()
+        centerVoice?.reset()
+        denoiser.reset()
+        limiter?.reset()
+        limiterTransitionFrames = 0
+        currentGain = targetGain
+        currentNoise = targetNoise
+        currentVoice = targetVoice
+        for index in currentMutes.indices { currentMutes[index] = targetMutes[index] }
     }
 
     mutating func process(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {
-        guard frames > 0, let first = buffers.first, let data = first.mData?.assumingMemoryBound(to: Float.self) else { return }
-        if edits.silencesTrack {
-            for buffer in buffers { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
-            return
+        _ = processAndMeasure(buffers, frames: frames, measure: false)
+    }
+
+    mutating func processWithMeter(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int,
+                                   timestamp: Double) -> AudioMeterReading {
+        var reading = processAndMeasure(buffers, frames: frames, measure: true)
+        reading.timestamp = timestamp
+        return reading
+    }
+
+    private mutating func processAndMeasure(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int,
+                                            measure: Bool) -> AudioMeterReading {
+        guard frames > 0, let first = buffers.first,
+              let firstData = first.mData?.assumingMemoryBound(to: Float.self) else {
+            return AudioMeterReading(channelCount: channelCount)
         }
-        // AudioToolbox normally provides one interleaved buffer or one mono buffer per channel.
         let stride = Int(first.mNumberChannels)
-        guard stride > 0, frames <= Int(first.mDataByteSize) / (stride * MemoryLayout<Float>.size) else { return }
-        if stride == 1, channels.count >= 2, buffers.count >= 2, buffers[1].mNumberChannels == 1,
-           let right = buffers[1].mData?.assumingMemoryBound(to: Float.self),
-           frames <= Int(buffers[1].mDataByteSize) / MemoryLayout<Float>.size {
-            for index in 0..<frames {
-                (data[index], right[index]) = stereo(data[index], right[index])
-            }
-            for channel in 2..<min(channels.count, buffers.count) {
-                processChannel(buffers[channel], frames: frames, channel: channel)
-            }
-        } else if stride >= 2, channels.count >= stride {
+        guard stride > 0, frames <= Int(first.mDataByteSize) / (stride * MemoryLayout<Float>.size) else {
+            return AudioMeterReading(channelCount: channelCount)
+        }
+
+        limiter?.beginBlock()
+        let limiterEngaged = !edits.isNeutral || normalizedGain != 1 || limiterTransitionFrames > 0
+        limiterTransitionFrames = max(0, limiterTransitionFrames - frames)
+
+        var leftPeak: Float = 0
+        var rightPeak: Float = 0
+        var leftSumSq = 0.0
+        var rightSumSq = 0.0
+        var clipped = false
+
+        if stride == 1, buffers.count >= 2 {
+            // Non-interleaved (planar) layout: one Float buffer per channel.
+            let activeChannels = min(channelCount, buffers.count)
             for frame in 0..<frames {
-                let index = frame * stride
-                (data[index], data[index + 1]) = stereo(data[index], data[index + 1])
-                for channel in 2..<stride { data[index + channel] = channelSample(Double(data[index + channel]), channel) }
+                for ch in 0..<activeChannels {
+                    if let ptr = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
+                       frame < Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size {
+                        let s = Double(ptr[frame])
+                        work[ch] = s.isFinite ? s : 0
+                    } else {
+                        work[ch] = 0
+                    }
+                }
+                processFrame(activeChannels: activeChannels, limiterEngaged: limiterEngaged)
+                for ch in 0..<activeChannels {
+                    if let ptr = buffers[ch].mData?.assumingMemoryBound(to: Float.self),
+                       frame < Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size {
+                        ptr[frame] = Float(work[ch])
+                    }
+                }
+                if measure {
+                    accumulateMeter(activeChannels: activeChannels, leftPeak: &leftPeak, rightPeak: &rightPeak,
+                                    leftSumSq: &leftSumSq, rightSumSq: &rightSumSq, clipped: &clipped)
+                }
             }
-        } else if stride == 1 {
-            for index in 0..<frames {
-                data[index] = edits.leftMuted ? 0 : channelSample(voice(Double(data[index])), 0)
+        } else {
+            // Mono or interleaved layout in buffers[0].
+            let activeChannels = min(channelCount, stride)
+            for frame in 0..<frames {
+                let base = frame * stride
+                for ch in 0..<activeChannels {
+                    let s = Double(firstData[base + ch])
+                    work[ch] = s.isFinite ? s : 0
+                }
+                processFrame(activeChannels: activeChannels, limiterEngaged: limiterEngaged)
+                for ch in 0..<activeChannels {
+                    firstData[base + ch] = Float(work[ch])
+                }
+                if measure {
+                    accumulateMeter(activeChannels: activeChannels, leftPeak: &leftPeak, rightPeak: &rightPeak,
+                                    leftSumSq: &leftSumSq, rightSumSq: &rightSumSq, clipped: &clipped)
+                }
             }
         }
+
+        let invFrames = 1.0 / Double(frames)
+        return AudioMeterReading(
+            leftPeak: leftPeak,
+            rightPeak: channelCount == 1 ? leftPeak : rightPeak,
+            leftRMS: Float(sqrt(leftSumSq * invFrames)),
+            rightRMS: Float(sqrt((channelCount == 1 ? leftSumSq : rightSumSq) * invFrames)),
+            clipped: clipped,
+            limiting: isLimiting,
+            channelCount: channelCount
+        )
     }
 
-    private mutating func processChannel(_ buffer: AudioBuffer, frames: Int, channel: Int) {
-        guard buffer.mNumberChannels == 1, let data = buffer.mData?.assumingMemoryBound(to: Float.self),
-              frames <= Int(buffer.mDataByteSize) / MemoryLayout<Float>.size else { return }
-        for index in 0..<frames { data[index] = channelSample(Double(data[index]), channel) }
-    }
-
-    private mutating func stereo(_ left: Float, _ right: Float) -> (Float, Float) {
-        let l = Double(left)
-        let r = Double(right)
-        let center = (l + r) * 0.5
-        let adjusted = voice(center)
-        let sideGain: Double = switch edits.voiceMode {
-        case .off: 1
-        case .isolate: 0.22
-        case .reduce: 1.12
+    private mutating func processFrame(activeChannels: Int, limiterEngaged: Bool) {
+        // 1. Advance smooth scalar ramps.
+        currentGain = smooth(currentGain, toward: targetGain, coeff: paramSmoothCoeff)
+        currentNoise = smooth(currentNoise, toward: targetNoise, coeff: paramSmoothCoeff)
+        currentVoice.low = smooth(currentVoice.low, toward: targetVoice.low, coeff: paramSmoothCoeff)
+        currentVoice.voice = smooth(currentVoice.voice, toward: targetVoice.voice, coeff: paramSmoothCoeff)
+        currentVoice.high = smooth(currentVoice.high, toward: targetVoice.high, coeff: paramSmoothCoeff)
+        currentVoice.side = smooth(currentVoice.side, toward: targetVoice.side, coeff: paramSmoothCoeff)
+        currentVoice.wet = smooth(currentVoice.wet, toward: targetVoice.wet, coeff: paramSmoothCoeff)
+        for ch in 0..<activeChannels {
+            currentMutes[ch] = smooth(currentMutes[ch], toward: targetMutes[ch], coeff: muteSmoothCoeff)
         }
-        let leftOutput = edits.leftMuted ? 0 : channelSample(adjusted + (l - center) * sideGain, 0)
-        let rightOutput = edits.rightMuted ? 0 : channelSample(adjusted + (r - center) * sideGain, 1)
-        return (leftOutput, rightOutput)
+
+        // 2. Mid/Side phase-coherent voice processing.
+        if let leftIndex, let rightIndex, leftIndex < activeChannels, rightIndex < activeChannels {
+            let l = work[leftIndex]
+            let r = work[rightIndex]
+            let mid = (l + r) * 0.5
+            let side = (l - r) * 0.5
+            let shapedMid = midVoice.next(mid, lowGain: currentVoice.low, voiceGain: currentVoice.voice,
+                                          highGain: currentVoice.high, wet: currentVoice.wet)
+            var shapedSide = side
+            if currentVoice.wet > 1e-6 {
+                let aligned = sideHighPhase.next(sideLowPhase.next(side))
+                shapedSide = side + currentVoice.wet * (aligned - side)
+            }
+            shapedSide *= currentVoice.side
+            work[leftIndex] = shapedMid + shapedSide
+            work[rightIndex] = shapedMid - shapedSide
+        }
+        if let centerIndex, centerIndex < activeChannels, let center = centerVoice?.next(
+            work[centerIndex], lowGain: currentVoice.low, voiceGain: currentVoice.voice,
+            highGain: currentVoice.high, wet: currentVoice.wet
+        ) {
+            work[centerIndex] = center
+        } else if channelCount == 1 {
+            work[0] = midVoice.next(work[0], lowGain: currentVoice.low, voiceGain: currentVoice.voice,
+                                    highGain: currentVoice.high, wet: currentVoice.wet)
+        }
+
+        // 3. Per-channel EQ, channel mutes, and gain.
+        for ch in 0..<activeChannels {
+            work[ch] = channels[ch].next(work[ch]) * currentMutes[ch] * currentGain
+        }
+
+        // 4. Post-gain linked adaptive-floor downward expander (Denoise).
+        if currentNoise > 1e-6 {
+            denoiser.processFrame(&work, channelCount: activeChannels, amount: currentNoise)
+        }
+
+        // 5. Look-ahead peak limiter (−1 dBFS ceiling with an intersample estimate).
+        limiter?.processFrame(&work, channelCount: activeChannels, engaged: limiterEngaged)
     }
 
-    private mutating func voice(_ sample: Double) -> Double {
-        guard edits.voiceMode != .off else { return sample }
-        let band = voiceLowPass.next(voiceHighPass.next(sample))
-        switch edits.voiceMode {
-        case .off: return sample
-        case .isolate: return 0.16 * sample + 1.02 * band
-        case .reduce: return sample - 0.90 * band
+    private func accumulateMeter(activeChannels: Int, leftPeak: inout Float, rightPeak: inout Float,
+                                 leftSumSq: inout Double, rightSumSq: inout Double, clipped: inout Bool) {
+        let left = leftIndex ?? 0
+        let l = left < activeChannels ? work[left] : 0
+        let al = Float(abs(l))
+        if al > leftPeak { leftPeak = al }
+        leftSumSq += l * l
+        if al >= 0.999 { clipped = true }
+        let right = rightIndex ?? 1
+        if right < activeChannels {
+            let r = work[right]
+            let ar = Float(abs(r))
+            if ar > rightPeak { rightPeak = ar }
+            rightSumSq += r * r
+        }
+        if !clipped {
+            clipped = work[..<activeChannels].contains { abs($0) >= 1 }
         }
     }
 
-    private mutating func channelSample(_ sample: Double, _ channel: Int) -> Float {
-        let value = channels[channel].next(sample.isFinite ? sample : 0, noise: noise, release: release) * gain
-        // Keep transients smooth when gain and EQ introduce sample peaks above full scale.
-        let magnitude = abs(value)
-        let limited = magnitude > 0.90 ? 0.90 + 0.10 * tanh((magnitude - 0.90) / 0.10) : magnitude
-        return Float(value.sign == .minus ? -limited : limited)
+    private func smooth(_ current: Double, toward target: Double, coeff: Double) -> Double {
+        if current == target { return target }
+        let next = coeff * current + (1.0 - coeff) * target
+        return abs(next - target) < 1e-7 ? target : next
+    }
+
+    private static func eqChannel(for index: Int, left: Int?, right: Int?) -> AudioEdits.EQChannel {
+        if index == left { return .left }
+        if index == right { return .right }
+        return .both
+    }
+
+    private static func muteTarget(edits: AudioEdits, channel: AudioEdits.EQChannel, mono: Bool) -> Double {
+        if edits.silencesTrack { return 0 }
+        if mono { return edits.leftMuted || edits.rightMuted ? 0 : 1 }
+        if channel == .left, edits.leftMuted { return 0 }
+        if channel == .right, edits.rightMuted { return 0 }
+        return 1
     }
 }

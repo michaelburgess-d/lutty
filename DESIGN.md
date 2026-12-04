@@ -126,6 +126,7 @@ Interactions:
 Inspector:
 
 - Input profile: Display, S-Log3 / S-Gamut3.Cine, S-Log3 / S-Gamut3. Default for a new video item is Display. A folder default can be set from the inspector ("Use for new clips in this folder"). Stills that are RAW ignore the log profiles and decode as RAW. JPEG, HEIF, PNG, and TIFF are Display.
+- Rendering: Neutral, Standard, Punchy. Shown for a log profile that uses the built-in conversion. It sets the base contrast of the picture before any style.
 - The Auto menu offers Folder Default, Auto, Auto Color, Auto Tone, and Off. Folder Default resolves to Auto for RAW and S-Log3 and Off for display-referred files unless the user sets a folder override.
 - The import inspector lets users assign a cube to either the creative slot or the input stage. A filename containing S-Log3 and 709 or LC-709 prompts the user to choose the role. For an input LUT, the user confirms the source gamut and that the LUT produces Rec.709. It then replaces the built-in S-Log3 conversion for that clip and leaves the creative slot available.
 
@@ -189,7 +190,7 @@ flowchart TD
   decode[Decode to float RGB]
   input{Input profile}
   display[Tag as display Rec.709]
-  slog[Inverse S-Log3, gamut matrix, Rec.709 OETF]
+  slog[Inverse S-Log3, gamut matrix and compression, scene gains, rendering curve]
   technical[Technical LUT to Rec.709]
   raw[CIRAWFilter baseline develop]
   auto{Auto enabled?}
@@ -207,7 +208,7 @@ flowchart TD
   input -->|User-selected input LUT| technical
   input -->|RAW still| raw
   display --> auto
-  slog --> auto
+  slog -->|Auto and Picture exposure applied as scene gains| creative
   technical --> auto
   raw --> auto
   auto -->|yes| heur --> creative
@@ -220,7 +221,18 @@ flowchart TD
 
 The input stage produces floating-point display-referred Rec.709. Creative LUTs operate in that space. An assigned technical LUT receives the declared log encoding directly and produces Rec.709 for the remaining stages.
 
-S-Log3 is the published Sony curve, not a bundled `.cube`. The implementation is tested against Sony's published middle gray: code value 420/1023 (about 41% IRE) maps to scene-linear 0.18, then through the Rec.709 opto-electronic transfer. S-Gamut3.Cine and S-Gamut3 use the published matrices into Rec.709 primaries. A second neutral point checks highlight decoding. Chromatic test patches cover the two gamut matrices independently.
+S-Log3 is the published Sony curve, not a bundled `.cube`. The implementation is tested against Sony's published middle gray: code value 420/1023 (about 41% IRE) maps to scene-linear 0.18, which every rendering holds at the Rec.709 code for 0.18. S-Gamut3.Cine and S-Gamut3 use the published matrices into Rec.709 primaries. Chromatic test patches cover the two gamut matrices independently.
+
+The built-in log stage renders scene light the way a camera's own picture profile does, so a creative style starts from the same kind of picture on log and display sources. A technical input LUT replaces the whole stage and supplies its own rendering.
+
+1. Decode S-Log3 and apply the gamut matrix.
+2. Multiply by the scene gains: Auto white balance and exposure, and the Picture exposure and warmth. More exposure moves highlights along the shoulder, and less exposure brings back highlights that are still in the recording.
+3. Compress the gamut. A color's distance from the neutral axis is unchanged below 0.8 and compressed above it, so the farthest primary of the camera gamut lands on the Rec.709 boundary and saturated colors keep their separation.
+4. Subtract the Auto black level below middle gray, fading to nothing at gray.
+5. Apply the rendering curve to each channel. It keeps middle gray, steepens the midtones, eases back to scene contrast in deep shadows and rolls highlights off toward display white. Working per channel adds midtone color and fades bright colors toward white.
+6. Encode with the Rec.709 transfer.
+
+The Rendering menu sets the midtone slope of the curve in stops out per stop in: Neutral 1.0, Standard 1.3 and Punchy 1.5 with a small saturation gain. Standard is the default. The choice is stored per clip with the input profile.
 
 Auto analyzes a 256 px long-edge proxy in linear light after the input transform. Auto applies all five steps below. Auto Color uses steps 1, 2, and 5. Auto Tone uses steps 1, 3, and 4.
 
@@ -229,6 +241,8 @@ Auto analyzes a 256 px long-edge proxy in linear light after the input transform
 3. Exposure moves the 50th percentile of luminance to linear 0.18, clamped to ±2 stops.
 4. Contrast sets the 0.5th percentile near a lifted black (linear 0.005) and the 98th percentile near a display white that is not hard-clipped (the shoulder keeps the top 2% of the original histogram from becoming 1.0).
 5. A fixed vibrance of 0.15 lifts saturation on pixels whose saturation is under 0.4, and does nothing above that.
+
+For a built-in log profile, Auto measures scene light before the rendering, so the result does not depend on the Rendering choice. Steps 2 and 3 become scene gains, step 4 contributes only the black level, and the rendering curve supplies the contrast and the shoulder.
 
 For video, measure up to five frames at evenly spaced points between 10% and 90% of the clip. Use the median of the resulting parameters for the entire clip to prevent changes in brightness or white balance during playback. Preview, scrub, and export use the same parameters. The inspector displays the exposure and white-balance adjustments for the selected mode.
 

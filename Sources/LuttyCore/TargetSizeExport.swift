@@ -15,11 +15,12 @@ public struct DeliveryBudget: Codable, Equatable, Sendable {
         }
 
         public var bitrates: [Int] {
-            switch self {
+            let candidates: [Int] = switch self {
             case .automatic, .stereo: [48, 64, 96, 128, 160, 192, 256, 320]
             case .mono: [32, 48, 64, 96, 128, 160]
             case .none: []
             }
+            return candidates.filter { AudioExportConfig.supportsAACBitrate($0 * 1000, mode: self) }
         }
 
         var channelCount: Int? {
@@ -115,7 +116,11 @@ extension DeliveryBudget {
                 guard audio != .none, let rate = Int(value), (minRate...maxRate).contains(rate) else {
                     throw LuttyError.message("Invalid AAC bitrate for the selected audio mode.")
                 }
-                audioKbps = rate
+                let encoding = try AudioExportConfig.validateAndResolveAAC(
+                    requestedBitrate: rate * 1000, requestedChannels: audio.channelCount,
+                    sourceChannels: 2, sourceSampleRate: 48_000
+                )
+                audioKbps = encoding.bitrate / 1000
             } else {
                 audioKbps = nil
             }
@@ -123,7 +128,7 @@ extension DeliveryBudget {
 
         var hasOptions: Bool { targetBytes != nil || audio != .automatic || audioKbps != nil }
 
-        func video(size: CGSize, fps: Double, duration: Double, audioTrackCount: Int,
+        func video(size: CGSize, frameRate: FrameRate, duration: Double, audioTrackCount: Int,
                    sourceBytes: Int64, targetBytes: Int64, planningBytes: Int64,
                    efficientCodec: Bool) throws -> VideoPlan {
             let ratio = Double(sourceBytes) / Double(targetBytes)
@@ -167,34 +172,48 @@ extension DeliveryBudget {
                 throw LuttyError.message("The selected audio settings leave too little room for video at this target.")
             }
 
-            let minimumBPP = efficientCodec ? 0.075 : 0.105
+            let minimumBPP = efficientCodec ? 0.045 : 0.070
             let originalShortEdge = min(size.width, size.height)
             let shortEdges = [originalShortEdge] + [2160.0, 1440, 1080, 900, 720, 540, 360, 270, 180, 144, 96, 64]
                 .filter { $0 < originalShortEdge }
-            let frameRates: [Double] = [fps] + [30, 24, 18, 12].filter { $0 + 0.01 < fps }
+            // Only integer-divisor frame-rate reductions (e.g. 60 -> 30 -> 15, 30 -> 15) preserve cadence.
+            var divisors = [1]
+            var nextDivisor = 2
+            while frameRate.value / Double(nextDivisor) >= 11.5 {
+                divisors.append(nextDivisor)
+                nextDivisor *= 2
+            }
+            let candidateRates = divisors.map { $0 == 1 ? frameRate : frameRate.divided(by: $0) }
             var chosenSize = size
-            var chosenFPS = fps
-            let preferSpatialDetail = [.high, .severe, .extreme].contains(loss)
-            for shortEdge in shortEdges {
-                let scale = shortEdge / originalShortEdge
-                let candidate = CGSize(width: size.width * scale, height: size.height * scale)
-                let candidates = preferSpatialDetail || shortEdge < 720 ? frameRates : [fps]
-                chosenSize = candidate
-                chosenFPS = candidates.last ?? fps
-                if let rate = candidates.first(where: { candidate.width * candidate.height * $0 * minimumBPP <= available }) {
-                    chosenFPS = rate
-                    break
+            var chosenRate = candidateRates.last ?? frameRate
+            var found = false
+            // Drop resolution first down to a reasonable spatial floor before halving frame rate.
+            for (rateIndex, candidateRate) in candidateRates.enumerated() {
+                let isLastRate = rateIndex == candidateRates.count - 1
+                let spatialFloor: CGFloat = if isLastRate { 0 }
+                    else if candidateRate.value > 35 { min(originalShortEdge, 540) }
+                    else { min(originalShortEdge, 360) }
+                for shortEdge in shortEdges where shortEdge >= spatialFloor {
+                    let scale = shortEdge / originalShortEdge
+                    let candidate = CGSize(width: size.width * scale, height: size.height * scale)
+                    chosenSize = candidate
+                    chosenRate = candidateRate
+                    if candidate.width * candidate.height * candidateRate.value * minimumBPP <= available {
+                        found = true
+                        break
+                    }
                 }
+                if found { break }
             }
 
             if chosenSize != size { warnings.append("Frame dimensions were reduced to preserve detail at the available bitrate.") }
-            if chosenFPS != fps { warnings.append("Frame rate was reduced to give each frame more of the bitrate budget.") }
-            let qualityCeiling = max(180_000, chosenSize.width * chosenSize.height * chosenFPS
+            if chosenRate != frameRate { warnings.append("Frame rate was reduced to give each frame more of the bitrate budget.") }
+            let qualityCeiling = max(180_000, chosenSize.width * chosenSize.height * chosenRate.value
                                      * (efficientCodec ? 0.45 : 0.55))
             let videoRate = Int(min(available.rounded(.down), qualityCeiling, 180_000_000))
             let estimate = Double(videoRate + (audioRate ?? 0) * audioTrackCount) * duration / 8
                 + 2048 + Double(planningBytes) * 0.03
-            return VideoPlan(size: chosenSize, fps: chosenFPS, videoBitrate: videoRate,
+            return VideoPlan(size: chosenSize, frameRate: chosenRate, videoBitrate: videoRate,
                              audioMode: mode, audioBitrate: audioRate, ratio: ratio,
                              loss: loss, estimatedBytes: Int64(min(estimate.rounded(.up), Double(planningBytes) * 0.999)),
                              warnings: warnings)
@@ -216,7 +235,8 @@ extension DeliveryBudget {
 
     struct VideoPlan {
         let size: CGSize
-        let fps: Double
+        let frameRate: FrameRate
+        var fps: Double { frameRate.value }
         let videoBitrate: Int
         let audioMode: Audio
         let audioBitrate: Int?

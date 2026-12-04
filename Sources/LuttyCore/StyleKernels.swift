@@ -23,27 +23,157 @@ enum SonyColor {
                 SIMD3(-0.0444361, -0.1959200, 1.2403561))
     }
 
-    static func toRec709(_ rgb: SIMD3<Float>, input: InputProfile = .slog3Cine) -> SIMD3<Float> {
+    /// CPU reference for the built-in rendering of decoded S-Gamut scene light.
+    static func toRec709(_ rgb: SIMD3<Float>, input: InputProfile = .slog3Cine,
+                         rendering: LogRendering = .standard) -> SIMD3<Float> {
         let (red, green, blue) = rows(input)
-        return SIMD3(transfer(dot(red, rgb)), transfer(dot(green, rgb)), transfer(dot(blue, rgb)))
+        let scene = GamutCompression(input).apply(SIMD3(dot(red, rgb), dot(green, rgb), dot(blue, rgb)))
+        return SceneRendering(rendering).display(scene)
+    }
+}
+
+/// Brings a camera gamut into Rec.709 without clipping. A color's distance from
+/// the neutral axis is left alone below the threshold and compressed above it, so
+/// that the farthest primary of the source gamut lands on the Rec.709 boundary.
+struct GamutCompression {
+    static let threshold: Float = 0.8
+    static let power: Float = 1.2
+
+    /// Width of the compression curve for the cyan, magenta and yellow directions.
+    let scale: SIMD3<Float>
+
+    init(_ input: InputProfile) {
+        let (red, green, blue) = SonyColor.rows(input)
+        var limit = SIMD3<Float>(repeating: 1.05)
+        for primary in 0..<3 {
+            let color = SIMD3(red[primary], green[primary], blue[primary])
+            limit = simd_max(limit, (SIMD3(repeating: color.max()) - color) / color.max())
+        }
+        let range = limit - SIMD3(repeating: Self.threshold)
+        scale = SIMD3((0..<3).map { channel in
+            range[channel] / pow(pow((1 - Self.threshold) / range[channel], -Self.power) - 1, 1 / Self.power)
+        })
     }
 
-    private static func transfer(_ linear: Float) -> Float {
-        let value = min(1, max(0, linear))
-        return value < 0.018 ? 4.5 * value : 1.099 * pow(value, 0.45) - 0.099
+    func apply(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
+        let peak = rgb.max()
+        guard peak > 0 else { return .zero }
+        var distance = (SIMD3(repeating: peak) - rgb) / peak
+        for channel in 0..<3 where distance[channel] > Self.threshold {
+            let over = (distance[channel] - Self.threshold) / scale[channel]
+            distance[channel] = Self.threshold + scale[channel] * over / pow(1 + pow(over, Self.power), 1 / Self.power)
+        }
+        return simd_max(.zero, SIMD3(repeating: peak) - distance * peak)
+    }
+}
+
+/// The built-in log rendering: a white-normalised, hue-preserving tone curve
+/// that holds middle gray, preserves contrast slope, and rolls highlights to 1.0.
+struct SceneRendering {
+    static let middleGray: Float = 0.18
+
+    /// Scene level where the contrast eases back toward one stop per stop, so
+    /// deep shadows keep their separation instead of sinking with the midtones.
+    static let toe: Float = 0.05
+
+    /// Default scene white (S-Log3 94% IRE sensor clip, ~+6 stops over gray).
+    static let defaultWhite: Float = 11.6
+
+    /// Blend toward darktable-style hue preservation (keeping per-channel min/max
+    /// and restoring the scene middle-channel ratio).
+    static let huePreservation: Float = 0.75
+
+    let exponent: Float
+    let baseAtWhite: Float
+    let whiteBoost: Float
+    let saturation: Float
+
+    init(_ rendering: LogRendering, sceneWhite: Float = Self.defaultWhite) {
+        let gray = Self.middleGray
+        let contrast = Float(rendering.contrast)
+        let n = 1 + (contrast / (1 - gray) - 1) * (gray + Self.toe) / gray
+        let white = Self.baseTone(max(gray + 0.001, sceneWhite), exponent: n)
+        exponent = n
+        baseAtWhite = white
+        whiteBoost = (1 - white) / ((white - gray) * (white - gray))
+        saturation = Float(rendering.saturation)
+    }
+
+    private static func baseTone(_ scene: Float, exponent: Float) -> Float {
+        let steepened = scene * pow((scene + toe) / (middleGray + toe), exponent - 1)
+        return steepened / (steepened + 1 - middleGray)
+    }
+
+    func tone(_ scene: Float) -> Float {
+        let base = Self.baseTone(max(0, scene), exponent: exponent)
+        if base >= baseAtWhite { return 1 }
+        // The quadratic reaches 1 at scene white and has zero derivative at gray.
+        let aboveGray = max(0, base - Self.middleGray)
+        return min(1, base + whiteBoost * aboveGray * aboveGray)
+    }
+
+    /// Display Rec.709 for in-gamut scene light.
+    func display(_ scene: SIMD3<Float>) -> SIMD3<Float> {
+        let nonNegative = simd_max(.zero, scene)
+        let perChannel = SIMD3(tone(nonNegative.x), tone(nonNegative.y), tone(nonNegative.z))
+        let sMin = nonNegative.min()
+        let sMax = nonNegative.max()
+        let pMin = perChannel.min()
+        let pMax = perChannel.max()
+        let huePreserved = sMax - sMin > 0.00001
+            ? SIMD3(repeating: pMin) + (nonNegative - SIMD3(repeating: sMin)) * ((pMax - pMin) / (sMax - sMin))
+            : perChannel
+        var rgb = perChannel + (huePreserved - perChannel) * Self.huePreservation
+        let luma = dot(rgb, SIMD3(0.2126, 0.7152, 0.0722))
+        rgb = simd_clamp(SIMD3(repeating: luma) + (rgb - SIMD3(repeating: luma)) * saturation, .zero, .one)
+        func transfer(_ value: Float) -> Float {
+            value < 0.018 ? 4.5 * value : 1.099 * pow(value, 0.45) - 0.099
+        }
+        return SIMD3(transfer(rgb.x), transfer(rgb.y), transfer(rgb.z))
     }
 }
 
 extension GradeEngine {
+    /// Display Rec.709 from a technical LUT, or unrendered scene light for a
+    /// built-in log profile. Auto measures this image.
     func normalize(_ image: CIImage, with grade: Grade) -> CIImage {
         guard grade.input.isLog else { return image }
         if let technicalLook = grade.technicalLook, technicalLook.canBeTechnical {
             return technicalLook.apply(to: image)
         }
-        let (red, green, blue) = SonyColor.rows(grade.input)
-        return StyleKernels.apply(StyleKernels.sony, to: image,
-                                  arguments: [StyleKernels.vector(red), StyleKernels.vector(green),
-                                              StyleKernels.vector(blue)])
+        return developSony(image, input: grade.input, autoGains: .one, pictureGains: .one,
+                           tone: .zero, curve: .zero, vibrance: 0)
+    }
+
+    /// Develops a built-in log profile. Auto and the Picture exposure and warmth
+    /// scale scene light, so the curve shapes the highlights they bring into range.
+    func renderScene(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?) -> CIImage {
+        let terms = auto?.sceneTerms
+        let autoGains = terms?.gains ?? .one
+        let pictureGains = grade.picture.sceneGains
+        let lowestGain = (autoGains * pictureGains).min()
+        let sceneWhite = SceneRendering.defaultWhite * min(1, lowestGain)
+        let rendering = SceneRendering(grade.rendering, sceneWhite: sceneWhite)
+        return developSony(image, input: grade.input, autoGains: autoGains, pictureGains: pictureGains,
+                           tone: SIMD4(rendering.exponent, SceneRendering.toe, rendering.saturation, terms?.black ?? 0),
+                           curve: SIMD4(rendering.baseAtWhite, rendering.whiteBoost, SceneRendering.huePreservation, 0),
+                           vibrance: terms?.vibrance ?? 0)
+    }
+
+    private func developSony(_ image: CIImage, input: InputProfile, autoGains: SIMD3<Float>,
+                             pictureGains: SIMD3<Float>, tone: SIMD4<Float>, curve: SIMD4<Float>,
+                             vibrance: Float) -> CIImage {
+        let (red, green, blue) = SonyColor.rows(input)
+        let gamut = GamutCompression(input).scale
+        return StyleKernels.apply(StyleKernels.sony, to: image, arguments: [
+            StyleKernels.vector(red), StyleKernels.vector(green), StyleKernels.vector(blue),
+            StyleKernels.vector(autoGains), StyleKernels.vector(pictureGains),
+            CIVector(x: CGFloat(tone.x), y: CGFloat(tone.y), z: CGFloat(tone.z), w: CGFloat(tone.w)),
+            CIVector(x: CGFloat(curve.x), y: CGFloat(curve.y), z: CGFloat(curve.z), w: CGFloat(curve.w)),
+            CIVector(x: CGFloat(gamut.x), y: CGFloat(gamut.y), z: CGFloat(gamut.z),
+                     w: CGFloat(GamutCompression.threshold)),
+            NSNumber(value: vibrance),
+        ])
     }
 }
 
@@ -58,9 +188,9 @@ enum StyleKernels {
 
     // Core Image works in the configured Rec.709 space. Auto and white-balance
     // operations explicitly decode it before using scene-linear gains.
-    private static let rec709 = """
+    static let rec709 = """
         float from709(float x) {
-            return x < 0.081 ? x / 4.5 : pow((x + 0.099) / 1.099, 1.0 / 0.45);
+            return x < 0.081 ? x / 4.5 : max(0.018, pow((x + 0.099) / 1.099, 1.0 / 0.45));
         }
         float to709(float x) {
             return x < 0.018 ? 4.5 * x : 1.099 * pow(x, 0.45) - 0.099;
@@ -89,42 +219,99 @@ enum StyleKernels {
                 ? pow(10.0, (code - 420.0) / 261.5) * 0.19 - 0.01
                 : (code - 95.0) * 0.01125 / (171.2102947 - 95.0);
         }
-        kernel vec4 normalizeSony(__sample pixel, vec3 r, vec3 g, vec3 b) {
+        // gamut holds the curve width per channel, then the threshold.
+        vec3 compressGamut(vec3 rgb, vec4 gamut) {
+            float peak = max(rgb.r, max(rgb.g, rgb.b));
+            if (peak <= 0.0) { return vec3(0.0); }
+            vec3 distance = (vec3(peak) - rgb) / peak;
+            vec3 over = max(vec3(0.0), distance - vec3(gamut.a)) / gamut.rgb;
+            vec3 compressed = vec3(gamut.a) + gamut.rgb * over / pow(vec3(1.0) + pow(over, vec3(1.2)), vec3(1.0 / 1.2));
+            distance = mix(distance, compressed, step(vec3(gamut.a), distance));
+            return max(vec3(0.0), vec3(peak) - distance * peak);
+        }
+        // tone holds the curve exponent, its toe, saturation and the Auto black level.
+        // curve holds (baseAtWhite, whiteBoost, huePreservation, 0).
+        // A zero exponent returns scene light for Auto to measure.
+        kernel vec4 developSony(__sample pixel, vec3 r, vec3 g, vec3 b, vec3 autoGains, vec3 pictureGains,
+                                vec4 tone, vec4 curve, vec4 gamut, float vibrance) {
             vec4 p = unpremultiply(pixel);
-            vec3 rgb = vec3(slog3(p.r), slog3(p.g), slog3(p.b));
-            vec3 rec = vec3(dot(r, rgb), dot(g, rgb), dot(b, rgb));
-            return premultiply(vec4(displayRGB(max(rec, 0.0)), p.a));
+            vec3 code = vec3(slog3(p.r), slog3(p.g), slog3(p.b));
+            vec3 rgb = compressGamut(vec3(dot(r, code), dot(g, code), dot(b, code)) * autoGains, gamut);
+            if (tone.x > 0.0) {
+                // Remove veiling black in Auto-normalised scene light, ahead of Picture exposure/warmth.
+                vec3 shadow = max(vec3(0.0), vec3(1.0) - rgb / 0.18);
+                rgb = max(vec3(0.0), rgb - tone.w * shadow * shadow);
+                rgb *= pictureGains;
+                vec3 steepened = rgb * pow((rgb + vec3(tone.y)) / (0.18 + tone.y), vec3(tone.x - 1.0));
+                vec3 base = steepened / (steepened + vec3(0.82));
+                vec3 aboveGray = max(vec3(0.0), base - vec3(0.18));
+                vec3 perChannel = mix(min(vec3(1.0), base + curve.y * aboveGray * aboveGray),
+                                      vec3(1.0), step(vec3(curve.x), base));
+                float sMin = min(rgb.r, min(rgb.g, rgb.b));
+                float sMax = max(rgb.r, max(rgb.g, rgb.b));
+                float pMin = min(perChannel.r, min(perChannel.g, perChannel.b));
+                float pMax = max(perChannel.r, max(perChannel.g, perChannel.b));
+                vec3 huePreserved = sMax - sMin > 0.00001
+                    ? vec3(pMin) + (rgb - vec3(sMin)) * ((pMax - pMin) / (sMax - sMin))
+                    : perChannel;
+                rgb = mix(perChannel, huePreserved, curve.z);
+                rgb = max(vec3(0.0), mix(vec3(luma(rgb)), rgb, tone.z));
+                float sat = saturation(rgb);
+                if (sat < 0.4 && vibrance != 0.0) {
+                    rgb = mix(vec3(luma(rgb)), rgb, 1.0 + vibrance * (1.0 - sat / 0.4));
+                }
+                rgb = min(rgb, vec3(1.0));
+            }
+            return premultiply(vec4(displayRGB(rgb), p.a));
         }
         """)!
 
+    // Smooth C1 monotone cubic spline on [0, 0.18] and [0.18, x2], followed by a
+    // C1-matched exponential shoulder above x2. curve = (x2, y2, m0, m1).
     static let auto = CIColorKernel(source: rec709 + """
-        float tone(float x, vec3 landmarks) {
+        float tone(float x, vec4 curve, float m2) {
+            if (x <= 0.0) { return 0.0; }
             if (x <= 0.18) {
-                return max(0.0, mix(0.005, 0.18, (x - landmarks.x) / (0.18 - landmarks.x)));
+                float h = 0.18;
+                float t = x / h;
+                float t2 = t * t;
+                float t3 = t2 * t;
+                return (3.0 * t2 - 2.0 * t3) * 0.18 + (t3 - 2.0 * t2 + t) * h * curve.z + (t3 - t2) * h * curve.w;
             }
-            if (x <= landmarks.y) {
-                return mix(0.18, 0.92, (x - 0.18) / (landmarks.y - 0.18));
+            if (x <= curve.x) {
+                float h = curve.x - 0.18;
+                float t = (x - 0.18) / h;
+                float t2 = t * t;
+                float t3 = t2 * t;
+                return (2.0 * t3 - 3.0 * t2 + 1.0) * 0.18 + (t3 - 2.0 * t2 + t) * h * curve.w
+                    + (-2.0 * t3 + 3.0 * t2) * curve.y + (t3 - t2) * h * m2;
             }
-            return min(0.999, 1.0 - 0.08 * exp(-(x - landmarks.y) / max(0.03, landmarks.z - landmarks.y)));
+            float head = 1.0 - curve.y;
+            return 1.0 - head * exp(-m2 * (x - curve.x) / head);
         }
-        kernel vec4 adjustAuto(__sample pixel, vec3 gains, float exposure, vec3 landmarks,
-                               float useTone, float vibrance) {
+        kernel vec4 adjustAuto(__sample pixel, vec3 gains, float exposure, vec4 curve,
+                               float m2, float useTone, float vibrance) {
             vec4 p = unpremultiply(pixel);
             vec3 rgb = max(vec3(0.0), linearRGB(p.rgb)) * gains * exposure;
             float y = luma(rgb);
             if (useTone > 0.5) {
-                float target = tone(y, landmarks);
-                rgb = y > 0.00001 ? rgb * (target / y) : vec3(target);
-                // Pull bright out-of-gamut colors toward neutral, keeping their luminance.
-                float peak = max(rgb.r, max(rgb.g, rgb.b));
-                if (peak > 0.999 && peak > target) {
-                    rgb = mix(vec3(target), rgb, max(0.0, (0.999 - target) / (peak - target)));
-                }
+                rgb += vec3(tone(y, curve, m2) - y);
             }
             float sat = saturation(rgb);
             if (sat < 0.4 && vibrance != 0.0) {
                 vec3 neutral = vec3(luma(rgb));
                 rgb = mix(neutral, rgb, 1.0 + vibrance * (1.0 - sat / 0.4));
+            }
+            if (useTone > 0.5) {
+                // Fit out-of-gamut chroma around the new luminance, without raising
+                // near-black chroma in proportion to a lift.
+                float target = luma(rgb);
+                float peak = max(rgb.r, max(rgb.g, rgb.b));
+                float floor = min(rgb.r, min(rgb.g, rgb.b));
+                float scale = 1.0;
+                if (peak > 1.0) { scale = min(scale, (1.0 - target) / max(peak - target, 0.00001)); }
+                if (floor < 0.0) { scale = min(scale, target / max(target - floor, 0.00001)); }
+                rgb = clamp(mix(vec3(target), rgb, max(0.0, scale)), 0.0, 1.0);
             }
             return premultiply(vec4(displayRGB(rgb), p.a));
         }
@@ -162,12 +349,31 @@ enum StyleKernels {
         }
         """)!
 
-    static let sliders = CIColorKernel(source: rec709 + """
+    // Sigmoid pivoted at encoded 18% middle gray.
+    static let pivotContrast = """
+        float pivotContrast(float x, float slope) {
+            if (x <= 0.0 || x >= 1.0) { return x; }
+            float pivot = 0.409;
+            if (x < pivot) {
+                return pivot * pow(x / pivot, slope);
+            }
+            return 1.0 - (1.0 - pivot) * pow((1.0 - x) / (1.0 - pivot), slope);
+        }
+        """
+
+    static let sliders = CIColorKernel(source: rec709 + pivotContrast + """
         kernel vec4 develop(__sample pixel, vec4 primary, vec4 ranges, vec4 color,
                             float blackPoint, float hueShift) {
             vec4 p = unpremultiply(pixel);
             vec3 rgb = max(vec3(0.0), linearRGB(p.rgb) - vec3(blackPoint));
-            rgb *= primary.x * color.rgb / max(0.01, 1.0 - blackPoint);
+            rgb /= max(0.01, 1.0 - blackPoint);
+            // Positive exposure rolls off highlights smoothly instead of hard-clipping.
+            if (primary.x > 1.0) {
+                rgb = (rgb * primary.x) / (vec3(1.0) + (primary.x - 1.0) * rgb);
+            } else {
+                rgb *= primary.x;
+            }
+            rgb *= color.rgb;
             rgb = displayRGB(rgb);
             float y = luma(rgb);
             float shadow = 1.0 - smoothstep(0.02, 0.55, y);
@@ -175,7 +381,8 @@ enum StyleKernels {
             float shift = ranges.x * shadow * 0.18 + ranges.y * highlight * 0.18
                 + ranges.z * (1.0 - smoothstep(0.0, 0.32, y)) * 0.13
                 + ranges.w * smoothstep(0.61, 1.0, y) * 0.13 + primary.w;
-            rgb = (rgb - 0.5) * primary.y + 0.5 + shift;
+            float slope = max(0.2, primary.y);
+            rgb = vec3(pivotContrast(rgb.r, slope), pivotContrast(rgb.g, slope), pivotContrast(rgb.b, slope)) + shift;
             float sat = saturation(clamp(rgb, 0.0, 1.0));
             rgb = mix(vec3(luma(rgb)), rgb, max(0.0, primary.z + color.a * (1.0 - sat)));
             if (hueShift != 0.0) {

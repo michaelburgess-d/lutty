@@ -200,8 +200,9 @@ enum Playback {
     private static func native(_ source: URL, from start: Double, rate: Double, seconds: Double,
                                boundary: Double, timeline: VideoFrameTimeline, times: inout [Double],
                                position: inout Double) async throws -> Double {
-        let item = AVPlayerItem(url: try await MediaFormats.prepareVideo(source))
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: GradeEngine.videoPixelSettings)
+        let asset = AVURLAsset(url: try await MediaFormats.prepareVideo(source))
+        let item = AVPlayerItem(asset: asset)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: try await GradeEngine.videoPixelSettings(for: asset))
         item.add(output)
         let player = AVPlayer(playerItem: item)
         player.isMuted = rate != 1

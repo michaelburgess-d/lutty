@@ -45,12 +45,19 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             }
     }
 
-    var silencesTrack: Bool { muted || removed || (leftMuted && rightMuted) }
+    package var silencesTrack: Bool { muted || removed || (leftMuted && rightMuted) }
 
     var loudnessSource: Self {
         var source = Self()
         source.leftMuted = leftMuted
         source.rightMuted = rightMuted
+        source.bassDB = bassDB
+        source.lowMidDB = lowMidDB
+        source.midDB = midDB
+        source.highMidDB = highMidDB
+        source.trebleDB = trebleDB
+        source.leftEQ = leftEQ
+        source.rightEQ = rightEQ
         source.noiseReduction = noiseReduction
         source.voiceMode = voiceMode
         return source

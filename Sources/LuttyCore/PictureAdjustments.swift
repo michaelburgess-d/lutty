@@ -19,6 +19,14 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         Int((100 * pow(2, Self.clamp(exposure, to: -4...4))).rounded())
     }
 
+    /// Exposure and warmth as linear gains, matching the picture kernel. A
+    /// scene-referred source applies them ahead of its rendering curve.
+    var sceneGains: SIMD3<Float> {
+        let gain = Float(exp2(Self.clamp(exposure, to: -4...4)))
+        let warm = Float(Self.clamp(warmth, to: -1...1))
+        return SIMD3(1 + 0.20 * warm, 1, 1 - 0.22 * warm) * gain
+    }
+
     static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
         value.isFinite ? max(range.lowerBound, min(range.upperBound, value)) : 0
     }
@@ -31,10 +39,7 @@ extension GradeEngine {
         var image = source
         let denoise = PictureAdjustments.clamp(adjustments.noiseReduction, to: 0...1)
         if denoise > 0 {
-            image = image.clampedToExtent().applyingFilter("CINoiseReduction", parameters: [
-                "inputNoiseLevel": 0.1 * denoise,
-                "inputSharpness": 0.4
-            ]).cropped(to: extent)
+            image = reduceNoise(image, amount: denoise)
         }
         let exposure = PictureAdjustments.clamp(adjustments.exposure, to: -4...4)
         let contrast = PictureAdjustments.clamp(adjustments.contrast, to: -1...1)
@@ -54,7 +59,8 @@ extension GradeEngine {
         let sharpness = PictureAdjustments.clamp(adjustments.sharpness, to: 0...1)
         if sharpness > 0 {
             image = image.clampedToExtent().applyingFilter("CISharpenLuminance", parameters: [
-                "inputSharpness": sharpness
+                "inputSharpness": sharpness,
+                "inputRadius": Self.sharpenRadius(for: extent)
             ]).cropped(to: extent)
         }
         let vignette = PictureAdjustments.clamp(adjustments.vignette, to: 0...1)
@@ -69,30 +75,84 @@ extension GradeEngine {
         return image
     }
 
-    private static let pictureKernel = CIColorKernel(source: """
-        float linearValue(float value) {
-            return value < 0.081 ? value / 4.5 : pow((value + 0.099) / 1.099, 1.0 / 0.45);
-        }
+    private static func detailScale(for extent: CGRect) -> CGFloat {
+        let longEdge = max(extent.width, extent.height)
+        guard longEdge.isFinite, !extent.isEmpty else { return 1 }
+        return longEdge / rawPreviewLongEdge
+    }
 
-        float displayValue(float value) {
-            return value < 0.018 ? 4.5 * value : 1.099 * pow(value, 0.45) - 0.099;
+    static func sharpenRadius(for extent: CGRect) -> Double {
+        1.69 * min(6, max(0.5, Self.detailScale(for: extent)))
+    }
+
+    private func reduceNoise(_ image: CIImage, amount: Double) -> CIImage {
+        let extent = image.extent
+        func filtered(_ image: CIImage) -> CIImage {
+            image.clampedToExtent().applyingFilter("CINoiseReduction", parameters: [
+                "inputNoiseLevel": 0.1 * amount,
+                "inputSharpness": 0.4,
+            ]).cropped(to: image.extent)
+        }
+        let scale = Self.detailScale(for: extent)
+        guard scale > 1, let kernel = Self.denoiseDifference else { return filtered(image) }
+        // CINoiseReduction has a fixed footprint. Filter at the preview scale and
+        // restore only the correction so the original high-resolution detail survives.
+        let shrink = CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)
+        let proxy = image.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [
+            "inputScale": 1 / scale,
+        ]).cropped(to: extent.applying(shrink))
+        let restore = shrink.inverted()
+        return StyleKernels.apply(kernel, to: image, arguments: [
+            proxy.clampedToExtent().transformed(by: restore),
+            filtered(proxy).clampedToExtent().transformed(by: restore),
+        ])
+    }
+
+    private static let denoiseDifference = CIColorKernel(source: """
+        kernel vec4 denoiseDifference(__sample original, __sample proxy, __sample filtered) {
+            vec4 p = unpremultiply(original);
+            vec3 correction = unpremultiply(filtered).rgb - unpremultiply(proxy).rgb;
+            return premultiply(vec4(max(vec3(0.0), p.rgb + correction), p.a));
+        }
+        """)
+
+    private static let pictureKernel = CIColorKernel(source: StyleKernels.rec709 + StyleKernels.pivotContrast + """
+        // Endpoint-preserving tone adjustments (vanish at 0 and 1) with strictly
+        // positive derivative (>= 0.15) for every slider combination in [-1, 1]^3.
+        float toneAdjust(float x, float highlights, float shadows, float brilliance) {
+            if (x <= 0.0 || x >= 1.0) { return x; }
+            float inv = 1.0 - x;
+            float inv2 = inv * inv;
+            float x2 = x * x;
+            float shadowWeight = x * inv2 * inv;
+            float highlightWeight = x2 * x * inv;
+            float midtoneWeight = x2 * inv2;
+            return x + 0.85 * shadows * shadowWeight
+                + 0.85 * highlights * highlightWeight
+                + 1.80 * brilliance * midtoneWeight;
         }
 
         kernel vec4 picture(__sample pixel, float gain, vec4 color, vec2 tone) {
             vec4 p = unpremultiply(pixel);
-            vec3 rgb = vec3(linearValue(p.r), linearValue(p.g), linearValue(p.b)) * gain;
-            rgb *= vec3(1.0 + 0.20 * color.w, 1.0, 1.0 - 0.22 * color.w);
-            rgb = vec3(displayValue(rgb.r), displayValue(rgb.g), displayValue(rgb.b));
+            vec3 rgb = max(vec3(0.0), p.rgb);
+            if (gain != 1.0 || color.w != 0.0) {
+                vec3 light = linearRGB(rgb) * gain;
+                light *= vec3(1.0 + 0.20 * color.w, 1.0, 1.0 - 0.22 * color.w);
+                rgb = displayRGB(light);
+            }
 
-            vec3 luma = vec3(0.2126, 0.7152, 0.0722);
-            float lightness = dot(rgb, luma);
-            float shadowWeight = 1.0 - smoothstep(0.0, 0.66, lightness);
-            float highlightWeight = smoothstep(0.34, 1.0, lightness);
-            float midtoneWeight = max(0.0, lightness * (1.0 - lightness));
-            float brilliance = color.y * (0.65 * midtoneWeight - 0.14 * highlightWeight);
-            rgb += 0.20 * tone.y * shadowWeight + 0.24 * tone.x * highlightWeight + brilliance;
-            rgb = (rgb - 0.5) * exp2(color.x * 0.85) + 0.5;
-            rgb = mix(vec3(dot(rgb, luma)), rgb, 1.0 + color.z);
+            rgb = vec3(
+                toneAdjust(rgb.r, tone.x, tone.y, color.y),
+                toneAdjust(rgb.g, tone.x, tone.y, color.y),
+                toneAdjust(rgb.b, tone.x, tone.y, color.y)
+            );
+            float slope = exp2(color.x * 0.85);
+            rgb = vec3(
+                pivotContrast(rgb.r, slope),
+                pivotContrast(rgb.g, slope),
+                pivotContrast(rgb.b, slope)
+            );
+            rgb = mix(vec3(luma(rgb)), rgb, 1.0 + color.z);
             return premultiply(vec4(max(vec3(0.0), rgb), p.a));
         }
         """)

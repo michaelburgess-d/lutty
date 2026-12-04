@@ -5,11 +5,12 @@ import Foundation
 public actor VideoFrameTimeline {
     public let duration: Double
     public let fps: Double
-    let preparedSource: URL
     private let asset: AVURLAsset
     private let track: AVAssetTrack
     private let range: CMTimeRange
     private let edits: [CMTimeMapping]
+    private let preferredTransform: CGAffineTransform
+    private let pixelSettings: [String: NSNumber]
 
     private init(source: URL) async throws {
         let prepared = try await MediaFormats.prepareVideo(source)
@@ -18,16 +19,20 @@ public actor VideoFrameTimeline {
             throw LuttyError.message("This file has no video track.")
         }
         let duration = try await asset.load(.duration).seconds
-        let (nominalRate, range, segments) = try await track.load(.nominalFrameRate, .timeRange, .segments)
+        let (nominalRate, range, segments, transform) = try await track.load(
+            .nominalFrameRate, .timeRange, .segments, .preferredTransform
+        )
         guard duration.isFinite, duration > 0, range.isValid, !range.isEmpty,
               range.start.isNumeric, range.end.isNumeric else {
             throw LuttyError.message("Video duration is unavailable.")
         }
+        let pixelSettings = try await GradeEngine.videoPixelSettings(for: track)
         self.asset = asset
-        self.preparedSource = prepared
         self.track = track
         self.range = range
         self.edits = segments.filter { !$0.isEmpty }.map(\.timeMapping)
+        self.preferredTransform = transform
+        self.pixelSettings = pixelSettings
         self.duration = duration
         self.fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
     }
@@ -56,10 +61,10 @@ public actor VideoFrameTimeline {
 
     public func frame(at seconds: Double, input: InputProfile, longEdge: Int = .max) async throws -> VideoPreviewFrame {
         let time = try sampleTime(from: seconds, by: 0)
-        return try await decodeFrame(at: time, input: input, longEdge: longEdge)
+        return try decodeFrame(at: time, input: input, longEdge: longEdge)
     }
 
-    fileprivate func sampleTime(from seconds: Double, by frames: Int) throws -> CMTime {
+    private func sampleTime(from seconds: Double, by frames: Int) throws -> CMTime {
         guard seconds.isFinite else { throw LuttyError.message("Video time must be finite.") }
         let first = range.start.seconds
         let end = range.end.seconds
@@ -122,11 +127,10 @@ public actor VideoFrameTimeline {
         return range.containsTime(cursor.presentationTimeStamp) ? cursor : nil
     }
 
-    fileprivate func decodeFrame(at time: CMTime, input: InputProfile, longEdge: Int) async throws
+    private func decodeFrame(at time: CMTime, input: InputProfile, longEdge: Int) throws
         -> VideoPreviewFrame {
-        let transform = try await track.load(.preferredTransform)
         let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: GradeEngine.videoPixelSettings)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: pixelSettings)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw LuttyError.message("Could not set up video decoding.") }
         reader.add(output)
@@ -141,7 +145,7 @@ public actor VideoFrameTimeline {
             throw reader.error ?? LuttyError.message("Could not decode the requested frame.")
         }
         try Task.checkCancellation()
-        let image = Self.engine.videoFrame(pixels, orientation: transform, input: input)
+        let image = Self.engine.videoFrame(pixels, orientation: preferredTransform, input: input)
         return VideoPreviewFrame(image: PreviewMedia.scaled(image, longEdge: longEdge),
                                  time: sample.presentationTimeStamp.seconds)
     }
@@ -165,7 +169,6 @@ public actor VideoScrubber {
     private let longEdge: Int
     private let input: InputProfile?
     private var timeline: VideoFrameTimeline?
-    private var generators: [Precision: AVAssetImageGenerator] = [:]
 
     public init(source: URL, longEdge: Int = 2048, input: InputProfile? = nil) {
         self.source = source
@@ -174,7 +177,8 @@ public actor VideoScrubber {
     }
 
     /// Returns the decoded frame's presentation time alongside its preview pixels.
-    public func frame(at seconds: Double, precision: Precision = .precise) async throws -> VideoPreviewFrame {
+    /// Every precision mode selects the frame displayed at the requested time.
+    public func frame(at seconds: Double, precision _: Precision = .precise) async throws -> VideoPreviewFrame {
         guard longEdge > 0 else { throw LuttyError.message("Preview size must be positive.") }
         guard seconds.isFinite else { throw LuttyError.message("Video time must be finite.") }
         let timeline: VideoFrameTimeline
@@ -184,45 +188,6 @@ public actor VideoScrubber {
             timeline = try await VideoFrameTimeline.load(from: source)
             self.timeline = timeline
         }
-        let target = try await timeline.sampleTime(from: seconds, by: 0)
-        // Use the generator to pick frames for display previews. For camera log, keep the
-        // original YCbCr-to-RGB path so Apple's display conversion cannot change the LUT input.
-        if let input, input != .display {
-            return try await timeline.decodeFrame(at: target, input: input, longEdge: longEdge)
-        }
-        let generator = generator(for: precision, fps: timeline.fps, source: timeline.preparedSource)
-        try Task.checkCancellation()
-        let frame = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<VideoPreviewFrame, Error>) in
-            generator.generateCGImageAsynchronously(for: target) { image, time, error in
-                guard let image, time.isNumeric else {
-                    continuation.resume(throwing: error ?? LuttyError.message("Video frame is unavailable."))
-                    return
-                }
-                continuation.resume(returning: VideoPreviewFrame(image: CIImage(cgImage: image), time: time.seconds))
-            }
-        }
-        try Task.checkCancellation()
-        return VideoPreviewFrame(image: PreviewMedia.scaled(frame.image, longEdge: longEdge), time: frame.time)
-    }
-
-    private func generator(for precision: Precision, fps: Double, source: URL) -> AVAssetImageGenerator {
-        if let generator = generators[precision] { return generator }
-        let asset = AVURLAsset(url: source)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        // Let Core Image finish very small thumbnails so AVFoundation cannot round an axis to zero.
-        let decodeEdge = max(16, longEdge)
-        generator.maximumSize = CGSize(width: decodeEdge, height: decodeEdge)
-        let tolerance: Double
-        switch precision {
-        case .exact: tolerance = 0
-        case .precise: tolerance = 0.5 / fps
-        case .fast: tolerance = 0.25
-        }
-        let time = CMTime(seconds: tolerance, preferredTimescale: 60_000)
-        generator.requestedTimeToleranceBefore = time
-        generator.requestedTimeToleranceAfter = time
-        generators[precision] = generator
-        return generator
+        return try await timeline.frame(at: seconds, input: input ?? .display, longEdge: longEdge)
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import Darwin
 import ImageIO
 import LuttyCore
@@ -13,28 +14,36 @@ struct LuttyApp: App {
 
     var body: some Scene {
         WindowGroup {
-            WorkspaceView(workspace: workspace)
-                .frame(minWidth: 820, minHeight: 570)
-                .preferredColorScheme(.dark)
-                .task {
-                    LuttyProfiler.active?.monitorMainThread()
-                    appDelegate.workspace = workspace
-                    workspace.loadExamples()
-                    await workspace.automation.load()
+            Group {
+                if workspace.loadedExamples {
+                    WorkspaceView(workspace: workspace)
+                        .task(id: workspace.autoTaskKey) { await workspace.refreshAuto() }
+                        .task(id: workspace.exportPreviewKey) { await workspace.refreshExportPreview() }
+                } else {
+                    Color.clear
                 }
-                .task(id: workspace.autoKey) { await workspace.refreshAuto() }
-                .task(id: workspace.exportPreviewKey) { await workspace.refreshExportPreview() }
+            }
+            .frame(minWidth: 820, minHeight: 570)
+            .preferredColorScheme(.dark)
+            .task {
+                LuttyProfiler.active?.monitorMainThread()
+                await workspace.loadExamples()
+                appDelegate.workspace = workspace
+                await workspace.automation.load()
+            }
         }
         .defaultSize(width: 1120, height: 740)
         .commands {
             CommandMenu("Lutty Tools") {
                 Button("Empty Preview Cache", action: workspace.clearPreviewCache)
                 Button("Copy Debug Info", action: workspace.copyDebugInfo)
+                    .disabled(!workspace.loadedExamples)
                 if let profile = LuttyProfiler.active {
                     Button("Reveal Profiling Log") { NSWorkspace.shared.activateFileViewerSelecting([profile.url]) }
                 }
                 Divider()
                 Button("Quick Export", action: workspace.quickExport)
+                    .disabled(!workspace.loadedExamples)
                 Button("AI Generation") { workspace.page = .generation }
                 Button("Automation") { workspace.page = .automation }
                 Button("Workflows") { workspace.page = .workflows }
@@ -52,8 +61,11 @@ struct LuttyApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…", action: workspace.openFolder)
+                    .disabled(!workspace.loadedExamples)
                 Button("Add Media Files…", action: workspace.importMedia)
+                    .disabled(!workspace.loadedExamples)
                 Button("Import Styles…", action: workspace.importLooks)
+                    .disabled(!workspace.loadedExamples)
             }
         }
     }
@@ -533,7 +545,9 @@ final class Workspace: ObservableObject {
         } else {
             nil as Double?
         }
-        generation.openCleanup(source: selection, playhead: sourceTime, input: grade.input)
+        generation.openCleanup(source: selection, playhead: sourceTime, input: grade.input, rendering: grade.rendering,
+                               technicalLUT: grade.input.isLog ? grade.technicalLook.flatMap { styleFiles[$0.id] } : nil,
+                               exposure: grade.picture.exposure, warmth: grade.picture.warmth)
         page = .generation
     }
     @Published private(set) var selection: URL?
@@ -554,6 +568,8 @@ final class Workspace: ObservableObject {
     private var applyingEditHistory = false
     private var editIntent: (label: String, scope: EditScope, resetCuts: Bool)?
     let posters = MediaPosters()
+    private var posterCache = PinnedLRUCache<URL>()
+    private let rawPreviewCache = PreviewMedia.RawPreviewCache()
     private(set) var currentFolder: URL?
     private var mediaDates: [URL: Date] = [:]
     private var pendingPosters: Set<URL> = []
@@ -678,8 +694,19 @@ final class Workspace: ObservableObject {
     @Published private(set) var exportPreviewPlan: ProductionExport.Plan?
     private let previewEngine = GradeEngine()
     private(set) var frameRevision = 0
-    private var autoResults: [String: AutoAdjustment] = [:]
-    private var loadedAutoKey: String?
+    struct AutoAnalysisKey: Hashable {
+        let source: URL?
+        let modified: Date?
+        let input: InputProfile
+        let mode: AutoMode
+        let technical: UUID?
+    }
+    struct AutoTaskKey: Equatable {
+        let analysis: AutoAnalysisKey
+        let needsAdjustment: Bool
+    }
+    private var autoResults: [AutoAnalysisKey: AutoAdjustment] = [:]
+    private var loadedAutoKey: AutoAnalysisKey?
     @Published var compareMode: String?
     var applyingCreativeStyles: Bool {
         grade.look != nil || grade.styleLayers.contains { $0.enabled && $0.styleKey != nil }
@@ -779,9 +806,23 @@ final class Workspace: ObservableObject {
         } ?? (stockStyles + looks)
         return available.filter { styleSearch.isEmpty || $0.title.localizedCaseInsensitiveContains(styleSearch) }
     }
-    var autoKey: String {
-        [selection?.path ?? "", selection.flatMap { mediaDates[$0]?.timeIntervalSinceReferenceDate }.map { String($0) } ?? "",
-         grade.input.rawValue, grade.autoMode.rawValue, grade.technicalLook?.id.uuidString ?? ""].joined(separator: "|")
+    private var autoKey: AutoAnalysisKey {
+        AutoAnalysisKey(source: selection, modified: selection.flatMap { mediaDates[$0] },
+                        input: isVideo ? grade.input : .display, mode: grade.autoMode,
+                        technical: isVideo ? grade.technicalLook?.id : nil)
+    }
+    private var hasCurrentAuto: Bool { loadedAutoKey == autoKey }
+    var currentAutoAdjustment: AutoAdjustment? {
+        if hasCurrentAuto, let adjustment = grade.autoAdjustment { return adjustment }
+        return autoResults[autoKey]
+    }
+    private var needsAutoAnalysis: Bool {
+        guard let selection else { return false }
+        return grade.autoMode.resolved(for: selection, input: autoKey.input) != .off
+    }
+    var autoTaskKey: AutoTaskKey {
+        AutoTaskKey(analysis: autoKey,
+                    needsAdjustment: needsAutoAnalysis && (!hasCurrentAuto || grade.autoAdjustment == nil))
     }
     var exportPreviewKey: String {
         guard page == .export, let selection else { return "" }
@@ -825,6 +866,8 @@ final class Workspace: ObservableObject {
     private var waveformTask: Task<Void, Never>?
     private var audioMixTask: Task<Void, Never>?
     private var loudnessAnalysis: AudioEditing.LoudnessAnalysis?
+    @Published private(set) var audioPlaybackSession: AudioEditing.PlaybackSession?
+    private weak var audioPlaybackItem: AVPlayerItem?
 
     func openAudioTools() {
         guard isVideo else { return }
@@ -835,6 +878,8 @@ final class Workspace: ObservableObject {
         waveformTask?.cancel()
         audioMixTask?.cancel()
         loudnessAnalysis = nil
+        audioPlaybackSession = nil
+        audioPlaybackItem = nil
         audioWaveform = nil
         audioChannelCount = 0
         audioLaneStatus = "Reading audio…"
@@ -871,28 +916,44 @@ final class Workspace: ObservableObject {
         updatePlayerMute()
         audioMixTask?.cancel()
         guard let item = player.currentItem else { return }
+        let asset = item.asset
+        let source = AudioEditing.PlaybackSource(asset)
         let edits = grade.audio
-        if edits.isNeutral {
-            item.audioMix = nil
-            return
-        }
+        let cachedAnalysis = edits.normalizeLoudness
+            ? loudnessAnalysis.flatMap { $0.matches(asset, edits: edits) ? $0 : nil }
+            : nil
+
+        let existingSession = audioPlaybackItem === item ? audioPlaybackSession : nil
+        let needsAnalysis = edits.normalizeLoudness && !edits.silencesTrack && cachedAnalysis == nil
+        existingSession?.update(edits: edits, analysis: cachedAnalysis)
+        guard existingSession == nil || needsAnalysis else { return }
+
         audioMixTask = Task { [weak self, weak item] in
             guard let self, let item else { return }
             do {
-                try await Task.sleep(for: .milliseconds(80))
-                let asset = item.asset
-                let analysis: AudioEditing.LoudnessAnalysis?
-                if !edits.normalizeLoudness {
-                    analysis = nil
-                } else if let cached = loudnessAnalysis, cached.matches(asset, edits: edits) {
-                    analysis = cached
+                let session: AudioEditing.PlaybackSession
+                if let existingSession {
+                    session = existingSession
                 } else {
-                    analysis = try await AudioEditing.measureLoudness(for: asset, edits: edits)
+                    // Attach the tap and the cut fades before starting a potentially long analysis.
+                    var initialEdits = edits
+                    if needsAnalysis { initialEdits.normalizeLoudness = false }
+                    let built = try await AudioEditing.playbackSession(
+                        for: source, edits: initialEdits, analysis: cachedAnalysis
+                    )
+                    guard !Task.isCancelled, player.currentItem === item else { return }
+                    item.audioMix = built?.mix
+                    audioPlaybackItem = item
+                    audioPlaybackSession = built?.session
+                    guard let built else { return }
+                    session = built.session
                 }
-                let mix = try await AudioEditing.playbackMix(for: asset, edits: edits, analysis: analysis)
+                guard needsAnalysis else { return }
+                try await Task.sleep(for: .milliseconds(80))
+                let analysis = try await AudioEditing.measureLoudness(for: source, edits: edits)
                 guard !Task.isCancelled, player.currentItem === item else { return }
-                if let analysis { loudnessAnalysis = analysis }
-                item.audioMix = mix
+                loudnessAnalysis = analysis
+                session.update(edits: edits, analysis: analysis)
             } catch {
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 status = "Audio preview: \(error.localizedDescription)"
@@ -942,18 +1003,20 @@ final class Workspace: ObservableObject {
     func splitTimeline(at seconds: Double) {
         guard let selected = selection, isVideo, seconds > 0, seconds < duration else { return }
         let cuts = grade.timeline
-        let length = sourceDuration
+        let revision = navigationRevision
         Task { [weak self] in
             guard let self else { return }
+            var updatedCuts = cuts
             guard let frames = try? await videoTimeline(),
-                  let cursor = try? await frames.nearestCut(to: seconds, edits: cuts, sourceDuration: length),
-                  selection == selected, grade.timeline == cuts else { return }
+                  let split = try? await updatedCuts.split(at: seconds, using: frames),
+                  selection == selected, grade.timeline == cuts, navigationRevision == revision else { return }
             var next = grade
-            guard let segment = next.timeline.split(at: cursor, sourceDuration: length) else { return }
+            next.timeline = updatedCuts
             edit("Split Section", scope: .timeline, grade: next)
             if tutorials.run?.source == selected { tutorials.perform(.split) }
-            selectedTimelineSegment = segment
-            scrub(to: cursor, precise: true)
+            selectedTimelineSegment = split.id
+            playhead = split.time.seconds
+            queueSeek(to: split.time, precise: true)
         }
     }
 
@@ -968,7 +1031,10 @@ final class Workspace: ObservableObject {
         guard next.timeline.delete(segmentID: id, sourceDuration: sourceDuration) else { return }
         edit(segment.isGap ? "Close Gap" : "Delete Section", scope: .timeline, grade: next)
         selectedTimelineSegment = nil
-        reloadTimeline(url, at: rippleDelete ? segment.start : playhead)
+        let currentTime = queuedSeek?.time ?? activeSeek ?? player.currentTime()
+        let resumeTime = rippleDelete ? segment.startTime :
+            (currentTime.isNumeric ? currentTime : TimelineEdits.roundedTime(playhead))
+        reloadTimeline(url, at: resumeTime)
     }
 
     func resetTimeline() {
@@ -1017,8 +1083,10 @@ final class Workspace: ObservableObject {
         let wasCropping = cropEditing
         cancelCrop()
         var reset = Grade()
-        reset.input = snapshot.inheritedDefaults?[source.path]?.input.flatMap(InputProfile.init(rawValue:)) ??
-            MediaFiles.input(for: source)
+        reset.input = PreviewMedia.defaultInput(
+            for: source,
+            inherited: snapshot.inheritedDefaults?[source.path]?.input.flatMap(InputProfile.init(rawValue:))
+        )
         reset.autoMode = .off
         reset.layerStyles = importedLayerStyles
         reset.timeline.rippleDelete = rippleDelete
@@ -1033,17 +1101,22 @@ final class Workspace: ObservableObject {
     }
 
     private func reloadTimeline(_ url: URL, at time: Double) {
+        reloadTimeline(url, at: TimelineEdits.roundedTime(time))
+    }
+
+    private func reloadTimeline(_ url: URL, at time: CMTime) {
         loadTask?.cancel()
         stopTransport()
         invalidateNavigation()
         timelineTask?.cancel()
         timelineTask = nil
         queuedSeek = nil
-        seeking = false
+        activeSeek = nil
         if let endObservation {
             NotificationCenter.default.removeObserver(endObservation)
             self.endObservation = nil
         }
+        itemStatusObservation = nil
         player.replaceCurrentItem(with: nil)
         videoOutput = nil
         lastPixels = nil
@@ -1051,8 +1124,8 @@ final class Workspace: ObservableObject {
         gapFrame = false
         frameRevision += 1
         duration = grade.timeline.duration(sourceDuration: sourceDuration)
-        playhead = min(time, duration)
-        loadVideo(url, startingAt: playhead)
+        playhead = min(time.seconds, duration)
+        loadVideo(url, startingAt: time)
     }
     @Published private(set) var playing = false
 
@@ -1092,7 +1165,8 @@ final class Workspace: ObservableObject {
         didSet {
             if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
             if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
-            if oldValue.input != grade.input || oldValue.look?.id != grade.look?.id ||
+            if oldValue.input != grade.input || oldValue.rendering != grade.rendering ||
+                oldValue.look?.id != grade.look?.id ||
                 oldValue.technicalLook?.id != grade.technicalLook?.id || oldValue.strength != grade.strength ||
                 oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
                 oldValue.autoMode != grade.autoMode || oldValue.picture != grade.picture ||
@@ -1146,14 +1220,18 @@ final class Workspace: ObservableObject {
     private var queuedSeek: (time: CMTime, precise: Bool)?
     private var timelineTask: Task<VideoFrameTimeline, Error>?
     private var stepTask: Task<Void, Never>?
-    private var stepPosition: Double?
+    private var stepPosition: CMTime?
     private var accumulatedSteps = 0
     private var navigationRevision = 0
-    private var seeking = false
+    private var activeSeek: CMTime?
+    private var seeking: Bool { activeSeek != nil }
     var pan = CGSize.zero
 
     let player = AVPlayer()
+    let viewerRedraw = PassthroughSubject<Void, Never>()
     private var videoOutput: AVPlayerItemVideoOutput?
+    private var videoOutputDelegate: VideoOutputPullDelegate?
+    private var itemStatusObservation: NSKeyValueObservation?
     private var lastPixels: CVPixelBuffer? {
         didSet { decodedFrame = nil }
     }
@@ -1161,7 +1239,8 @@ final class Workspace: ObservableObject {
     private(set) var stillImage: CIImage?
     private var orientation = CGAffineTransform.identity
     private var videoFrameRate = 30.0
-    private var loadedExamples = false
+    @Published private(set) var loadedExamples = false
+    private var loadExamplesTask: Task<Void, Never>?
     private var captureReceipt: URL?
     private var captureContent: URL?
     var needsContentSnapshot: Bool { captureContent != nil }
@@ -1172,6 +1251,8 @@ final class Workspace: ObservableObject {
     @Published private(set) var captureImage: NSImage?
     private var decisions: [URL: Grade] = [:]
     private var importedLooks: Set<URL> = []
+    private var styleImportTask: Task<Void, Never>?
+    private var pendingStyleImports = 0
     private var styleFiles: [UUID: URL] = [:]
     @Published private(set) var recentFolders: [URL] = []
     @Published private(set) var missingFiles: [URL] = []
@@ -1181,12 +1262,33 @@ final class Workspace: ObservableObject {
     private var switchingMedia = false
     private var loadTask: Task<Void, Never>?
     private var playerObservation: Any?
+    private var playerRateObservation: NSKeyValueObservation?
     private var endObservation: NSObjectProtocol?
     var isVideo: Bool { selection.map(GradeEngine.isVideo) ?? false }
+    var viewerPlaysContinuously: Bool { isVideo && (player.rate != 0 || seeking) }
+
+    func requestViewerRedraw() {
+        viewerRedraw.send()
+    }
+
+    private final class VideoOutputPullDelegate: NSObject, AVPlayerItemOutputPullDelegate, Sendable {
+        let onMediaDataWillChange: @Sendable () -> Void
+
+        nonisolated init(_ onMediaDataWillChange: @escaping @Sendable () -> Void) {
+            self.onMediaDataWillChange = onMediaDataWillChange
+        }
+
+        nonisolated func outputMediaDataWillChange(_ sender: AVPlayerItemOutput) {
+            onMediaDataWillChange()
+        }
+    }
 
     init() {
         profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
         profilePreviewRequest = profileTabRequest
+        playerRateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.requestViewerRedraw() }
+        }
         playerObservation = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15),
                                                            queue: .main) { [weak self] time in
             Task { @MainActor in
@@ -1197,10 +1299,23 @@ final class Workspace: ObservableObject {
         }
     }
 
-    func loadExamples() {
+    func loadExamples() async {
         guard !loadedExamples else { return }
-        loadedExamples = true
-        installKeyboardControls()
+        if let loadExamplesTask {
+            await loadExamplesTask.value
+            return
+        }
+        let task = Task {
+            await restoreLibraryAndExamples()
+            installKeyboardControls()
+            loadedExamples = true
+        }
+        loadExamplesTask = task
+        await task.value
+        loadExamplesTask = nil
+    }
+
+    private func restoreLibraryAndExamples() async {
         let arguments = CommandLine.arguments
         func value(_ name: String) -> String? {
             guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
@@ -1210,7 +1325,7 @@ final class Workspace: ObservableObject {
         captureContent = value("--capture-content").map { URL(fileURLWithPath: $0) }
         captureTargetTime = value("--capture-time").flatMap(Double.init)
         if captureReceipt == nil {
-            loadLibrary()
+            await loadLibrary()
             saveEnabled = true
         }
         if let pageName = value("--capture-page"),
@@ -1225,16 +1340,16 @@ final class Workspace: ObservableObject {
         if let samples, FileManager.default.fileExists(atPath: samples.path) {
             let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
             examples = exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
-            add([samples.appending(path: "Looks")] + examples)
+            await addAndWait([samples.appending(path: "Looks")] + examples)
         }
         if let filePath = value("--capture-file") {
             let file = URL(fileURLWithPath: filePath).standardizedFileURL
-            if !media.contains(file) { add([file]) }
+            if !media.contains(file) { await addAndWait([file]) }
             if media.contains(file) { select(file) }
         }
         if let lookPath = value("--capture-look") {
             let file = URL(fileURLWithPath: lookPath).standardizedFileURL
-            if let look = try? Cube(file: file) {
+            if let look = try? await Cube.load(file: file) {
                 if !importedLooks.contains(file) {
                     looks.append(look)
                     importedLooks.insert(file)
@@ -1270,17 +1385,20 @@ final class Workspace: ObservableObject {
             let styles = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil,
                                                                      options: .skipsHiddenFiles)
                 .filter { Cube.supportedExtensions.subtracting(["png"]).contains($0.pathExtension.lowercased()) }
-            currentFolder = url
-            recentFolders.removeAll { $0 == url }
-            recentFolders.insert(url, at: 0)
-            recentFolders = Array(recentFolders.prefix(10))
-            snapshot.recentFolders = recentFolders.map(\.path)
-            scheduleLibraryWrite()
-            mediaSelection = []
-            mediaDates = [:]
-            posters.reset()
-            add(files + styles, replaceMedia: true)
-            if let selection { mediaSelection = [selection] }
+            add(files + styles, replaceMedia: true, prepareMedia: { [self] in
+                currentFolder = url
+                recentFolders.removeAll { $0 == url }
+                recentFolders.insert(url, at: 0)
+                recentFolders = Array(recentFolders.prefix(10))
+                snapshot.recentFolders = recentFolders.map(\.path)
+                scheduleLibraryWrite()
+                mediaSelection = []
+                mediaDates = [:]
+                posterCache.clearEntries()
+                posters.reset()
+            }, completion: { [self] in
+                if let selection { mediaSelection = [selection] }
+            })
         } catch {
             status = error.localizedDescription
         }
@@ -1292,20 +1410,28 @@ final class Workspace: ObservableObject {
 
     func dropFiles(_ urls: [URL]) -> Bool {
         guard !urls.isEmpty else { return false }
-        if let folder = urls.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) {
-            openFolder(folder)
-            add(urls.filter { $0 != folder })
-        } else {
-            add(urls)
-        }
-        if let file = urls.map(\.standardizedFileURL).first(where: { media.contains($0) }) {
-            select(file)
-        }
-        if let style = urls.map(\.standardizedFileURL).last(where: {
-            Cube.supportedExtensions.subtracting(["png"]).contains($0.pathExtension.lowercased())
-        }), let imported = looks.last(where: { styleFiles[$0.id] == style }) {
-            grade.look = imported
-        }
+        let dropSelection = selection
+        let folder = urls.first { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        if let folder { openFolder(folder) }
+        add(urls.filter { $0 != folder }, completion: { [self] in
+            let canonical = urls.map(\.standardizedFileURL)
+            let file = canonical.first { media.contains($0) }
+            if let file { select(file) }
+            if let style = canonical.last(where: {
+                Cube.supportedExtensions.subtracting(["png"]).contains($0.pathExtension.lowercased())
+            }), let imported = looks.last(where: { styleFiles[$0.id] == style }) {
+                let target = file ?? (folder == nil ? dropSelection : selection)
+                if target == selection {
+                    grade.look = imported
+                } else if let target {
+                    let original = resolvedGrade(for: target)
+                    var updated = original
+                    updated.look = imported
+                    applyGradeChanges([EditHistoryChange(media: target, before: original, after: updated)],
+                                      grades: [target: updated], label: "Edit Style Layers", scope: .styles)
+                }
+            }
+        })
         return true
     }
 
@@ -1336,8 +1462,25 @@ final class Workspace: ObservableObject {
             !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
     }
 
+    // Each tile runs this in a SwiftUI task, which cancels when the tile disappears.
     func loadMediaThumbnail(_ url: URL, allowsUnregistered: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        posterCache.pin(url)
+        defer {
+            for evicted in posterCache.unpin(url) {
+                posters.images[evicted] = nil
+            }
+        }
+        await fetchMediaThumbnail(url, allowsUnregistered: allowsUnregistered)
+        let (lifetime, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        var iterator = lifetime.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    private func fetchMediaThumbnail(_ url: URL, allowsUnregistered: Bool) async {
         let revision = posters.revision
+        if posters.images[url] != nil { return }
         while pendingPosters.count >= 3 || pendingPosters.contains(url) {
             if posters.images[url] != nil { return }
             guard !Task.isCancelled else { return }
@@ -1348,7 +1491,7 @@ final class Workspace: ObservableObject {
         let engine = previewEngine
         let request = Task.detached(priority: .utility) { () -> CGImage? in
             let cache = PreviewCache()
-            let key = try? PreviewCache.Key(source: url, variant: "media-poster-v1", longEdge: 160)
+            let key = try? PreviewCache.Key(source: url, variant: "media-poster-v2", longEdge: 160)
             if let key, let data = try? cache.get(key),
                let source = CGImageSourceCreateWithData(data as CFData, nil),
                let picture = CGImageSourceCreateImageAtIndex(source, 0, nil) { return picture }
@@ -1368,7 +1511,9 @@ final class Workspace: ObservableObject {
         let thumbnail = await withTaskCancellationHandler(operation: { await request.value }, onCancel: { request.cancel() })
         if let thumbnail, !Task.isCancelled, revision == posters.revision,
            allowsUnregistered || media.contains(url) || examples.contains(url) {
-            if posters.images.count >= 256, let first = posters.images.keys.first { posters.images[first] = nil }
+            for evicted in posterCache.insert(url) {
+                posters.images[evicted] = nil
+            }
             posters.images[url] = thumbnail
         }
     }
@@ -1393,7 +1538,14 @@ final class Workspace: ObservableObject {
         select(files[0].standardizedFileURL)
     }
 
-    func add(_ urls: [URL], replaceMedia: Bool = false, styleOnly: Bool = false, preservingOrder: Bool = false) {
+    private func addAndWait(_ urls: [URL], styleOnly: Bool = false) async {
+        await withCheckedContinuation { continuation in
+            add(urls, styleOnly: styleOnly, completion: { continuation.resume() })
+        }
+    }
+
+    func add(_ urls: [URL], replaceMedia: Bool = false, styleOnly: Bool = false, preservingOrder: Bool = false,
+             prepareMedia: (() -> Void)? = nil, completion: (() -> Void)? = nil) {
         var additions: [URL] = []
         var messages: [String] = []
         for url in urls {
@@ -1410,10 +1562,49 @@ final class Workspace: ObservableObject {
         let ordered = preservingOrder ? canonical : canonical.sorted {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
-        for url in ordered where Cube.supportedExtensions.contains(url.pathExtension.lowercased()) &&
-            (url.pathExtension.lowercased() != "png" || styleOnly) && !importedLooks.contains(url) {
-            do {
-                let cube = try Cube(file: url, library: Array(importedLooks) + ordered)
+        func finish(_ parsed: [(URL, Result<Cube, any Error>)]) {
+            prepareMedia?()
+            finishAdd(ordered, parsed: parsed, messages: messages, replaceMedia: replaceMedia, styleOnly: styleOnly)
+            completion?()
+        }
+
+        let styles = ordered.filter {
+            Cube.supportedExtensions.contains($0.pathExtension.lowercased()) &&
+                ($0.pathExtension.lowercased() != "png" || styleOnly)
+        }
+        let previousImport = styleImportTask
+        let followsStyleImport = previousImport != nil && (!styles.isEmpty || completion != nil)
+        guard followsStyleImport || styles.contains(where: { !importedLooks.contains($0) }) else {
+            finish([])
+            return
+        }
+        // Preserve request order while the file parsing runs away from the main actor.
+        pendingStyleImports += 1
+        styleImportTask = Task {
+            await previousImport?.value
+            var knownStyles = importedLooks
+            let library = Array(knownStyles) + ordered
+            var parsed: [(URL, Result<Cube, any Error>)] = []
+            for url in styles where !knownStyles.contains(url) {
+                do {
+                    let cube = try await Cube.load(file: url, library: library)
+                    knownStyles.insert(url)
+                    parsed.append((url, .success(cube)))
+                } catch {
+                    parsed.append((url, .failure(error)))
+                }
+            }
+            pendingStyleImports -= 1
+            if pendingStyleImports == 0 { styleImportTask = nil }
+            finish(parsed)
+        }
+    }
+    private func finishAdd(_ ordered: [URL], parsed: [(URL, Result<Cube, any Error>)], messages: [String],
+                           replaceMedia: Bool, styleOnly: Bool) {
+        var messages = messages
+        for (url, result) in parsed {
+            switch result {
+            case .success(let cube):
                 unsupportedStyles.removeValue(forKey: url)
                 looks.append(cube)
                 styleFiles[cube.id] = url
@@ -1422,7 +1613,7 @@ final class Workspace: ObservableObject {
                     styleNotice = "This style may normalize S-Log3. To use it as an input transform, choose it under Input Style."
                 }
                 importedLooks.insert(url)
-            } catch {
+            case .failure(let error):
                 unsupportedStyles[url] = error.localizedDescription
                 messages.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
@@ -1492,13 +1683,14 @@ final class Workspace: ObservableObject {
         timelineTask = nil
         steppedPlayback?.cancel()
         steppedPlayback = nil
-        seeking = false
+        activeSeek = nil
         scrubbing = false
         sourceSize = .zero
         if let endObservation {
             NotificationCenter.default.removeObserver(endObservation)
             self.endObservation = nil
         }
+        itemStatusObservation = nil
         videoOutput = nil
         lastPixels = nil
         lastFrameTime = nil
@@ -1528,11 +1720,16 @@ final class Workspace: ObservableObject {
             defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
             do {
                 let engine = previewEngine
-                let image = try await Task.detached { try engine.openStill(url, preview: true) }.value
+                let cache = rawPreviewCache
+                let request = Task.detached { try cache.openStill(url, using: engine) }
+                let image = try await withTaskCancellationHandler(
+                    operation: { try await request.value }, onCancel: { request.cancel() }
+                )
                 try Task.checkCancellation()
                 stillImage = image
                 frameRevision += 1
                 sourceSize = image.extent.size
+                requestViewerRedraw()
                 outcome = "ready"
             } catch where !Task.isCancelled {
                 previewLoadFailed = true
@@ -1542,7 +1739,7 @@ final class Workspace: ObservableObject {
         }
     }
 
-    private func loadVideo(_ url: URL, startingAt: Double? = nil) {
+    private func loadVideo(_ url: URL, startingAt: CMTime? = nil) {
         resetAudioPreview()
         previewLoadFailed = false
         let profile = LuttyProfiler.active
@@ -1564,21 +1761,45 @@ final class Workspace: ObservableObject {
                 }
                 let transform = try await track.load(.preferredTransform)
                 let size = try await track.load(.naturalSize)
-                let length = try await asset.load(.duration).seconds
+                let sourceLength = try await asset.load(.duration)
+                let length = sourceLength.seconds
                 let rate = Double(try await track.load(.nominalFrameRate))
-                let editedAsset = try await grade.timeline.asset(from: playable)
+                let timeline = grade.timeline
+                let editedAsset = try await timeline.asset(from: playable)
+                let playbackEnd = if startingAt != nil, timeline.changesPlayback {
+                    try await editedAsset.load(.duration)
+                } else {
+                    sourceLength
+                }
+                let descriptions = try await track.load(.formatDescriptions)
+                let pixelSettings = GradeEngine.videoPixelSettings(for: descriptions)
                 try Task.checkCancellation()
                 orientation = transform
                 videoFrameRate = rate.isFinite && rate > 0 ? rate : 30
                 sourceSize = CGRect(origin: .zero, size: size).applying(transform).size
                 sourceDuration = length.isFinite ? max(0, length) : 0
                 duration = grade.timeline.duration(sourceDuration: sourceDuration)
-                let output = AVPlayerItemVideoOutput(pixelBufferAttributes: GradeEngine.videoPixelSettings)
+                let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelSettings)
                 let item = AVPlayerItem(asset: editedAsset)
                 item.audioTimePitchAlgorithm = .spectral
                 item.add(output)
+                let pullDelegate = VideoOutputPullDelegate { [weak self] in
+                    Task { @MainActor in self?.requestViewerRedraw() }
+                }
+                videoOutputDelegate = pullDelegate
+                output.setDelegate(pullDelegate, queue: .main)
+                output.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
                 videoOutput = output
+                itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+                    guard observed.status == .readyToPlay else { return }
+                    Task { @MainActor in
+                        guard let self, self.player.currentItem === observed else { return }
+                        self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+                        self.requestViewerRedraw()
+                    }
+                }
                 player.replaceCurrentItem(with: item)
+                requestViewerRedraw()
                 outcome = "ready"
                 if preparingMatroska {
                     status = prepared.warnings.isEmpty ? url.lastPathComponent : prepared.warnings.joined(separator: " ")
@@ -1586,7 +1807,15 @@ final class Workspace: ObservableObject {
                 if let background { jobs.finish(background, detail: prepared.warnings.first) }
                 refreshAudioMix()
                 loadAudioWaveform(for: item)
-                if let time = startingAt ?? captureTargetTime { seek(to: time) }
+                if queuedSeek != nil {
+                    processSeek()
+                } else if let startingAt, startingAt.isNumeric {
+                    let time = playbackEnd.isNumeric && startingAt >= playbackEnd
+                        ? playbackEnd - CMTime(value: 1, timescale: 200) : startingAt
+                    queueSeek(to: max(.zero, time), precise: true)
+                } else if let captureTargetTime {
+                    seek(to: captureTargetTime)
+                }
                 endObservation = NotificationCenter.default.addObserver(
                     forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
                 ) { [weak self] _ in
@@ -1594,6 +1823,8 @@ final class Workspace: ObservableObject {
                         guard let self, self.player.currentItem === item else { return }
                         self.playing = false
                         self.playhead = self.duration
+                        self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+                        self.requestViewerRedraw()
                     }
                 }
             } catch {
@@ -1625,7 +1856,7 @@ final class Workspace: ObservableObject {
 
     func retryMatroska() {
         guard let selection, matroskaOpenFailed, MediaFormats.isMatroska(selection) else { return }
-        loadVideo(selection, startingAt: playhead)
+        loadVideo(selection, startingAt: TimelineEdits.roundedTime(playhead))
     }
 
     func frame(using engine: GradeEngine) -> CIImage? {
@@ -1773,6 +2004,8 @@ final class Workspace: ObservableObject {
         steppedPlayback?.cancel()
         steppedPlayback = nil
         player.pause()
+        videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+        requestViewerRedraw()
     }
 
     private func startTransport() {
@@ -1806,14 +2039,16 @@ final class Workspace: ObservableObject {
     func scrub(to seconds: Double, precise: Bool = false) {
         playhead = min(duration, max(0, seconds))
         seek(to: playhead, precise: precise)
+        if !playing { requestViewerRedraw() }
     }
 
     func seek(to seconds: Double, precise: Bool = true) {
         let bounded = min(max(0, seconds), max(0, duration - 0.005))
-        queueSeek(to: CMTime(seconds: bounded, preferredTimescale: 60_000), precise: precise)
+        queueSeek(to: TimelineEdits.roundedTime(bounded), precise: precise)
     }
 
     private func queueSeek(to time: CMTime, precise: Bool) {
+        guard time.isNumeric else { return }
         queuedSeek = (time, precise)
         processSeek()
     }
@@ -1821,7 +2056,8 @@ final class Workspace: ObservableObject {
     private func processSeek() {
         guard !seeking, let target = queuedSeek, let item = player.currentItem else { return }
         queuedSeek = nil
-        seeking = true
+        activeSeek = target.time
+        requestViewerRedraw()
         let profile = LuttyProfiler.active
         var sampledTrace: UInt64?
         if let profile {
@@ -1841,10 +2077,12 @@ final class Workspace: ObservableObject {
             }
             Task { @MainActor in
                 guard let self, self.player.currentItem === item else { return }
-                self.seeking = false
+                self.activeSeek = nil
                 if landed {
                     self.profileSeekWaitingForFrame = profileTrace
                 }
+                self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+                self.requestViewerRedraw()
                 if self.queuedSeek != nil {
                     self.processSeek()
                 } else if landed && self.playing && !self.scrubbing && self.steppedPlayback == nil {
@@ -1890,12 +2128,8 @@ final class Workspace: ObservableObject {
     }
 
     private func step(_ count: Int) {
-        let start = stepPosition ?? lastFrameTime ?? playhead
+        let start = stepPosition ?? TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
         stopTransport()
-        if grade.timeline.changesPlayback {
-            scrub(to: playhead + Double(count) / videoFrameRate, precise: true)
-            return
-        }
         accumulatedSteps += count
         guard stepTask == nil else { return }
         let revision = navigationRevision
@@ -1909,11 +2143,18 @@ final class Workspace: ObservableObject {
             while self.accumulatedSteps != 0, !Task.isCancelled {
                 let count = self.accumulatedSteps
                 self.accumulatedSteps = 0
-                guard let sample = try? await timeline.steppedTimestamp(from: position, by: count),
-                      !Task.isCancelled, self.navigationRevision == revision else { return }
-                position = sample.seconds
-                self.stepPosition = position
-                self.playhead = position
+                let sample: CMTime?
+                if self.grade.timeline.changesPlayback {
+                    sample = try? await self.grade.timeline.steppedEditedTime(
+                        from: position, by: count, using: timeline
+                    )
+                } else {
+                    sample = try? await timeline.steppedTimestamp(from: position.seconds, by: count)
+                }
+                guard let sample, !Task.isCancelled, self.navigationRevision == revision else { return }
+                position = sample
+                self.stepPosition = sample
+                self.playhead = sample.seconds
                 self.queueSeek(to: sample, precise: true)
             }
         }
@@ -2189,11 +2430,13 @@ final class Workspace: ObservableObject {
         zoom = min(8, max(0.15, max(crop.width * sourceSize.width / viewportSize.width,
                                      crop.height * sourceSize.height / viewportSize.height)))
         pan = .zero
+        requestViewerRedraw()
     }
 
     func fit() {
         pan = .zero
         zoom = 1
+        requestViewerRedraw()
     }
 
     private func edit(_ label: String, scope: EditScope, grade next: Grade, resetCuts: Bool = false) {
@@ -2222,6 +2465,9 @@ final class Workspace: ObservableObject {
         if original.picture != grade.picture { return ("Adjust Picture", .picture) }
         if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id {
             return ("Change Input Style", .styles)
+        }
+        if original.rendering != grade.rendering {
+            return ("Change Log Rendering", .styles)
         }
         if original.autoMode != grade.autoMode { return ("Change Auto", .styles) }
         return ("Edit Style Layers", .styles)
@@ -2377,6 +2623,7 @@ final class Workspace: ObservableObject {
             decision.autoAdjustment = nil
             if copyStyleInput && GradeEngine.isVideo(url) {
                 decision.input = grade.input
+                decision.rendering = grade.rendering
                 decision.technicalLook = grade.technicalLook
             }
             changes.append(.init(media: url, before: original, after: decision))
@@ -2519,7 +2766,7 @@ final class Workspace: ObservableObject {
         }
     }
 
-    private func loadLibrary() {
+    private func loadLibrary() async {
         do {
             snapshot = try LibraryStore.load()
             recentFolders = snapshot.recentFolders.map { URL(fileURLWithPath: $0) }
@@ -2536,7 +2783,7 @@ final class Workspace: ObservableObject {
                     missingFiles.append(URL(fileURLWithPath: path))
                 }
             }
-            add(snapshot.styles.map { URL(fileURLWithPath: $0) }, styleOnly: true)
+            await addAndWait(snapshot.styles.map { URL(fileURLWithPath: $0) }, styleOnly: true)
         } catch {
             status = error.localizedDescription
         }
@@ -2551,9 +2798,10 @@ final class Workspace: ObservableObject {
         let defaults = snapshot.inheritedDefaults?[file.path] ?? currentFolder.flatMap { snapshot.defaults[$0.path] }
         var result = Grade()
         result.layerStyles = importedLayerStyles
-        if GradeEngine.isVideo(file) {
-            result.input = defaults?.input.flatMap(InputProfile.init(rawValue:)) ?? MediaFiles.input(for: file)
-        }
+        result.input = PreviewMedia.defaultInput(
+            for: file,
+            inherited: defaults?.input.flatMap(InputProfile.init(rawValue:))
+        )
         result.autoMode = defaults?.auto.flatMap(AutoMode.init(rawValue:)) ?? .folderDefault
         return result
     }
@@ -2566,9 +2814,12 @@ final class Workspace: ObservableObject {
             return looks.first { styleFiles[$0.id]?.path == key }
         }
         var restored = Grade()
-        restored.input = InputProfile(rawValue: edit.input) ?? .display
+        if GradeEngine.isVideo(file) {
+            restored.input = InputProfile(rawValue: edit.input) ?? .display
+            restored.technicalLook = style(edit.technical)
+        }
+        restored.rendering = edit.rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         restored.look = style(edit.look)
-        restored.technicalLook = style(edit.technical)
         restored.strength = edit.strength
         restored.crop = FrameCrop(rawValue: edit.crop) ?? .original
         restored.cropRectangle = edit.rectangle
@@ -2594,7 +2845,8 @@ final class Workspace: ObservableObject {
             technical: styleToken(decision.technicalLook), strength: decision.strength, crop: decision.crop.rawValue,
             rectangle: decision.cropRectangle, auto: decision.autoMode.rawValue, picture: decision.picture,
             styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
-            audio: decision.audio.isNeutral ? nil : decision.audio)
+            audio: decision.audio.isNeutral ? nil : decision.audio,
+            rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue)
     }
 
     private func updateSavedDecision() {
@@ -2646,6 +2898,8 @@ final class Workspace: ObservableObject {
     }
 
     func clearPreviewCache() {
+        posterCache.clearEntries()
+        rawPreviewCache.clear()
         posters.reset()
         styleThumbnailGeneration += 1
         let generation = styleThumbnailGeneration
@@ -2687,6 +2941,12 @@ final class Workspace: ObservableObject {
     func refreshAuto() async {
         guard let selection else { return }
         let key = autoKey
+        if !needsAutoAnalysis {
+            loadedAutoKey = key
+            if grade.autoAdjustment != nil { grade.autoAdjustment = nil }
+            return
+        }
+        if hasCurrentAuto, grade.autoAdjustment != nil { return }
         if let cached = autoResults[key] {
             loadedAutoKey = key
             grade.autoAdjustment = cached
@@ -2697,7 +2957,7 @@ final class Workspace: ObservableObject {
         defer { profile?.record("auto.end", trace: trace, since: trace, outcome: Task.isCancelled ? "cancelled" : nil) }
         var settings = grade
         settings.autoAdjustment = nil
-        grade.autoAdjustment = nil
+        if grade.autoAdjustment != nil { grade.autoAdjustment = nil }
         let engine = previewEngine
         let task = Task.detached(priority: .utility) {
             try await engine.preparedGrade(for: selection, with: settings).autoAdjustment

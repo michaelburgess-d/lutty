@@ -356,3 +356,53 @@ public struct PreviewCache: Sendable {
         return try operation()
     }
 }
+
+/// Tracks poster eviction order while visible tiles hold pins.
+public struct PinnedLRUCache<Key: Hashable & Sendable>: Sendable {
+    private let capacity: Int
+    private var accessOrder: [Key] = []
+    private var pinnedCounts: [Key: Int] = [:]
+
+    public init(capacity: Int = 256) {
+        self.capacity = max(1, capacity)
+    }
+
+    public func contains(_ key: Key) -> Bool { accessOrder.contains(key) }
+    public func isPinned(_ key: Key) -> Bool { pinnedCounts[key] != nil }
+
+    public mutating func touch(_ key: Key) {
+        guard let index = accessOrder.firstIndex(of: key) else { return }
+        accessOrder.remove(at: index)
+        accessOrder.append(key)
+    }
+
+    public mutating func pin(_ key: Key) {
+        pinnedCounts[key, default: 0] += 1
+        touch(key)
+    }
+
+    public mutating func unpin(_ key: Key) -> [Key] {
+        guard let count = pinnedCounts[key] else { return [] }
+        pinnedCounts[key] = count == 1 ? nil : count - 1
+        return evictIfNeeded()
+    }
+
+    public mutating func insert(_ key: Key) -> [Key] {
+        if let index = accessOrder.firstIndex(of: key) { accessOrder.remove(at: index) }
+        accessOrder.append(key)
+        return evictIfNeeded()
+    }
+
+    /// Clears stored cache membership while preserving active pins.
+    public mutating func clearEntries() {
+        accessOrder.removeAll()
+    }
+
+    private mutating func evictIfNeeded() -> [Key] {
+        var evicted: [Key] = []
+        while accessOrder.count > capacity, let index = accessOrder.firstIndex(where: { !isPinned($0) }) {
+            evicted.append(accessOrder.remove(at: index))
+        }
+        return evicted
+    }
+}

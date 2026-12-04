@@ -101,8 +101,13 @@ final class GenerationWorkspace: ObservableObject {
         return true
     }
 
-    func openCleanup(source: URL, playhead: Double?, input: InputProfile = .display) {
-        let frame = playhead.map { GenerationReference.VideoFrame(seconds: $0, input: input) }
+    func openCleanup(source: URL, playhead: Double?, input: InputProfile = .display,
+                     rendering: LogRendering = .standard, technicalLUT: URL? = nil,
+                     exposure: Double = 0, warmth: Double = 0) {
+        let frame = playhead.map {
+            GenerationReference.VideoFrame(seconds: $0, input: input, rendering: rendering,
+                                           technicalLUT: technicalLUT, exposure: exposure, warmth: warmth)
+        }
         let selected = CleanupSource(file: source, frame: frame)
         cleanupSource = selected
         if selected.isVideo {

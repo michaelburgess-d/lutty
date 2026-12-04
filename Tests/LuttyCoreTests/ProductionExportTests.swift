@@ -108,14 +108,10 @@ import UniformTypeIdentifiers
         #expect(format.mediaSubType.rawValue == codec)
         let primaries = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries)
         #expect(primaries as? String == AVVideoColorPrimaries_ITU_R_709_2)
-        if destination == h264 {
-            let rate = try await video.load(.nominalFrameRate)
-            #expect(abs(Double(rate) - (plan.framesPerSecond ?? 0)) < 0.05)
-        } else {
-            let times = try await exportFrameTimes(asset)
-            #expect(times.count == sourceTimes.count)
-            #expect(zip(times, sourceTimes).allSatisfy { abs($0.seconds - $1.seconds) < 0.001 })
-        }
+        #expect(!plan.regridsFrameRate)
+        let times = try await exportFrameTimes(asset)
+        #expect(times.count == sourceTimes.count)
+        #expect(zip(times, sourceTimes).allSatisfy { abs($0.seconds - $1.seconds) < 0.001 })
         let audio = try #require(try await asset.loadTracks(withMediaType: .audio).first)
         #expect(try await audio.load(.timeRange).duration.seconds > 3.9)
         let soundFormat = try #require(try await audio.load(.formatDescriptions).first)
