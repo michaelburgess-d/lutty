@@ -173,7 +173,7 @@ ASCII mockup (`LuttyWorkspaceSplit`, left `LuttyWorkspacePage` + right 378 pt in
 |                                                                |                                          |
 | BUILT-IN & APPLE FRAMEWORKS                                    | ---------------------------------------- |
 | +------------------------------------------------------------+ | On-Device Privacy                        |
-| | Voice Denoise (RNNoise v0.2)          1.4 MB [BSD-3-Cl.]   | | Models are fetched only from pinned    |
+| | Voice Denoise (RNNoise v0.2)          2.85 MB [BSD-3-Cl.]   | | Models are fetched only from pinned    |
 | | Audio Denoise · Bundled in app                             | | HTTPS URLs and verified by SHA-256.    |
 | +------------------------------------------------------------+ |                                          |
 | | Apple Vision, Audio & VideoToolbox      OS   [macOS API]   | |                                          |
@@ -266,7 +266,7 @@ Use these IDs in model receipts, CLI and cache records. Publish enabled entries 
 | `apple-sound` | 21 and B7. [Sound Isolation](https://developer.apple.com/documentation/audiotoolbox/kaudiounitsubtype_ausoundisolation) · [Sound Analysis](https://developer.apple.com/documentation/soundanalysis/snclassifysoundrequest) | Apple SDK and OS assets | 0 MB. System-managed compute. | Voice isolation macOS 13+ and system sound classification 12+. Check component and format. Existing Audio tools on failure. |
 | `apple-videotoolbox` | 40, 41, 42, 52. [VideoToolbox frame processing](https://developer.apple.com/documentation/videotoolbox/frame-processing) | Apple SDK and system-managed weights | Full-quality SR may require an Apple asset of unpublished size. System-managed compute. | v15.4 FRC, motion blur and optical flow. v26 low-latency effects, temporal denoise and general SR. Per-configuration gates. Blend/cadence, Vision flow, spatial denoise and Lanczos respectively. |
 | `apple-speech` | 20. [SpeechAnalyzer](https://developer.apple.com/documentation/speech/speechanalyzer) · [SFSpeechRecognizer](https://developer.apple.com/documentation/speech/sfspeechrecognizer) | Apple SDK and system-managed weights | Locale assets of unpublished size. System-managed compute. | v26 SpeechAnalyzer/Transcriber plus locale and device support. On-device-only legacy recognizer on eligible v14+ systems or manual editing. |
-| `rnnoise` | B7/B12, existing bundled component. [Xiph RNNoise](https://github.com/xiph/rnnoise) | BSD-3-Clause in the vendored Xiph code and generated model sources | About 1.4 MB compiled weights, bundled. Native C SIMD. | macOS 14+, spectral fallback. |
+| `rnnoise` | B7/B12, existing bundled component. [Xiph RNNoise](https://github.com/xiph/rnnoise) | BSD-3-Clause in the vendored Xiph code and generated model sources | 2,849,789 compressed bytes in the bundled rnnoise-model.lzfse resource. Native C SIMD. | macOS 14+, spectral fallback. |
 | `sam2.1-small` | 10, **Subject Masks**. [Apple conversion and packages](https://huggingface.co/apple/coreml-sam2.1-small) · [Meta code](https://github.com/facebookresearch/sam2) · [Meta checkpoint](https://huggingface.co/facebook/sam2.1-hiera-small) | Apache-2.0 code and weights | ≈94 MB download. Three FP16 Core ML image components. `.all`. | Target macOS 14, verify published spec or re-export. Vision foreground instance when suitable, otherwise Brush. |
 | `depth-anything-v2-small` | 11, **Depth Effects**. [Upstream checkpoints and terms](https://github.com/DepthAnything/Depth-Anything-V2#license) · [Apple package](https://huggingface.co/apple/coreml-depth-anything-v2-small) | Apache-2.0 code and Small weights | ≈49.8 MB download. Apple FP16 ML Program. `.all`. | Target macOS 14, verify or convert pinned source. Keep depth effects off until the map is available. |
 | `whisper-large-v3-turbo-q4` | 20, **Speech Transcription**. [WhisperKit](https://github.com/argmaxinc/argmax-oss-swift) · [OpenAI licence](https://github.com/openai/whisper#license) · [Argmax artifacts](https://huggingface.co/argmaxinc/whisperkit-coreml/tree/0f63a7800b00dd0226abd051b906c246e1907482) | MIT runtime, upstream weights and Argmax release | 645.7 MB unpacked at the pinned revision. Compiled Core ML components and local tokenizer. Verify actual quantization in receipt. ANE-eligible encoder and vendor decoder defaults. | macOS 14+ Apple silicon for Lutty. Apple Speech or manual edits on other machines. |
@@ -352,10 +352,7 @@ Lutty runs Core ML and Apple framework inference through the system SDK on macOS
   "allowedHosts": [
     "github.com",
     "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-    "huggingface.co",
-    "cdn-lfs-us-1.hf.co",
-    "cdn-lfs.hf.co"
+    "release-assets.githubusercontent.com"
   ],
   "models": [
     {
@@ -408,7 +405,7 @@ Lutty runs Core ML and Apple framework inference through the system SDK on macOS
 ```
 
 Supported `delivery` values:
-- `"bundled"` — shipped inside `Lutty.app/Contents/Resources/Models/<id>/<version>/` (or compiled directly into binary like `CRNNoise`, marked `"embeddedBinary"`). Policy: **only models `< ~20 MB` compiled**, with a **hard total bundled ML ceiling of `25 MB`** across the entire app bundle.
+- `"bundled"` — shipped inside `Lutty.app/Contents/Resources/Models/<id>/<version>/` (the existing RNNoise resource ships in `Lutty_CRNNoise.bundle` with the app and CLI). Policy: **only models `< ~20 MB` compiled**, with a **hard total bundled ML ceiling of `25 MB`** across the entire app bundle.
 - `"download"` — downloaded on first use or via `Settings › Models` / `lutty-cli models fetch`.
 - `"system"` — OS-provided Apple framework (`apple-vision`, `apple-sound`, `apple-videotoolbox`, `apple-speech`); shown in `Settings › Models` for transparency with macOS/hardware availability status, never downloaded by `ModelStore`.
 
@@ -950,7 +947,7 @@ Each stage is PR-sized, independently testable, and shippable without waiting on
 ## Risks and open questions
 
 1. **Hosting & CDN durability for pinned model archives**:
-   Upstream Hugging Face repositories can rename files or rate-limit anonymous downloads. **Recommendation**: mirror converted/packaged archives as versioned GitHub Release assets under `michaelburgess-d/lutty` (e.g. tag `models-v1`, matching the existing `release.sh` host) with `huggingface.co` as an optional fallback host only for unmodified official Apple/Argmax artifacts, all strictly verified by SHA-256. GitHub Releases caps individual assets at 2 GB, which comfortably fits every model in the catalogue (largest current source folder is `whisper-large-v3-turbo-q4` at approximately 646 MB before packaging).
+   Publish versioned model archives as Lutty GitHub Release assets with pinned SHA-256 digests. The upstream sources in the inventory establish provenance. Runtime downloads use the release assets.
 2. **Checkpoint release decisions.** Plans 21, 30 and 50 describe the source rights and approval gates for SCNet Base, TransNetV2 and the DataComp-XL OpenCLIP checkpoint. Keep them out of Download All until their gates pass. Demucs checkpoints are excluded by the author’s scientific-use terms. [Demucs maintainer](https://github.com/facebookresearch/demucs/issues/327) · [MUSDB18-HQ terms](https://zenodo.org/records/3338373)
 3. **Build flags and runtime qualification.** Verify each SDK probe and platform fallback. The current local environment exposes CLT Swift 6.4 with SDK 27. Project documentation pins neither a full Xcode version nor a specific SDK. Build and hardware qualification on the older SDKs remains an implementation gate.
 4. **Manifest bytes and notices.** Generate exact archive sizes, version and hashes from the pinned artifacts. The catalogue and index estimate download planning totals. Keep Apple-managed assets separate.

@@ -9,15 +9,15 @@ The first implementation measures coherent luminance steps along nearly horizont
 The design below also describes follow-up work, including candidate cycling, model-assisted outpainting, stabilization and subject tracking. The larger fixture corpus and real-photo tuning are pending.
 
 
-Status: scope approved on 3 December 2026, covering the geometry controls, Auto Frame, the vignette move and every item under [Approved additions](#approved-additions). Nothing in this file is implemented yet. It follows the conventions of [NEXT-FEATURES.md](NEXT-FEATURES.md): design decisions first, then stages, then the CLI contract and verification.
+Status: scope approved on 3 December 2026, covering the geometry controls, Auto Frame, the vignette move and every item under [Approved additions](#approved-additions). The comparison below records the pre-implementation baseline on that date. The Worktree implementation section above records progress. It follows the conventions of [NEXT-FEATURES.md](NEXT-FEATURES.md): design decisions first, then stages, then the CLI contract and verification.
 
-## Current coverage and target
+## December 3 baseline and approved target
 
-Lutty's framing today is an axis-aligned crop. `Grade` stores a `FrameCrop` aspect and an optional normalized `cropRectangle` (`Grade.swift:78`), and `GradeEngine.render` cuts that rectangle out after the style layers (`Grade.swift:150`). There is no rotation, flip, straighten, perspective or stretch anywhere in the edit model. The only rotation Lutty applies is the source's own orientation tag.
+At the baseline Lutty supported an axis-aligned crop. `Grade` stores a `FrameCrop` aspect and an optional normalized `cropRectangle` (`Grade.swift:78`), and `GradeEngine.render` cuts that rectangle out after the style layers (`Grade.swift:150`). There is no rotation, flip, straighten, perspective or stretch anywhere in the edit model. The only rotation Lutty applies is the source's own orientation tag.
 
 The comparison below uses the crop screen in iPhone Photos as the reference. Apple's guide documents crop handles and pinch, aspect presets with a lock, Rotate, Flip, and a slider to straighten or tilt vertically or horizontally. It documents no automatic framing button and no stretch. [Apple crop, rotate, flip and straighten guide](https://support.apple.com/guide/iphone/crop-rotate-flip-straighten-photos-videos-iph0f3ebb1dd/ios)
 
-| Control on a phone crop screen | Lutty today | Planned |
+| Control on a phone crop screen | December 3 baseline | Planned |
 |---|---|---|
 | Rotate by 90° | None | **Rotate Left** and **Rotate Right** buttons. Lossless for the picture. |
 | Flip (mirror) | None | **Flip Horizontal** and **Flip Vertical** buttons. Lossless. |

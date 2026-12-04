@@ -12,7 +12,7 @@ Start with the recovered engine. The next implementation work is to expose it th
 
 The local branch `recovery/unify-core-20261203` contains commit `c07c9f1292201d0ae78eb8d9817c50a2b40c47ec` on base `85d5a35`. Its diff contains 11 files in `Sources/LuttyCore/Unify/` and two files in `Tests/LuttyCoreTests/`. It has an isolated checkout at `~/Library/Caches/lutty-unify-recovery-20261203`. The primary checkout also contained the same files as untracked work, alongside other active edits to the app, CLI and test harness. For integration in the primary checkout, compare those files with the recovery branch first. Preserve existing edits when modifying shared files.
 
-To resume in a fresh checkout using the recovered commit:
+The original recovery used these commands at the named commit. For current verification, follow AGENTS.md and run `Scripts/test.sh all --filter Unify` in the shared worktree.
 
 ```sh
 git worktree add -b feature/unify ../lutty-unify c07c9f1292201d0ae78eb8d9817c50a2b40c47ec
@@ -24,7 +24,7 @@ The original design and the exact core implementation brief are in the [parent c
 
 ## Verified checkpoint on 4 December
 
-In the isolated recovery checkout, all 32 Unify tests passed. The default full run exceeded a 45-second deadline. A process sample captured multiple media tests waiting in AVFoundation sample-buffer reads, including existing tests and the new Unify tests. Running `swift test --skip-build --no-parallel` explicitly passed all 114 tests in 17.716 seconds. Use that command as the repeatable baseline. As a separate integration check, compare a bounded default run against the release base under the same load to narrow down the parallel stall. [Recovery record and logs](../lutty-unify-recovery-20261203/README.md)
+In the isolated recovery checkout, all 32 Unify tests passed. The default full run exceeded a 45-second deadline. A process sample captured multiple media tests waiting in AVFoundation sample-buffer reads, including existing tests and the new Unify tests. Running `swift test --skip-build --no-parallel` explicitly passed all 114 tests in 17.716 seconds. That measurement used the test products already built at the recovery checkpoint. As a separate integration check, compare a bounded default run against the release base under the same load to narrow down the parallel stall. [Recovery record and logs](../lutty-unify-recovery-20261203/README.md)
 
 ## Plan 1 — CLI and first end-to-end export
 
