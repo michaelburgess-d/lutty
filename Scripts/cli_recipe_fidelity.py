@@ -114,6 +114,17 @@ def target_crop_variants(cli, root):
         r, _, b = pixels(output)[6:9]
         assert (r > 180) == red and (b > 180) == blue, (key, r, b)
 
+    # Crop recipes can still edit framing while the target's existing creative style is offline.
+    lut = root / "offline.cube"
+    lut.write_text(SWAP_CUBE)
+    cli.call("look", "import", lut)
+    cli.call("look", "select", lut, "--strength", "0.4")
+    lut.unlink()
+    cli.call("edit", "recipe", "--recipe-file", recipe)
+    grade = cli.call("grade", "show")
+    assert grade["look"] == str(lut) and grade["strength"] == 0.4, grade
+    assert grade["crop"] == "16:9" and grade["cropVariants"] == variants, grade
+
 
 def creative_slot_scene_exposure(cli, root):
     """F6: saving and applying a recipe keeps the creative slot, so a darktable exposure stays on scene light."""

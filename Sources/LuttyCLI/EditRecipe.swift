@@ -46,14 +46,34 @@ struct EditRecipe {
         if let portable {
             // As the app does: the recipe applies to the target's own grade, which keeps everything outside the
             // recipe's groups, and saved per-aspect crops when the recipe's crop has none.
-            var grade = try portable.prepared.applying(to: input.grade(library: state.styleURLs))
+            var target = input
+            if !portable.prepared.runsAutoFrame || portable.groups.contains(.styles) {
+                // Metadata edits and replacement styles do not read the previous creative LUTs.
+                target.look = nil
+                target.styleLayers = nil
+            }
+            if !portable.prepared.runsAutoFrame { target.inputLut = nil }
+            var grade = try portable.prepared.applying(to: target.grade(library: state.styleURLs))
             if portable.prepared.runsAutoFrame {
                 grade = try await GradeEngine().autoFramed(grade, source: URL(fileURLWithPath: file))
             }
-            var decision = try Decision(edited: grade, source: input)
-            if portable.groups.contains(.crop), grade.crop == .original, grade.cropRectangle != nil {
-                decision.crop = "free"
+            let edited = try Decision(edited: grade, source: input)
+            var decision = input
+            if portable.groups.contains(.styles) {
+                decision.look = edited.look
+                decision.styleLayers = edited.styleLayers
+                decision.strength = edited.strength
             }
+            if portable.groups.contains(.crop) {
+                decision.crop = grade.crop == .original && grade.cropRectangle != nil ? "free" : edited.crop
+                decision.rectangle = edited.rectangle
+                decision.cropVariants = edited.cropVariants
+                decision.customCropRatio = edited.customCropRatio
+                decision.geometry = edited.geometry
+            }
+            if portable.groups.contains(.auto) { decision.auto = edited.auto }
+            if portable.groups.contains(.picture) { decision.picture = edited.picture }
+            if portable.groups.contains(.audio) { decision.audio = edited.audio }
             return decision
         }
         var result = input
