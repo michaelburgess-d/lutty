@@ -334,14 +334,16 @@ def cancel(cli, root):
     command = [cli.binary, "--json", "unify", "run", str(output), str(bright), str(dark), "--options", options]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     deadline = time.monotonic() + 60
-    while not list(root.glob(".lutty-*")) and process.poll() is None and time.monotonic() < deadline:
+    # Interrupt once the encoder has created its movie inside the private staging folder.
+    while not list(root.glob(".lutty-*/movie.mp4")) and process.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
     assert process.poll() is None, "the render finished before it could be interrupted"
     process.send_signal(signal.SIGINT)
     stdout, _ = process.communicate(timeout=60)
     envelope = loads(stdout)
     assert process.returncode == 1 and envelope["error"]["code"] == "E_CANCELLED", (process.returncode, envelope)
-    assert not output.exists() and not list(root.glob(".lutty-*")), list(root.iterdir())
+    assert not output.exists() and not [entry for entry in os.listdir(root) if entry.startswith(".lutty-")], \
+        list(root.iterdir())
 
 
 def scenarios():

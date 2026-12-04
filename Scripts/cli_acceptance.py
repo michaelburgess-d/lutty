@@ -387,7 +387,8 @@ def preset(cli, root, identifier):
     assert abs(float(media["duration"]) - 4) < 0.1
     assert media["color_space"] == "bt709"
     if identifier.startswith("instagram"):
-        assert media["r_frame_rate"] == "30/1"
+        # Instagram keeps a 23.976 to 30 fps source cadence. The 24 fps chart must not be resampled to 30.
+        assert media["r_frame_rate"] == probe(CHART)["r_frame_rate"] == "24/1", media["r_frame_rate"]
 
 
 def high_def_still(cli, root):
@@ -854,7 +855,8 @@ def workflow_frame_capture(cli, root):
     cli.call("timeline", "delete", removed, "--keep-gap")
     gap = root / "gap.png"
     cli.call("export", "frame", gap, "--time", 1.5)
-    assert max(rgb_frame(gap)) == 0
+    # 8-bit captures carry ±1 LSB TPDF dither, so a black gap may read 1.
+    assert max(rgb_frame(gap)) <= 1
     cli.call("edit", "recipe", dumps({"textOverlays": [{"preset": "color-card", "start": 1, "end": 2}]}))
     title = root / "title.jpg"
     cli.call("export", "frame", title, "--time", 1.5)

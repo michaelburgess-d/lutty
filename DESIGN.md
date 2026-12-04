@@ -165,10 +165,10 @@ Preset cards, each named for the use case, with the concrete result under the na
 
 | Preset | Still | Video | Pixels | Other |
 |---|---|---|---|---|
-| Instagram Feed | JPEG q 0.85, sRGB | H.264 High, ~8 Mbps, AAC 160 kbps, 30 fps | 1080×1350, default crop 4:5 | MP4 for video |
-| Instagram Story | JPEG q 0.85 | H.264 High, ~10 Mbps, AAC 160 kbps, 30 fps | 1080×1920, default crop 9:16 | Warn if duration exceeds 90 s. The whole clip is exported. |
-| YouTube 1080p | n/a, hidden for stills | H.264 High, yuv420p, AAC 320 kbps, Rec.709 | 1920×1080, default crop 16:9 | Keep 24, 25, or 30 fps. Other rates become 30. |
-| YouTube 4K | n/a | H.264 High, ~45 Mbps, AAC 320 kbps, Rec.709 | 3840×2160, default crop 16:9 | Keep 24, 25, 30, 50, or 60. Otherwise 30. |
+| Instagram Feed | JPEG q 0.85, sRGB | H.264 High, ~8 Mbps, AAC 160 kbps, source rate up to 30 fps | 1080×1350, default crop 4:5 | MP4 for video |
+| Instagram Story | JPEG q 0.85 | H.264 High, ~10 Mbps, AAC 160 kbps, source rate up to 30 fps | 1080×1920, default crop 9:16 | Warn if duration exceeds 90 s. The whole clip is exported. |
+| YouTube 1080p | n/a, hidden for stills | H.264 High, yuv420p, AAC 320 kbps, Rec.709 | 1920×1080, default crop 16:9 | Keep the source rate up to 30 fps, including 23.976 and 29.97. Faster sources drop to a whole fraction of their rate. |
+| YouTube 4K | n/a | H.264 High, ~45 Mbps, AAC 320 kbps, Rec.709 | 3840×2160, default crop 16:9 | Keep the source rate up to 60 fps, including NTSC rates. Faster sources drop to a whole fraction of their rate. |
 | WhatsApp | JPEG q 0.75, long edge 1280 | H.264, ~2.5 Mbps, AAC 96 kbps, long edge 1280 | Original aspect | If the estimated video size exceeds 16 MB, drop the video bitrate to 1.2 Mbps once and show the estimate. |
 | WhatsApp 480p | — | H.264, ~1 Mbps, AAC 64 kbps, up to 854 × 480 or its portrait equivalent | Original aspect | Smaller video preset. Keeps source dimensions when they already fit. Drops the bitrate to 0.5 Mbps for clips expected to exceed 16 MB. |
 | High-def image | 16-bit TIFF (ZIP) and a JPEG q 0.95 sibling | n/a, hidden for video | Cropped source pixel size | Copy EXIF where ImageIO can. |
