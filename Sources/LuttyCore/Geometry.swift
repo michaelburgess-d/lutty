@@ -377,14 +377,15 @@ public struct PictureFraming: Sendable {
     // MARK: Rendering
 
     /// Optional corrections for optical vignetting and colour fringing, in source coordinates.
-    /// They belong ahead of the colour edits, on the normalized picture.
-    public func applyLensCorrections(to image: CIImage, removeVignetting: Bool, removeFringing: Bool) -> CIImage {
+    /// They belong ahead of the colour edits, on the normalized picture. `sourceScale` is the size of `image`
+    /// relative to the source it was reduced from: 1 at full resolution, 0.25 for a quarter-size preview.
+    public func applyLensCorrections(to image: CIImage, removeVignetting: Bool, removeFringing: Bool,
+                                     sourceScale: CGFloat = 1) -> CIImage {
         var result = image
         let extent = image.extent
         guard !extent.isInfinite, !extent.isEmpty else { return result }
         if removeFringing, let kernel = Self.fringingRemovalKernel {
-            // The scale a fringe is judged at follows the picture, so previews match exports.
-            let scale = max(1.5, hypot(extent.width, extent.height) * 0.0006)
+            let scale = Self.fringeScale(diagonal: hypot(extent.width, extent.height), sourceScale: sourceScale)
             let reach = 4 * scale
             let soft = result.clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: scale]).cropped(to: extent)
@@ -398,6 +399,18 @@ public struct PictureFraming: Sendable {
             ]) ?? result
         }
         return result
+    }
+
+    /// The blur radius, in pixels of the picture being graded, at which fringing removal judges a fringe: 0.06% of
+    /// the source's diagonal and at least 1.5 source pixels, shrunk with the picture, and never under half a pixel.
+    /// At full resolution this is max(1.5, 0.0006 x diagonal), unchanged. A reduced preview therefore removes the
+    /// same share of a fringe as the export does before it is shrunk. A floor in preview pixels over-corrected:
+    /// on a 4800 x 3200 board with 0.15% lateral CA, a quarter-size preview left 0.16 of the fringe colour where
+    /// the shrunk export left 0.53; judged in source pixels it leaves 0.50. Below about 0.5 px the kernel's
+    /// one-pixel slope cannot see an edge, so a 260 px card would remove nothing.
+    static func fringeScale(diagonal: CGFloat, sourceScale: CGFloat) -> CGFloat {
+        let ratio = sourceScale.isFinite && sourceScale > 0 ? min(1, sourceScale) : 1
+        return max(0.5, max(1.5, diagonal / ratio * 0.0006) * ratio)
     }
 
     /// Transform an image whose extent is `source` onto the canvas. Pixels outside the picture are transparent.
@@ -1008,15 +1021,21 @@ public extension Grade {
 public enum PictureMetadata {
     /// Read 35 mm-equivalent focal length from EXIF metadata when available.
     public static func focalLength35(for url: URL) -> Double? {
+        stillProperties(for: url).focalLength35
+    }
+
+    /// Read the dimensions and focal length together when loading a reduced still.
+    public static func stillProperties(for url: URL) -> (longEdge: CGFloat?, focalLength35: Double?) {
         guard !GradeEngine.isVideo(url),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] else { return nil }
-        if let value = (exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber)?.doubleValue,
-           value.isFinite, PictureGeometry.focalLengthRange.contains(value) {
-            return value
-        }
-        return nil
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), nil)
+                as? [CFString: Any] else { return (nil, nil) }
+        let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+        let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+        let edge = max(width, height)
+        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let focal = (exif?[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber)?.doubleValue
+        return (edge > 0 ? edge : nil, focal.flatMap { PictureGeometry.focalLengthRange.contains($0) ? $0 : nil })
     }
 
     /// Detect non-square pixel aspect ratio (SAR) declared by a video container when decoded frames do not already apply it.

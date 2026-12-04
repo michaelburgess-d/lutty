@@ -15,6 +15,8 @@ actor StyleThumbnailRenderer {
     private lazy var reference = Self.makeReference()
     private let images = NSCache<NSString, CGImage>()
     private var currentPhoto: Photo?
+    /// The size of `currentPhoto` relative to the photo it was reduced from.
+    private var currentPhotoScale: CGFloat = 1
     private var cacheGeneration = 0
 
     init() {
@@ -37,21 +39,24 @@ actor StyleThumbnailRenderer {
         let profile = LuttyProfiler.active
         let started = profile.map { _ in DispatchTime.now().uptimeNanoseconds }
         defer { profile?.record("styles.thumbnail", since: started, page: "looks") }
-        guard let source = photo.flatMap({ photoReference($0) }) ?? reference else { return nil }
+        guard let source = photo.flatMap({ photoReference($0) }) ?? reference.map({ (image: $0, scale: CGFloat(1)) })
+        else { return nil }
         var grade = Grade()
         grade.autoMode = .off
         grade.look = look
         grade.strength = 1
         if let photo { grade.input = photo.input }
-        let graded = engine.render(source, with: grade)
+        // The card is graded at its own small size, so lens corrections judge detail in the photo's pixels, as an
+        // export of the photo shrunk to the card would.
+        let graded = engine.render(source.image, with: grade, sourceScale: source.scale)
         guard let image = engine.context.createCGImage(graded, from: graded.extent,
                                                        format: .RGBA8, colorSpace: GradeEngine.sRGB) else { return nil }
         images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
 
-    private func photoReference(_ photo: Photo) -> CIImage? {
-        if let currentPhoto, currentPhoto.revision == photo.revision { return currentPhoto.image }
+    private func photoReference(_ photo: Photo) -> (image: CIImage, scale: CGFloat)? {
+        if let currentPhoto, currentPhoto.revision == photo.revision { return (currentPhoto.image, currentPhotoScale) }
         let size = photo.image.extent.size
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
         let resized = PreviewMedia.scaled(photo.image, longEdge: 260)
@@ -59,7 +64,8 @@ actor StyleThumbnailRenderer {
                                                         format: .RGBA8, colorSpace: GradeEngine.sRGB) else { return nil }
         let image = CIImage(cgImage: bitmap)
         currentPhoto = Photo(revision: photo.revision, image: image)
-        return image
+        currentPhotoScale = min(1, max(image.extent.width / size.width, image.extent.height / size.height))
+        return (image, currentPhotoScale)
     }
 
     /// An original canyon scene with warm peach tones, cool shadows, saturated

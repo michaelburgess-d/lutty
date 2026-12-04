@@ -369,7 +369,9 @@ extension Workspace {
         if let message = messages.first {
             status = message
         } else {
-            status = "\(media.count) media files · \(looks.count) styles"
+            let fileLabel = media.count == 1 ? "file" : "files"
+            let styleLabel = looks.count == 1 ? "style" : "styles"
+            status = "\(media.count) media \(fileLabel) · \(looks.count) imported \(styleLabel)"
         }
     }
 
@@ -533,6 +535,7 @@ extension Workspace {
         lastPixels = nil
         lastFrameTime = nil
         stillImage = nil
+        stillSourceScale = 1
         fullResolutionStillTask?.cancel()
         fullResolutionStillTask = nil
         fullResolutionStill = nil
@@ -573,13 +576,19 @@ extension Workspace {
                 let cache = rawPreviewCache
                 let request = Task.detached {
                     let opened = try cache.openStill(url, using: engine, lensCorrection: lensCorrection, input: input)
-                    return (opened, PictureMetadata.focalLength35(for: url))
+                    return (opened, PictureMetadata.stillProperties(for: url))
                 }
-                let (image, focal) = try await withTaskCancellationHandler(
+                let (image, properties) = try await withTaskCancellationHandler(
                     operation: { try await request.value }, onCancel: { request.cancel() }
                 )
                 try Task.checkCancellation()
-                detectedFocalLength35 = focal
+                detectedFocalLength35 = properties.focalLength35
+                let previewEdge = max(image.extent.width, image.extent.height)
+                if PreviewMedia.RawPreviewCache.isReducedPreview(image, for: url), let nativeEdge = properties.longEdge {
+                    stillSourceScale = min(1, previewEdge / nativeEdge)
+                } else {
+                    stillSourceScale = 1
+                }
                 stillImage = image
                 stillInput = input
                 frameRevision += 1

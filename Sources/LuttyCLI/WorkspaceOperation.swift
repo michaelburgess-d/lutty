@@ -153,8 +153,11 @@ struct WorkspaceOperation {
             guard let mode = AutoFrameMode(rawValue: command["mode"] ?? "auto") else {
                 throw CLIError.usage("Choose auto, level, frame, or compose.")
             }
-            guard let proposal = try await GradeEngine().suggestFrame(for: URL(fileURLWithPath: file), grade: grade, mode: mode) else {
-                return (["summary": "Framing already looks good.", "decision": try json(state.decision(file))], nil)
+            let advice = try await GradeEngine().frameAdvice(for: URL(fileURLWithPath: file), grade: grade, mode: mode)
+            guard let proposal = advice.suggestion else {
+                // Say why nothing was suggested: a face the crop would cut, frames that disagree, or nothing to fix.
+                let summary = advice.summary.isEmpty ? "Framing already looks good." : advice.summary
+                return (["summary": summary, "decision": try json(state.decision(file))], nil)
             }
             decision.geometry = proposal.geometry.isIdentity ? nil : proposal.geometry
             let rect = proposal.rectangle

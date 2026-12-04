@@ -360,29 +360,105 @@ enum StyleKernels {
                         dot(lms, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
                         dot(lms, vec3(-0.0041960863, -0.7034186147, 1.7076147010)));
         }
-        // How far a colour reaches from the neutral of its lightness toward the edge of [0, ceiling]:
-        // 1 on the gamut boundary.
-        float gamutUsage(vec3 c, float neutral, float ceiling) {
-            float usage = 0.0;
-            float low = min(c.r, min(c.g, c.b));
-            float high = max(c.r, max(c.g, c.b));
-            if (low < neutral) { usage = max(usage, (neutral - low) / max(neutral, 0.0000001)); }
-            if (high > neutral) { usage = max(usage, (high - neutral) / max(ceiling - neutral, 0.0000001)); }
-            return usage;
+        // q.x + q.y s + q.z s^2 + q.w s^3.
+        float cubicAt(vec4 q, float s) {
+            return q.x + s * (q.y + s * (q.z + s * q.w));
         }
-        // How far the colour reaches toward the boundary when its Oklab chroma is scaled by s.
-        float chromaReach(vec3 cones, float lightness, float s, float neutral, float ceiling) {
-            return gamutUsage(conesToLinear(mix(vec3(lightness), cones, s)), neutral, ceiling);
-        }
-        // One bisection step on (in gamut, out of gamut) chroma scales.
-        vec2 boundaryStep(vec2 range, vec3 cones, float lightness, float neutral, float ceiling) {
+        // One bisection step on (inside, outside) ends of a face crossing.
+        vec2 crossingStep(vec4 q, vec2 range) {
             float middle = 0.5 * (range.x + range.y);
-            return chromaReach(cones, lightness, middle, neutral, ceiling) > 1.0
-                ? vec2(range.x, middle) : vec2(middle, range.y);
+            return cubicAt(q, middle) < 0.0 ? vec2(range.x, middle) : vec2(middle, range.y);
+        }
+        // The in-gamut end of the face crossing between inside (q >= 0) and outside (q < 0), by 16 bisection
+        // steps; inside itself when it is already outside, as for a colour that sits on the face.
+        float faceCrossing(vec4 q, float inside, float outside) {
+            if (cubicAt(q, inside) < 0.0) { return inside; }
+            vec2 range = vec2(inside, outside);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+                range = crossingStep(q, range);
+            return range.x;
+        }
+        // The chroma scale at which the hue line leaves one gamut face, at most end. q is the room left to the
+        // face as a cubic in the chroma scale: 1 at the neutral and negative past the face.
+        float faceBoundary(vec4 q, float end) {
+            // Critical points of q, by the cancellation-free quadratic formula. Only those in (1, 2 end) matter.
+            float minimum = -1.0;
+            float maximum = -1.0;
+            float a = 3.0 * q.w;
+            float b = 2.0 * q.z;
+            float discriminant = b * b - 4.0 * a * q.y;
+            if (discriminant > 0.0) {
+                float rooted = sqrt(discriminant);
+                float root = -0.5 * (b < 0.0 ? b - rooted : b + rooted);
+                float first = abs(a) > 1e-12 ? root / a : -1.0;
+                float second = abs(root) > 1e-12 ? q.y / root : -1.0;
+                if (first > 1.0 && first < 2.0 * end) {
+                    if (q.z + 3.0 * q.w * first > 0.0) { minimum = first; } else { maximum = first; }
+                }
+                if (second > 1.0 && second < 2.0 * end) {
+                    if (q.z + 3.0 * q.w * second > 0.0) { minimum = second; } else { maximum = second; }
+                }
+            }
+            // (CIKL cannot negate a call result directly.)
+            float depth = 0.0 - cubicAt(q, minimum);
+            if (minimum > 1.0 && depth > 0.0) {
+                // A dip past the face: its first exit, faded toward the next exit as the dip gets shallow.
+                float leave = faceCrossing(q, maximum > 1.0 && maximum < minimum ? maximum : 1.0, minimum);
+                if (maximum > minimum && cubicAt(q, maximum) < 0.0) { return min(end, leave); }
+                float next = end;
+                if (maximum > minimum && maximum < end && cubicAt(q, end) < 0.0) {
+                    next = faceCrossing(q, maximum, end);
+                }
+                float fade = 1.0 - smoothstep(0.0, 0.05, depth);
+                return min(end, leave + max(0.0, next - leave) * fade);
+            }
+            if (cubicAt(q, end) >= 0.0) { return end; }
+            return faceCrossing(q, maximum > 1.0 && maximum < end ? maximum : 1.0, end);
+        }
+        // Where scaling Oklab chroma by s takes a colour out of [0, ceiling] in linear light, searched up to end.
+        // Along the hue line each linear channel is a cubic in s, so a channel can dip past a face and come back.
+        // The boundary is the first exit, but a dip that reaches less than 5% of the room to the face past it
+        // fades toward the next exit, so the boundary moves continuously where the hue line grazes a face.
+        float chromaBoundary(vec3 cones, float lightness, float neutral, float ceiling, float end) {
+            vec3 d = cones - vec3(lightness);
+            vec3 p1 = 3.0 * lightness * lightness * d;
+            vec3 p2 = 3.0 * lightness * d * d;
+            vec3 p3 = d * d * d;
+            float low = 1.0 / max(neutral, 0.0000001);
+            float high = 1.0 / max(ceiling - neutral, 0.0000001);
+            vec3 red = vec3(4.0767416621, -3.3077115913, 0.2309699292);
+            vec3 green = vec3(-1.2684380046, 2.6097574011, -0.3413193965);
+            vec3 blue = vec3(-0.0041960863, -0.7034186147, 1.7076147010);
+            vec3 r = vec3(dot(red, p1), dot(red, p2), dot(red, p3));
+            vec3 g = vec3(dot(green, p1), dot(green, p2), dot(green, p3));
+            vec3 bl = vec3(dot(blue, p1), dot(blue, p2), dot(blue, p3));
+            float boundary = end;
+            boundary = min(boundary, faceBoundary(vec4(1.0, r * low), end));
+            boundary = min(boundary, faceBoundary(vec4(1.0, -r * high), end));
+            boundary = min(boundary, faceBoundary(vec4(1.0, g * low), end));
+            boundary = min(boundary, faceBoundary(vec4(1.0, -g * high), end));
+            boundary = min(boundary, faceBoundary(vec4(1.0, bl * low), end));
+            boundary = min(boundary, faceBoundary(vec4(1.0, -bl * high), end));
+            return boundary;
         }
         // Scales Oklab chroma at constant lightness and hue. A boost is compressed along the same hue line
         // with a C1 knee: past 80% of the largest in-gamut chroma (or the colour's own chroma, if further)
-        // it approaches the gamut boundary without crossing it. Existing chroma is never reduced.
+        // it approaches the gamut boundary without crossing it, except inside a faded shallow dip, where the
+        // result is clipped to [0, ceiling] by at most 5% of the room to that face. Existing chroma is never reduced.
         vec3 scaleChroma(vec3 encoded, float scale) {
             vec3 light = linearRGB(max(encoded, vec3(0.0)));
             vec3 cones = oklabCones(light);
@@ -391,34 +467,22 @@ enum StyleKernels {
             float neutral = lightness * lightness * lightness;
             float ceiling = max(1.0, max(light.r, max(light.g, light.b)));
             float s = scale;
-            if (scale > 1.0 && chromaReach(cones, lightness, scale / 0.8, neutral, ceiling) > 1.0) {
-                vec2 range = vec2(1.0, scale / 0.8);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                range = boundaryStep(range, cones, lightness, neutral, ceiling);
-                float boundary = range.x;
-                float knee = max(1.0, 0.8 * boundary);
-                if (scale > knee) {
-                    if (boundary - knee < 0.0001) {
-                        s = min(scale, boundary);
-                    } else {
-                        float over = (scale - knee) / (boundary - knee);
-                        s = knee + (boundary - knee) * over / (1.0 + over);
+            if (scale > 1.0) {
+                float reach = scale / 0.8;
+                float boundary = chromaBoundary(cones, lightness, neutral, ceiling, max(reach, 2.5));
+                if (boundary < reach) {
+                    float knee = max(1.0, 0.8 * boundary);
+                    if (scale > knee) {
+                        if (boundary - knee < 0.0001) {
+                            s = min(scale, boundary);
+                        } else {
+                            float over = (scale - knee) / (boundary - knee);
+                            s = knee + (boundary - knee) * over / (1.0 + over);
+                        }
                     }
                 }
             }
-            return displayRGB(max(vec3(0.0), conesToLinear(mix(vec3(lightness), cones, s))));
+            return displayRGB(clamp(conesToLinear(mix(vec3(lightness), cones, s)), 0.0, ceiling));
         }
         // Skin tones in OkLCh: hue 18-76 degrees with a moderate chroma-to-lightness ratio. The ratio is
         // constant under a change in exposure, so shaded and dark skin key like lit skin.

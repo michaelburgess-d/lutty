@@ -683,6 +683,7 @@ final class Workspace: ObservableObject {
     }
     var decodedFrame: (input: InputProfile, image: CIImage)?
     var stillImage: CIImage?
+    var stillSourceScale: CGFloat = 1
     /// The RAW still developed at full resolution, used where the viewer magnifies the reduced preview.
     var fullResolutionStill: (url: URL, lensCorrection: Bool, input: InputProfile, image: CIImage)?
     var fullResolutionStillTask: Task<Void, Never>?

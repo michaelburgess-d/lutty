@@ -301,9 +301,9 @@ extension Workspace {
         status = Self.autoFrameSearching
         autoFrameTask = Task {
             let analysis = Task.detached(priority: .userInitiated) {
-                try await engine.suggestFrame(for: asset, grade: settings, mode: mode)
+                try await engine.frameAdvice(for: asset, grade: settings, mode: mode)
             }
-            let outcome: Result<FrameSuggestion?, Error>
+            let outcome: Result<FrameAdvice, Error>
             do {
                 outcome = .success(try await withTaskCancellationHandler { try await analysis.value } onCancel: { analysis.cancel() })
             } catch {
@@ -317,9 +317,9 @@ extension Workspace {
                 if status == Self.autoFrameSearching { status = selection?.lastPathComponent ?? "" }
                 return
             }
-            let suggestion: FrameSuggestion?
+            let advice: FrameAdvice
             switch outcome {
-            case .success(let value): suggestion = value
+            case .success(let value): advice = value
             case .failure(let error):
                 reportCrop(error.localizedDescription)
                 return
@@ -331,7 +331,11 @@ extension Workspace {
                 reportCrop("Kept your newer crop edit.")
                 return
             }
-            guard let suggestion else { reportCrop("Framing already looks good."); return }
+            // Say why nothing was suggested: a face the crop would cut, frames that disagree, or nothing to fix.
+            guard let suggestion = advice.suggestion else {
+                reportCrop(advice.summary.isEmpty ? "Framing already looks good." : advice.summary)
+                return
+            }
             autoFrameUndo = settings
             cropRegion.geometry = suggestion.geometry
             cropRegion.rect = activeFraming.fit(suggestion.rectangle)

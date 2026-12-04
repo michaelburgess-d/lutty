@@ -679,7 +679,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       grade: workspace.showingTimelineGap ? workspace.gapGrade(from: grade) : grade,
                                       time: time, bounds: bounds, zoom: zoom, pan: pan,
                                       usesLanczos: usesLanczos, exportPlan: exportPlan,
-                                      showFullCanvas: workspace.cropEditing || workspace.brushEditing)
+                                      showFullCanvas: workspace.cropEditing || workspace.brushEditing,
+                                      sourceScale: workspace.isVideo || fullResolution ? 1 : workspace.stillSourceScale)
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {

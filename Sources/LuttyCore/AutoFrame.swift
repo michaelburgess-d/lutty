@@ -727,7 +727,8 @@ public extension GradeEngine {
         base.straighten = 0
         let measured = PictureFraming(source: source.extent, geometry: base)
         let corrected = measured.applyLensCorrections(to: source, removeVignetting: base.removeVignetting,
-                                                      removeFringing: base.removeFringing)
+                                                      removeFringing: base.removeFringing,
+                                                      sourceScale: source.extent.width / image.extent.width)
         let canvas = measured.apply(to: corrected).cropped(to: measured.canvas)
             .composited(over: CIImage(color: .clear).cropped(to: measured.canvas))
         guard let sample = FramingSample(image: canvas, context: context) else { return advice }

@@ -283,11 +283,14 @@ public struct ViewerRenderFrame: Sendable {
     public let pan: CGSize
     public let usesLanczos: Bool
     public let exportPlan: ProductionExport.Plan?
+    public let sourceScale: CGFloat
     public var showFullCanvas: Bool
 
     public init(source: CIImage?, grade: Grade, time: Double?, bounds: CGRect, zoom: Double, pan: CGSize,
-                usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false) {
+                usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false,
+                sourceScale: CGFloat = 1) {
         self.source = source
+        self.sourceScale = sourceScale
         self.grade = grade
         self.time = time
         self.bounds = bounds
@@ -301,7 +304,7 @@ public struct ViewerRenderFrame: Sendable {
     public func image(using engine: GradeEngine) -> CIImage {
         guard let source else { return CIImage(color: .black).cropped(to: bounds) }
         guard let exportPlan else {
-            let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas)
+            let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas, sourceScale: sourceScale)
             guard usesLanczos,
                   let transform = GradeEngine.viewportTransform(for: graded.extent, in: bounds.size,
                                                                 zoom: zoom, pan: pan),
@@ -321,7 +324,7 @@ public struct ViewerRenderFrame: Sendable {
         let outline = CIImage(color: CIColor(red: 0.46, green: 0.46, blue: 0.48))
             .cropped(to: frame.insetBy(dx: -2, dy: -2).intersection(bounds))
         let preview = ProductionExport.renderPreview(source, plan: exportPlan, grade: grade,
-                                                     engine: engine, time: time, size: frame.size)
+                                                     engine: engine, time: time, size: frame.size, sourceScale: sourceScale)
         var backing = outline.composited(over: workspaceFill)
         if exportPlan.preservesAlpha, let pattern = Self.transparencyPattern {
             backing = pattern.cropped(to: frame).composited(over: backing)

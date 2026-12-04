@@ -63,13 +63,6 @@ enum ColourReference {
         return (lightness(c), (a * a + b * b).squareRoot(), atan2(b, a) * 57.2957795)
     }
 
-    static func gamutUsage(_ c: SIMD3<Float>, neutral: Float, ceiling: Float) -> Float {
-        var usage: Float = 0
-        if c.min() < neutral { usage = max(usage, (neutral - c.min()) / max(neutral, 0.0000001)) }
-        if c.max() > neutral { usage = max(usage, (c.max() - neutral) / max(ceiling - neutral, 0.0000001)) }
-        return usage
-    }
-
     /// Oklab chroma scale with a soft knee along the hue line toward the gamut boundary (`scaleChroma` in CIKL).
     static func scaleChroma(_ encoded: SIMD3<Float>, _ scale: Float) -> SIMD3<Float> {
         let light = linear(simd_max(encoded, .zero))
@@ -78,27 +71,94 @@ enum ColourReference {
         guard l > 0 else { return encoded }
         let neutral = l * l * l
         let ceiling = max(1, light.max())
-        func scaled(_ s: Float) -> SIMD3<Float> { conesToLinear(SIMD3(repeating: l) + (c - SIMD3(repeating: l)) * s) }
-        func reach(_ s: Float) -> Float { gamutUsage(scaled(s), neutral: neutral, ceiling: ceiling) }
         var s = scale
-        if scale > 1, reach(scale / 0.8) > 1 {
-            var range = SIMD2<Float>(1, scale / 0.8)
-            for _ in 0..<14 {
-                let middle = 0.5 * (range.x + range.y)
-                range = reach(middle) > 1 ? SIMD2(range.x, middle) : SIMD2(middle, range.y)
-            }
-            let boundary = range.x
-            let knee = max(1, 0.8 * boundary)
-            if scale > knee {
-                if boundary - knee < 0.0001 {
-                    s = min(scale, boundary)
-                } else {
-                    let over = (scale - knee) / (boundary - knee)
-                    s = knee + (boundary - knee) * over / (1 + over)
+        if scale > 1 {
+            let reach = scale / 0.8
+            let boundary = chromaBoundary(c, l, neutral: neutral, ceiling: ceiling, end: max(reach, 2.5))
+            if boundary < reach {
+                let knee = max(1, 0.8 * boundary)
+                if scale > knee {
+                    if boundary - knee < 0.0001 {
+                        s = min(scale, boundary)
+                    } else {
+                        let over = (scale - knee) / (boundary - knee)
+                        s = knee + (boundary - knee) * over / (1 + over)
+                    }
                 }
             }
         }
-        return display(simd_max(.zero, scaled(s)))
+        let scaled = conesToLinear(SIMD3(repeating: l) + (c - SIMD3(repeating: l)) * s)
+        return display(simd_clamp(scaled, .zero, SIMD3(repeating: ceiling)))
+    }
+
+    /// A dip out of gamut shallower than this, in units of the room from the neutral to the face, fades from the
+    /// boundary (the 0.05 in CIKL `faceBoundary`).
+    static let chromaDipTolerance: Float = 0.05
+
+    /// `q.x + q.y s + q.z s² + q.w s³` (`cubicAt` in CIKL).
+    static func cubicAt(_ q: SIMD4<Float>, _ s: Float) -> Float { q.x + s * (q.y + s * (q.z + s * q.w)) }
+
+    /// The in-gamut end of the face crossing between `inside` (q >= 0) and `outside` (q < 0), by 16 bisection
+    /// steps; `inside` itself when it is already outside (`faceCrossing` in CIKL).
+    static func faceCrossing(_ q: SIMD4<Float>, _ inside: Float, _ outside: Float) -> Float {
+        guard cubicAt(q, inside) >= 0 else { return inside }
+        var range = SIMD2(inside, outside)
+        for _ in 0..<16 {
+            let middle = 0.5 * (range.x + range.y)
+            range = cubicAt(q, middle) < 0 ? SIMD2(range.x, middle) : SIMD2(middle, range.y)
+        }
+        return range.x
+    }
+
+    /// The chroma scale at which the hue line leaves one gamut face, at most `end` (`faceBoundary` in CIKL).
+    static func faceBoundary(_ q: SIMD4<Float>, end: Float) -> Float {
+        // Critical points of q by the cancellation-free quadratic formula; only those in (1, 2 end) matter.
+        var minimum: Float = -1, maximum: Float = -1
+        let a = 3 * q.w, b = 2 * q.z
+        let discriminant = b * b - 4 * a * q.y
+        if discriminant > 0 {
+            let rooted = discriminant.squareRoot()
+            let root = -0.5 * (b < 0 ? b - rooted : b + rooted)
+            let first: Float = abs(a) > 1e-12 ? root / a : -1
+            let second: Float = abs(root) > 1e-12 ? q.y / root : -1
+            if first > 1, first < 2 * end { if q.z + 3 * q.w * first > 0 { minimum = first } else { maximum = first } }
+            if second > 1, second < 2 * end { if q.z + 3 * q.w * second > 0 { minimum = second } else { maximum = second } }
+        }
+        let depth = -cubicAt(q, minimum)
+        if minimum > 1, depth > 0 {
+            let first = faceCrossing(q, maximum > 1 && maximum < minimum ? maximum : 1, minimum)
+            if maximum > minimum, cubicAt(q, maximum) < 0 { return min(end, first) }
+            var next = end
+            if maximum > minimum, maximum < end, cubicAt(q, end) < 0 { next = faceCrossing(q, maximum, end) }
+            let fade = 1 - smoothstep(0, chromaDipTolerance, depth)
+            return min(end, first + max(0, next - first) * fade)
+        }
+        guard cubicAt(q, end) < 0 else { return end }
+        return faceCrossing(q, maximum > 1 && maximum < end ? maximum : 1, end)
+    }
+
+    /// Where scaling Oklab chroma by `s` takes a colour out of [0, ceiling] in linear light, searched up to `end`
+    /// (`chromaBoundary` in CIKL).
+    ///
+    /// Along the hue line each linear channel is a cubic in `s`, so a channel can dip past a face and come back.
+    /// The boundary is the first exit, but a dip that reaches less than `chromaDipTolerance` past the face fades
+    /// toward the next exit after it. A plain first exit jumps where the hue line grazes a face, which made the
+    /// output of a smooth near-blue ramp step; this boundary moves continuously with the colour. A colour inside a
+    /// faded dip is clipped to the face by at most the tolerance.
+    static func chromaBoundary(_ c: SIMD3<Float>, _ l: Float, neutral: Float, ceiling: Float, end: Float) -> Float {
+        let d = c - SIMD3(repeating: l)
+        let p1 = 3 * l * l * d, p2 = 3 * l * d * d, p3 = d * d * d
+        let low = 1 / max(neutral, 0.0000001), high = 1 / max(ceiling - neutral, 0.0000001)
+        var boundary = end
+        for row in [SIMD3<Float>(4.0767416621, -3.3077115913, 0.2309699292),
+                    SIMD3<Float>(-1.2684380046, 2.6097574011, -0.3413193965),
+                    SIMD3<Float>(-0.0041960863, -0.7034186147, 1.7076147010)] {
+            let channel = SIMD3(dot(row, p1), dot(row, p2), dot(row, p3))
+            let toLow = channel * low, toHigh = -channel * high
+            boundary = min(boundary, faceBoundary(SIMD4(1, toLow.x, toLow.y, toLow.z), end: end),
+                           faceBoundary(SIMD4(1, toHigh.x, toHigh.y, toHigh.z), end: end))
+        }
+        return boundary
     }
 
     static func skinKey(_ encoded: SIMD3<Float>) -> Float {

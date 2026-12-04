@@ -325,9 +325,12 @@ public struct GradeEngine: Sendable {
         return image
     }
 
+    /// `sourceScale` is the size of `image` relative to the full-resolution source when a caller grades a reduced
+    /// copy, so lens corrections judge detail in source pixels and the result matches the shrunk export.
     public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,
-                       showFullCanvas: Bool = false) -> CIImage {
-        let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas)
+                       showFullCanvas: Bool = false, sourceScale: CGFloat = 1) -> CIImage {
+        let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
+                                     sourceScale: sourceScale)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
@@ -341,7 +344,7 @@ public struct GradeEngine: Sendable {
     /// The graded, cropped picture before film grain and text. Grain is returned as a separate amount map in
     /// the picture's coordinates, so an export can place it like the picture and add it at output resolution.
     func renderPicture(_ image: CIImage, with grade: Grade, at time: Double? = nil,
-                       showFullCanvas: Bool = false) -> RenderedPicture {
+                       showFullCanvas: Bool = false, sourceScale: CGFloat = 1) -> RenderedPicture {
         var result: CIImage
         var picture = grade.picture
         var auto: AutoAdjustment?
@@ -373,7 +376,7 @@ public struct GradeEngine: Sendable {
         // edits, the look and the texture that the style layers add.
         if grade.geometry.removeVignetting || grade.geometry.removeFringing {
             result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
-                                                  removeFringing: grade.geometry.removeFringing)
+                                                  removeFringing: grade.geometry.removeFringing, sourceScale: sourceScale)
         }
         result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.lookStrength > 0 {
