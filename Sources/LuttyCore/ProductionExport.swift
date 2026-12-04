@@ -464,19 +464,6 @@ public enum ProductionExport {
         return try ExportPublication.publish(staging, expected: encoded.identity, to: destination)
     }
 
-    static func publish(_ staging: URL, to destination: URL) throws {
-        // The final publish must fail if another export claimed the destination while this one encoded.
-        let result = staging.withUnsafeFileSystemRepresentation { stagedPath in
-            destination.withUnsafeFileSystemRepresentation { outputPath in
-                renamex_np(stagedPath, outputPath, UInt32(RENAME_EXCL))
-            }
-        }
-        if result != 0 {
-            let code = errno
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: destination.path])
-        }
-    }
-
     private static func outputSize(_ url: URL) throws -> Int64 {
         // Read fresh attributes for the source used in the delivery estimate.
         guard let size = try FileManager.default.attributesOfItem(atPath: url.path())[.size] as? NSNumber else {

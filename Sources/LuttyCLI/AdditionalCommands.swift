@@ -120,10 +120,12 @@ enum AdditionalCommands {
             ],
         ]
         let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
-        let staging = output.deletingLastPathComponent().appending(path: ".lutty-debug-\(UUID().uuidString)")
-        defer { try? manager.removeItem(at: staging) }
+        let folder = try ExportStaging(beside: output, prefix: ".lutty-debug-")
+        defer { folder.finish() }
+        let staging = folder.url.appending(path: "debug.json")
         try data.write(to: staging, options: .withoutOverwriting)
-        try Render.publish(staging, to: output)
+        try folder.recordWritten(staging)
+        try Render.withNewOutput(output) { try folder.publish(staging, to: output) }
         return ["output": output.path]
     }
 }

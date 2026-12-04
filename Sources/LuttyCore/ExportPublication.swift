@@ -25,8 +25,9 @@ package enum ExportPublication {
         "\(identity.device):\(identity.inode):\(identity.birth.tv_sec):\(identity.birth.tv_nsec)"
     }
 
-    package static func matches(_ receipt: String, at url: URL) -> Bool {
-        guard let file = UnifyObservedFile.regularFile(at: url), file.size > 0 else { return false }
+    package static func matches(_ receipt: String, at url: URL, size: Int64? = nil) -> Bool {
+        guard let file = UnifyObservedFile.regularFile(at: url), file.size > 0,
+              size.map({ file.size == $0 }) ?? true else { return false }
         return self.receipt(for: file.identity) == receipt
     }
 
@@ -104,6 +105,13 @@ package final class ExportStaging: Sendable {
             throw ExportPublication.error(ESTALE, at: file)
         }
         return observed
+    }
+
+    @discardableResult
+    package func publish(_ file: URL, to destination: URL) throws -> UnifyFileIdentity {
+        let encoded = try verifiedFile(file)
+        try Task.checkCancellation()
+        return try ExportPublication.publish(file, expected: encoded.identity, to: destination)
     }
 
     func discard(_ file: URL) throws {

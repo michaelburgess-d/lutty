@@ -196,7 +196,7 @@ struct WorkspaceOperation {
             let render = Render()
             let grade = try state.decision(source.path).grade(library: state.styleURLs)
             let captured = try await render.engine.captureVideoFrame(from: source, at: cursor, with: grade)
-            try render.engine.writeCapturedFrame(captured.image, to: output)
+            try Render.withNewOutput(output) { try render.engine.writeCapturedFrame(captured.image, to: output) }
             return (render.stillResult(captured.image, file: output.path, time: captured.time), nil)
         case "export preview":
             return (try await exportPreview(), nil)

@@ -82,13 +82,7 @@ struct Render {
         default: throw CLIError.usage("Use a .jpg, .jpeg, or .png output path.")
         }
         try folder.recordWritten(staging)
-        let encoded = try folder.verifiedFile(staging)
-        try Task.checkCancellation()
-        do {
-            return try ExportPublication.publish(staging, expected: encoded.identity, to: url)
-        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
-            throw CLIError.failed("E_EXISTS", "Output already exists at \(url.path).")
-        }
+        return try Self.withNewOutput(url) { try folder.publish(staging, to: url) }
     }
 
     static func requireNewFile(_ url: URL) throws {
@@ -101,38 +95,12 @@ struct Render {
         }
     }
 
-    static func publish(_ staging: URL, to destination: URL) throws {
-        let code = renameExclusive(from: staging, to: destination)
-        if code == 0 { return }
-        if code == EEXIST {
+    @discardableResult
+    static func withNewOutput<T>(_ destination: URL, _ write: () throws -> T) throws -> T {
+        do {
+            return try write()
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
             throw CLIError.failed("E_EXISTS", "Output already exists at \(destination.path).")
-        }
-        if code == EXDEV {
-            let ext = destination.pathExtension
-            let suffix = ext.isEmpty ? "" : ".\(ext)"
-            let localStaging = destination.deletingLastPathComponent()
-                .appending(path: ".lutty-publish-\(UUID().uuidString)\(suffix)")
-            defer { try? FileManager.default.removeItem(at: localStaging) }
-            try FileManager.default.copyItem(at: staging, to: localStaging)
-            let retryCode = renameExclusive(from: localStaging, to: destination)
-            if retryCode == 0 {
-                try? FileManager.default.removeItem(at: staging)
-                return
-            }
-            if retryCode == EEXIST {
-                throw CLIError.failed("E_EXISTS", "Output already exists at \(destination.path).")
-            }
-            throw POSIXError(POSIXErrorCode(rawValue: retryCode) ?? .EIO)
-        }
-        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-    }
-
-    private static func renameExclusive(from source: URL, to destination: URL) -> Int32 {
-        source.withUnsafeFileSystemRepresentation { from in
-            destination.withUnsafeFileSystemRepresentation { to in
-                guard let from, let to else { return EINVAL }
-                return renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
-            }
         }
     }
 

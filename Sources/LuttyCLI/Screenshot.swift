@@ -63,12 +63,11 @@ enum Screenshot {
         guard output.pathExtension.lowercased() == "png" else { throw CLIError.usage("Screenshot output uses .png.") }
         try Render.requireNewFile(output)
 
-        let fm = FileManager.default
-        let scratch = fm.temporaryDirectory.appending(path: "LuttyCapture-\(UUID().uuidString)")
-        try fm.createDirectory(at: scratch, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: scratch) }
-        let receipt = scratch.appending(path: "window.txt")
-        let capture = scratch.appending(path: "capture.png")
+        let temporaryCapture = FileManager.default.temporaryDirectory.appending(path: "capture.png")
+        let scratch = try ExportStaging(beside: temporaryCapture, prefix: "LuttyCapture-")
+        defer { scratch.finish() }
+        let receipt = scratch.url.appending(path: "window.txt")
+        let capture = scratch.url.appending(path: "capture.png")
         let application = Process()
         application.executableURL = executable
         application.arguments = ["--capture-receipt", receipt.path, "--capture-page", page]
@@ -92,6 +91,7 @@ enum Screenshot {
         // The app writes a window number, or "error: <reason>" when it cannot capture faithfully and quits.
         func readReceipt() throws -> UInt32? {
             guard let text = try? String(contentsOf: receipt, encoding: .utf8) else { return nil }
+            try scratch.recordWritten(receipt)
             if text.hasPrefix("error: ") { throw CLIError.failed("E_SCREENSHOT", String(text.dropFirst(7))) }
             return UInt32(text).flatMap { $0 > 0 ? $0 : nil }
         }
@@ -122,7 +122,8 @@ enum Screenshot {
         guard (try? capture.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0 > 0 else {
             throw CLIError.failed("E_SCREENSHOT", "The app produced no screenshot pixels.")
         }
-        try Render.publish(capture, to: output)
+        try scratch.recordWritten(capture)
+        try Render.withNewOutput(output) { try scratch.publish(capture, to: output) }
         var result: [String: Any] = ["output": output.path, "page": page, "window": window, "backend": backend,
                                     "previewMode": fullscreen ? "fullscreen" : "editor", "cleanup": cleanup]
         if let tutorial { result["tutorial"] = tutorial }

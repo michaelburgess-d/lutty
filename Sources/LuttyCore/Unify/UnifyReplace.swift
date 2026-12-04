@@ -405,13 +405,13 @@ final class UnifyPrivateFolder: @unchecked Sendable {
     private let parent: URL
     private let name: String
 
-    init(in parent: URL, prefix: String) throws {
+    init(in parent: URL, prefix: String, makeDirectory: (String, mode_t) -> Int32 = { mkdir($0, $1) }) throws {
         let name = "\(prefix)\(UUID().uuidString)"
         let url = parent.appending(path: name, directoryHint: .isDirectory)
         // Created owner-only, so no other user can read the movie or plant entries while it is rendered.
-        guard mkdir(url.path, 0o700) == 0 else {
+        guard makeDirectory(url.path, 0o700) == 0 else {
             let code = errno
-            throw LuttyError.message("Could not create a staging folder in \(parent.path): \(String(cString: strerror(code))).")
+            throw UnifyPublicationFailure("Could not create a staging folder", url: url, code: code)
         }
         var info = stat()
         let enforces = Self.volumeEnforcesOwnership(url)

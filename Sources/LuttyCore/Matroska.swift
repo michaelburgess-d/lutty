@@ -439,7 +439,9 @@ struct MatroskaDiskCache: Sendable {
         try locked {
             let output = outputURL(for: key)
             if !FileManager.default.isReadableFile(atPath: output.path) {
-                try ProductionExport.publish(staging, to: output)
+                // Cache readers must only see a complete entry installed by atomic rename.
+                let code = UnifyFileSystem.live.rename(staging, output, UInt32(RENAME_EXCL))
+                guard code == 0 else { throw ExportPublication.error(code, at: output) }
             }
             let lease = MatroskaCacheLease(url: output)
             recordUse(key: key, source: source)

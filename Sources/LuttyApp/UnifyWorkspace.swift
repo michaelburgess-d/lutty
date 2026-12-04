@@ -882,7 +882,7 @@ final class UnifyWorkspace: ObservableObject {
                                                               options: prepared.options, to: output) { [weak self] fraction in
                     await self?.reportDraft(fraction, job: job)
                 }
-                guard let draft = drafts.adopt(output, identity: rendered.identity) else {
+                guard let draft = try drafts.adopt(output, identity: rendered.identity) else {
                     throw LuttyError.message("The draft changed before it could be played. Render it again.")
                 }
                 produced = draft

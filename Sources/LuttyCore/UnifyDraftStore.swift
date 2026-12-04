@@ -33,6 +33,7 @@ public final class UnifyDraftStore: @unchecked Sendable {
     private let lock = NSLock()
     /// The `.owner` file, opened with an exclusive lock; -1 once closed.
     private var owner: Int32
+    private var ledgerCanAppend = true
     private var drafts: [String: UnifyFileIdentity] = [:]
 
     /// Create this instance's private folder under `root`, creating `root` owner-only if needed.
@@ -76,20 +77,53 @@ public final class UnifyDraftStore: @unchecked Sendable {
     /// A fresh path in this instance's folder for the next draft. Nothing is created there.
     public func newDraftURL() -> URL { folder.appending(path: "\(UUID().uuidString).mp4") }
 
-    /// Take ownership of the draft a render published at `url` with `identity`. Returns nil, and records
-    /// nothing, when `url` is not a draft path of this store or its name no longer holds that exact file.
-    public func adopt(_ url: URL, identity: UnifyFileIdentity) -> Draft? {
+    /// Take ownership of the draft a render published at `url` with `identity`. Returns nil when the
+    /// path or identity does not match this store. Throws if the recovery ledger cannot record the draft.
+    public func adopt(_ url: URL, identity: UnifyFileIdentity) throws -> Draft? {
+        try adopt(url, identity: identity, writeLedger: { Darwin.write($0, $1, $2) })
+    }
+
+    func adopt(_ url: URL, identity: UnifyFileIdentity,
+               writeLedger: (Int32, UnsafeRawPointer, Int) -> Int) throws -> Draft? {
         let name = url.lastPathComponent
         guard url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
               Self.isDraftName(name) else { return nil }
         lock.lock()
         defer { lock.unlock() }
         guard owner >= 0, withFolder({ Self.regularFile(name, in: $0) == identity }) == true else { return nil }
+        try appendReceipt(name, identity: identity, writeLedger: writeLedger)
         drafts[name] = identity
-        // Recorded so another instance can remove it, and only it, if this one exits without closing.
-        let line = Array("\(name)\t\(Self.key(identity))\n".utf8)
-        _ = line.withUnsafeBytes { write(owner, $0.baseAddress, $0.count) }
         return Draft(url: folder.appending(path: name), identity: identity, name: name)
+    }
+
+    private func appendReceipt(_ name: String, identity: UnifyFileIdentity,
+                               writeLedger: (Int32, UnsafeRawPointer, Int) -> Int) throws {
+        let ledger = folder.appending(path: Self.ownerName)
+        guard ledgerCanAppend else { throw ExportPublication.error(EIO, at: ledger) }
+        var info = stat()
+        guard fstat(owner, &info) == 0 else { throw ExportPublication.error(errno, at: ledger) }
+        let record = Array("\(name)\t\(Self.key(identity))\n".utf8)
+        try record.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let written = writeLedger(owner, bytes.baseAddress! + offset, bytes.count - offset)
+                if written > 0 {
+                    offset += written
+                    continue
+                }
+                let code = written == 0 ? EIO : errno
+                if code == EINTR { continue }
+                // A later append must not turn the tail of this failed record into a valid record.
+                if offset > 0 {
+                    while ftruncate(owner, info.st_size) != 0 {
+                        if errno == EINTR { continue }
+                        ledgerCanAppend = false
+                        break
+                    }
+                }
+                throw ExportPublication.error(code, at: ledger)
+            }
+        }
     }
 
     /// Delete `draft` if its name still holds that exact file. Returns whether it was deleted.
@@ -173,20 +207,7 @@ public final class UnifyDraftStore: @unchecked Sendable {
             // The owner exited: its lock was released. Holding the lock keeps other instances out meanwhile.
             defer { Darwin.close(owner) }
             guard fstat(owner, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return 0 }
-            var recorded = Data()
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while recorded.count < 1 << 20 {
-                let count = read(owner, &buffer, buffer.count)
-                if count <= 0 { break }
-                recorded.append(buffer, count: count)
-            }
-            for line in String(decoding: recorded, as: UTF8.self).split(separator: "\n") {
-                let fields = line.split(separator: "\t", maxSplits: 1).map(String.init)
-                guard fields.count == 2, isDraftName(fields[0]),
-                      let found = regularFile(fields[0], in: directory), key(found) == fields[1],
-                      unlink(fields[0], ifIdentity: found, in: directory) else { continue }
-                removed += 1
-            }
+            removed += removeRecordedDrafts(owner, in: directory)
             if removeLedgerIfAlone(owner, in: directory) {
                 removeFolderIfEmpty(name, identity: identity, in: parent)
             }
@@ -204,6 +225,37 @@ public final class UnifyDraftStore: @unchecked Sendable {
             removeFolderIfEmpty(name, identity: identity, in: parent)
         }
         return removed
+    }
+
+    private static func removeRecordedDrafts(_ owner: Int32, in directory: Int32) -> Int {
+        var removed = 0
+        var record: [UInt8] = []
+        let maxRecordBytes = 256
+        var overlong = false
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = read(owner, &buffer, buffer.count)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return removed }
+            for byte in buffer[..<count] {
+                if byte == 10 {
+                    if !overlong, removeRecordedDraft(record, in: directory) { removed += 1 }
+                    record.removeAll(keepingCapacity: true)
+                    overlong = false
+                } else if record.count < maxRecordBytes {
+                    record.append(byte)
+                } else {
+                    overlong = true
+                }
+            }
+        }
+    }
+
+    private static func removeRecordedDraft(_ record: [UInt8], in directory: Int32) -> Bool {
+        let fields = String(decoding: record, as: UTF8.self).split(separator: "\t", maxSplits: 1).map(String.init)
+        guard fields.count == 2, isDraftName(fields[0]),
+              let found = regularFile(fields[0], in: directory), key(found) == fields[1] else { return false }
+        return unlink(fields[0], ifIdentity: found, in: directory)
     }
 
     // MARK: Helpers

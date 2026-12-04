@@ -180,6 +180,7 @@ struct WorkspaceState: Codable {
         var metadata: [String: String]?
         var recipe: ExportRecipe?
         var stagedIdentity: String?
+        var publicationDestination: String?
     }
 
     static func path(_ value: String) -> String {
@@ -391,7 +392,10 @@ struct WorkspaceLock {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw CLIError.failed("E_WORKSPACE", "Initialize the workspace first.")
         }
-        let data = try Data(contentsOf: url)
+        return try Self.decodeSnapshot(Data(contentsOf: url))
+    }
+
+    static func decodeSnapshot(_ data: Data) throws -> WorkspaceState {
         let envelope = try JSONDecoder().decode(StoredWorkspace.self, from: data)
         guard envelope.version == 1 else { throw CLIError.failed("E_WORKSPACE", "Unsupported workspace version.") }
         return envelope.state

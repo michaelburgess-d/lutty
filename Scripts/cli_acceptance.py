@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from uuid import uuid4
 
+from cli_storage import auxiliary_publications, queue_recovery, queue_staging_space, queue_wait_during_write
 from test_cli import CHART, COOL, PHOTO, ROOT, WARM, CLI, digest, probe, setup
 
 PRESETS = {
@@ -557,39 +558,6 @@ def queue(cli, root, action):
         if action == "retry":
             retry = cli.call("export", "retry", job["id"])
             assert cli.call("export", "wait", retry["id"], "--seconds", 20)["status"] == "done"
-
-
-def queue_recovery(cli, root):
-    setup(cli)
-    [finished] = cli.call("export", "run", root / "exports")["jobs"]
-    media = Path(finished["output"])
-    before = digest(media)
-    envelope = loads(cli.workspace.read_text())
-    jobs = envelope["state"]["jobs"]
-    assert len(jobs[0]["stagedIdentity"].split(":")) == 4
-    jobs[0].update(status="publishing")
-    cli.workspace.write_text(dumps(envelope))
-    assert cli.call("export", "wait", finished["id"], "--seconds", 15)["status"] == "done"
-    assert digest(media) == before
-
-    envelope = loads(cli.workspace.read_text())
-    lost = envelope["state"]["jobs"][0]
-    unrelated = media.with_name("interrupted.mp4")
-    unrelated.write_bytes(b"keep this file")
-    stats = unrelated.stat()
-    # An old receipt without birth time cannot establish that the path is still the output.
-    lost.update(status="publishing", output=str(unrelated), stagedIdentity=f"{stats.st_dev}:{stats.st_ino}")
-    staging = media.parent / (".lutty-job-" + lost["id"].upper())
-    staging.mkdir()
-    (staging / "partial.mp4").write_bytes(b"unverified staging")
-    cli.workspace.write_text(dumps(envelope))
-    recovered = cli.call("export", "wait", finished["id"], "--seconds", 15)
-    assert recovered["status"] == "failed"
-    assert unrelated.read_bytes() == b"keep this file"
-    assert (staging / "partial.mp4").read_bytes() == b"unverified staging"
-    assert digest(media) == before
-    retried = cli.call("export", "retry", lost["id"])
-    assert cli.call("export", "wait", retried["id"], "--seconds", 15)["status"] == "done"
 
 
 def custom_pixel_budget(cli, root):
@@ -1308,9 +1276,10 @@ def scenarios():
         ("export-target-video", export_target_video), ("export-target-photo", export_target_photo),
         ("format-stills", format_stills), ("format-video", format_video),
         *[(f"queue-{action}", lambda c, t, action=action: queue(c, t, action)) for action in ("wait", "cancel", "retry")],
-        ("queue-crash-recovery", queue_recovery), ("custom-pixel-budget", custom_pixel_budget),
+        ("queue-crash-recovery", queue_recovery), ("queue-staging-space", queue_staging_space),
+        ("queue-wait-during-write", queue_wait_during_write), ("custom-pixel-budget", custom_pixel_budget),
         *[(f"cache-{action}", lambda c, t, action=action: cache(c, t, action)) for action in ("stats", "clear", "benchmark")],
-        ("redacted-debug-info", debug_info),
+        ("redacted-debug-info", debug_info), ("auxiliary-publications", auxiliary_publications),
         ("text-titles-and-watermark", text_and_titles), ("batch-shared-recipe", shared_batch_recipe),
         ("batch-file-manifest", batch_file_manifest), ("batch-manifest-apple-log", batch_manifest_apple_log),
         ("stacked-style-strengths", stacked_style_strengths),

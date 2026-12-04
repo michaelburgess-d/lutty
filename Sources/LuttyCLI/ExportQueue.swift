@@ -33,15 +33,16 @@ enum ExportQueue {
             do {
                 staging = try ExportStaging(beside: destination, prefix: ".lutty-job-")
             } catch {
-                _ = try beginPublication(job, result: .failure(error), workspace: workspace)
+                _ = try beginPublication(job, result: .failure(error), to: destination, workspace: workspace)
                 continue
             }
             defer { staging.finish() }
             let staged = staging.url.appending(path: destination.lastPathComponent)
             let result = await encode(job, at: staged, in: staging, workspace: workspace)
-            guard let output = try beginPublication(job, result: result, workspace: workspace) else { continue }
+            guard let output = try beginPublication(job, result: result, to: destination, workspace: workspace)
+            else { continue }
             let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
-            try finishPublication(job, output: output, publication: publication, workspace: workspace)
+            try finishPublication(job, output: output, publication: publication, at: destination, workspace: workspace)
         }
     }
 
@@ -68,14 +69,25 @@ enum ExportQueue {
             let job = state.jobs[index]
             if job.status == "cancelling" {
                 state.jobs[index].status = "cancelled"
-            } else if job.status == "publishing", let identity = job.stagedIdentity,
-                      ExportPublication.matches(identity, at: URL(fileURLWithPath: job.output)) {
-                state.jobs[index].status = "done"
-            } else {
-                state.jobs[index].status = "failed"
-                state.jobs[index].error = "Export worker stopped before it finished. Retry this job."
+                continue
             }
-            // A restarted worker cannot verify ownership of abandoned scratch paths.
+            state.jobs[index].status = "failed"
+            state.jobs[index].error = "Export worker stopped before it finished. Retry this job."
+            guard job.status == "publishing" else { continue }
+            let destination = URL(fileURLWithPath: job.publicationDestination ?? job.output)
+            let bytes = job.metadata?["actualBytes"].flatMap { Int64($0) }
+            if let identity = job.stagedIdentity, ExportPublication.matches(identity, at: destination, size: bytes) {
+                state.jobs[index].status = "done"
+                state.jobs[index].error = nil
+                continue
+            }
+            // A restarted worker cannot verify ownership of abandoned scratch or a different public file.
+            switch UnifyDestination.check(destination) {
+            case .missing: break
+            default:
+                state.jobs[index].error = "Export worker stopped during publication. "
+                    + "The output could not be confirmed. Check \(destination.path) before retrying."
+            }
         }
         try lock.save(state)
     }
@@ -103,18 +115,23 @@ enum ExportQueue {
     }
 
     private static func beginPublication(_ job: WorkspaceState.Job, result: Result<ExportRunner.Output, Error>,
-                                         workspace: String) throws -> ExportRunner.Output? {
+                                         to destination: URL, workspace: String) throws -> ExportRunner.Output? {
         let lock = try WorkspaceLock(workspace)
         var state = try lock.load()
         guard let index = state.jobs.firstIndex(where: { $0.id == job.id }) else { return nil }
         switch state.jobs[index].status {
         case "cancelling":
-            state.jobs[index].status = "cancelled"
+            if case let .failure(error) = result, ExportFailure.isDiskFull(error) {
+                fail(job, at: index, in: &state, error: error)
+            } else {
+                state.jobs[index].status = "cancelled"
+            }
         case "rendering":
             switch result {
             case let .success(output):
                 state.jobs[index].metadata = output.metadata
                 state.jobs[index].stagedIdentity = ExportPublication.receipt(for: output.identity)
+                state.jobs[index].publicationDestination = destination.path
                 state.jobs[index].status = "publishing"
                 try lock.save(state)
                 return output
@@ -128,16 +145,17 @@ enum ExportQueue {
     }
 
     private static func finishPublication(_ job: WorkspaceState.Job, output: ExportRunner.Output,
-                                          publication: Result<UnifyFileIdentity, Error>, workspace: String) throws {
+                                          publication: Result<UnifyFileIdentity, Error>, at destination: URL,
+                                          workspace: String) throws {
         // The publishing transition commits the job to its final write. An exclusive copy can take
         // time, so release the workspace lock during that write and reload before recording its result.
         let lock = try WorkspaceLock(workspace)
         var state = try lock.load()
         guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
-              state.jobs[index].stagedIdentity == ExportPublication.receipt(for: output.identity) else { return }
+              state.jobs[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
+              state.jobs[index].publicationDestination == destination.path else { return }
         switch publication {
         case let .success(identity):
-            let destination = URL(fileURLWithPath: job.output)
             let receipt = ExportPublication.receipt(for: identity)
             if ExportPublication.matches(receipt, at: destination) {
                 state.jobs[index].stagedIdentity = receipt
@@ -171,7 +189,8 @@ enum ExportQueue {
     }
 
     static func wait(_ workspace: String, ids: [String], seconds: Double?) async throws -> [WorkspaceState.Job] {
-        let deadline = seconds.map { ContinuousClock.now.advanced(by: .seconds($0)) }
+        let clock = ContinuousClock()
+        let deadline = seconds.map { clock.now.advanced(by: .seconds($0)) }
         var idleSince: ContinuousClock.Instant?
         let requested = Set(ids)
         var restarted = false
@@ -212,13 +231,16 @@ enum ExportQueue {
             } else if idleSince == nil {
                 idleSince = .now
             }
-            try await Task.sleep(for: .milliseconds(50))
+            let nextPoll = clock.now.advanced(by: .milliseconds(50))
+            try await clock.sleep(until: deadline.map { min($0, nextPoll) } ?? nextPoll)
         }
     }
 
-    // WorkspaceLock saves by atomic replacement. Only decode after the file has changed.
+    // WorkspaceLock atomically replaces the published file. Measure and read the same open
+    // snapshot, so a concurrent save cannot tie a decoded state to another file's revision.
     private struct WorkspaceObserver {
         private struct Revision: Equatable {
+            let device: dev_t
             let inode: ino_t
             let seconds: Int
             let nanoseconds: Int
@@ -226,12 +248,20 @@ enum ExportQueue {
         private var previous: Revision?
 
         mutating func changedState(_ path: String) throws -> WorkspaceState? {
+            let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+            guard descriptor >= 0 else {
+                if errno == ENOENT { throw CLIError.failed("E_WORKSPACE", "Initialize the workspace first.") }
+                throw CLIError.failed("E_WORKSPACE", "Could not open the workspace state.")
+            }
+            let snapshot = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
             var info = stat()
-            guard stat(path, &info) == 0 else { return try WorkspaceLock(path).load() }
-            let revision = Revision(inode: info.st_ino, seconds: info.st_ctimespec.tv_sec,
+            guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+                throw CLIError.failed("E_WORKSPACE", "Could not read the workspace state.")
+            }
+            let revision = Revision(device: info.st_dev, inode: info.st_ino, seconds: info.st_ctimespec.tv_sec,
                                     nanoseconds: info.st_ctimespec.tv_nsec)
             guard previous != revision else { return nil }
-            let value = try WorkspaceLock(path).load()
+            let value = try WorkspaceLock.decodeSnapshot(snapshot.readToEnd() ?? Data())
             previous = revision
             return value
         }
@@ -267,6 +297,7 @@ enum ExportQueue {
         retried.error = nil
         retried.metadata = nil
         retried.stagedIdentity = nil
+        retried.publicationDestination = nil
         let original = URL(fileURLWithPath: job.output)
         var names = ExportNames(jobs: state.jobs)
         retried.output = names.allocate(original).path

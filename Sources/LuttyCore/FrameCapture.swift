@@ -60,15 +60,17 @@ public extension GradeEngine {
     func writeCapturedFrame(_ image: CIImage, to destination: URL) throws {
         let ext = destination.pathExtension.lowercased()
         guard ["png", "jpg", "jpeg"].contains(ext) else { throw LuttyError.message("Save the frame as PNG or JPEG.") }
-        let staging = destination.deletingLastPathComponent().appending(path: ".lutty-\(UUID().uuidString).\(ext)")
-        defer { try? FileManager.default.removeItem(at: staging) }
+        let folder = try ExportStaging(beside: destination)
+        defer { folder.finish() }
+        let staging = folder.url.appending(path: "frame.\(ext)")
+        try folder.requireUnused(staging)
         let dithered = ExportDither.apply8Bit(image, seed: 0)
         if ext == "png" {
             try context.writePNGRepresentation(of: dithered, to: staging, format: .RGBA8, colorSpace: Self.sRGB)
         } else {
             try context.writeJPEGRepresentation(of: dithered, to: staging, colorSpace: Self.sRGB)
         }
-        try Task.checkCancellation()
-        try ProductionExport.publish(staging, to: destination)
+        try folder.recordWritten(staging)
+        try folder.publish(staging, to: destination)
     }
 }
