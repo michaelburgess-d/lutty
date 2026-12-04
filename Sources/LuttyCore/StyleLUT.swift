@@ -576,6 +576,43 @@ struct StyleTable: Sendable {
         return tetrahedral(simd_clamp(normalized, .zero, .one) * last)
     }
 
+    /// A tetrahedral table that agrees with trilinear interpolation of this 3D table at every original
+    /// knot and at evenly spaced points inside each cell, for sources that select trilinear interpolation
+    /// (darktable `lut3d`). Each cell is subdivided as `StyleCLF` subdivides a trilinear CLF LUT3D, keeping
+    /// the result at most 65 points unless the source is larger; between those points it is tetrahedral.
+    func trilinearResampled() -> StyleTable {
+        guard !isCurve, dimension >= 2 else { return self }
+        let intervals = dimension - 1
+        let subdivisions = max(1, min(127 / intervals, 63 / intervals + 1))
+        guard subdivisions > 1 else { return self }
+        let size = intervals * subdivisions + 1
+        func split(_ n: Int) -> (Int, Float) {
+            let index = min(n / subdivisions, intervals - 1)
+            return (index, Float(n - index * subdivisions) / Float(subdivisions))
+        }
+        func at(_ r: Int, _ g: Int, _ b: Int) -> SIMD3<Float> { entry(r + dimension * (g + dimension * b)) }
+        var values: [Float] = []
+        values.reserveCapacity(size * size * size * 4)
+        for blue in 0..<size {
+            let (b0, db) = split(blue)
+            for green in 0..<size {
+                let (g0, dg) = split(green)
+                for red in 0..<size {
+                    let (r0, dr) = split(red)
+                    func lerp(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Float) -> SIMD3<Float> { a * (1 - t) + b * t }
+                    let c00 = lerp(at(r0, g0, b0), at(r0 + 1, g0, b0), dr)
+                    let c10 = lerp(at(r0, g0 + 1, b0), at(r0 + 1, g0 + 1, b0), dr)
+                    let c01 = lerp(at(r0, g0, b0 + 1), at(r0 + 1, g0, b0 + 1), dr)
+                    let c11 = lerp(at(r0, g0 + 1, b0 + 1), at(r0 + 1, g0 + 1, b0 + 1), dr)
+                    let value = lerp(lerp(c00, c10, dg), lerp(c01, c11, dg), db)
+                    values.append(contentsOf: [value.x, value.y, value.z, 1])
+                }
+            }
+        }
+        return StyleTable(dimension: size, isCurve: false, values: values, low: low, high: high,
+                          extrapolates: extrapolates)
+    }
+
     private func tetrahedral(_ x: SIMD3<Float>) -> SIMD3<Float> {
         let size = Float(dimension)
         let lo = simd_min(SIMD3(x.x.rounded(.down), x.y.rounded(.down), x.z.rounded(.down)),
@@ -1226,7 +1263,14 @@ extension StyleTable {
         let invMaximum = 1.0 / Float(maximum)
         var result: [StyleTable] = []
         let last = Float(mesh[size - 1])
-        if mesh.enumerated().contains(where: { abs(Float($0.element) - last * Float($0.offset) / Float(size - 1)) > 1 }) {
+        // The 3D lattice alone assumes evenly spaced knots. A mesh rounded to integer codes (0 64 ... 960 1023,
+        // or the nearest-code lattice) stays uniform when no knot is more than 1/32 of a cell from its even
+        // position: that moves a sample by at most 1/32 of one lattice step per axis, so the output differs
+        // by at most 3/32 of the largest adjacent-entry difference. Any larger deviation means the declared
+        // knots are nonuniform, and a shaper maps each input code onto them exactly.
+        let spacing = last / Float(size - 1)
+        let deviation = mesh.enumerated().map { abs(Float($0.element) - spacing * Float($0.offset)) }.max() ?? 0
+        if deviation > spacing / 32 {
             // Resample nonuniform input knots into a per-channel shaper.
             let shaperSize = Int(last) + 1
             var values: [Float] = []

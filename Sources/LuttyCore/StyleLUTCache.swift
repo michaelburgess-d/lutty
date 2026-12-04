@@ -11,7 +11,7 @@ import Foundation
 /// table renders exactly the pixels a fresh parse would.
 final class LUTParseCache: @unchecked Sendable {
     /// Bump whenever parsing, baking or analysis changes what a file produces.
-    static let parserVersion = 2
+    static let parserVersion = 3
     static let magic = Data("LUTCACHE".utf8)
     static let formatVersion: UInt32 = 1
 

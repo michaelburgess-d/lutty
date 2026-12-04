@@ -62,6 +62,15 @@ public enum StyleCLF {
             default: false
             }
         }
+
+        /// Mirror and pass-through styles define negative input explicitly instead of clamping it to zero.
+        var definesNegativeInput: Bool {
+            switch self {
+            case .basicMirrorFwd, .basicMirrorRev, .basicPassThruFwd, .basicPassThruRev,
+                 .monCurveMirrorFwd, .monCurveMirrorRev: true
+            default: false
+            }
+        }
     }
 
     public enum CDLStyle: String, Sendable, Equatable {
@@ -94,6 +103,9 @@ public enum StyleCLF {
         public let halfDomain: Bool
         public let rawHalfs: Bool
         public let interpolation: LUT1DInterpolation
+        /// `hueAdjust="dw3"`: after the per-channel lookup, the middle channel is restored to its original
+        /// relative position between the new minimum and maximum, so the LUT is not separable.
+        public let hueAdjust: Bool
         public let length: Int
         public let channels: Int
         /// Table entries in `outBitDepth` units (already decoded from half bits if `rawHalfs`).
@@ -198,7 +210,8 @@ public enum StyleCLF {
 
         var isSeparable1D: Bool {
             switch self {
-            case .lut1D, .range, .log, .exponent: true
+            case .lut1D(let lut): !lut.hueAdjust
+            case .range, .log, .exponent: true
             case .lut3D, .matrix, .ascCDL: false
             }
         }
@@ -213,10 +226,15 @@ public enum StyleCLF {
         public let descriptions: [String]
         public let nodes: [ProcessNode]
 
-        /// Effective normalized input domain `[low, high]`.
-        /// Extends beyond `[0, 1]` when the leading `Range` node declares an extended input domain.
+        /// Effective normalized input domain `[low, high]`, which the baked tables clamp to.
+        /// Extends beyond `[0, 1]` when the leading `Range` node declares an extended input domain, and to
+        /// `[-1, 1]` when the list opens with a mirror or pass-through Exponent, whose definition covers
+        /// negative input. Input outside the domain is clamped to it, as `Cube.Metadata` reports.
         public var inputDomain: (low: Double, high: Double) {
-            guard case .range(let first) = nodes.first else { return (0, 1) }
+            guard case .range(let first) = nodes.first else {
+                if case .exponent(let exponent) = nodes.first, exponent.style.definesNegativeInput { return (-1, 1) }
+                return (0, 1)
+            }
             let scale = first.inBitDepth.scale
             return (min(0, (first.minInValue ?? 0) / scale), max(1, (first.maxInValue ?? scale) / scale))
         }
@@ -505,7 +523,7 @@ public enum StyleCLF {
         if nodes.count == 1, case .lut1D(let lut) = nodes.first, !lut.halfDomain {
             count = min(65_536, max(4_096, lut.length))
         } else {
-            count = maxSpan > 4.0 ? 16_384 : 4_096
+            count = maxSpan > 4.0 ? 16_384 : (maxSpan > 1.0 ? 8_192 : 4_096)
         }
         var values = [Float]()
         values.reserveCapacity(count * 4)
@@ -586,6 +604,12 @@ public enum StyleCLF {
             let intervals = lut.dimR - 1
             let subdivisions = max(1, min(127 / intervals, (max(defaultCubeSize, 65) - 2) / intervals + 1))
             size = min(128, intervals * subdivisions + 1)
+        } else if nodes.contains(where: { node in
+            if case .lut1D(let lut) = node { return lut.hueAdjust }
+            return false
+        }) {
+            // A hue-adjusted LUT1D is sampled on a finer lattice: it is exact at the knots and smooth between.
+            size = max(defaultCubeSize, 65)
         } else {
             size = max(defaultCubeSize, min(maxLUT3DDim, 65))
         }
@@ -672,6 +696,24 @@ public enum StyleCLF {
     }
 
     private static func evaluateLUT1D(_ lut: LUT1DNode, _ normalizedInput: SIMD3<Double>) -> SIMD3<Double> {
+        let mapped = evaluateLUT1DChannels(lut, normalizedInput)
+        return lut.hueAdjust ? hueAdjustDW3(original: normalizedInput, mapped: mapped) : mapped
+    }
+
+    /// CLF `hueAdjust="dw3"` (S-2014-006 LUT1D; OCIO `Lut1DRendererHueAdjust`): the channels that held the
+    /// original maximum and minimum keep their looked-up values, and the middle channel is placed between
+    /// them at the original hue factor `(mid - min) / (max - min)`, or at the new minimum for a neutral.
+    static func hueAdjustDW3(original: SIMD3<Double>, mapped: SIMD3<Double>) -> SIMD3<Double> {
+        let order = [0, 1, 2].sorted { original[$0] > original[$1] || (original[$0] == original[$1] && $0 < $1) }
+        let high = order[0], middle = order[1], low = order[2]
+        let chroma = original[high] - original[low]
+        let factor = chroma > 0 ? (original[middle] - original[low]) / chroma : 0
+        var result = mapped
+        result[middle] = mapped[low] + factor * (mapped[high] - mapped[low])
+        return result
+    }
+
+    private static func evaluateLUT1DChannels(_ lut: LUT1DNode, _ normalizedInput: SIMD3<Double>) -> SIMD3<Double> {
         let invOut = 1.0 / lut.outBitDepth.scale
         if lut.halfDomain {
             func lookupHalf(_ x: Double, channel: Int) -> Double {
@@ -1175,6 +1217,14 @@ public enum StyleCLF {
             interpolation = .linear
         }
 
+        let hueAdjust: Bool
+        switch node.attributes["hueAdjust"]?.lowercased() {
+        case nil: hueAdjust = false
+        case "dw3"?: hueAdjust = true
+        case let other?:
+            throw LuttyError.message("Unsupported CLF LUT1D hueAdjust '\(other)'; only \"dw3\" is supported.")
+        }
+
         var arrayNode: CLFXMLNode?
         var indexMap: [IndexMapEntry]?
         for child in node.children {
@@ -1236,6 +1286,7 @@ public enum StyleCLF {
             halfDomain: halfDomain,
             rawHalfs: rawHalfs,
             interpolation: interpolation,
+            hueAdjust: hueAdjust,
             length: length,
             channels: channels,
             values: values,
@@ -1427,6 +1478,27 @@ public enum StyleCLF {
         }
         if let lo = minOut, let hi = maxOut, hi < lo {
             throw LuttyError.message("CLF Range requires maxOutValue >= minOutValue.")
+        }
+        // With one bound pair Lutty treats a Range as a pure clamp, so the pair must name the same normalized
+        // value. An offset-bearing one-sided Range would otherwise lose its input bound silently, so it is
+        // refused with a fix the author can apply.
+        let oneSided: (input: Double, output: Double, label: String)?
+        if let input = minIn, let output = minOut, maxIn == nil {
+            oneSided = (input, output, "minInValue and minOutValue")
+        } else if let input = maxIn, let output = maxOut, minIn == nil {
+            oneSided = (input, output, "maxInValue and maxOutValue")
+        } else {
+            oneSided = nil
+        }
+        if let oneSided {
+            let (input, output, label) = oneSided
+            let normalizedIn = input / inBD.scale
+            let normalizedOut = output / outBD.scale
+            guard abs(normalizedIn - normalizedOut) <= 1e-6 * max(1, abs(normalizedIn), abs(normalizedOut)) else {
+                throw LuttyError.message(
+                    "CLF Range with only \(label) must give the same value after bit-depth scaling "
+                        + "(\(normalizedIn) vs \(normalizedOut)). Add the other bound pair to scale between ranges.")
+            }
         }
 
         return RangeNode(

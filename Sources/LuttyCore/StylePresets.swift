@@ -366,19 +366,28 @@ enum StylePresets {
         let toningBalance = bounded(numeric("SplitToningBalance") ?? numeric("ColorGradeBalance") ?? 0, -100, 100)
         let blending = numeric("ColorGradeBlending")
         let hasWheelSaturation = shadowSat > 1e-4 || highlightSat > 1e-4
-        // Pre-LR10 presets behave as Blending 100, which is legacy split toning.
-        let usesGrading = gradingKeys.contains { abs(numeric($0) ?? 0) > 1e-4 }
+        let midtoneWheel = PresetMath.ColorGrade.Wheel(
+            hue: numeric("ColorGradeMidtoneHue") ?? 0, saturation: numeric("ColorGradeMidtoneSat") ?? 0,
+            luminance: numeric("ColorGradeMidtoneLum") ?? 0)
+        let globalWheel = PresetMath.ColorGrade.Wheel(
+            hue: numeric("ColorGradeGlobalHue") ?? 0, saturation: numeric("ColorGradeGlobalSat") ?? 0,
+            luminance: numeric("ColorGradeGlobalLum") ?? 0)
+        let shadowLum = numeric("ColorGradeShadowLum") ?? 0
+        let highlightLum = numeric("ColorGradeHighlightLum") ?? 0
+        // Only effective wheel edits select Colour Grading: a stored hue on a wheel with no saturation or
+        // luminance is neutral (`Wheel.isIdentity`). Pre-LR10 presets behave as Blending 100, which is
+        // legacy split toning.
+        let hasModernWheelEdits = !midtoneWheel.isIdentity || !globalWheel.isIdentity
+            || abs(shadowLum) > 1e-4 || abs(highlightLum) > 1e-4
+        let usesGrading = hasModernWheelEdits
             || (hasWheelSaturation && blending.map { abs($0 - 100) > 1e-4 } == true)
         var toningOperation: Cube.Operation?
         if usesGrading {
             var grade = PresetMath.ColorGrade()
-            grade.shadows = .init(hue: shadowHue, saturation: shadowSat, luminance: numeric("ColorGradeShadowLum") ?? 0)
-            grade.midtones = .init(hue: numeric("ColorGradeMidtoneHue") ?? 0, saturation: numeric("ColorGradeMidtoneSat") ?? 0,
-                                   luminance: numeric("ColorGradeMidtoneLum") ?? 0)
-            grade.highlights = .init(hue: highlightHue, saturation: highlightSat,
-                                     luminance: numeric("ColorGradeHighlightLum") ?? 0)
-            grade.global = .init(hue: numeric("ColorGradeGlobalHue") ?? 0, saturation: numeric("ColorGradeGlobalSat") ?? 0,
-                                 luminance: numeric("ColorGradeGlobalLum") ?? 0)
+            grade.shadows = .init(hue: shadowHue, saturation: shadowSat, luminance: shadowLum)
+            grade.midtones = midtoneWheel
+            grade.highlights = .init(hue: highlightHue, saturation: highlightSat, luminance: highlightLum)
+            grade.global = globalWheel
             grade.blending = blending ?? 50
             grade.balance = toningBalance
             if !grade.isIdentity {
@@ -552,12 +561,6 @@ enum StylePresets {
         if exposure["Auto"]?.lowercased() == "true" {
             approximated.append("Exposure.Auto (image-adaptive; the stored values are used)")
         }
-        if abs(compensation) > 1e-4 { applied.append("Exposure.Compensation") }
-        if highlightCompression > 1e-4 { applied.append("Exposure.HighlightCompr") }
-        if abs(black) > 1e-7 {
-            applied.append("Exposure.Black")
-            approximated.append("Exposure.Black (linear black point without the ShadowCompr roll-off)")
-        }
         let boundedCompensation = bounded(compensation, -5, 12)
         let boundedBlack = bounded(black, -0.25, 0.5)
         func exposeLinear(_ value: Float) -> Float {
@@ -567,7 +570,17 @@ enum StylePresets {
             if boundedBlack >= 0 { return max(0, (gained - boundedBlack) / (1 - boundedBlack)) }
             return -boundedBlack + gained * (1 + boundedBlack)
         }
-        let exposes = abs(compensation) > 1e-4 || abs(black) > 1e-7
+        // Highlight compression changes linear white even at 0 EV (`hltonecurve`), so it is an
+        // exposure edit on its own. The applied list names only what the emitted table renders.
+        let exposes = abs(compensation) > 1e-4 || abs(black) > 1e-7 || highlightCompression > 1e-4
+        if exposes {
+            if abs(compensation) > 1e-4 { applied.append("Exposure.Compensation") }
+            if highlightCompression > 1e-4 { applied.append("Exposure.HighlightCompr") }
+            if abs(black) > 1e-7 {
+                applied.append("Exposure.Black")
+                approximated.append("Exposure.Black (linear black point without the ShadowCompr roll-off)")
+            }
+        }
         if let mixer {
             let combined = mixer * simd_float3x3(diagonal: whiteGains)
             operations.append(.table(PresetMath.bake3D { rgb in
@@ -773,7 +786,6 @@ enum StylePresets {
         let method = (fields["Method"] ?? "Desaturation").lowercased()
         let setting = fields["Setting"] ?? "NormalContrast"
         var weights: SIMD3<Float>?
-        var scale: Float = 1
         if method == "channelmixer" {
             if fields["Auto"]?.lowercased() == "true" {
                 skipped.insert("Black & White (Auto mix is image-adaptive)")
@@ -790,14 +802,21 @@ enum StylePresets {
             } else {
                 skipped.insert("Black & White (\(setting) mix)")
             }
-            if var mix = weights {
-                let sum = mix.x + mix.y + mix.z
-                if abs(sum) > 1e-4 {
-                    scale = setting.hasSuffix("-Abs") ? sum / 100 : 1
-                    mix /= sum
-                    weights = mix
+            if let mix = weights {
+                if setting.hasSuffix("-Abs") {
+                    // Absolute mixes apply the percentages directly. RawTherapee normalises by the sum and
+                    // multiplies back by sum / 100 (`kcorec`), which is the same thing and is defined at a
+                    // zero sum too.
+                    weights = mix / 100
                 } else {
-                    weights = nil
+                    let sum = mix.x + mix.y + mix.z
+                    if abs(sum) > 1e-4 {
+                        weights = mix / sum
+                    } else {
+                        // A relative mix has no defined normalisation at a zero sum; say so and use luminance.
+                        weights = nil
+                        skipped.insert("Black & White (\(setting) relative mix sums to zero; luminance used)")
+                    }
                 }
             }
         } else if method != "desaturation" {
@@ -810,8 +829,16 @@ enum StylePresets {
         }
         let mix = weights ?? PresetMath.rec709Luma
         return PresetMath.bake3D { rgb in
-            let y = max(0, dot(PresetMath.linear(rgb), mix) * scale)
+            let y = max(0, dot(PresetMath.linear(rgb), mix))
             return SIMD3(repeating: PresetMath.to709(y))
+        }
+    }
+
+    /// Replaces each 3D table with a finer tetrahedral lattice that reproduces its trilinear interpolation.
+    private static func trilinear(_ steps: [Cube.Operation]) -> [Cube.Operation] {
+        steps.map { step in
+            if case .table(let table) = step, !table.isCurve { return .table(table.trilinearResampled()) }
+            return step
         }
     }
 
@@ -1011,11 +1038,21 @@ enum StylePresets {
                     break
                 }
                 let colorspace = word(params, 128)
+                let interpolation = word(params, 129) ?? 0
                 if colorspace != 0 && colorspace != 2 {
                     skipped.append("lut3d (requires sRGB or gamma Rec.709)")
+                } else if interpolation > 2 {
+                    skipped.append("lut3d (unknown interpolation \(interpolation))")
                 } else if let look = referencedLUT(path, in: library, dependencies: &lutDependencies) {
+                    var steps = look.lutOperations
+                    if interpolation == 1 {
+                        steps = trilinear(steps)
+                        approximated.append("lut3d (trilinear interpolation, exact at the table knots and at each cell's subdivisions)")
+                    } else if interpolation == 2 {
+                        approximated.append("lut3d (pyramid interpolation rendered as tetrahedral)")
+                    }
                     // Colourspace 0 is sRGB: darktable indexes the table with sRGB-encoded values.
-                    operations.append(contentsOf: colorspace == 0 ? inSRGB(look.lutOperations) : look.lutOperations)
+                    operations.append(contentsOf: colorspace == 0 ? inSRGB(steps) : steps)
                     applied.append("lut3d")
                 } else {
                     skipped.append("lut3d (referenced LUT unavailable)")
