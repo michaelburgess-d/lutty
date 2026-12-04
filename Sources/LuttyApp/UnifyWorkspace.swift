@@ -74,7 +74,10 @@ final class UnifyWorkspace: ObservableObject {
     @Published private(set) var inspectTime = 0.0
     @Published private(set) var still: CGImage?
     @Published private(set) var draft = Draft.none
-    @Published var showsDraft = false
+    /// Showing the frame instead of the draft also stops the draft's sound.
+    @Published var showsDraft = false {
+        didSet { if !showsDraft { player.pause() } }
+    }
     @Published private(set) var exports: [Export] = []
 
     var plan: UnifyPlan? { prepared?.plan }
@@ -131,6 +134,17 @@ final class UnifyWorkspace: ObservableObject {
     func clear() {
         guard !selection.isEmpty else { return }
         selection = []
+        scheduleRefresh()
+    }
+
+    /// Move `url` into `target`'s place, as a drop onto `target` does: dragged later it lands just after `target`,
+    /// dragged earlier just before it, so a drop on the next or last source always moves it.
+    func move(_ url: URL, onto target: URL) {
+        guard url != target, let from = selection.firstIndex(of: url), let to = selection.firstIndex(of: target) else { return }
+        var reordered = selection
+        reordered.remove(at: from)
+        reordered.insert(url, at: to)
+        selection = reordered
         scheduleRefresh()
     }
 
@@ -289,6 +303,10 @@ final class UnifyWorkspace: ObservableObject {
             return
         }
         if let inspectedSegment, !next.plan.segments.indices.contains(inspectedSegment) { self.inspectedSegment = nil }
+        // A new storyboard opens on its first photo or clip rather than a title card or fade-in, which are often black.
+        if inspectedSegment == nil, let first = next.plan.segments.first(where: { $0.item != nil }) {
+            inspectedSegment = first.index
+        }
         inspectTime = min(inspectTime, max(0, next.plan.duration - 1 / Double(next.plan.fps)))
         if let inspectedSegment { inspectTime = Self.posterTime(next.plan.segments[inspectedSegment]) }
         renderStill()

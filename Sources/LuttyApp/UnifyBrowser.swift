@@ -28,8 +28,11 @@ struct UnifyBrowser: View {
             } else {
                 GeometryReader { geometry in
                     VStack(spacing: 0) {
+                        // Nothing selected: keep the preview and storyboard compact so the picker gets the room.
                         UnifyPreview(unify: unify)
-                            .frame(height: max(180, geometry.size.height * 0.44))
+                            .frame(height: unify.selection.isEmpty
+                                ? min(max(120, geometry.size.height * 0.22), 200)
+                                : max(180, geometry.size.height * 0.44))
                         UnifyStoryboard(workspace: workspace, unify: unify)
                         Rectangle().fill(LuttyTheme.divider).frame(height: 1)
                         picker(visible)
@@ -52,6 +55,7 @@ struct UnifyBrowser: View {
             Text(selectionSummary)
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
+                .help(selectionSummary)
             Spacer(minLength: 0)
             LuttyIconButton(title: "Add Visible in Order", systemImage: "checklist", shortcut: .selectVisible) {
                 unify.add(visible)
@@ -67,7 +71,7 @@ struct UnifyBrowser: View {
     private var selectionSummary: String {
         let stills = unify.stillCount
         let videos = unify.videoCount
-        guard stills + videos > 0 else { return "Click photos and videos in the order they should play." }
+        guard stills + videos > 0 else { return "Nothing selected" }
         var parts: [String] = []
         if stills > 0 { parts.append(stills == 1 ? "1 photo" : "\(stills) photos") }
         if videos > 0 { parts.append(videos == 1 ? "1 video" : "\(videos) videos") }
@@ -252,23 +256,34 @@ private struct UnifyStoryboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 8) {
-                    if let prepared = unify.prepared {
-                        ForEach(prepared.plan.segments) { segment in
-                            tile(segment, prepared: prepared)
+            if unify.selection.isEmpty {
+                Text("Click photos and videos below in the order they should play. They appear here as the storyboard.")
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 8) {
+                        if let prepared = unify.prepared {
+                            ForEach(prepared.plan.segments) { segment in
+                                tile(segment, prepared: prepared)
+                            }
+                        } else {
+                            ForEach(Array(unify.selection.enumerated()), id: \.element) { index, url in
+                                provisionalTile(url, index: index)
+                            }
                         }
-                    } else {
-                        ForEach(Array(unify.selection.enumerated()), id: \.element) { index, url in
-                            provisionalTile(url, index: index)
+                        if draggable, unify.selection.count > 1 {
+                            EndDropZone(unify: unify)
                         }
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+                .frame(height: 132)
+                .scrollIndicators(.automatic)
             }
-            .frame(height: 132)
-            .scrollIndicators(.automatic)
         }
         .padding(.top, 8)
         .background(LuttyTheme.rail)
@@ -412,25 +427,34 @@ private struct UnifyStoryboard: View {
     }
 }
 
-/// Drag a storyboard source onto another to play it just before that one; the menu offers the same moves.
+/// Drag a storyboard source onto another to take its place; the menu offers the same moves.
 private struct SourceReordering: ViewModifier {
     let url: URL?
     @ObservedObject var unify: UnifyWorkspace
     let enabled: Bool
+    @StateObject private var drop = UnifyDropTarget()
 
     func body(content: Content) -> some View {
         if let url {
             content
+                .overlay {
+                    if drop.targeted {
+                        RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.18))
+                            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor, lineWidth: 2.5) }
+                            .allowsHitTesting(false)
+                    }
+                }
                 .draggable(url.path) {
                     Label(url.lastPathComponent, systemImage: GradeEngine.isVideo(url) ? "film" : "photo")
                         .padding(6)
                 }
                 .dropDestination(for: String.self) { paths, _ in
+                    drop.targeted = false
                     guard enabled, let path = paths.first,
                           let dragged = unify.selection.first(where: { $0.path == path }) else { return false }
-                    unify.move(dragged, before: url)
+                    unify.move(dragged, onto: url)
                     return true
-                }
+                } isTargeted: { drop.targeted = enabled && $0 }
                 .contextMenu {
                     Button("Move Earlier") { unify.move(url, by: -1) }
                         .disabled(!enabled || unify.selection.first == url)
@@ -444,5 +468,38 @@ private struct SourceReordering: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Whether a drag is over a storyboard drop target, for its highlight.
+private final class UnifyDropTarget: ObservableObject {
+    @Published var targeted = false
+}
+
+/// A slot after the last storyboard tile: dropping a source here makes it play last.
+private struct EndDropZone: View {
+    @ObservedObject var unify: UnifyWorkspace
+    @StateObject private var drop = UnifyDropTarget()
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Image(systemName: "arrow.right.to.line").font(.system(size: 16))
+            Text("Drop to Play Last").font(.system(size: 11)).multilineTextAlignment(.center)
+        }
+        .foregroundStyle(drop.targeted ? Color.accentColor : LuttyTheme.secondary)
+        .frame(width: 84, height: 104)
+        .background(drop.targeted ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(drop.targeted ? Color.accentColor : LuttyTheme.secondary.opacity(0.5),
+                              style: StrokeStyle(lineWidth: drop.targeted ? 2.5 : 1, dash: drop.targeted ? [] : [4, 3]))
+        }
+        .dropDestination(for: String.self) { paths, _ in
+            drop.targeted = false
+            guard let path = paths.first, let dragged = unify.selection.first(where: { $0.path == path }) else { return false }
+            unify.move(dragged, before: nil)
+            return true
+        } isTargeted: { drop.targeted = $0 }
+        .accessibilityLabel("Drop here to play last")
     }
 }

@@ -268,7 +268,7 @@ struct UnifyPanel: View {
                                     set: { card.wrappedValue = $0 ? UnifyCard(title: placeholder) : nil }))
         if let current = card.wrappedValue {
             VStack(alignment: .leading, spacing: 8) {
-                TextField("\(title) text", text: Binding(
+                UnifyCardTitleField(name: title, title: Binding(
                     get: { current.title },
                     set: { card.wrappedValue?.title = $0 }
                 ))
@@ -376,5 +376,50 @@ struct UnifyPanel: View {
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         unify.options.audio.soundtrack = url
+    }
+}
+
+/// Card text edited locally: blank text is never handed to the options, so the storyboard and draft keep the
+/// last valid text while the field explains what is needed.
+private struct UnifyCardTitleField: View {
+    let name: String
+    @Binding var title: String
+    @StateObject private var field: Field
+
+    private final class Field: ObservableObject {
+        @Published var text: String
+        init(_ text: String) { self.text = text }
+    }
+
+    init(name: String, title: Binding<String>) {
+        self.name = name
+        _title = title
+        _field = StateObject(wrappedValue: Field(title.wrappedValue))
+    }
+
+    private var text: String { field.text }
+    private var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TextField("\(name) text", text: $field.text)
+                .overlay {
+                    if isBlank {
+                        RoundedRectangle(cornerRadius: 5).strokeBorder(Color.yellow, lineWidth: 1).allowsHitTesting(false)
+                    }
+                }
+                .onChange(of: text) { _, value in
+                    if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value != title { title = value }
+                }
+                .onChange(of: title) { _, value in
+                    if value != text, !isBlank { field.text = value }
+                }
+            if isBlank {
+                Label("\(name) text cannot be empty. The video keeps “\(title)” until you type new text.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(.yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
