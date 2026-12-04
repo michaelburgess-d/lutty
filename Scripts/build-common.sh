@@ -28,7 +28,44 @@ PY
 lutty_swift() (
     cd "$lutty_root"
     unset SWIFTPM_BUILD_DIR
-    command /usr/bin/xcrun swift "$1" "${lutty_swift_flags[@]}" "${@:2}"
+    local args=("$@")
+    local configuration=debug
+    local index
+    for ((index = 1; index < ${#args[@]}; index++)); do
+        case "${args[index]}" in
+            -c|--configuration) configuration=${args[index+1]-} ;;
+            -c=*|--configuration=*) configuration=${args[index]#*=} ;;
+            -crelease) configuration=release ;;
+        esac
+    done
+
+    if [[ ${LUTTY_NATIVE_DEBUG:-0} == 1 && $configuration == debug &&
+          ( $1 == build || $1 == test ) ]]; then
+        # CLT 27 Swift Build can change toolchain aliases between identical
+        # requests. The deprecated native backend is an opt-in until CLT
+        # ships the upstream fix (swift-build da7d609).
+        local frameworks="$lutty_clt/Library/Developer/Frameworks"
+        if [[ $(/usr/bin/xcrun --find swift) != "$lutty_clt/usr/bin/swift" ||
+              ! -d "$frameworks/Testing.framework" ]]; then
+            printf '%s\n' 'LUTTY_NATIVE_DEBUG=1 requires the Command Line Tools with Testing.framework.' >&2
+            return 1
+        fi
+        lutty_swift_flags+=(--build-system native -Xswiftc -F -Xswiftc "$frameworks"
+                            -Xlinker -rpath -Xlinker "$frameworks")
+        # Native SwiftPM links the single test target into LuttyPackageTests.
+        for ((index = 1; index + 1 < ${#args[@]}; index++)); do
+            case "$1:${args[index]}:${args[index+1]}" in
+                build:--target:LuttyCoreTests)
+                    args[index]=--product
+                    args[index+1]=LuttyPackageTests
+                    ;;
+                test:--test-product:LuttyCoreTests)
+                    args[index+1]=LuttyPackageTests
+                    ;;
+            esac
+        done
+    fi
+    command /usr/bin/xcrun swift "$1" "${lutty_swift_flags[@]}" "${args[@]:1}"
 )
 
 lutty_pin_release_toolchain() {

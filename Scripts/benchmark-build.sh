@@ -11,7 +11,8 @@ Time the first build and two unchanged repeats for each debug target, or for
 the universal release graph. --clean runs swift package clean before each
 target and clears existing debug and release artifacts. --profile requires
 debug --clean and replays type-checking with timing diagnostics after each
-target's timed builds. Logs and timings go under dist/build-bench.
+target's timed builds. LUTTY_NATIVE_DEBUG=1 selects the native backend for
+debug timings without --profile. Logs and timings go under dist/build-bench.
 EOF
 }
 
@@ -32,6 +33,10 @@ done
 if "$profile" && { [[ $mode != debug ]] || ! "$clean"; }; then
     usage >&2
     exit 2
+fi
+if "$profile" && [[ ${LUTTY_NATIVE_DEBUG:-0} == 1 ]]; then
+    printf '%s\n' 'Using Swift Build for type-check profiling.' >&2
+    export LUTTY_NATIVE_DEBUG=0
 fi
 
 cd "$lutty_root"
@@ -74,7 +79,8 @@ measure() {
         printf 'See %s for the build log.\n' "$log" >&2
         return 1
     fi
-    if [[ $1 == lutty_swift && $2 == build ]]; then
+    if [[ $1 == lutty_swift && $2 == build &&
+          ( $mode == release || ${LUTTY_NATIVE_DEBUG:-0} != 1 ) ]]; then
         # Swift Build 27.0 can switch toolchain aliases between identical
         # requests. Keep the selected alias alongside each timing.
         local build_data=".build/out/Intermediates.noindex/XCBuildData"
