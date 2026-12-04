@@ -20,6 +20,13 @@ public extension Unify {
     /// Progress is a 0...1 fraction reported at most about four times a second.
     static func render(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
                        progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyResult {
+        try await render(sources: sources, plan: plan, options: options, to: destination, progress: progress,
+                         on: MediaReaderQueue("unify.render"))
+    }
+
+    private static func render(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
+                               progress: (@Sendable (Double) async -> Void)?,
+                               on queue: isolated MediaReaderQueue) async throws -> UnifyResult {
         try Task.checkCancellation()
         try options.validate()
         guard destination.pathExtension.lowercased() == "mp4" else {
@@ -31,7 +38,7 @@ public extension Unify {
         let engine = GradeEngine()
         let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
         let preparation = plan.hasAudio ? 0.05 : 0
-        let mixer = plan.hasAudio ? try await UnifyAudioMixer(sources: sources, plan: plan, options: options) {
+        let mixer = plan.hasAudio ? try await UnifyAudioMixer(sources: sources, plan: plan, options: options, isolation: queue) {
             await progress?($0 * preparation)
         } : nil
         try Task.checkCancellation()
@@ -43,7 +50,7 @@ public extension Unify {
         defer { try? manager.removeItem(at: stagingDirectory) }
         let staging = stagingDirectory.appending(path: "movie.mp4")
         try await UnifyWriter(plan: plan, options: options, compositor: compositor, mixer: mixer)
-            .write(to: staging) { await progress?(preparation + $0 * (0.99 - preparation)) }
+            .write(to: staging, on: queue) { await progress?(preparation + $0 * (0.99 - preparation)) }
         guard let size = try staging.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
             throw LuttyError.message("Could not measure the encoded file size.")
         }
@@ -61,10 +68,16 @@ public extension Unify {
     /// The composed canvas at a timeline time, for storyboard thumbnails and preview stills.
     static func frame(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, at seconds: Double,
                       engine: GradeEngine = GradeEngine()) async throws -> CIImage {
+        try await frame(sources: sources, plan: plan, options: options, at: seconds, engine: engine,
+                        on: MediaReaderQueue("unify.frame"))
+    }
+
+    private static func frame(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, at seconds: Double,
+                              engine: GradeEngine, on queue: isolated MediaReaderQueue) async throws -> CIImage {
         try Task.checkCancellation()
         let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
         let time = min(max(0, seconds), max(0, plan.duration - 1 / Double(plan.fps)))
-        try await compositor.prepare(at: time)
+        try await compositor.prepare(at: time, on: queue)
         try Task.checkCancellation()
         let image = try compositor.image(at: time)
         try Task.checkCancellation()
@@ -80,7 +93,8 @@ private struct UnifyWriter {
 
     private static let timeScale: CMTimeScale = 600
 
-    func write(to url: URL, progress: @Sendable (Double) async -> Void) async throws {
+    func write(to url: URL, on queue: isolated MediaReaderQueue,
+               progress: @Sendable (Double) async -> Void) async throws {
         try Task.checkCancellation()
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
@@ -134,7 +148,7 @@ private struct UnifyWriter {
             if !pictureFinished && pictureInput.isReadyForMoreMediaData {
                 if frame < plan.frameCount {
                     let seconds = Double(frame) / Double(plan.fps)
-                    try await compositor.prepare(at: seconds)
+                    try await compositor.prepare(at: seconds, on: queue)
                     try Task.checkCancellation()
                     try autoreleasepool {
                         var buffer: CVPixelBuffer?

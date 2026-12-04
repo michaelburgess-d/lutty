@@ -24,7 +24,8 @@ public extension Unify {
         }
         try Task.checkCancellation()
         guard !tracks.isEmpty else { return UnifySoundtrack(duration: duration) }
-        let onset = try UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks, sourceRate: sourceRate)
+        let onset = try await UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks, sourceRate: sourceRate,
+                                                             on: MediaReaderQueue("unify.beats"))
         guard let (period, beats) = try UnifyBeatTracker.track(onset) else {
             return UnifySoundtrack(duration: duration)
         }
@@ -178,7 +179,8 @@ enum UnifyBeatTracker {
     /// Log-magnitude spectral flux at ~10 ms hops, streamed so memory stays bounded. The soundtrack is decoded at
     /// `sourceRate` and resampled here: AVAssetReader's own rate conversion glitches at its buffer boundaries, which
     /// move from run to run, so the same file could otherwise give a different tempo each time it is analyzed.
-    static func onsetEnvelope(asset: AVAsset, tracks: [AVAssetTrack], sourceRate: Double) throws -> [Float] {
+    static func onsetEnvelope(asset: AVAsset, tracks: [AVAssetTrack], sourceRate: Double,
+                              on queue: isolated MediaReaderQueue) throws -> [Float] {
         let limit = CMTimeRange(start: .zero, duration: CMTime(seconds: analysisLimit, preferredTimescale: 600))
         let reader = try UnifyPCMReader(asset: asset, tracks: tracks, rate: sourceRate, channels: 1, timeRange: limit)
         let resampler = try UnifyResampler(from: sourceRate, to: rate)

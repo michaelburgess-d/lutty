@@ -45,7 +45,8 @@ struct UnifyClip {
     }
 
     /// A sequential picture reader from `start` for `duration` seconds of the edited timeline.
-    func pictureReader(from start: Double, duration: Double? = nil) throws -> UnifyPictureReader {
+    func pictureReader(from start: Double, duration: Double? = nil, on queue: isolated MediaReaderQueue)
+        throws -> UnifyPictureReader {
         let begin = CMTime(seconds: max(0, start), preferredTimescale: 60_000)
         let range = CMTimeRange(start: begin, duration: duration.map {
             CMTime(seconds: max(0.001, $0), preferredTimescale: 60_000)
@@ -54,8 +55,9 @@ struct UnifyClip {
     }
 
     /// One decoded picture at or just after `seconds`, oriented and cropped to its clean aperture.
-    func frame(at seconds: Double, input: InputProfile, engine: GradeEngine) throws -> CIImage? {
-        let reader = try pictureReader(from: min(seconds, max(0, duration - 0.05)))
+    func frame(at seconds: Double, input: InputProfile, engine: GradeEngine, on queue: isolated MediaReaderQueue)
+        throws -> CIImage? {
+        let reader = try pictureReader(from: min(seconds, max(0, duration - 0.05)), on: queue)
         guard let pixels = try reader.next()?.imageBuffer else { return nil }
         return image(pixels, input: input, engine: engine)
     }
@@ -74,7 +76,7 @@ struct UnifyClip {
     }
 }
 
-/// Owns a sequential decoder. All reads and teardown happen on the calling task.
+/// Owns a sequential decoder. Production callers keep it on their media reader queue.
 final class UnifyPictureReader {
     private let reader: AVAssetReader
     private let output: AVAssetReaderTrackOutput
@@ -111,6 +113,7 @@ final class UnifyPictureReader {
 }
 
 /// Decodes float32 interleaved PCM from every audio track of an asset, mixed to the requested layout.
+/// Production callers keep this sequential decoder on their media reader queue.
 final class UnifyPCMReader {
     let rate: Double
     let channels: Int

@@ -141,7 +141,7 @@ public enum AudioEditing {
         return mix
     }
 
-    /// Stream the edited audio on a non-main executor, with cancellation checked between decoder buffers.
+    /// Stream the edited audio on a reader queue, with cancellation checked between decoder buffers.
     public static func measureLoudness(for asset: AVAsset, edits: AudioEdits) async throws -> LoudnessAnalysis? {
         guard edits.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         guard edits.normalizeLoudness, !edits.silencesTrack else { return nil }
@@ -168,7 +168,12 @@ public enum AudioEditing {
         guard let track = try await primaryTrack(in: asset) else { return nil }
         let duration = try await asset.load(.duration).seconds
         guard duration.isFinite, duration > 0, let stream = try await format(of: track) else { return nil }
-        let channelCount = Int(stream.mChannelsPerFrame)
+        return try await waveform(for: asset, track: track, duration: duration, count: count,
+                                  channelCount: Int(stream.mChannelsPerFrame), on: MediaReaderQueue("audio.waveform"))
+    }
+
+    private static func waveform(for asset: AVAsset, track: AVAssetTrack, duration: Double, count: Int,
+                                 channelCount: Int, on queue: isolated MediaReaderQueue) throws -> StereoWaveform {
         var left = [Float](repeating: 0, count: count)
         var right = left
         try read(asset: asset, track: track, copySamples: false) { sample, buffers, format in
@@ -306,8 +311,9 @@ public enum AudioEditing {
         return try await measureTrack(track, asset: asset, edits: edits).gain
     }
 
-    private static func measureTrack(_ track: AVAssetTrack, asset: AVAsset,
-                                     edits: AudioEdits) async throws -> (gain: Double, integratedLUFS: Double?) {
+    private static func measureTrack(_ track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
+                                     on queue: isolated MediaReaderQueue = MediaReaderQueue("audio.loudness"))
+        throws -> (gain: Double, integratedLUFS: Double?) {
         let source = edits.loudnessSource
         let measured = try measurePass(track, asset: asset, edits: source)
         var reference = measured

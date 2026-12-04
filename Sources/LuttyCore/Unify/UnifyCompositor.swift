@@ -48,13 +48,13 @@ final class UnifyCompositor {
     }
 
     /// Open the layers visible at `time` and release the others.
-    func prepare(at time: Double) async throws {
+    func prepare(at time: Double, on queue: isolated MediaReaderQueue) async throws {
         let active = plan.activeSegments(at: time)
         let visible = Set(active.map(\.index))
         layers = layers.filter { visible.contains($0.key) }
         for segment in active where layers[segment.index] == nil {
             try Task.checkCancellation()
-            layers[segment.index] = try await makeLayer(segment, local: max(0, time - segment.start))
+            layers[segment.index] = try await makeLayer(segment, local: max(0, time - segment.start), on: queue)
         }
     }
 
@@ -113,18 +113,20 @@ final class UnifyCompositor {
 
     // MARK: Layers
 
-    private func makeLayer(_ segment: UnifyPlan.Segment, local: Double) async throws -> UnifyLayer {
+    private func makeLayer(_ segment: UnifyPlan.Segment, local: Double, on queue: isolated MediaReaderQueue)
+        async throws -> UnifyLayer {
         switch segment.kind {
         case .title, .end:
-            return try await CardLayer(segment, compositor: self)
+            return try await CardLayer(segment, compositor: self, on: queue)
         case .photo:
-            return try await PhotoLayer(segment, compositor: self)
+            return try await PhotoLayer(segment, compositor: self, on: queue)
         case .clip:
-            return try await ClipLayer(segment, local: local, compositor: self)
+            return try await ClipLayer(segment, local: local, compositor: self, on: queue)
         }
     }
 
-    func grades(for segment: UnifyPlan.Segment) async throws -> (after: Grade, before: Grade?) {
+    func grades(for segment: UnifyPlan.Segment, on queue: isolated MediaReaderQueue)
+        async throws -> (after: Grade, before: Grade?) {
         guard let index = segment.item else { return (Grade(), nil) }
         let source = sources[index]
         let after = try await engine.preparedGrade(for: source.url, with: source.grade.unify(segment))
@@ -350,10 +352,10 @@ private final class PhotoLayer: UnifyLayer {
     private let beforeFill: CIImage?
     private let caption: CIImage?
 
-    init(_ segment: UnifyPlan.Segment, compositor: UnifyCompositor) async throws {
+    init(_ segment: UnifyPlan.Segment, compositor: UnifyCompositor, on queue: isolated MediaReaderQueue) async throws {
         guard let index = segment.item else { throw LuttyError.message("A photo segment has no source.") }
         let source = compositor.sources[index]
-        let (afterGrade, beforeGrade) = try await compositor.grades(for: segment)
+        let (afterGrade, beforeGrade) = try await compositor.grades(for: segment, on: queue)
         let engine = compositor.engine
         let full: CIImage
         if source.url.pathExtension.lowercased() == "arw" {
@@ -404,15 +406,16 @@ private final class ClipLayer: UnifyLayer {
     private var current: CMSampleBuffer?
     private var following: CMSampleBuffer?
 
-    init(_ segment: UnifyPlan.Segment, local: Double, compositor: UnifyCompositor) async throws {
+    init(_ segment: UnifyPlan.Segment, local: Double, compositor: UnifyCompositor,
+         on queue: isolated MediaReaderQueue) async throws {
         guard let index = segment.item else { throw LuttyError.message("A clip segment has no source.") }
         let source = compositor.sources[index]
         clip = try await UnifyClip(source.url, timeline: source.grade.timeline)
-        (after, before) = try await compositor.grades(for: segment)
+        (after, before) = try await compositor.grades(for: segment, on: queue)
         sourceStart = segment.sourceStart ?? 0
         let sourceEnd = sourceStart + (segment.sourceDuration ?? segment.duration)
         let begin = min(sourceStart + local, max(sourceStart, sourceEnd - 0.05))
-        reader = try clip.pictureReader(from: begin, duration: sourceEnd - begin + 0.1)
+        reader = try clip.pictureReader(from: begin, duration: sourceEnd - begin + 0.1, on: queue)
         self.segment = segment
         self.compositor = compositor
         caption = compositor.caption(for: segment)
@@ -451,21 +454,21 @@ private final class CardLayer: UnifyLayer {
     private let background: CIImage
     private let text: CIImage
 
-    init(_ segment: UnifyPlan.Segment, compositor: UnifyCompositor) async throws {
+    init(_ segment: UnifyPlan.Segment, compositor: UnifyCompositor, on queue: isolated MediaReaderQueue) async throws {
         let canvas = compositor.canvas
         text = segment.card.map(compositor.cardText) ?? CIImage(color: .clear).cropped(to: canvas)
         var background = CIImage(color: .black).cropped(to: canvas)
         if let item = segment.backdropItem,
            let itemSegment = compositor.plan.segments.first(where: { $0.item == item }) {
             let source = compositor.sources[item]
-            let grade = try await compositor.grades(for: itemSegment).after
+            let grade = try await compositor.grades(for: itemSegment, on: queue).after
             let engine = compositor.engine
             var picture: CIImage?
             if itemSegment.kind == .clip {
                 let clip = try await UnifyClip(source.url, timeline: source.grade.timeline)
                 let start = itemSegment.sourceStart ?? 0
                 let time = segment.kind == .title ? start : start + (itemSegment.sourceDuration ?? 0) - 0.1
-                picture = try clip.frame(at: max(0, time), input: grade.input, engine: engine)
+                picture = try clip.frame(at: max(0, time), input: grade.input, engine: engine, on: queue)
                     .map { engine.render($0, with: grade, at: time) }
             } else {
                 picture = engine.render(try compositor.openStill(source, preview: true), with: grade)

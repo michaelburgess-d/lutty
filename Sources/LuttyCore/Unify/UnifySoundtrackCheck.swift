@@ -6,6 +6,10 @@ public extension Unify {
     /// Planning calls this whether or not Beat Sync is on, so a plan never succeeds for a soundtrack
     /// that the render would then reject. Silent audio is accepted and simply mixes as silence.
     static func validateSoundtrack(_ url: URL) async throws {
+        try await validateSoundtrack(url, on: MediaReaderQueue("unify.soundtrack"))
+    }
+
+    private static func validateSoundtrack(_ url: URL, on queue: isolated MediaReaderQueue) async throws {
         try Task.checkCancellation()
         let name = url.lastPathComponent
         var isFolder: ObjCBool = false

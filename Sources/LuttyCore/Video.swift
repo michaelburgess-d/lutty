@@ -75,7 +75,12 @@ public extension GradeEngine {
     func videoFrame(from url: URL, at seconds: Double, input: InputProfile) async throws
         -> (image: CIImage, time: Double) {
         let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
-        let (reader, output, track) = try await videoReader(asset)
+        return try await videoFrame(asset, at: seconds, input: input, on: MediaReaderQueue("video.frame"))
+    }
+
+    private func videoFrame(_ asset: AVURLAsset, at seconds: Double, input: InputProfile,
+                            on queue: isolated MediaReaderQueue) async throws -> (image: CIImage, time: Double) {
+        let (reader, output, track) = try await videoReader(asset, on: queue)
         let orientation = try await track.load(.preferredTransform)
         if seconds > 0 {
             let time = CMTime(seconds: seconds, preferredTimescale: 60_000)
@@ -104,7 +109,13 @@ public extension GradeEngine {
     func exportVideo(from source: URL, with grade: Grade, to destination: URL,
                      maximumDuration: Double = 3) async throws {
         let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(source))
-        let (reader, output, track) = try await videoReader(asset)
+        try await exportVideo(asset, with: grade, to: destination, maximumDuration: maximumDuration,
+                              on: MediaReaderQueue("video.export"))
+    }
+
+    private func exportVideo(_ asset: AVURLAsset, with grade: Grade, to destination: URL,
+                             maximumDuration: Double, on queue: isolated MediaReaderQueue) async throws {
+        let (reader, output, track) = try await videoReader(asset, on: queue)
         let orientation = try await track.load(.preferredTransform)
         let naturalSize = try await track.load(.naturalSize)
         let orientedBounds = CGRect(origin: .zero, size: naturalSize).applying(orientation)
@@ -180,7 +191,7 @@ public extension GradeEngine {
         try ProductionExport.publish(staging, to: destination)
     }
 
-    private func videoReader(_ asset: AVURLAsset) async throws
+    private func videoReader(_ asset: AVURLAsset, on queue: isolated MediaReaderQueue) async throws
         -> (AVAssetReader, AVAssetReaderTrackOutput, AVAssetTrack) {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("This file has no video track.")

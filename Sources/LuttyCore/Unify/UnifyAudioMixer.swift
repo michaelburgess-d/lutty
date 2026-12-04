@@ -35,6 +35,7 @@ final class UnifyAudioMixer {
     }
 
     init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions,
+         isolation: isolated (any Actor)? = #isolation,
          progress: (@Sendable (Double) async -> Void)?) async throws {
         self.plan = plan
         guard let totalFrames = Int(exactly: (plan.duration * Self.rate).rounded()) else {
@@ -61,7 +62,7 @@ final class UnifyAudioMixer {
         }
         clips = voices
         if let url = options.audio.soundtrack {
-            music = try await LoopingStream(url)
+            music = try await LoopingStream(url, isolation: isolation)
         }
         musicVolume = options.audio.soundtrackVolume
         musicFadeIn = min(plan.duration / 2, max(0.3, plan.segments.first?.fadeIn ?? 0))
@@ -346,7 +347,7 @@ private final class LoopingStream {
     private var pass = 0
     private var pendingStart = 0.0
 
-    init(_ url: URL) async throws {
+    init(_ url: URL, isolation: isolated (any Actor)? = #isolation) async throws {
         let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
         let tracks: [AVAssetTrack]
         do {

@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import Dispatch
 import Foundation
 
 public actor VideoFrameTimeline {
@@ -11,6 +12,10 @@ public actor VideoFrameTimeline {
     private let edits: [CMTimeMapping]
     private let preferredTransform: CGAffineTransform
     private let pixelSettings: [String: NSNumber]
+    private let readerQueue = DispatchSerialQueue(label: "lutty.reader.video.timeline", qos: .userInitiated)
+
+    // Keep cursor selection and the corresponding decode in one serialized operation.
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { readerQueue.asUnownedSerialExecutor() }
 
     private init(source: URL) async throws {
         let prepared = try await MediaFormats.prepareVideo(source)

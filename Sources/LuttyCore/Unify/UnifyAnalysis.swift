@@ -66,12 +66,18 @@ public extension Unify {
         guard GradeEngine.isVideo(url) else {
             throw LuttyError.message("This is not a supported photo or video.")
         }
+        return try await analyzeClip(source, hasEdits: hasEdits, engine: engine, on: MediaReaderQueue("unify.analysis"))
+    }
+
+    private static func analyzeClip(_ source: UnifySource, hasEdits: Bool, engine: GradeEngine,
+                                    on queue: isolated MediaReaderQueue) async throws -> UnifyItem {
+        let url = source.url
         let clip = try await UnifyClip(url, timeline: source.grade.timeline)
         let grade = try await engine.preparedGrade(for: url, with: source.grade.unifyBase)
         var lumas: [Double] = []
         for fraction in [0.15, 0.5, 0.85] {
             try Task.checkCancellation()
-            if let frame = try clip.frame(at: clip.duration * fraction, input: grade.input, engine: engine),
+            if let frame = try clip.frame(at: clip.duration * fraction, input: grade.input, engine: engine, on: queue),
                let luma = engine.unifyMeanLuma(engine.render(frame, with: grade, includeText: false)) {
                 lumas.append(luma)
             }
@@ -79,7 +85,7 @@ public extension Unify {
         guard !lumas.isEmpty else { throw LuttyError.message("No video frames were decoded.") }
         let crop = grade.cropBounds(in: clip.bounds)
         let hasAudio = !clip.audio.isEmpty && !source.grade.audio.silencesTrack
-        let activity = hasAudio ? try activityEnvelope(clip) : nil
+        let activity = hasAudio ? try activityEnvelope(clip, on: queue) : nil
         return UnifyItem(url: url, kind: .clip, width: Int(crop.width), height: Int(crop.height),
                          duration: clip.duration, fps: clip.fps, hasAudio: hasAudio,
                          meanLuma: lumas.reduce(0, +) / Double(lumas.count),
@@ -139,7 +145,7 @@ public extension Unify {
     }
 
     /// RMS per 50 ms bin across the clip's edited timeline, from every audio track mixed to mono.
-    private static func activityEnvelope(_ clip: UnifyClip) throws -> UnifyActivity? {
+    private static func activityEnvelope(_ clip: UnifyClip, on queue: isolated MediaReaderQueue) throws -> UnifyActivity? {
         let binSeconds = 0.05
         let rate = 16_000.0
         let perBin = Int(rate * binSeconds)
