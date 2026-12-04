@@ -266,6 +266,8 @@ The first playback/recovery implementation builds in the whole package (19.07 s)
 
 - Investigate the default-parallel Swift test stall under macOS AVFoundation. The integrated run exceeded both 60 s and 240 s. Samples captured concurrent sample-buffer reads in the Beat Sync and loudness tests. All three passed when isolated and run serially. Keep the explicitly serial command as the reproducible full-suite check. Commands, timings and unfiltered log locations are in [UNIFY-RESUME.md](UNIFY-RESUME.md).
 
+**Filesystem evidence.** A disposable 64 MiB ExFAT disk image was mounted for the arm64 checkpoint. Exclusive rename rejected an occupied name with EEXIST, and both exclusive rename to a free name and atomic swap returned ENOTSUP. Hard links also returned ENOTSUP. The end-to-end CLI movie export to a free name failed with an unsupported-operation error. Ordinary APFS results do not qualify ExFAT; verification on a network share is also still pending. Evidence is in `exfat-new-name.log`, `exfat-probe.log` and `exfat-exclusive.json` in the verification backup.
+
 ### Final review follow-up
 
 - Exercise clearing and retyping both card titles in a native window, including whitespace and a narrow inspector. Confirm the inline warning wraps and the last valid plan and draft remain usable. Test what happens if the underlying title changes while a field is blank.
