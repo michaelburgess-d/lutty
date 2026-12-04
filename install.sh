@@ -32,6 +32,15 @@ system_ruby() {
     /usr/bin/env -u RUBYOPT -u RUBYLIB /usr/bin/ruby --disable-gems "$@"
 }
 
+work_tree_identity() {
+    system_ruby -e '
+        stat = File.lstat(ARGV.fetch(0))
+        exit 1 unless stat.directory?
+        birth = stat.birthtime
+        puts [stat.dev, stat.ino, birth.to_i, birth.nsec].join(":")
+    ' "$1"
+}
+
 rename_directory() {
     # Use Darwin's exact-path rename from the system Ruby. mv can move a
     # bundle *into* an occupied directory and can fall back to copying.
@@ -62,18 +71,60 @@ end
 RUBY
 }
 
+empty_work_tree() (
+    # Verify the inode after changing directory so recursive cleanup stays
+    # inside the identified tree even if its name changes during deletion.
+    cd -P -- "$work" || exit 1
+    [[ $(work_tree_identity .) == "$1" ]] || exit 1
+    shopt -s dotglob nullglob
+    set -- ./*
+    [[ $# == 0 ]] || /bin/rm -rf -- "$@"
+)
+
 recover_stage() (
     occupied "$stage" || exit 0
     private_directory "$stage" || fail "Unexpected occupant at $stage."
+    local stage_id work_id expected_stage expected_work marker
+    stage_id=$(work_tree_identity "$stage") || fail "Could not identify $stage."
+    if [[ -n "${created_stage_id:-}" && "$stage_id" != "$created_stage_id" ]]; then
+        fail "Installer staging changed at $stage. Its contents were kept."
+    fi
     shopt -s dotglob nullglob
     for entry in "$stage"/*; do
         case "$entry" in
-            "$work") private_directory "$entry" || fail "Unexpected occupant at $entry." ;;
+            "$work"|"$preparing_work") private_directory "$entry" || fail "Unexpected occupant at $entry." ;;
+            "$work_owner") [[ -L "$entry" ]] || fail "Could not identify the work tree at $work. Check $entry." ;;
             "$receipt") [[ -f "$entry" && ! -L "$entry" ]] || fail "Unexpected occupant at $entry." ;;
             "$candidate") [[ -d "$entry" && ! -L "$entry" ]] || fail "Unexpected occupant at $entry." ;;
             *) fail "Unexpected occupant at $entry." ;;
         esac
     done
+
+    # No payload is written to the provisional directory. The symlink records
+    # both identities in a single operation before the work name is published.
+    if occupied "$work_owner"; then
+        marker=$(/usr/bin/readlink "$work_owner") || fail "Could not identify the work tree at $work."
+        if [[ ! "$marker" =~ ^([0-9]+:[0-9]+:[0-9]+:[0-9]+)\.([0-9]+:[0-9]+:[0-9]+:[0-9]+)$ ]]; then
+            fail "Could not identify the work tree at $work. Check $work_owner."
+        fi
+        expected_stage=${BASH_REMATCH[1]}
+        expected_work=${BASH_REMATCH[2]}
+        [[ "$stage_id" == "$expected_stage" ]] ||
+            fail "Could not identify the work tree at $work. Its contents were kept."
+    fi
+    if occupied "$work"; then
+        work_id=$(work_tree_identity "$work") || fail "Could not identify the work tree at $work."
+        [[ "$work_id" == "${expected_work:-}" && "$work_id" == "${created_work_id:-$work_id}" ]] ||
+            fail "Could not identify the work tree at $work. Its contents were kept."
+    fi
+    if occupied "$preparing_work"; then
+        if occupied "$work" || { [[ -n "${expected_work:-}" ]] &&
+            [[ $(work_tree_identity "$preparing_work") != "$expected_work" ]]; }; then
+            fail "Could not identify the provisional work tree at $preparing_work. Its contents were kept."
+        fi
+        /bin/rmdir "$preparing_work" ||
+            fail "Could not remove the provisional work tree at $preparing_work. Its contents were kept."
+    fi
 
     if occupied "$candidate"; then
         local new_id previous_id staged_id
@@ -95,9 +146,21 @@ recover_stage() (
 
     # Keep the receipt until the staged app is gone, including across an
     # interruption while removing a large displaced app.
-    /bin/rm -rf "$candidate" "$work" || exit 1
-    /bin/rm -f "$receipt" || exit 1
-    /bin/rmdir "$stage"
+    if occupied "$candidate"; then
+        [[ $(bundle_identity "$candidate") == "${staged_id:-}" ]] ||
+            fail "The staged app changed at $candidate. Its contents were kept."
+        /bin/rm -rf "$candidate" || fail "Could not finish cleaning the staged app at $candidate."
+    fi
+    if [[ -n "${work_id:-}" ]]; then
+        [[ $(work_tree_identity "$stage") == "$stage_id" && $(work_tree_identity "$work") == "$work_id" ]] ||
+            fail "The work tree changed at $work. Its contents were kept."
+        empty_work_tree "$work_id" || fail "Could not finish cleaning the work tree at $work. Check its contents."
+        [[ $(work_tree_identity "$work") == "$work_id" ]] ||
+            fail "The work tree changed at $work. Its contents were kept."
+        /bin/rmdir "$work" || fail "Could not finish cleaning the work tree at $work. Check its contents."
+    fi
+    /bin/rm -f "$receipt" "$work_owner" || fail "Could not retire installer records at $stage."
+    /bin/rmdir "$stage" || fail "Could not finish cleaning $stage."
 )
 
 recover_legacy_stage() (
@@ -168,14 +231,21 @@ bundle_id=com.michaelburgess-d.lutty
 umask 077
 stage="$applications/.lutty-install-stage"
 work="$stage/work"
+preparing_work="$stage/preparing-work"
+work_owner="$stage/work.owner"
 candidate="$stage/Lutty.app"
 receipt="$stage/swap.receipt"
 recover_stage
 /bin/mkdir "$stage"
+created_stage_id=$(work_tree_identity "$stage") || fail "Could not identify $stage."
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-/bin/mkdir "$work"
+/bin/mkdir "$preparing_work"
+created_work_id=$(work_tree_identity "$preparing_work") || fail "Could not identify $preparing_work."
+/bin/ln -s "$created_stage_id.$created_work_id" "$work_owner"
+rename_directory "$preparing_work" "$work" "$(bundle_identity "$preparing_work")" -
+[[ $(work_tree_identity "$work") == "$created_work_id" ]] || fail "The work tree changed at $work."
 recover_legacy_stage
 
 releases=https://github.com/michaelburgess-d/lutty/releases
