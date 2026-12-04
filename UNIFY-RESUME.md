@@ -1,5 +1,11 @@
 # Resume the Unify video generator
 
+## Current release work
+
+The v0.3.0 implementation and verification record is in [OPEN_ISSUES.md](OPEN_ISSUES.md). The sections below preserve the earlier recovery and closeout history. The original `lead/ux-fixes/` screenshots predate `d6c86bb`. The original playback checks observed player time and rate. Native pointer gestures, audio, panels and VoiceOver require separate evidence.
+
+At the December 4 editor repair checkpoint, two fresh debug CLI processes and two fresh signed-release CLI processes produced identical canonical plans for Night Vibe, Before / After and Beat Sync. The frame at two seconds had identical decoded pixels between debug and release for all three styles. Source order, file paths, soundtrack and saved grades were held constant. See `debug-release-unify-parity.log` in the v0.3.0 verification backup. Native app-to-CLI parity is tracked separately.
+
 Start with the recovered engine. The next implementation work is to expose it through four CLI commands and a macOS tab immediately before Batch. Both clients should turn the same ordered photos, videos and per-file edits into the same storyboard and one MP4.
 
 ## Starting point

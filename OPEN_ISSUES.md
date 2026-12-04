@@ -35,6 +35,8 @@ Unify publication at `958c8dc` passed 32 focused cases in 1.096 seconds. The sig
 
 The full CLI run before the latest repairs had 107 passes and six failures. Five reproduced scenarios passed against the packaged R3 build with the updated YouTube expectations. The sixth exposed a genuine workflow bug: replay cleared draft quality and doubled both frame dimensions. Commit `5e5a697` preserves the caller's quality choice. All four Unify Automation CLI scenarios then passed. The optional comparison against original Sony RAWs and the bundled Rec.709 video found one remaining a7 IV preview difference (mean 0.02448, limit 0.02). See `camera-fixtures-codec.log`. A fresh-process import of a 6.59 MB, 65-point cube took 0.188 s on cold cache fill and 0.056 s on the first disk-cache hit (`lut-cache-timing.json`).
 
+The December 4 debug and signed-release CLI checkpoints reproduced all three canonical reference plans across four fresh processes per style. Their decoded RGBA frames at 2 s matched exactly for Night Vibe, Before / After and Beat Sync. The evidence is in `debug-release-unify-parity.log`. A host capability check found no mounted network filesystem and Intel execution returned “Bad CPU type in executable”. The universal package can still be checked for its Intel slice on this host.
+
 ## 1. Build and test speed (top priority)
 
 Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.
