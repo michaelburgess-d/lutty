@@ -10,6 +10,7 @@ struct UnifyPanel: View {
     private var recipe: UnifyRecipe { unify.options.recipe }
 
     var body: some View {
+        UnifyWorkflowControls(workspace: workspace, unify: unify, automation: workspace.automation)
         actions
         styleGrid
         comparisonAndBeats

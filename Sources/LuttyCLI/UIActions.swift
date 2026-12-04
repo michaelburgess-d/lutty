@@ -58,6 +58,19 @@ enum WorkspaceInteraction {
         let through: UInt64?
     }
 
+    /// A change on the Unify tab, as its browser, storyboard and inspector make it (UnifyReelActions.swift).
+    enum UnifyEdit {
+        case add([String])
+        case remove([String])
+        case clear
+        case move(file: String, before: String?)
+        case style(UnifyStyle)
+        case defaults
+        case options([String: Any])
+        case recipe(String)
+        case workflow(String)
+    }
+
     case drop([String])
     case key(Key)
     case hoverLook(String)
@@ -75,6 +88,7 @@ enum WorkspaceInteraction {
     case toggleMediaGrid
     case openCleanup
     case history(History)
+    case unify(UnifyEdit)
     case sequence([WorkspaceInteraction])
 
     var needsVideo: Bool {
@@ -116,6 +130,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let previewGallery: PreviewGallery
     let cleanupSource: String?
     let cleanupSourceTime: Double?
+    /// The Unify reel and its undo history, on the Unify tab or once it has been changed.
+    let unify: UnifyReelSnapshot?
 }
 
 struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
@@ -133,6 +149,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var shortcutAction: ShortcutAction?
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
+    /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
+    private var reel = HeadlessUnifyReel()
 
     init(state: WorkspaceState, shortcuts: ShortcutProfile) {
         self.state = state
@@ -157,7 +175,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) }, history: edits.entries,
             previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.previewGallery ?? .filmstrip,
-            cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime
+            cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
+            unify: state.view.page == "unify" || reel.isChanged ? reel.snapshot : nil
         )
     }
 
@@ -235,6 +254,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if let path = state.current, let duration = edits.duration(for: URL(fileURLWithPath: path), in: state) {
                 state.transport.time = min(state.transport.time, duration)
             }
+        case .unify(let edit):
+            state.view.navigate(to: "unify")
+            state.transport.playing = false
+            try reel.perform(edit)
         case .sequence(let steps):
             for step in steps { try await perform(step) }
         }
@@ -337,8 +360,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 store(grade, in: &decision)
                 state.decisions[file] = decision
             }
-        case .undo: try edits.apply(.undo, scope: nil, through: nil)
-        case .redo: try edits.apply(.redo, scope: nil, through: nil)
+        // On Unify, as in the app, Undo and Redo apply to the reel; grades are undone on their own tabs.
+        case .undo:
+            if state.view.page == "unify" { reel.undo() } else { try edits.apply(.undo, scope: nil, through: nil) }
+        case .redo:
+            if state.view.page == "unify" { reel.redo() } else { try edits.apply(.redo, scope: nil, through: nil) }
         case .resetEdits:
             if state.current != nil { try edits.reset(in: state) }
         default: break
@@ -515,6 +541,8 @@ extension AdditionalCommands {
                 throw CLIError.usage("History takes an undo or redo direction, optional scope, and optional through sequence.")
             }
             return .history(history)
+        case "unify":
+            return .unify(try HeadlessUnifyReel.edit(from: data))
         case "fullscreen":
             guard let choice = try? decoder.decode(String.self, from: data), ["on", "off", "toggle"].contains(choice) else {
                 throw CLIError.usage("Fullscreen needs \"on\", \"off\", or \"toggle\".")

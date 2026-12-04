@@ -11,7 +11,8 @@ enum UnifyCommands {
 
     static func run(_ command: Invocation, workspace: String?) async throws -> Any {
         if command.command.id == "unify styles" { return try styles() }
-        let input = try Input(command, workspace: workspace)
+        if command.command.id == "unify recipe" { return try recipe(command, input: Input(command, workspace: workspace)) }
+        let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
         switch command.command.id {
         case "unify plan":
             let project = try await prepare(input)
@@ -66,14 +67,22 @@ enum UnifyCommands {
         /// Ordered sources. Plan segment `item` indices refer to this array.
         let sources: [UnifySource]
         let options: UnifyOptions
+        /// The workflow given with `--workflow`. Its Unify steps have shaped `sources` and `options`; its grade steps
+        /// apply in `applyingWorkflowGrades()`.
+        let workflow: AutomationWorkflow?
+        /// Each source's saved decision, and the imported styles they resolve against.
+        private let decisions: [Decision]
+        private let library: [URL]
 
         init(_ command: Invocation, workspace: String?) throws {
             let id = command.command.id
             let paths = id == "unify plan" ? command.arguments : Array(command.arguments.dropFirst())
             let manifest = command["files-from"]
             let scope = command["scope"]
+            let workflow = try UnifyCommands.workflow(command)
             let chosen = [!paths.isEmpty, manifest != nil, scope != nil].filter { $0 }.count
-            guard chosen == 1 else {
+            // A workflow that records its own media may start from an empty reel.
+            guard chosen == 1 || (chosen == 0 && workflow?.unify.contains(where: \.namesFiles) == true) else {
                 throw CLIError.usage("Give media paths, --files-from, or --scope (exactly one).")
             }
             if scope != nil, workspace == nil {
@@ -81,19 +90,107 @@ enum UnifyCommands {
             }
             // Read a streamed manifest before touching the workspace (its producer may need the workspace).
             var files = try manifest.map(BatchInput.paths(from:)) ?? UnifyCommands.ordered(paths)
-            options = try UnifyCommands.options(command)
+            var options = try UnifyCommands.options(command)
             // Hold the workspace lock only while reading the snapshot, never while rendering.
             let state = try workspace.map { try WorkspaceLock(WorkspaceState.path($0)).load() }
             if let scope, let state { files = try state.scope(scope) }
+            if let workflow {
+                // The same replay the app's "Apply to Unify" uses, from the reel these arguments describe.
+                let start = UnifyCommit(files: files.map { URL(fileURLWithPath: $0) }, options: options)
+                let result: UnifyCommit
+                do { result = try workflow.applyingUnify(to: start) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw CLIError.failed("E_AUTOMATION", error.localizedDescription) }
+                files = result.files.map(\.path)
+                options = result.options
+                try UnifyCommands.checkSoundtrack(options)
+            }
             guard !files.isEmpty else { throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.") }
             for file in files { try UnifyCommands.checkSource(file) }
-            sources = try files.map { file in
-                let decision = state?.decision(file) ?? Decision(file: file)
+            let library = state?.styleURLs ?? []
+            let decisions = files.map { state?.decision($0) ?? Decision(file: $0) }
+            let sources = try zip(files, decisions).map { file, decision in
                 do {
-                    return UnifySource(url: URL(fileURLWithPath: file), grade: try decision.grade(library: state?.styleURLs ?? []))
+                    return UnifySource(url: URL(fileURLWithPath: file), grade: try decision.grade(library: library))
                 } catch {
                     throw CLIError.failed("E_LOOK", "Could not load the saved grade for \(file). \(error.localizedDescription)")
                 }
+            }
+            self.init(sources: sources, options: options, workflow: workflow, decisions: decisions, library: library)
+        }
+
+        private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
+                     decisions: [Decision], library: [URL]) {
+            self.sources = sources
+            self.options = options
+            self.workflow = workflow
+            self.decisions = decisions
+            self.library = library
+        }
+
+        /// Apply the workflow's grade steps to each source's saved grade, as `automation preview` would, without
+        /// saving them. Without grade steps the input is unchanged.
+        func applyingWorkflowGrades() async throws -> Input {
+            guard let workflow, !workflow.steps.isEmpty else { return self }
+            let replay = try AutomationCommands.Replay(workflow: workflow, library: library, allowingUnifyOnly: true)
+            var graded: [UnifySource] = []
+            for (source, decision) in zip(sources, decisions) {
+                do {
+                    let edited = try await replay.apply(to: decision, file: source.url.path)
+                    graded.append(UnifySource(url: source.url, grade: try edited.grade(library: library)))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw CLIError.failed("E_AUTOMATION", "\(source.url.lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+            return Input(sources: graded, options: options, workflow: workflow, decisions: decisions, library: library)
+        }
+    }
+
+    /// The workflow named by `--workflow`, read like `automation validate` reads it.
+    static func workflow(_ command: Invocation) throws -> AutomationWorkflow? {
+        guard let reference = command["workflow"] else {
+            if command["saved"] != nil || command["library"] != nil {
+                throw CLIError.usage("--saved and --library need --workflow.")
+            }
+            return nil
+        }
+        return try AutomationCommands.resolve(reference, saved: command["saved"] != nil, libraryPath: command["library"])
+    }
+
+    /// `unify recipe DIRECTORY`: write the reel as `files.json` and `options.json`, which the app's Open Reel Recipe
+    /// and `unify run --files-from DIRECTORY/files.json --options-file DIRECTORY/options.json` both replay.
+    /// Grades are not part of a recipe; workflow grade steps are reported, not written.
+    static func recipe(_ command: Invocation, input: Input) throws -> [String: Any] {
+        let folder = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]), isDirectory: true)
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder), isFolder.boolValue else {
+            throw CLIError.usage("The recipe folder does not exist: \(folder.path).")
+        }
+        let commit = UnifyCommit(files: input.sources.map(\.url), options: input.options)
+        let files = folder.appending(path: UnifyCommit.filesName)
+        let options = folder.appending(path: UnifyCommit.optionsName)
+        try Render.requireNewFile(files)
+        try Render.requireNewFile(options)
+        do { try commit.write(to: folder, replacing: false) }
+        catch { throw CLIError.failed("E_EXISTS", error.localizedDescription) }
+        var result: [String: Any] = [
+            "directory": folder.path, "filesPath": files.path, "optionsPath": options.path,
+            "inputs": commit.files.map(\.path), "options": try json(commit.options),
+        ]
+        if let workflow = input.workflow {
+            result["workflow"] = AutomationCommands.describe(workflow)
+            result["unappliedGradeSteps"] = workflow.steps.count
+        }
+        return result
+    }
+
+    static func checkSoundtrack(_ options: UnifyOptions) throws {
+        if let soundtrack = options.audio.soundtrack {
+            var info = stat()
+            guard stat(soundtrack.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+                throw CLIError.failed("E_MEDIA", "Soundtrack file is missing: \(soundtrack.path).")
             }
         }
     }
@@ -131,12 +228,7 @@ enum UnifyCommands {
             options.style = value
         }
         do { try options.validate() } catch { throw CLIError.usage(error.localizedDescription) }
-        if let soundtrack = options.audio.soundtrack {
-            var info = stat()
-            guard stat(soundtrack.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-                throw CLIError.failed("E_MEDIA", "Soundtrack file is missing: \(soundtrack.path).")
-            }
-        }
+        try checkSoundtrack(options)
         return options
     }
 
@@ -181,6 +273,7 @@ enum UnifyCommands {
             "summary": summary(plan),
         ]
         result["soundtrack"] = try project.soundtrack.map { try json($0) } ?? NSNull()
+        if let workflow = input.workflow { result["workflow"] = AutomationCommands.describe(workflow) }
         return result
     }
 
@@ -242,6 +335,7 @@ enum UnifyCommands {
         var result = render.stillResult(image, file: output.path, time: time)
         result["segments"] = plan.activeSegments(at: time).map(\.index)
         result["summary"] = summary(plan)
+        if let workflow = input.workflow { result["workflow"] = AutomationCommands.describe(workflow) }
         return result
     }
 
@@ -290,6 +384,7 @@ enum UnifyCommands {
         result["options"] = try json(options)
         result["summary"] = summary(plan)
         result["plan"] = try json(plan)
+        if let workflow = input.workflow { result["workflow"] = AutomationCommands.describe(workflow) }
         return result
     }
 

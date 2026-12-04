@@ -60,12 +60,24 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
         return "Adjust Unify Options"
     }
 
-    /// Write `files.json` (a JSON array of paths, which `--files-from` accepts) and `options.json` into `folder`.
-    public func write(to folder: URL) throws {
+    /// The contents of `files.json` (a JSON array of paths, which `--files-from` accepts) and `options.json`.
+    public func encoded() throws -> (files: Data, options: Data) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(files.map(\.path)).write(to: folder.appending(path: Self.filesName), options: .atomic)
-        try encoder.encode(options).write(to: folder.appending(path: Self.optionsName), options: .atomic)
+        return (try encoder.encode(files.map(\.path)), try encoder.encode(options))
+    }
+
+    /// Write `files.json` and `options.json` into `folder`. With `replacing` false, an existing file is an error and
+    /// nothing is written over it.
+    public func write(to folder: URL, replacing: Bool = true) throws {
+        let (filesData, optionsData) = try encoded()
+        let targets = [folder.appending(path: Self.filesName), folder.appending(path: Self.optionsName)]
+        if !replacing, let existing = targets.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            throw LuttyError.message("\(existing.lastPathComponent) already exists in \(folder.path).")
+        }
+        let mode: Data.WritingOptions = replacing ? .atomic : .withoutOverwriting
+        try filesData.write(to: targets[0], options: mode)
+        try optionsData.write(to: targets[1], options: mode)
     }
 
     /// Read a commit written by `write(to:)`. A relative soundtrack path resolves against `folder`, as the CLI does.

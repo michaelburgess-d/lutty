@@ -41,7 +41,7 @@ struct AutomationPanel: View {
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(workflow.name).lineLimit(1).font(LuttyTheme.bodyFont.weight(.semibold))
-                                Text("\(workflow.steps.count) \(workflow.steps.count == 1 ? "step" : "steps")")
+                                Text("\(workflow.stepCount) \(workflow.stepCount == 1 ? "step" : "steps")")
                                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                             }
                             Spacer()
@@ -77,11 +77,29 @@ struct AutomationPanel: View {
                     LuttyIconButton(title: "Pause Recording", systemImage: "pause.fill",
                                     prominent: true, showsTitle: true, action: automation.pause)
                 }
+            } else if automation.recordingUnify {
+                HStack(spacing: 8) {
+                    Label("Recording Unify changes", systemImage: "record.circle")
+                        .font(LuttyTheme.bodyFont)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    LuttyIconButton(title: "Open Unify", systemImage: "film.stack", showsTitle: true) {
+                        workspace.page = .unify
+                    }
+                    LuttyIconButton(title: "Pause Recording", systemImage: "pause.fill",
+                                    prominent: true, showsTitle: true, action: automation.pause)
+                }
             } else {
                 HStack {
                     LuttyIconButton(title: "Record Workflow", systemImage: "record.circle",
                                     showsTitle: true) { beginRecording() }
                         .disabled(workspace.selection == nil || !automation.canEdit || automation.running)
+                    LuttyIconButton(title: "Record Unify Changes", systemImage: "film.stack",
+                                    detail: "Record changes to the Unify reel’s media, order, style and options.") {
+                        beginUnifyRecording()
+                    }
+                        .disabled(!automation.canEdit || automation.running)
                     if !automation.draft.steps.isEmpty {
                         LuttyIconButton(title: "Record at Start", systemImage: "arrow.up.to.line") { beginRecording(at: 0) }
                             .disabled(workspace.selection == nil || !automation.canEdit || automation.running)
@@ -90,7 +108,7 @@ struct AutomationPanel: View {
                     Spacer(minLength: 6)
                     LuttyIconMenu(title: "Manage Workflow", systemImage: "ellipsis.circle") {
                         Button("Export Workflow…", action: exportWorkflow)
-                            .disabled(!automation.canEdit || automation.draft.steps.isEmpty)
+                            .disabled(!automation.canEdit || automation.draft.stepCount == 0)
                         Button("Revert Unsaved Changes", action: automation.revert)
                             .disabled(!automation.canEdit || !automation.unsaved)
                         if automation.saved.contains(where: { $0.id == automation.draft.id }) {
@@ -100,9 +118,9 @@ struct AutomationPanel: View {
                     }
                     LuttyIconButton(title: "Save Workflow", systemImage: "checkmark", prominent: true,
                                     showsTitle: true, action: automation.save)
-                        .disabled(!automation.canEdit || !automation.unsaved || automation.draft.steps.isEmpty)
+                        .disabled(!automation.canEdit || !automation.unsaved || automation.draft.stepCount == 0)
                 }
-                if automation.draft.steps.isEmpty {
+                if automation.draft.stepCount == 0 {
                     Text(workspace.selection == nil ? "Select a photo or video to record a workflow."
                          : "Press Record, edit the selected item, then pause to review its steps.")
                         .font(LuttyTheme.bodyFont)
@@ -129,6 +147,38 @@ struct AutomationPanel: View {
                 .background { LuttyTheme.optionSurface(selected: false) }
                 .disabled(!automation.canEdit)
             }
+            unifySteps
+        }
+    }
+
+    /// Unify steps replay on the Unify reel after the grade steps apply to each file.
+    @ViewBuilder private var unifySteps: some View {
+        let steps = automation.draft.unify
+        if !steps.isEmpty {
+            Text("Unify")
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                HStack(spacing: 8) {
+                    Text(step.title)
+                        .font(LuttyTheme.bodyFont.weight(.medium))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if step.namesFiles {
+                        Image(systemName: "photo.on.rectangle").help("Sets the reel to the recorded files")
+                    }
+                    stepButton("Record After Step", icon: "record.circle") { beginUnifyRecording(at: index + 1) }
+                        .disabled(automation.running)
+                    stepButton("Move Step Up", icon: "arrow.up") { automation.move(step.id, by: -1) }
+                        .disabled(index == 0)
+                    stepButton("Move Step Down", icon: "arrow.down") { automation.move(step.id, by: 1) }
+                        .disabled(index == steps.count - 1)
+                    stepButton("Delete Step", icon: "trash") { automation.remove(step.id) }
+                }
+                .padding(12)
+                .background { LuttyTheme.optionSurface(selected: false) }
+                .disabled(!automation.canEdit)
+            }
         }
     }
 
@@ -137,7 +187,7 @@ struct AutomationPanel: View {
             runMenu("Preview Workflow", symbol: "eye", purpose: .preview)
             runMenu("Apply Workflow", symbol: "checkmark.circle", purpose: .apply)
         }
-        .disabled(!automation.canEdit || automation.running || automation.draft.steps.isEmpty)
+        .disabled(!automation.canEdit || automation.running || automation.draft.stepCount == 0)
     }
 
     private func runMenu(_ title: String, symbol: String, purpose: AutomationRunPurpose) -> some View {
@@ -146,12 +196,17 @@ struct AutomationPanel: View {
                 guard let url = workspace.selection else { return }
                 workspace.runAutomation(automation.draft, on: [url], purpose: purpose)
             }
-            .disabled(workspace.selection == nil)
+            .disabled(workspace.selection == nil || automation.draft.steps.isEmpty)
             Button("Selected Assets") {
                 let urls = workspace.media.filter(workspace.mediaSelection.contains)
                 workspace.runAutomation(automation.draft, on: urls, purpose: purpose)
             }
-            .disabled(workspace.mediaSelection.isEmpty)
+            .disabled(workspace.mediaSelection.isEmpty || automation.draft.steps.isEmpty)
+            Button("Unify Reel") {
+                if purpose == .apply { workspace.page = .unify }
+                workspace.runUnifyAutomation(automation.draft, purpose: purpose)
+            }
+            .disabled(!automation.draft.hasUnifySteps)
         }
     }
 
@@ -161,6 +216,11 @@ struct AutomationPanel: View {
 
     private func beginRecording(at index: Int? = nil) {
         if let selected = workspace.selection { automation.begin(on: selected, at: index) }
+    }
+
+    private func beginUnifyRecording(at index: Int? = nil) {
+        automation.beginUnify(at: index)
+        if automation.recordingUnify { workspace.page = .unify }
     }
 
     private func importWorkflow() {
@@ -207,7 +267,7 @@ struct AutomationBatchControls: View {
 
     var body: some View {
         LuttyPicker("Workflow", selection: $automation.batchWorkflowID,
-                    choices: [.init(nil, "None")] + automation.saved.map { .init($0.id, $0.name) })
+                    choices: [.init(nil, "None")] + automation.saved.filter { !$0.steps.isEmpty }.map { .init($0.id, $0.name) })
         .disabled(automation.running)
         if let workflow = automation.batchWorkflow {
             LuttyIconButton(title: "Preview Workflow", systemImage: "eye") {
@@ -227,6 +287,9 @@ struct AutomationRecordingBadge: View {
         if let asset = automation.recordingAsset {
             LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill",
                             detail: "Recording edits to \(asset.lastPathComponent).", prominent: true, action: automation.pause)
+        } else if automation.recordingUnify {
+            LuttyIconButton(title: "Pause Recording", systemImage: "pause.circle.fill",
+                            detail: "Recording Unify changes.", prominent: true, action: automation.pause)
         }
     }
 }

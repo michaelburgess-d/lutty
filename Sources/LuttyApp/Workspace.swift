@@ -22,6 +22,9 @@ final class Workspace: ObservableObject {
         unifyLoaded = true
         let model = UnifyWorkspace(jobs: jobs)
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
+        model.onCommit = { [weak self] before, after, label, coalesces in
+            self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
+        }
         return model
     }()
     /// Set once `unify` exists, so quitting can ask about its work without creating it.

@@ -19,6 +19,8 @@ final class AutomationWorkspace: ObservableObject {
     @Published private(set) var saved: [AutomationWorkflow] = []
     @Published private(set) var draft = AutomationWorkflow(name: "Untitled Workflow")
     @Published private(set) var recordingAsset: URL?
+    /// Changes on the Unify tab are being recorded as Unify steps.
+    @Published private(set) var recordingUnify = false
     @Published private(set) var processingSteps = false
     @Published private(set) var unsaved = false
     @Published private(set) var message: String?
@@ -43,12 +45,21 @@ final class AutomationWorkspace: ObservableObject {
     private var queued: [Capture] = []
     private var worker: Task<Void, Never>?
     private var insertAt = 0
+    private struct UnifyCapture {
+        let before: UnifyCommit
+        var after: UnifyCommit
+        let title: String
+        let mergeKey: String?
+    }
+    private var pendingUnify: UnifyCapture?
+    private var unifyTimer: Task<Void, Never>?
+    private var unifyInsertAt = 0
 
     init(library: URL = URL.applicationSupportDirectory.appending(path: "Lutty/Automations/workflows.json")) {
         self.library = library
     }
 
-    var canEdit: Bool { loaded && recordingAsset == nil && !processingSteps && !saving }
+    var canEdit: Bool { loaded && recordingAsset == nil && !recordingUnify && !processingSteps && !saving }
     var batchWorkflow: AutomationWorkflow? { saved.first { $0.id == batchWorkflowID } }
 
     func load() async {
@@ -107,9 +118,64 @@ final class AutomationWorkspace: ObservableObject {
     }
 
     func pause() {
+        if recordingUnify {
+            recordingUnify = false
+            flushUnify()
+        }
         guard recordingAsset != nil else { return }
         recordingAsset = nil
         flushPending()
+    }
+
+    /// Record changes to the Unify reel's media, order, style and options as Unify steps, inserted at `index`
+    /// among the Unify steps (at the end by default).
+    func beginUnify(at index: Int? = nil) {
+        guard canEdit, !running else { return }
+        unifyInsertAt = min(draft.unify.count, max(0, index ?? draft.unify.count))
+        recordingUnify = true
+        report = []
+        message = nil
+    }
+
+    /// Queues a recorded Unify change. Changes with the same `mergeKey` in quick succession, such as a slider drag,
+    /// become one step.
+    func captureUnify(before: UnifyCommit, after: UnifyCommit, title: String, mergeKey: String?) {
+        guard recordingUnify else { return }
+        if let mergeKey, pendingUnify?.mergeKey == mergeKey {
+            pendingUnify?.after = after
+        } else {
+            flushUnify()
+            pendingUnify = UnifyCapture(before: before, after: after, title: title, mergeKey: mergeKey)
+        }
+        unifyTimer?.cancel()
+        unifyTimer = nil
+        if mergeKey == nil {
+            flushUnify()
+        } else {
+            unifyTimer = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(650)) }
+                catch { return }
+                self?.flushUnify()
+            }
+        }
+    }
+
+    private func flushUnify() {
+        unifyTimer?.cancel()
+        unifyTimer = nil
+        guard let capture = pendingUnify else { return }
+        pendingUnify = nil
+        let steps = AutomationUnifyStep.capture(before: capture.before, after: capture.after, title: capture.title)
+        guard !steps.isEmpty else { return }
+        guard draft.stepCount + steps.count <= AutomationWorkflow.stepLimit else {
+            message = "This workflow has reached its step limit."
+            recordingUnify = false
+            return
+        }
+        let at = min(unifyInsertAt, draft.unify.count)
+        draft.unify.insert(contentsOf: steps, at: at)
+        unifyInsertAt = at + steps.count
+        unsaved = true
     }
 
     /// Queues a recorded edit. With `autoFrameMode`, the step reruns Auto Frame on each target instead of
@@ -139,7 +205,10 @@ final class AutomationWorkspace: ObservableObject {
         }
     }
 
-    func finishGesture() { flushPending() }
+    func finishGesture() {
+        flushPending()
+        flushUnify()
+    }
 
     func sliderEditing(_ editing: Bool) {
         if !editing { finishGesture() }
@@ -162,7 +231,7 @@ final class AutomationWorkspace: ObservableObject {
             while !self.queued.isEmpty {
                 let capture = self.queued.removeFirst()
                 do {
-                    guard self.draft.steps.count < AutomationWorkflow.stepLimit else {
+                    guard self.draft.stepCount < AutomationWorkflow.stepLimit else {
                         throw LuttyError.message("This workflow has reached its step limit.")
                     }
                     let step = try await Task.detached(priority: .utility) { () throws -> AutomationStep? in
@@ -196,16 +265,30 @@ final class AutomationWorkspace: ObservableObject {
         }
     }
 
+    /// Move a grade or Unify step within its own list.
     func move(_ id: UUID, by offset: Int) {
-        guard canEdit, let index = draft.steps.firstIndex(where: { $0.id == id }),
-              draft.steps.indices.contains(index + offset) else { return }
-        draft.steps.swapAt(index, index + offset)
+        guard canEdit else { return }
+        if let index = draft.steps.firstIndex(where: { $0.id == id }) {
+            guard draft.steps.indices.contains(index + offset) else { return }
+            draft.steps.swapAt(index, index + offset)
+        } else if let index = draft.unify.firstIndex(where: { $0.id == id }) {
+            guard draft.unify.indices.contains(index + offset) else { return }
+            draft.unify.swapAt(index, index + offset)
+        } else {
+            return
+        }
         unsaved = true
     }
 
     func remove(_ id: UUID) {
-        guard canEdit, let index = draft.steps.firstIndex(where: { $0.id == id }) else { return }
-        draft.steps.remove(at: index)
+        guard canEdit else { return }
+        if let index = draft.steps.firstIndex(where: { $0.id == id }) {
+            draft.steps.remove(at: index)
+        } else if let index = draft.unify.firstIndex(where: { $0.id == id }) {
+            draft.unify.remove(at: index)
+        } else {
+            return
+        }
         unsaved = true
     }
 
@@ -246,7 +329,7 @@ final class AutomationWorkspace: ObservableObject {
         guard canEdit, !unsaved else { return }
         do {
             let imported = try AutomationWorkflow.load(from: url)
-            draft = AutomationWorkflow(name: imported.name, steps: imported.steps)
+            draft = AutomationWorkflow(name: imported.name, steps: imported.steps, unify: imported.unify)
             unsaved = true
             save()
         } catch { message = error.localizedDescription }
@@ -317,6 +400,12 @@ final class AutomationWorkspace: ObservableObject {
     func endRun(_ items: [AutomationRunItem], message: String) {
         running = false
         report = items
+        self.message = message
+    }
+
+    /// Show the outcome of applying or previewing Unify steps, which run at once rather than as a background job.
+    func note(_ message: String) {
+        report = []
         self.message = message
     }
 }

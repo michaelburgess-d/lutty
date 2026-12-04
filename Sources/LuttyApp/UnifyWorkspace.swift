@@ -88,13 +88,6 @@ final class UnifyWorkspace: ObservableObject {
         let soundtrack: UnifySoundtrack
     }
 
-    /// The Unify tab's own undo and redo: committed selections and options. Grades have their own history.
-    private struct HistoryEntry {
-        let state: UnifyCommit
-        let label: String
-        let time: ContinuousClock.Instant
-    }
-
     @Published private(set) var selection: [URL] = [] {
         didSet { if selection != oldValue { recordCommit(UnifyCommit(files: oldValue, options: options)) } }
     }
@@ -146,6 +139,10 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Supplies each file's current grade and a fingerprint that changes with its saved edits.
     var grades: (([URL]) -> [(grade: Grade, fingerprint: Data)])?
+    /// Told about each committed change to the selection, order or options, for Automation recording: the state
+    /// before and after, its label, and whether it may join the previous change (a slider drag). Undo and redo are
+    /// not reported, as editor undo is not recorded either.
+    var onCommit: ((_ before: UnifyCommit, _ after: UnifyCommit, _ label: String, _ coalesces: Bool) -> Void)?
 
     private let jobs: BackgroundJobs
     private let engine = GradeEngine()
@@ -159,17 +156,14 @@ final class UnifyWorkspace: ObservableObject {
     /// The soundtrack file last checked as mixable, so an unchanged file is not checked on every plan.
     private var validatedSoundtrack: (url: URL, stamp: Data)?
     private var thumbnailCache: [Data: CGImage] = [:]
-    private var undoStack: [HistoryEntry] = []
-    private var redoStack: [HistoryEntry] = []
+    /// The Unify tab's own undo and redo: committed selections and options. Grades have their own history.
+    private var history = UnifyHistory()
     /// Set while undo, redo or a replayed commit changes the selection and options, so they are not recorded again.
     private var applyingCommit = false
     /// Older grade revisions kept per selected file, and analyses kept for files no longer selected.
     private static let retainedRevisions = 2
     private static let retainedUnselected = 24
     private static let retainedSoundtracks = 3
-    private static let historyLimit = 100
-    /// Option changes closer together than this, with the same label, undo as one step, as a slider drag should.
-    private static let coalescingWindow = Duration.milliseconds(800)
     private var refreshTask: Task<Void, Never>?
     private var thumbnailTask: Task<Void, Never>?
     private var stillTask: Task<Void, Never>?
@@ -316,109 +310,63 @@ final class UnifyWorkspace: ObservableObject {
     /// Choose a style and return its pacing, transitions, motion, target length and clip audio to the style's recipe.
     /// A Before / After or Beat Sync choice the user made explicitly is kept until they reset it, unless the chosen
     /// style is that feature, since choosing the Before / After or Beat Sync style asks for it.
+    /// The rules are shared with replayed workflows: `UnifyOptions.choosing(_:)`.
     func choose(_ style: UnifyStyle) {
-        var next = options
-        next.style = style
-        let beforeAfter = style == .beforeAfter ? nil : next.beforeAfter
-        let beatSync = style == .beatSync ? nil : next.beatSync
-        Self.clearStyleOverrides(&next)
-        next.beforeAfter = beforeAfter
-        next.beatSync = beatSync
-        options = next
+        options = options.choosing(style)
     }
 
     /// Return every style-driven option, including Before / After and Beat Sync, to the current style's recipe.
     func useStyleDefaults() {
-        var next = options
-        Self.clearStyleOverrides(&next)
-        options = next
+        options = options.withStyleDefaults()
     }
 
-    var usesStyleDefaults: Bool {
-        var defaults = options
-        Self.clearStyleOverrides(&defaults)
-        return defaults == options
-    }
-
-    private static func clearStyleOverrides(_ options: inout UnifyOptions) {
-        options.photoSeconds = nil
-        options.maxClipSeconds = nil
-        options.transition = nil
-        options.transitionSeconds = nil
-        options.motion = nil
-        options.targetSeconds = nil
-        options.beforeAfter = nil
-        options.beatSync = nil
-        options.audio.clipAudio = .style
-        options.audio.noiseReduction = nil
-    }
+    var usesStyleDefaults: Bool { options.usesStyleDefaults }
 
     // MARK: Undo and recorded commits
 
     /// The reel as committed now: the selection in order and the options.
     var commit: UnifyCommit { UnifyCommit(files: selection, options: options) }
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
     /// "Undo Choose Night Vibe", for the Edit menu and shortcut tooltips.
-    var undoTitle: String? { undoStack.last.map { "Undo \($0.label)" } }
-    var redoTitle: String? { redoStack.last.map { "Redo \($0.label)" } }
+    var undoTitle: String? { history.undoTitle }
+    var redoTitle: String? { history.redoTitle }
     /// Labels of the steps that can be undone, most recent first.
-    var undoLabels: [String] { undoStack.reversed().map(\.label) }
-
-    private static let coalescedLabels: Set<String> = ["Adjust Unify Options", "Adjust Unify Audio", "Edit Unify Cards"]
+    var undoLabels: [String] { history.undoLabels }
 
     /// Record the state before a change to the selection or options. Slider drags and typing in a card coalesce
-    /// into one step while changes keep arriving within `coalescingWindow`.
+    /// into one step while changes keep arriving within `UnifyHistory.coalescingWindow`.
     private func recordCommit(_ previous: UnifyCommit) {
         guard !applyingCommit else { return }
         let current = commit
-        guard current != previous else { return }
-        let label = current.label(from: previous)
-        let now = ContinuousClock.now
-        redoStack.removeAll()
-        if let last = undoStack.last, last.label == label, Self.coalescedLabels.contains(label),
-           now - last.time < Self.coalescingWindow {
-            undoStack[undoStack.count - 1] = HistoryEntry(state: last.state, label: label, time: now)
-            return
-        }
-        push(HistoryEntry(state: previous, label: label, time: now))
+        guard let label = history.record(from: previous, to: current, at: ProcessInfo.processInfo.systemUptime) else { return }
+        onCommit?(previous, current, label, UnifyHistory.coalescedLabels.contains(label))
     }
-
-    private func push(_ entry: HistoryEntry) {
-        undoStack.append(entry)
-        if undoStack.count > Self.historyLimit { undoStack.removeFirst(undoStack.count - Self.historyLimit) }
-    }
-
-    /// A time that never coalesces with the next change.
-    private static var settled: ContinuousClock.Instant { ContinuousClock.now - coalescingWindow * 2 }
 
     /// Undo the last change to the Unify selection, order or options. Grade edits are undone on their own tabs.
     func undo() {
-        guard let entry = undoStack.popLast() else { return }
-        redoStack.append(HistoryEntry(state: commit, label: entry.label, time: Self.settled))
-        restore(entry.state)
+        guard let step = history.undo(from: commit) else { return }
+        restore(step.state)
     }
 
     func redo() {
-        guard let entry = redoStack.popLast() else { return }
-        push(HistoryEntry(state: commit, label: entry.label, time: Self.settled))
-        restore(entry.state)
+        guard let step = history.redo(from: commit) else { return }
+        restore(step.state)
     }
 
-    /// Replace the selection and options with a recorded commit, for example one read with `UnifyCommit.read(from:)`
-    /// from a folder the CLI also replays. It is one undoable step.
-    func replay(_ recorded: UnifyCommit) {
+    /// Replace the selection and options with `recorded`, such as a reel recipe read with `UnifyCommit.read(from:)`
+    /// or the result of a workflow's Unify steps. It is one undoable step named `label`, and is recorded as one.
+    func replay(_ recorded: UnifyCommit, label: String = "Apply Unify Recipe") {
         let previous = commit
-        guard recorded != previous else { return }
-        redoStack.removeAll()
-        push(HistoryEntry(state: previous, label: "Apply Unify Recipe", time: Self.settled))
+        guard history.record(from: previous, to: recorded, label: label) else { return }
         restore(recorded)
+        onCommit?(previous, recorded, label, false)
     }
 
-    /// Write the current commit as `files.json` and `options.json`, which
+    /// Write the current reel as `files.json` and `options.json`, which
     /// `lutty-cli unify run OUT.mp4 --files-from files.json --options-file options.json` replays.
-    func writeCommit(to folder: URL) throws {
-        try commit.write(to: folder)
+    func writeCommit(to folder: URL, replacing: Bool) throws {
+        try commit.write(to: folder, replacing: replacing)
     }
 
     private func restore(_ state: UnifyCommit) {

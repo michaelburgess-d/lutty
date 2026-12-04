@@ -11,9 +11,18 @@ enum AutomationCommands {
     }
 
     static func describe(_ workflow: AutomationWorkflow) -> [String: Any] {
-        ["name": workflow.name, "id": workflow.id.uuidString, "version": workflow.version,
-         "requiresVideo": workflow.requiresVideo, "requiresSourceDuration": workflow.requiresSourceDuration,
-         "steps": workflow.steps.map { ["id": $0.id.uuidString, "title": $0.title] }]
+        var summary: [String: Any] = [
+            "name": workflow.name, "id": workflow.id.uuidString, "version": workflow.version,
+            "requiresVideo": workflow.requiresVideo, "requiresSourceDuration": workflow.requiresSourceDuration,
+            "steps": workflow.steps.map { ["id": $0.id.uuidString, "title": $0.title] },
+        ]
+        // Version 1 summaries are unchanged; Unify steps are listed only when present.
+        if workflow.hasUnifySteps {
+            summary["unifySteps"] = workflow.unify.map {
+                ["id": $0.id.uuidString, "title": $0.title, "namesFiles": $0.namesFiles] as [String: Any]
+            }
+        }
+        return summary
     }
 
     static func savedWorkflows(at path: String?) throws -> [AutomationWorkflow] {
@@ -76,7 +85,13 @@ enum AutomationCommands {
         private let prepared: AutomationWorkflow.Prepared
         private let library: [URL]
 
-        init(workflow: AutomationWorkflow, library: [URL]) throws {
+        /// Grade steps only. Without `allowingUnifyOnly`, a workflow with no grade steps is refused, since its Unify
+        /// steps replay only through `unify plan|frame|run|recipe --workflow`.
+        init(workflow: AutomationWorkflow, library: [URL], allowingUnifyOnly: Bool = false) throws {
+            guard allowingUnifyOnly || !workflow.steps.isEmpty else {
+                throw CLIError.failed("E_AUTOMATION", "“\(workflow.name)” has only Unify steps. " +
+                    "Replay it with lutty-cli unify plan|frame|run|recipe --workflow.")
+            }
             self.workflow = workflow
             self.library = library
             do {

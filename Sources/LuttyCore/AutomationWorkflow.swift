@@ -3,31 +3,79 @@ import Foundation
 public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public static let fileSizeLimit = 8 * 1024 * 1024
     public static let stepLimit = 1_000
+    /// The newest workflow format this build reads. Version 2 adds `unify` steps; version 1 files are unchanged.
+    public static let currentVersion = 2
 
     public let id: UUID
-    public let version: Int
+    /// The oldest format that holds this workflow: 1 without Unify steps, so older builds still read it, otherwise 2.
+    public var version: Int { unify.isEmpty ? 1 : 2 }
+    /// The version the file declared. A newer one is refused by `validate()`.
+    private let declaredVersion: Int
     public var name: String
+    /// Edits replayed on each file's grade.
     public var steps: [AutomationStep]
+    /// Changes replayed on a Unify reel, after the grade steps (see AutomationUnify.swift).
+    public var unify: [AutomationUnifyStep]
 
-    public init(id: UUID = UUID(), name: String, steps: [AutomationStep] = []) {
+    public init(id: UUID = UUID(), name: String, steps: [AutomationStep] = [], unify: [AutomationUnifyStep] = []) {
         self.id = id
-        self.version = 1
+        self.declaredVersion = Self.currentVersion
         self.name = name
         self.steps = steps
+        self.unify = unify
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, version, name, steps, unify
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        declaredVersion = try container.decode(Int.self, forKey: .version)
+        name = try container.decode(String.self, forKey: .name)
+        // A newer format is reported by validate() rather than as a decoding failure.
+        guard (1...Self.currentVersion).contains(declaredVersion) else {
+            steps = []
+            unify = []
+            return
+        }
+        steps = try container.decode([AutomationStep].self, forKey: .steps)
+        unify = try container.decodeIfPresent([AutomationUnifyStep].self, forKey: .unify) ?? []
+    }
+
+    /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(version, forKey: .version)
+        try container.encode(name, forKey: .name)
+        try container.encode(steps, forKey: .steps)
+        if !unify.isEmpty { try container.encode(unify, forKey: .unify) }
     }
 
     public var requiresVideo: Bool { steps.contains(where: \.requiresVideo) }
     public var requiresSourceDuration: Bool { steps.contains(where: \.requiresSourceDuration) }
 
     public func validate() throws {
-        guard version == 1 else { throw LuttyError.message("This workflow needs a newer version of Lutty.") }
+        guard (1...Self.currentVersion).contains(declaredVersion) else {
+            throw LuttyError.message("This workflow needs a newer version of Lutty.")
+        }
+        guard declaredVersion >= 2 || unify.isEmpty else {
+            throw LuttyError.message("Unify steps need a version 2 workflow.")
+        }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
         }
-        guard (1...Self.stepLimit).contains(steps.count), Set(steps.map(\.id)).count == steps.count else {
+        let count = steps.count + unify.count
+        guard (1...Self.stepLimit).contains(count), Set(steps.map(\.id) + unify.map(\.id)).count == count else {
             throw LuttyError.message("A workflow needs one to \(Self.stepLimit) steps with distinct identifiers.")
         }
         for step in steps {
+            try Task.checkCancellation()
+            try step.validate()
+        }
+        for step in unify {
             try Task.checkCancellation()
             try step.validate()
         }

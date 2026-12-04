@@ -17,7 +17,8 @@ struct Command {
         self.status = status
     }
 
-    private static let unifyValues = ["files-from", "scope", "style", "options", "options-file"]
+    private static let unifyValues = ["files-from", "scope", "style", "options", "options-file", "workflow", "library"]
+    private static let unifyWorkflow = "[--workflow WORKFLOW [--saved] [--library PATH]]"
 
     static let all: [Command] = [
         .init("workspace init"),
@@ -131,12 +132,14 @@ struct Command {
         .init("tutorial show GUIDE", 1...1),
         .init("tutorial verify GUIDE EVENTS.json", 2...2),
         .init("unify styles"),
-        .init("unify plan [PATH...] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH]",
-              0...5_000, values: unifyValues),
-        .init("unify frame OUTPUT [PATH...] [--time SECONDS] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH]",
-              1...5_001, values: unifyValues + ["time"]),
-        .init("unify run OUTPUT.mp4 [PATH...] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH]",
-              1...5_001, values: unifyValues),
+        .init("unify plan [PATH...] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH] \(unifyWorkflow)",
+              0...5_000, values: unifyValues, flags: ["saved"]),
+        .init("unify frame OUTPUT [PATH...] [--time SECONDS] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH] \(unifyWorkflow)",
+              1...5_001, values: unifyValues + ["time"], flags: ["saved"]),
+        .init("unify run OUTPUT.mp4 [PATH...] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH] \(unifyWorkflow)",
+              1...5_001, values: unifyValues, flags: ["saved"]),
+        .init("unify recipe DIRECTORY [PATH...] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH] \(unifyWorkflow)",
+              1...5_001, values: unifyValues, flags: ["saved"]),
         .init("export formats"),
         .init("export presets"),
         .init("export preset ID", 1...1),

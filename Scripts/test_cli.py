@@ -698,7 +698,8 @@ def main():
     if options.suite == "full":
         from cli_acceptance import scenarios
         from cli_unify import scenarios as unify_scenarios
-        cases += scenarios() + unify_scenarios()
+        from cli_unify_automation import scenarios as unify_automation_scenarios
+        cases += scenarios() + unify_scenarios() + unify_automation_scenarios()
         if options.with_ui:
             cases.append(("visual", lambda cli, root: visual(cli, root, options.app.resolve())))
     if options.suite == "visual":

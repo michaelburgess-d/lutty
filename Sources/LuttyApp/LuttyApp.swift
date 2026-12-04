@@ -53,11 +53,8 @@ struct LuttyApp: App {
                 Button("Lutty Tutorials") { workspace.page = .help }
             }
             CommandGroup(after: .undoRedo) {
-                Button("Undo Edit") { workspace.applyHistory(.undo) }
-                    .disabled(!workspace.editHistory.availability(.undo).canApply)
-                Button("Redo Edit") { workspace.applyHistory(.redo) }
-                    .disabled(!workspace.editHistory.availability(.redo).canApply)
-                Button("Edit History", action: workspace.openHistory)
+                // On the Unify tab these undo and redo the reel (UnifyAutomation.swift).
+                HistoryMenuCommands(workspace: workspace)
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…", action: workspace.openFolder)

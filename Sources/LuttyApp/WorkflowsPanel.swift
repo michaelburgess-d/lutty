@@ -98,12 +98,30 @@ struct WorkflowsPanel: View {
                     }
                     .font(LuttyTheme.bodyFont)
                 }
+                if workflow.hasUnifySteps {
+                    Text("Unify").font(LuttyTheme.secondaryFont.weight(.semibold)).foregroundStyle(LuttyTheme.secondary)
+                    ForEach(Array(workflow.unify.enumerated()), id: \.element.id) { index, step in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("\(index + 1).")
+                                .monospacedDigit()
+                                .foregroundStyle(LuttyTheme.secondary)
+                            Text(step.title)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if step.namesFiles {
+                                Image(systemName: "photo.on.rectangle")
+                                    .accessibilityLabel("Uses recorded media")
+                                    .optionTooltip("Uses Recorded Media", detail: "This step sets the reel to the files it recorded.")
+                            }
+                        }
+                        .font(LuttyTheme.bodyFont)
+                    }
+                }
             }
         }
     }
 
     private func stepCount(_ workflow: AutomationWorkflow) -> String {
-        "\(workflow.steps.count) \(workflow.steps.count == 1 ? "step" : "steps")"
+        "\(workflow.stepCount) \(workflow.stepCount == 1 ? "step" : "steps")"
     }
 
     private func workflowActions(_ workflow: AutomationWorkflow) -> some View {
@@ -118,9 +136,20 @@ struct WorkflowsPanel: View {
                 workspace.page = .automation
             }
             .disabled(!canOpen)
-            LuttyIconButton(title: "Use in Batch", systemImage: "square.stack", showsTitle: true) {
-                automation.batchWorkflowID = workflow.id
-                workspace.page = .batch
+            if !workflow.steps.isEmpty {
+                LuttyIconButton(title: "Use in Batch", systemImage: "square.stack", showsTitle: true) {
+                    automation.batchWorkflowID = workflow.id
+                    workspace.page = .batch
+                }
+            }
+            if workflow.hasUnifySteps {
+                LuttyIconButton(title: "Apply to Unify", systemImage: "film.stack",
+                                detail: "Apply this workflow to the Unify reel. Undo on the Unify tab reverses it.",
+                                showsTitle: true) {
+                    workspace.page = .unify
+                    workspace.runUnifyAutomation(workflow, purpose: .apply)
+                }
+                .disabled(!automation.canEdit || automation.running)
             }
         }
     }
