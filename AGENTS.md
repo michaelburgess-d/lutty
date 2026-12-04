@@ -4,6 +4,8 @@ Read this before starting work, and before starting subagents. It sets out how t
 
 ## Building and testing
 
+For stable incremental debug builds on CLT 27.0, prefix the wrappers below with `LUTTY_NATIVE_DEBUG=1`. It selects the deprecated native SwiftPM backend for debug only. Keep the same selection throughout a development cycle. Release builds use Swift Build.
+
 The repo builds with Command Line Tools and no Xcode. That needs one workaround: Swift Testing's macro plugin must be passed explicitly.
 
 Every build and test command must pass **exactly the same flags**. Changing the flag set between commands makes SwiftPM recompile the whole package, including the unchanged 15 MB RNNoise C file. That is why `swift build` below also passes the plugin path, even though only tests need it.
