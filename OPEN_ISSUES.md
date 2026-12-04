@@ -25,6 +25,10 @@ The integrated editor, viewer, Style Controls and HDR changes build together. Th
 
 On `e80753f` the common tray builds on all 13 pages, 12 layout and text hit-testing tests passed, and the `media_preview_layout` and `grade_and_view` CLI scenarios passed. The latter exercises both legacy style aliases and the new automatic adjustment commands. A CLI dry run measured only exposure and warmth on a real video frame. The temporary Unify gesture driver compiled and launched on its earlier checkpoint, but its in-process accessibility lookup returned just one group and missed the tab. Its 14-second parity attempt is recorded as failed. The driver was removed and the rebuilt debug binary passed the absence check.
 
+The signed arm64 package captured all 13 tabs with a video selected. Each page in `global-tray-captures/` has a PNG and successful content-capture receipt. These are individual windows. The single-window switching and input checks remain open.
+
+Colour, LUT and workflow checkpoints `201c8eb`, `beaed3d` and `aeec7ad` build together. In the 91-test selection, 90 passed and four luminance-order assertions failed in the remaining test (`colour-preset-workflow-tests.log`). The integrated CLI selected the expected 4,500-second start for a 600-second highlight in a two-hour source in 35.08 seconds end to end (`integrated-two-hour-window.log`). The measured search alone took 1.40 ms. Unify publication revision `958c8dc` incorporates the separate APFS writer-ownership and ExFAT descriptor-identity fixes. The standalone probe confirmed replacement and redirection. Packaged verification is in progress.
+
 ## 1. Build and test speed (top priority)
 
 Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.
