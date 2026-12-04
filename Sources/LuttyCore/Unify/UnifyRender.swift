@@ -20,13 +20,25 @@ public extension Unify {
     /// Progress is a 0...1 fraction reported at most about four times a second.
     static func render(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
                        progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyResult {
+        try await renderVerified(sources: sources, plan: plan, options: options, to: destination,
+                                 progress: progress).result
+    }
+}
+
+extension Unify {
+    /// `render`, also returning the identity of the published movie, checked immediately after it was
+    /// moved to `destination`. Progress reaches 1 only after that check.
+    static func renderVerified(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
+                               progress: (@Sendable (Double) async -> Void)?) async throws
+        -> (result: UnifyResult, identity: UnifyFileIdentity) {
         try await render(sources: sources, plan: plan, options: options, to: destination, progress: progress,
                          on: MediaReaderQueue("unify.render"))
     }
 
     private static func render(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
                                progress: (@Sendable (Double) async -> Void)?,
-                               on queue: isolated MediaReaderQueue) async throws -> UnifyResult {
+                               on queue: isolated MediaReaderQueue) async throws
+        -> (result: UnifyResult, identity: UnifyFileIdentity) {
         try Task.checkCancellation()
         try options.validate()
         guard destination.pathExtension.lowercased() == "mp4" else {
@@ -43,28 +55,43 @@ public extension Unify {
         } : nil
         try Task.checkCancellation()
 
-        // Keep the staging file on the destination volume and clean up only this export's files.
-        let manager = FileManager.default
-        let stagingDirectory = destination.deletingLastPathComponent().appending(path: ".lutty-\(UUID().uuidString)")
-        try manager.createDirectory(at: stagingDirectory, withIntermediateDirectories: false)
-        defer { try? manager.removeItem(at: stagingDirectory) }
-        let staging = stagingDirectory.appending(path: "movie.mp4")
+        // Stage on the destination volume in an owner-only folder. Cleanup deletes only this render's movie,
+        // by identity once it is known, and removes the folder only if that leaves it empty.
+        let folder = try UnifyPrivateFolder(in: destination.deletingLastPathComponent(), prefix: ".lutty-")
+        let movieName = "movie.mp4"
+        var written: UnifyFileIdentity?
+        defer {
+            if let written { folder.remove(movieName, ifIdentity: written) } else { folder.removeUnfinished(movieName) }
+            folder.removeIfEmpty()
+        }
+        let staging = folder.url.appending(path: movieName)
         try await UnifyWriter(plan: plan, options: options, compositor: compositor, mixer: mixer)
             .write(to: staging, on: queue) { await progress?(preparation + $0 * (0.99 - preparation)) }
-        guard let size = try staging.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
-            throw LuttyError.message("Could not measure the encoded file size.")
+        guard let movie = UnifyObservedFile.regularFile(at: staging) else {
+            throw LuttyError.message("The encoded video is missing from its staging folder.")
         }
+        written = movie.identity
         try Task.checkCancellation()
-        do {
-            try ProductionExport.publish(staging, to: destination)
-        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
+        // Never replaces anything at the destination, and confirms the name holds this movie before
+        // reporting it finished. A copy made on volumes without exclusive rename leaves the original here
+        // for cleanup.
+        let published: UnifyFileIdentity
+        switch try publishExclusively(staging, movie: movie.identity, to: destination, using: .live) {
+        case let .published(identity, _):
+            published = identity
+        case .failed(EEXIST):
             throw LuttyError.message("Output already exists at \(destination.path).")
+        case let .failed(code):
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: destination.path])
         }
         await progress?(1)
-        return UnifyResult(url: destination, duration: plan.duration, frameCount: plan.frameCount, width: plan.width,
-                           height: plan.height, hasAudio: mixer != nil, fileSize: Int64(size))
+        let result = UnifyResult(url: destination, duration: plan.duration, frameCount: plan.frameCount,
+                                 width: plan.width, height: plan.height, hasAudio: mixer != nil, fileSize: movie.size)
+        return (result, published)
     }
+}
 
+public extension Unify {
     /// The composed canvas at a timeline time, for storyboard thumbnails and preview stills.
     static func frame(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, at seconds: Double,
                       engine: GradeEngine = GradeEngine()) async throws -> CIImage {

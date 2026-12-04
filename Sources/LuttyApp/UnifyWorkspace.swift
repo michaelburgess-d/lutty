@@ -1055,36 +1055,77 @@ final class UnifyWorkspace: ObservableObject {
         panel.nameFieldStringValue = "\(options.style.title.replacingOccurrences(of: " / ", with: "-")) Unify.mp4"
         panel.directoryURL = defaultFolder ?? URL.moviesDirectory
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let destination = url.pathExtension.lowercased() == "mp4" ? url : url.appendingPathExtension("mp4")
-        // The save panel's replace confirmation authorizes replacing this exact file, not whatever later takes its name.
-        export(to: destination, authorizing: Self.existingFile(destination))
+        let destination = (url.pathExtension.lowercased() == "mp4" ? url : url.appendingPathExtension("mp4"))
+            .standardizedFileURL
+        // The panel's replace prompt ran before Lutty could observe the file, and may have been about a name
+        // without the extension. Observe the exact final path once and confirm that observation: the user
+        // authorizes replacing only the file described, by identity. Nothing there authorizes nothing, so a
+        // file that appears later is never replaced; a path that cannot be checked is not treated as empty.
+        switch UnifyDestination.check(destination) {
+        case .missing:
+            export(to: destination, authorizing: .newFile)
+        case let .unreadable(reason):
+            refuseExport(destination, reason)
+        case .otherItem:
+            refuseExport(destination, "\(destination.lastPathComponent) is not a regular file and cannot be replaced.")
+        case let .regularFile(observed):
+            let prompt = observed.replacementPrompt(for: destination)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = prompt.title
+            alert.informativeText = prompt.detail
+            alert.addButton(withTitle: "Cancel")
+            let replace = alert.addButton(withTitle: "Replace")
+            replace.hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            export(to: destination, authorizing: .replacing(observed.identity))
+        }
     }
 
-    /// The identity of an existing destination, `.none` when there is nothing there, or nil when it cannot be replaced.
-    private static func existingFile(_ url: URL) -> UnifyFileIdentity?? {
-        var info = stat()
-        guard lstat(url.standardizedFileURL.path, &info) == 0 else { return .some(nil) }
-        return UnifyFileIdentity.regularFile(at: url.standardizedFileURL).map { .some($0) }
+    /// What the user authorized for a destination.
+    private enum Authorization {
+        /// Create a new file only; an existing item is never replaced.
+        case newFile
+        /// Replace only this exact file, confirmed in a prompt that described it.
+        case replacing(UnifyFileIdentity)
     }
 
-    /// Render the current storyboard at full size to `destination` as a background job. A new destination is
-    /// written exclusively. An existing file is replaced only when it is still the file present when the
-    /// user chose it, and it stays in place until the new movie is finished.
+    /// Render the current storyboard at full size to `destination` as a background job. This entry point
+    /// never prompts, so it only ever creates a new file: an existing item makes it fail without touching
+    /// anything. Replacing a file requires `chooseExportDestination`, which confirms the exact file.
     func export(to destination: URL) {
-        export(to: destination, authorizing: Self.existingFile(destination))
+        let target = destination.standardizedFileURL
+        switch UnifyDestination.check(target) {
+        case .missing:
+            export(to: target, authorizing: .newFile)
+        case let .unreadable(reason):
+            refuseExport(target, reason)
+        case .otherItem, .regularFile:
+            refuseExport(target, "\(target.lastPathComponent) already exists. Choose Export to confirm replacing it.")
+        }
     }
 
-    private func export(to destination: URL, authorizing existing: UnifyFileIdentity??) {
+    private func refuseExport(_ destination: URL, _ message: String) {
+        exports.insert(Export(id: UUID(), job: UUID(), destination: destination.standardizedFileURL,
+                              state: .failed(message)), at: 0)
+        trimExportHistory()
+    }
+
+    /// Keep at most 12 rows by dropping the oldest finished ones; running exports are never dropped.
+    private func trimExportHistory() {
+        exports = UnifyExportHistory.trimmed(exports, limit: 12) { $0.state.isActive }
+    }
+
+    private func export(to destination: URL, authorizing authorization: Authorization) {
         let target = destination.standardizedFileURL
-        func refuse(_ message: String) {
-            exports.insert(Export(id: UUID(), job: UUID(), destination: target, state: .failed(message)), at: 0)
-            if exports.count > 12 { exports.removeLast(exports.count - 12) }
+        func refuse(_ message: String) { refuseExport(target, message) }
+        let authorized: UnifyFileIdentity?
+        switch authorization {
+        case .newFile: authorized = nil
+        case let .replacing(identity): authorized = identity
         }
         if exports.contains(where: { $0.state.isActive && $0.destination == target }) {
             return refuse("Another Unify export is already writing this file.")
-        }
-        guard let authorized = existing else {
-            return refuse("\(target.lastPathComponent) is not a regular file and cannot be replaced.")
         }
         guard !isStale else {
             return refuse("The storyboard is out of date. Fix the problem shown above, then export again.")
@@ -1102,7 +1143,7 @@ final class UnifyWorkspace: ObservableObject {
             self?.exportTasks[id]?.cancel()
         }
         exports.insert(Export(id: id, job: job, destination: target), at: 0)
-        if exports.count > 12 { exports.removeLast(exports.count - 12) }
+        trimExportHistory()
         exportTasks[id] = Task { [weak self] in
             guard let self else { return }
             defer { self.exportTasks[id] = nil }
@@ -1120,8 +1161,16 @@ final class UnifyWorkspace: ObservableObject {
                                                  to: target, authorized: authorized) { [weak self] fraction in
                     await self?.reportExport(id, job: job, fraction: fraction)
                 }
+            } catch let error where error is UnifyPublicationRecovery || error is UnifyUnconfirmedPublication {
+                // A rename happened and its result could not be verified; anything moved is kept for the user.
+                // Report where, even when the export was cancelled meanwhile: "Cancelled. Nothing was written."
+                // would hide it.
+                let message = error.localizedDescription
+                self.updateExport(id) { $0.state = .failed(message) }
+                self.jobs.finish(job, state: .failed, detail: message)
+                return
             } catch {
-                // Nothing was published: the core removed its private staging and never touched the destination.
+                // Nothing was published: the core removed only its own staged files and never moved the destination.
                 let cancelled = error is CancellationError || Task.isCancelled
                 self.updateExport(id) { $0.state = cancelled ? .cancelled : .failed(error.localizedDescription) }
                 self.jobs.finish(job, state: cancelled ? .cancelled : .failed,

@@ -2,7 +2,8 @@ import Darwin
 import Foundation
 
 /// Identifies one file on disk independently of its path, so a replacement authorized for that file
-/// never lands on a different file that later took its name.
+/// never lands on a different file that later took its name. Editing a file in place keeps its identity;
+/// a different file moved or written under the same name does not.
 public struct UnifyFileIdentity: Equatable, Sendable {
     public let device: Int64
     public let inode: UInt64
@@ -22,7 +23,10 @@ public struct UnifyFileIdentity: Equatable, Sendable {
         return UnifyFileIdentity(info)
     }
 
-    private init(_ info: stat) {
+    /// The identity of whatever item is at `url` (file, folder or link; links are not followed).
+    static func item(at url: URL) -> UnifyFileIdentity? { UnifyPathState.at(url).identity }
+
+    init(_ info: stat) {
         device = Int64(info.st_dev)
         inode = UInt64(info.st_ino)
         birth = info.st_birthtimespec
@@ -34,29 +38,405 @@ public struct UnifyFileIdentity: Equatable, Sendable {
     }
 }
 
+/// What a single `lstat` found at a path. Only `ENOENT` means nothing is there; any other failure means
+/// the path could not be checked, which is never treated as free.
+enum UnifyPathState: Equatable, Sendable {
+    case missing
+    case present(UnifyFileIdentity)
+    case unreadable(Int32)
+
+    static func at(_ url: URL) -> UnifyPathState {
+        var info = stat()
+        if lstat(url.path, &info) == 0 { return .present(UnifyFileIdentity(info)) }
+        let code = errno
+        return code == ENOENT ? .missing : .unreadable(code)
+    }
+
+    var identity: UnifyFileIdentity? {
+        if case let .present(identity) = self { return identity }
+        return nil
+    }
+}
+
+/// A regular file observed once, so a replacement prompt can describe exactly the file it authorizes.
+/// Size and date come from the same `lstat` as the identity.
+public struct UnifyObservedFile: Sendable {
+    public let identity: UnifyFileIdentity
+    public let size: Int64
+    public let modified: Date
+
+    /// Nil when nothing is at `url` or it is not a regular file (symbolic links are not followed).
+    public static func regularFile(at url: URL) -> UnifyObservedFile? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return UnifyObservedFile(info)
+    }
+
+    fileprivate init(_ info: stat) {
+        let time = info.st_mtimespec
+        identity = UnifyFileIdentity(info)
+        size = Int64(info.st_size)
+        modified = Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
+    }
+
+    /// The confirmation shown before replacing this file. It describes what `Unify.export` does with the
+    /// identity it authorizes: the same file is replaced even if edited in place meanwhile; another file
+    /// under the name, or a volume without atomic swap, sends the movie to a new name; a deleted file is
+    /// simply recreated with the movie.
+    public func replacementPrompt(for destination: URL) -> (title: String, detail: String) {
+        let name = destination.lastPathComponent
+        let size = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        let date = modified.formatted(date: .abbreviated, time: .shortened)
+        return ("Replace “\(name)”?",
+                "The file there now (\(size), modified \(date)) stays in place until the new video is finished, "
+                    + "and then that same file is replaced, even if it was edited meanwhile. If a different file "
+                    + "takes its name first, or this disk cannot swap files safely, nothing is replaced and the "
+                    + "video is saved under a new name. If the file is deleted, the video is saved as “\(name)”.")
+    }
+}
+
+/// What is at a chosen export destination, checked once with `lstat`.
+public enum UnifyDestination: Sendable {
+    /// Nothing is there: the export may only create a new file.
+    case missing
+    /// A regular file the user may authorize replacing.
+    case regularFile(UnifyObservedFile)
+    /// A folder, link or other item, which is never replaced.
+    case otherItem
+    /// The path could not be checked; the reason is ready to show.
+    case unreadable(String)
+
+    public static func check(_ url: URL) -> UnifyDestination {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            let code = errno
+            if code == ENOENT { return .missing }
+            return .unreadable("Could not check \(url.lastPathComponent): \(String(cString: strerror(code))).")
+        }
+        return info.st_mode & S_IFMT == S_IFREG ? .regularFile(UnifyObservedFile(info)) : .otherItem
+    }
+}
+
 /// How an export reached the disk.
+///
+/// Contract for callers: the export succeeded and the finished movie is at `result.url`, whose identity
+/// was checked immediately after it was published. `redirected` is non-nil exactly when `result.url`
+/// differs from `requested`; it is a complete success saved under another name, not a failure, and
+/// Reveal or Open should use `result.url`. `requested` is then left exactly as it was found.
 public struct UnifyExportOutcome: Sendable {
     public var result: UnifyResult
-    /// An existing file the user authorized was replaced.
+    /// An existing file the user authorized was replaced at `requested`.
     public var replaced: Bool
-    /// Why the movie went to `result.url` instead of the chosen destination, when it did.
+    /// Why the movie went to `result.url` instead of `requested`, when it did.
     public var redirected: String?
+    /// The destination that was asked for.
+    public var requested: URL
+
+    public var isRedirected: Bool { redirected != nil }
+}
+
+/// A replacement moved an item away from the destination and could not prove the destination holds the
+/// finished movie with only the authorized file displaced, or put the item back. Nothing was deleted and
+/// nothing unverified was presented as the movie; whatever was moved away is kept in `folder` as
+/// `movie.mp4`. Always reported, even when the export was cancelled, because the user must find it.
+public struct UnifyPublicationRecovery: LocalizedError, Sendable {
+    public let destination: URL
+    public let folder: URL
+
+    public var errorDescription: String? {
+        "\(destination.lastPathComponent) changed while it was being replaced, and Lutty could not confirm the result. "
+            + "Nothing was deleted: the item moved away from \(destination.lastPathComponent) is kept as movie.mp4 in "
+            + "\(folder.path). Check both before removing anything."
+    }
+}
+
+/// The movie was moved to `url`, but immediately afterwards something else was found there, so Lutty cannot
+/// say where the movie is. Nothing was deleted or moved back. Always reported, even when cancelled.
+public struct UnifyUnconfirmedPublication: LocalizedError, Sendable {
+    public let url: URL
+
+    public var errorDescription: String? {
+        "\(url.lastPathComponent) was replaced by another item immediately after the video was saved there, so the "
+            + "video could not be confirmed. Lutty did not delete or move that item: check \(url.path)."
+    }
+}
+
+/// The renames, copies and destination checks a publication performs, replaceable in tests to inject races
+/// and faults deterministically.
+struct UnifyFileSystem: Sendable {
+    /// `renamex_np`: 0 on success, otherwise the `errno` it set.
+    var rename: @Sendable (_ from: URL, _ to: URL, _ flags: UInt32) -> Int32
+    /// What is at the destination before each publication attempt.
+    var lookup: @Sendable (_ url: URL) -> UnifyPathState
+    /// Copy the file `from`, which must be `expected`, into a new file created exclusively at `to`. Returns
+    /// the new file's identity, or the `errno` (EEXIST when the name is taken).
+    var copy: @Sendable (_ from: URL, _ expected: UnifyFileIdentity, _ to: URL) -> Result<UnifyFileIdentity, UnifyErrno>
+
+    init(rename: @escaping @Sendable (URL, URL, UInt32) -> Int32,
+         lookup: @escaping @Sendable (URL) -> UnifyPathState = { UnifyPathState.at($0) },
+         copy: @escaping @Sendable (URL, UnifyFileIdentity, URL) -> Result<UnifyFileIdentity, UnifyErrno> = {
+             UnifyFileSystem.copyExclusively($0, expected: $1, to: $2)
+         }) {
+        self.rename = rename
+        self.lookup = lookup
+        self.copy = copy
+    }
+
+    static let live = UnifyFileSystem(rename: { from, to, flags in
+        from.withUnsafeFileSystemRepresentation { source in
+            to.withUnsafeFileSystemRepresentation { target in
+                renamex_np(source, target, flags) == 0 ? 0 : errno
+            }
+        }
+    })
+
+    /// Exclusive creation with `O_EXCL` never replaces an existing item, so this is safe on volumes such as
+    /// ExFAT that support neither exclusive rename nor hard links. A partial copy is removed only while its
+    /// name still holds the file created here.
+    static func copyExclusively(_ source: URL, expected: UnifyFileIdentity,
+                                to destination: URL) -> Result<UnifyFileIdentity, UnifyErrno> {
+        let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard input >= 0 else { return .failure(UnifyErrno(errno)) }
+        defer { close(input) }
+        var info = stat()
+        guard fstat(input, &info) == 0, UnifyFileIdentity(info) == expected else { return .failure(UnifyErrno(ESTALE)) }
+        let output = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard output >= 0 else { return .failure(UnifyErrno(errno)) }
+        guard fstat(output, &info) == 0 else {
+            let code = errno
+            close(output)
+            return .failure(UnifyErrno(code))
+        }
+        let created = UnifyFileIdentity(info)
+        var code: Int32 = 0
+        if fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA)) != 0 || fsync(output) != 0 { code = errno }
+        if close(output) != 0, code == 0 { code = errno }
+        guard code == 0 else {
+            if UnifyFileIdentity.regularFile(at: destination) == created { unlink(destination.path) }
+            return .failure(UnifyErrno(code))
+        }
+        return .success(created)
+    }
+}
+
+/// An `errno` value carried in a `Result`.
+struct UnifyErrno: Error, Equatable, Sendable {
+    let code: Int32
+    init(_ code: Int32) { self.code = code }
+}
+
+/// How an exclusive publication ended. `copied` means the movie was copied because the volume cannot
+/// rename exclusively; the staged original then stays in staging for cleanup.
+enum UnifyExclusivePublication: Equatable {
+    case published(UnifyFileIdentity, copied: Bool)
+    case failed(Int32)
+}
+
+/// A folder created for one job's intermediate files, readable only by its owner from the moment it
+/// exists. It is only ever cleaned at its original path, and only while that path is still this folder:
+/// entries are deleted one by one by name and identity, never recursively, and the folder is removed only
+/// when that leaves it empty. Anything else inside is left in place.
+///
+/// Volumes that do not store ownership (exFAT, FAT, and others mounted ignoring ownership) report a fixed
+/// owner and mode for every item and cannot restrict access, so there the folder is used as created.
+final class UnifyPrivateFolder: @unchecked Sendable {
+    let url: URL
+    let identity: UnifyFileIdentity
+    /// False on volumes that cannot store an owner or permissions.
+    let enforcesOwnership: Bool
+    private let parent: URL
+    private let name: String
+
+    init(in parent: URL, prefix: String) throws {
+        let name = "\(prefix)\(UUID().uuidString)"
+        let url = parent.appending(path: name, directoryHint: .isDirectory)
+        // Created owner-only, so no other user can read the movie or plant entries while it is rendered.
+        guard mkdir(url.path, 0o700) == 0 else {
+            let code = errno
+            throw LuttyError.message("Could not create a staging folder in \(parent.path): \(String(cString: strerror(code))).")
+        }
+        var info = stat()
+        let enforces = Self.volumeEnforcesOwnership(url)
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              !enforces || (info.st_uid == geteuid() && info.st_mode & 0o077 == 0) else {
+            rmdir(url.path)
+            throw LuttyError.message("Could not create a private staging folder in \(parent.path).")
+        }
+        self.name = name
+        self.parent = parent
+        self.url = url
+        enforcesOwnership = enforces
+        identity = UnifyFileIdentity(info)
+    }
+
+    private static func volumeEnforcesOwnership(_ url: URL) -> Bool {
+        var volume = statfs()
+        guard statfs(url.path, &volume) == 0 else { return true }
+        if volume.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 { return false }
+        let type = withUnsafeBytes(of: volume.f_fstypename) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return !["msdos", "exfat"].contains(type)
+    }
+
+    /// True while the original path is still this folder.
+    var isIntact: Bool { UnifyPathState.at(url) == .present(identity) }
+
+    /// Delete `entry` only when it is the regular file `expected`.
+    @discardableResult func remove(_ entry: String, ifIdentity expected: UnifyFileIdentity) -> Bool {
+        withFolder { folder in
+            var info = stat()
+            guard fstatat(folder, entry, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  UnifyFileIdentity(info) == expected else { return false }
+            return unlinkat(folder, entry, 0) == 0
+        } ?? false
+    }
+
+    /// Delete `entry` when it is an unfinished output whose identity was never recorded: a regular file
+    /// owned by this user (where the volume records owners) with no other links.
+    @discardableResult func removeUnfinished(_ entry: String) -> Bool {
+        withFolder { folder in
+            var info = stat()
+            guard fstatat(folder, entry, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  !enforcesOwnership || info.st_uid == geteuid(), info.st_nlink == 1 else { return false }
+            return unlinkat(folder, entry, 0) == 0
+        } ?? false
+    }
+
+    /// Remove the folder when it is still this folder and empty. Never recursive.
+    func removeIfEmpty() {
+        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard directory >= 0 else { return }
+        defer { close(directory) }
+        var info = stat()
+        guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0, UnifyFileIdentity(info) == identity else { return }
+        unlinkat(directory, name, AT_REMOVEDIR)
+    }
+
+    /// Runs `body` with a descriptor for the folder, only while the original path still opens this folder.
+    private func withFolder<T>(_ body: (Int32) -> T) -> T? {
+        let folder = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { return nil }
+        defer { close(folder) }
+        var info = stat()
+        guard fstat(folder, &info) == 0, UnifyFileIdentity(info) == identity else { return nil }
+        return body(folder)
+    }
+}
+
+/// The private staging folder beside a replaced destination. It owns only the movie rendered into it,
+/// until that movie is published, and the authorized file a verified swap displaced. Cleanup deletes
+/// those by identity at `movie.mp4` and removes the folder only when that leaves it empty. A preserved
+/// folder is never touched again.
+final class UnifyStaging {
+    static let movieName = "movie.mp4"
+
+    private let directory: UnifyPrivateFolder
+    private(set) var folder: URL
+    private(set) var movieIdentity: UnifyFileIdentity?
+    private var owned: [UnifyFileIdentity] = []
+    private(set) var preserved = false
+
+    var movie: URL { folder.appending(path: Self.movieName) }
+
+    init(beside destination: URL) throws {
+        directory = try UnifyPrivateFolder(in: destination.deletingLastPathComponent(), prefix: ".lutty-replace-")
+        folder = directory.url
+    }
+
+    /// Record the rendered movie by the identity its render verified right after writing it here, so only
+    /// that exact file is published or deleted as this job's movie.
+    func adoptMovie(_ identity: UnifyFileIdentity) throws {
+        guard UnifyFileIdentity.regularFile(at: movie) == identity else {
+            throw LuttyError.message("The rendered video changed in its staging folder before it could be saved.")
+        }
+        movieIdentity = identity
+        owned.append(identity)
+    }
+
+    /// Allow cleanup to delete `identity` (the authorized file a verified swap displaced).
+    func own(_ identity: UnifyFileIdentity) { owned.append(identity) }
+
+    /// The movie now lives at its published name; cleanup must never delete it.
+    func moviePublished() {
+        guard let movieIdentity else { return }
+        owned.removeAll { $0 == movieIdentity }
+    }
+
+    /// Keep everything for the user to inspect, under a visible name beside the destination when possible.
+    func preserve(for destination: URL) -> URL {
+        guard !preserved else { return folder }
+        preserved = true
+        guard directory.isIntact else { return folder }
+        let stem = destination.deletingPathExtension().lastPathComponent
+        let visible = folder.deletingLastPathComponent()
+            .appending(path: "Lutty Recovery \(stem) \(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        let moved = folder.withUnsafeFileSystemRepresentation { source in
+            visible.withUnsafeFileSystemRepresentation { target in renamex_np(source, target, UInt32(RENAME_EXCL)) }
+        }
+        if moved == 0 { folder = visible }
+        return folder
+    }
+
+    func finish() {
+        guard !preserved else { return }
+        for identity in owned {
+            if directory.remove(Self.movieName, ifIdentity: identity) { break }
+        }
+        directory.removeIfEmpty()
+    }
+}
+
+/// Where a staged movie ended up.
+struct UnifyPublication: Equatable {
+    var url: URL
+    var replaced: Bool
+    var redirected: String?
+}
+
+/// Newest-first export rows trimmed to a limit. Only finished rows are dropped, oldest first; rows still
+/// running are always kept, so their progress, cancel button and job stay attached.
+public enum UnifyExportHistory {
+    public static func trimmed<Row>(_ rows: [Row], limit: Int, isActive: (Row) -> Bool) -> [Row] {
+        var excess = rows.count - limit
+        guard excess > 0 else { return rows }
+        var kept: [Row] = []
+        kept.reserveCapacity(rows.count)
+        for row in rows.reversed() {
+            if excess > 0, !isActive(row) {
+                excess -= 1
+                continue
+            }
+            kept.append(row)
+        }
+        return kept.reversed()
+    }
 }
 
 public extension Unify {
     /// Render to `destination`. With `authorized` nil the destination must be new and is published exclusively.
     /// With an identity, the movie is rendered in a private staging folder beside the destination and then
-    /// replaces only that exact file; if it changed or vanished-and-reappeared meanwhile, the movie is
-    /// published exclusively under a new sibling name instead and nothing else is touched. Inputs and the
-    /// soundtrack are never replaced. Cancellation is honored until the movie is published; after that the
-    /// export has succeeded and is reported as such.
+    /// atomically swapped with only that exact file. If another item has the name, the name cannot be
+    /// checked, the volume cannot swap atomically, or a swap took anything else, the movie is published
+    /// exclusively under a new sibling name and the other item is put back and verified, or kept in a
+    /// recovery folder. Inputs and the soundtrack are never replaced. Cancellation is honored until the
+    /// movie is published; after that the export has succeeded and is reported as such.
     static func export(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
                        authorized: UnifyFileIdentity?,
                        progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyExportOutcome {
+        try await export(sources: sources, plan: plan, options: options, to: destination, authorized: authorized,
+                         fileSystem: .live, progress: progress)
+    }
+}
+
+extension Unify {
+    static func export(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, to destination: URL,
+                       authorized: UnifyFileIdentity?, fileSystem: UnifyFileSystem,
+                       progress: (@Sendable (Double) async -> Void)?) async throws -> UnifyExportOutcome {
         guard let authorized else {
             let result = try await render(sources: sources, plan: plan, options: options, to: destination,
                                           progress: progress)
-            return UnifyExportOutcome(result: result, replaced: false)
+            return UnifyExportOutcome(result: result, replaced: false, requested: destination)
         }
         let protected = sources.map(\.url) + [options.audio.soundtrack].compactMap { $0 }
         if let input = protected.first(where: {
@@ -64,91 +444,162 @@ public extension Unify {
         }) {
             throw LuttyError.message("\(destination.lastPathComponent) is \(input == options.audio.soundtrack ? "the soundtrack" : "one of the selected inputs") and cannot be replaced.")
         }
-        guard UnifyFileIdentity.regularFile(at: destination) == authorized
-                || UnifyFileIdentity.regularFile(at: destination) == nil else {
-            throw changed(destination)
+        guard destination.pathExtension.lowercased() == "mp4" else {
+            throw LuttyError.message("Unify videos are written as .mp4 files.")
         }
-        let manager = FileManager.default
-        let folder = destination.deletingLastPathComponent()
-            .appending(path: ".lutty-replace-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
-        // Only this job's folder is ever deleted: the staged movie, or the file it replaced.
-        defer { try? manager.removeItem(at: folder) }
-        let staged = folder.appending(path: "movie.mp4")
-        var result = try await render(sources: sources, plan: plan, options: options, to: staged, progress: progress)
+        let staging = try UnifyStaging(beside: destination)
+        defer { staging.finish() }
+        // The render reports completion only for the movie it verified in staging; 1 is reported once the
+        // movie is published at its final name.
+        let capped: (@Sendable (Double) async -> Void)? = progress.map { report in
+            { @Sendable (fraction: Double) async in await report(min(fraction, 0.995)) }
+        }
+        let staged = try await renderVerified(sources: sources, plan: plan, options: options, to: staging.movie,
+                                              progress: capped)
+        try staging.adoptMovie(staged.identity)
         try Task.checkCancellation()
-        do {
-            let replaced = try replace(destination, authorized: authorized, with: staged) == .replaced
-            result.url = destination
-            return UnifyExportOutcome(result: result, replaced: replaced)
-        } catch {
-            let reason = error.localizedDescription
-            var names = ExportNames()
-            for _ in 0..<8 {
-                let alternative = names.allocate(destination)
-                do {
-                    try ProductionExport.publish(staged, to: alternative)
-                } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
-                    continue
+        // No cancellation point from here until the publication is verified or a recovery is reported.
+        let publication = try publish(staging, replacing: destination, authorized: authorized, using: fileSystem)
+        var result = staged.result
+        result.url = publication.url
+        await progress?(1)
+        return UnifyExportOutcome(result: result, replaced: publication.replaced, redirected: publication.redirected,
+                                  requested: destination)
+    }
+
+    /// Publish the adopted movie in `staging` in place of `destination`, but only while `destination` is
+    /// the authorized file. A missing destination is published exclusively. Every other case publishes the
+    /// verified movie exclusively under a sibling name. Each rename is verified immediately. Throws
+    /// `UnifyPublicationRecovery`, preserving the staging folder, when a swap displaced something and the
+    /// result could not be verified.
+    static func publish(_ staging: UnifyStaging, replacing destination: URL, authorized: UnifyFileIdentity,
+                        using fileSystem: UnifyFileSystem) throws -> UnifyPublication {
+        guard let movie = staging.movieIdentity else {
+            throw LuttyError.message("The rendered video is missing from its staging folder.")
+        }
+        let staged = staging.movie
+        let name = destination.lastPathComponent
+        // A second pass happens only when the destination vanished just before the swap and nothing moved.
+        for _ in 0..<2 {
+            // Only the movie this job rendered is ever swapped in or published.
+            guard UnifyFileIdentity.item(at: staged) == movie else {
+                throw UnifyPublicationRecovery(destination: destination, folder: staging.preserve(for: destination))
+            }
+            switch fileSystem.lookup(destination) {
+            case let .unreadable(code):
+                return try sibling(staging, destination, because: "\(name) could not be checked (\(describe(code)))",
+                                   using: fileSystem)
+            case .missing:
+                switch try publishExclusively(staged, movie: movie, to: destination, using: fileSystem) {
+                case let .published(_, copied):
+                    if !copied { staging.moviePublished() }
+                    return UnifyPublication(url: destination, replaced: false)
+                case .failed(EEXIST):
+                    return try sibling(staging, destination, because: changedReason(destination), using: fileSystem)
+                case let .failed(code):
+                    throw failure("Could not save \(name)", code)
                 }
-                result.url = alternative
-                return UnifyExportOutcome(result: result, replaced: false,
-                                          redirected: "Saved as \(alternative.lastPathComponent) because \(reason)")
+            case let .present(current):
+                guard current == authorized else {
+                    return try sibling(staging, destination, because: changedReason(destination), using: fileSystem)
+                }
+                let code = fileSystem.rename(staged, destination, UInt32(RENAME_SWAP))
+                if code == 0 {
+                    return try settleSwap(staging, movie: movie, destination: destination, authorized: authorized,
+                                          using: fileSystem)
+                }
+                // A failed swap moves nothing; retry only when the authorized file is now simply gone.
+                if UnifyPathState.at(destination) == .missing, UnifyFileIdentity.item(at: staged) == movie { continue }
+                let reason = code == ENOTSUP || code == EINVAL
+                    ? "this volume cannot replace \(name) atomically"
+                    : "\(name) could not be replaced (\(describe(code)))"
+                return try sibling(staging, destination, because: reason, using: fileSystem)
             }
-            throw LuttyError.message("Could not save the video beside \(destination.lastPathComponent). \(reason)")
         }
+        return try sibling(staging, destination, because: changedReason(destination), using: fileSystem)
     }
 
-    enum Replacement: Equatable, Sendable {
-        /// The authorized file was replaced.
-        case replaced
-        /// The authorized file was gone, so the movie was published there as a new file.
-        case published
-    }
-
-    /// Put the finished movie at `staged` in place of `destination`, but only while `destination` is still
-    /// the file the user authorized replacing. When that file is gone the movie is published exclusively.
-    /// `staged` must be on the destination volume. On success the replaced file is left at `staged`
-    /// for the caller to delete with its private staging folder; on failure nothing at `destination` changes.
-    static func replace(_ destination: URL, authorized: UnifyFileIdentity, with staged: URL) throws -> Replacement {
-        guard let current = UnifyFileIdentity.regularFile(at: destination) else {
-            var info = stat()
-            if lstat(destination.path, &info) == 0 { throw changed(destination) }
-            do {
-                try ProductionExport.publish(staged, to: destination)
-            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
-                throw changed(destination)
+    /// Verify a swap immediately: the destination must hold this movie and the staging path the authorized
+    /// file. If the authorized file was displaced but the destination no longer holds the movie, the
+    /// original is kept for recovery. If anything else was displaced, it is swapped back only while the
+    /// destination still holds this movie, and both sides are verified before the movie goes anywhere else.
+    private static func settleSwap(_ staging: UnifyStaging, movie: UnifyFileIdentity, destination: URL,
+                                   authorized: UnifyFileIdentity, using fileSystem: UnifyFileSystem) throws -> UnifyPublication {
+        let staged = staging.movie
+        let displaced = UnifyFileIdentity.item(at: staged)
+        let published = UnifyFileIdentity.item(at: destination)
+        if displaced == authorized {
+            guard published == movie else {
+                throw UnifyPublicationRecovery(destination: destination, folder: staging.preserve(for: destination))
             }
-            return .published
+            staging.moviePublished()
+            staging.own(authorized)
+            return UnifyPublication(url: destination, replaced: true)
         }
-        guard current == authorized else { throw changed(destination) }
-        if try rename(staged, destination, flags: UInt32(RENAME_SWAP)) {
-            // The swap is atomic; confirm it took the authorized file and undo it if something raced in.
-            guard UnifyFileIdentity.regularFile(at: staged) == authorized else {
-                _ = try? rename(staged, destination, flags: UInt32(RENAME_SWAP))
-                throw changed(destination)
+        guard let displaced, published == movie,
+              fileSystem.rename(staged, destination, UInt32(RENAME_SWAP)) == 0,
+              UnifyFileIdentity.item(at: staged) == movie, UnifyFileIdentity.item(at: destination) == displaced else {
+            throw UnifyPublicationRecovery(destination: destination, folder: staging.preserve(for: destination))
+        }
+        return try sibling(staging, destination, because: changedReason(destination), using: fileSystem)
+    }
+
+    /// Publish the verified movie exclusively under the next free sibling name, and verify it there.
+    /// Never publishes anything whose identity is not the rendered movie.
+    private static func sibling(_ staging: UnifyStaging, _ destination: URL, because reason: String,
+                                using fileSystem: UnifyFileSystem) throws -> UnifyPublication {
+        guard let movie = staging.movieIdentity, UnifyFileIdentity.item(at: staging.movie) == movie else {
+            throw UnifyPublicationRecovery(destination: destination, folder: staging.preserve(for: destination))
+        }
+        var names = ExportNames(reserving: [destination])
+        for _ in 0..<8 {
+            let alternative = names.allocate(destination)
+            switch try publishExclusively(staging.movie, movie: movie, to: alternative, using: fileSystem) {
+            case .failed(EEXIST):
+                continue
+            case let .failed(code):
+                throw failure("Could not save the video beside \(destination.lastPathComponent) after \(reason)", code)
+            case let .published(_, copied):
+                if !copied { staging.moviePublished() }
+                return UnifyPublication(url: alternative, replaced: false,
+                                        redirected: "Saved as \(alternative.lastPathComponent) because \(reason).")
             }
-            return .replaced
         }
-        // Volumes without atomic swap: replace after the identity check above.
-        guard try rename(staged, destination, flags: 0) else {
-            throw LuttyError.message("Could not replace \(destination.lastPathComponent).")
-        }
-        return .replaced
+        throw LuttyError.message("Could not find a free name beside \(destination.lastPathComponent) after \(reason).")
     }
 
-    private static func changed(_ destination: URL) -> LuttyError {
-        .message("\(destination.lastPathComponent) changed after it was chosen for replacement.")
+    /// Put the movie `staged` (identity `movie`) at `url` without ever replacing anything there, and verify
+    /// it immediately. Volumes that cannot rename exclusively (ExFAT returns ENOTSUP even for a free name)
+    /// get an exclusive copy instead. `.failed(EEXIST)` means the name is taken.
+    static func publishExclusively(_ staged: URL, movie: UnifyFileIdentity, to url: URL,
+                                   using fileSystem: UnifyFileSystem) throws -> UnifyExclusivePublication {
+        let code = fileSystem.rename(staged, url, UInt32(RENAME_EXCL))
+        if code == 0 {
+            try confirmPublished(movie, at: url)
+            return .published(movie, copied: false)
+        }
+        guard code == ENOTSUP || code == EINVAL else { return .failed(code) }
+        switch fileSystem.copy(staged, movie, url) {
+        case let .success(copy):
+            try confirmPublished(copy, at: url)
+            return .published(copy, copied: true)
+        case let .failure(error):
+            return .failed(error.code)
+        }
     }
 
-    /// True when renamed; false when the volume does not support `flags`.
-    private static func rename(_ from: URL, _ to: URL, flags: UInt32) throws -> Bool {
-        let result = from.withUnsafeFileSystemRepresentation { source in
-            to.withUnsafeFileSystemRepresentation { target in renamex_np(source, target, flags) }
-        }
-        if result == 0 { return true }
-        let code = errno
-        if flags != 0, code == ENOTSUP || code == EINVAL { return false }
-        throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: to.path])
+    /// Checked immediately after an exclusive publication: the name must hold this movie.
+    static func confirmPublished(_ movie: UnifyFileIdentity, at url: URL) throws {
+        guard UnifyFileIdentity.regularFile(at: url) == movie else { throw UnifyUnconfirmedPublication(url: url) }
+    }
+
+    private static func changedReason(_ destination: URL) -> String {
+        "\(destination.lastPathComponent) changed after it was chosen for replacement"
+    }
+
+    private static func describe(_ code: Int32) -> String { String(cString: strerror(code)) }
+
+    static func failure(_ message: String, _ code: Int32) -> LuttyError {
+        .message("\(message): \(describe(code)).")
     }
 }
