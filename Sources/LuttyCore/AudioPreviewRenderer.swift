@@ -427,13 +427,6 @@ final class AudioPreviewRenderer: @unchecked Sendable {
             }
             break
         }
-        if result.frames < frames, !result.silentAfter, !result.failed {
-            let missing = frames - result.frames
-            statsLock.withLockIfAvailable { stats in
-                stats.missingFrames += missing
-                stats.missingSlices += 1
-            }
-        }
         wake.signal()
         return result
     }
@@ -475,6 +468,13 @@ final class AudioPreviewRenderer: @unchecked Sendable {
         }
         let processed = result.failed ? 0 : (result.silentAfter ? frames : result.frames)
         let usesSource = processed < frames
+        if usesSource {
+            // Count frames actually delivered from the fallback after any reader-side retry.
+            statsLock.withLockIfAvailable { stats in
+                stats.missingFrames += frames - processed
+                stats.missingSlices += 1
+            }
+        }
         if usesSource || sourceWasLast { treatSource(0, frames) }
         let ramp = Self.rampFrames
         let channels = min(storage.channels, self.channels)
