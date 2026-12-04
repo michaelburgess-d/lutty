@@ -1,5 +1,5 @@
 {
-  "about": "Real-media references for ViewerParityTests.referenceFixturesMatchViewerAndExport. Run with LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json. Paths are relative to this file. No camera-original Sony video or colour-chart fixture with a cleared licence has been found; see OPEN_ISSUES.md.",
+  "about": "Real-media references for ViewerParityTests.referenceFixturesMatchViewerAndExport. Paths are relative to this file. Run Scripts/fetch-samples.sh and python3 Scripts/fetch-reference-fixtures.py before setting LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json.",
   "fixtures": [
     {
       "file": "Media/Sony-a7IV.ARW",
@@ -26,6 +26,37 @@
       "origin": "derivative",
       "sha256": "d9d43cb6c628fe3c5611192fd3f9a7213d9976626776d2fc258a2f5e1a00f1e7",
       "fetch": "Checked in.",
+      "time": 0.5
+    },
+    {
+      "file": "../.build/reference-fixtures/PHB02220.ARW",
+      "licence": "CC0 1.0 (https://polyhaven.com/license)",
+      "source": "Greg Zaal, Poly Haven, Rostock Arches color-chart archive (https://polyhaven.com/a/rostock_arches). Original PHB02220.ARW from Sony ILCE-7RM4A, 9504x6336. Photograph of a physical ColorChecker under the scene lighting.",
+      "origin": "camera-original",
+      "sha256": "99265c41a5f8d90c38acaaa2cc2d346e79969cf7912b24590bea1efd847b857b",
+      "fetch": "Run python3 Scripts/fetch-reference-fixtures.py. Downloads only the compressed ARW member (47 MB).",
+      "download": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Color%20Charts/rostock_arches.zip",
+        "size": 61836288,
+        "archiveRange": {
+          "member": "PHB02220.ARW",
+          "firstByte": 690728338,
+          "lastByte": 737660272,
+          "archiveSize": 1065406561
+        }
+      }
+    },
+    {
+      "file": "../.build/reference-fixtures/sony_a7s_XAVC_S_1080_25p_10s.MP4",
+      "licence": "Public FFmpeg bug-reproduction sample for local testing. Robert Krüger identified the sample as his on the public FFmpeg list. Redistribution permission is unverified.",
+      "source": "Robert Krüger, FFmpeg ticket 5645 (https://trac.ffmpeg.org/ticket/5645). Attribution: https://ffmpeg.org/pipermail/ffmpeg-user/2016-October/034031.html. Sony ILCE-7S, XAVC S MP4, H.264 1920x1080 25p, 8-bit 4:2:0 limited range. The file's primaries, transfer and matrix are unspecified.",
+      "origin": "camera-original",
+      "sha256": "53bb70a08c1070b762d7914380ecb90881003d34d6add186ba7b539c3c76db10",
+      "fetch": "Run python3 Scripts/fetch-reference-fixtures.py to copy the 62 MB original from FFmpeg's sample server for local testing.",
+      "download": {
+        "url": "https://samples.ffmpeg.org/ffmpeg-bugs/trac/ticket5645/sony_a7s_XAVC_S_1080_25p_10s.MP4",
+        "size": 61846133
+      },
       "time": 0.5
     }
   ]
