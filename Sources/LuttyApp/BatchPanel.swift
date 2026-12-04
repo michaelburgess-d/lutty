@@ -60,16 +60,19 @@ struct BatchPanel: View {
         Text("\(count) selected · \(shown) shown")
             .font(LuttyTheme.bodyFont.weight(.medium))
             .accessibilityIdentifier("lutty.batch.selectionCount")
-        if hidden > 0 {
+        if workspace.media.isEmpty {
+            note("No files are open. Open a folder or import from Photos, then select the files to work on.")
+        } else if hidden > 0 {
             note("\(hidden) selected \(hidden == 1 ? "file is" : "files are") hidden by filters. "
                  + "Apply and Export include \(hidden == 1 ? "it" : "them").")
         }
         HStack(spacing: 8) {
-            LuttyIconButton(title: "Select All", systemImage: "checkmark.circle",
+            // Not the Apply button's check-in-a-circle: this one changes the selection, that one commits edits.
+            LuttyIconButton(title: "Select All", systemImage: "checklist.checked",
                             detail: "Select every file in the library, including files hidden by filters.") {
                 workspace.batchSelection = Set(workspace.media)
             }
-            .disabled(workspace.media.isEmpty)
+            .disabled(workspace.media.isEmpty || count == workspace.media.count)
             LuttyIconButton(title: "Select Shown", systemImage: "checklist", detail: "Add every file shown to the selection.",
                             shortcut: .selectVisible, action: workspace.selectShown)
                 .disabled(workspace.visibleMedia.isEmpty)
@@ -77,15 +80,19 @@ struct BatchPanel: View {
                             detail: "Deselect every file, including files hidden by filters.",
                             shortcut: .clearSelection, action: workspace.clearSelection)
                 .disabled(count == 0)
-            LuttyIconButton(title: "Make Reel from Selection", systemImage: Page.unify.icon,
-                            detail: "Add the selected files to the end of the Unify reel in library order, then open Unify.",
-                            action: workspace.makeReelFromSelection)
-                .disabled(count == 0)
         }
         currentAsset
         PhotosImportControl(workspace: workspace, selectsImported: true) {
             LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, action: workspace.openFolder)
         }
+        // The section's one hand-off, so it is last and carries its title.
+        LuttyIconButton(title: "Make Reel from Selection", systemImage: Page.unify.icon,
+                        detail: count == 0 ? "Select files first."
+                            : "Add the \(count) selected \(count == 1 ? "file" : "files") to the end of the Unify reel in "
+                                + "library order, then open Unify. Files already in the reel keep their place.",
+                        showsTitle: true, action: workspace.makeReelFromSelection)
+            .disabled(count == 0)
+            .accessibilityIdentifier("lutty.batch.makeReel")
     }
 
     /// The file in the preview and whether it is selected, with the same toggle as its check in the grid.
@@ -103,7 +110,8 @@ struct BatchPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 LuttyIconButton(title: member ? "Remove Current" : "Add Current",
                                 systemImage: member ? "minus.circle" : "plus.circle",
-                                detail: member ? "Deselect the file in the preview." : "Select the file in the preview.") {
+                                detail: member ? "Remove the file in the preview from the selection."
+                                    : "Add the file in the preview to the selection.") {
                     workspace.toggleSelection(current, extends: false)
                 }
             }
@@ -119,6 +127,10 @@ struct BatchPanel: View {
         LuttySegments(title: "What", selection: $workspace.batchApplyKind,
                       choices: BatchApplyKind.allCases.map { .init($0, $0.rawValue) }, symbol: symbol)
             .disabled(workspace.batchEnhance.running || automation.running)
+        // The segments are icons, so the choice is named below them. VoiceOver reads it from the selected segment.
+        Text(workspace.batchApplyKind.rawValue)
+            .font(LuttyTheme.bodyFont.weight(.medium))
+            .accessibilityHidden(true)
         switch workspace.batchApplyKind {
         case .enhance: enhanceControls
         case .copiedEdits: copiedEditsControls
@@ -126,11 +138,12 @@ struct BatchPanel: View {
         case .workflow: workflowControls
         }
         if !(workspace.batchApplyKind == .enhance && workspace.batchEnhance.running) {
-            LuttyIconButton(title: "Apply to \(count)", systemImage: "checkmark.circle", detail: applyDetail,
-                            prominent: true, showsTitle: true, action: apply)
-                .disabled(applyUnavailableReason != nil)
+            let reason = applyUnavailableReason
+            LuttyIconButton(title: count == 0 ? "Apply" : "Apply to \(count)", systemImage: "checkmark.circle",
+                            detail: reason ?? applyDetail, prominent: true, showsTitle: true, action: apply)
+                .disabled(reason != nil)
                 .accessibilityIdentifier("lutty.batch.apply")
-            if count > 0, let reason = applyUnavailableReason { note(reason) }
+            if let reason { note(reason) }
         }
         if workspace.batchApplyKind == .workflow { AutomationRunReport(automation: automation) }
     }
@@ -140,7 +153,7 @@ struct BatchPanel: View {
         case .enhance: "wand.and.rays"
         case .copiedEdits: "doc.on.clipboard"
         case .recipe: "list.bullet.rectangle"
-        case .workflow: "point.3.connected.trianglepath.dotted"
+        case .workflow: Page.automation.icon
         }
     }
 
@@ -162,9 +175,9 @@ struct BatchPanel: View {
             return workspace.batchEnhanceUnavailableReason
         case .copiedEdits:
             if clipboard.applying { return "Wait for the paste to finish." }
-            return workspace.canPasteEdits ? nil : "Copy the edits of a photo or clip first."
+            return workspace.canPasteEdits ? nil : "Copy a file’s edits first."
         case .recipe:
-            guard workspace.workflow.batchRecipe != nil else { return "Choose or save a recipe." }
+            guard workspace.workflow.batchRecipe != nil else { return "Choose a recipe, or save one from the current file." }
             return workspace.workflow.batchRecipeGroups.isEmpty ? "Tick at least one group." : nil
         case .workflow:
             guard automation.batchWorkflow != nil else { return "Choose a saved workflow." }
@@ -214,10 +227,7 @@ struct BatchPanel: View {
             }
         }
         if let summary = state.summary, !state.running {
-            Text(summary)
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("lutty.batch.enhanceSummary")
+            note(summary).accessibilityIdentifier("lutty.batch.enhanceSummary")
         }
     }
 
@@ -226,16 +236,19 @@ struct BatchPanel: View {
     private var copiedEditsControls: some View {
         let _ = clipboard.pasteboardChangeCount
         note(workspace.canPasteEdits || clipboard.applying
-             ? "Edits are copied. Apply pastes Styles, Picture and Auto; Paste Special chooses the groups."
+             ? "Edits are copied. Apply pastes Styles, Picture and Auto; Paste Special chooses the groups. "
+                + "The file they were copied from is skipped."
              : "Copy the edits of the current file, then apply them to the selection.")
         HStack(spacing: 8) {
             LuttyIconButton(title: "Copy from Current", systemImage: "doc.on.doc",
-                            detail: "Copy the edits of the file in the preview.", showsTitle: true) {
+                            detail: workspace.selection == nil ? "Show a file in the preview to copy its edits."
+                                : "Copy the edits of the file in the preview.", showsTitle: true) {
                 workspace.copyEdits()
             }
             .disabled(workspace.selection == nil)
             LuttyIconButton(title: "Paste Special…", systemImage: "list.bullet.clipboard",
-                            detail: "Choose which groups of the copied edits to paste onto the selection.",
+                            detail: "Choose which groups of the copied edits to paste onto the selection. "
+                                + "One Undo restores every file.",
                             showsTitle: true) {
                 workspace.pasteEditsSpecial(to: Set(targets))
             }
@@ -273,18 +286,24 @@ struct BatchPanel: View {
                                  showsStill: selected.isEmpty || selected.contains(where: GradeEngine.isStill),
                                  showsVideo: selected.isEmpty || selected.contains(where: GradeEngine.isVideo))
         }
-        note("Exports each selected file with its edits to export-batch/ alongside the source. "
-             + "Apply edits first; nothing is added at export time.")
+        note("Each selected file exports with the edits it has now to an export-batch folder beside its source. "
+             + "Nothing is added at export time, so apply edits first.")
         HStack(spacing: 8) {
-            LuttyIconButton(title: "Export \(count)", systemImage: "square.and.arrow.up", shortcut: .exportBatch,
-                            prominent: true, showsTitle: true, action: workspace.exportBatch)
+            LuttyIconButton(title: count == 0 ? "Export" : "Export \(count)", systemImage: "square.and.arrow.up",
+                            detail: count == 0 ? "Select files to export."
+                                : "Queue every selected file for export, including files hidden by filters.",
+                            shortcut: .exportBatch, prominent: true, showsTitle: true, action: workspace.exportBatch)
                 .disabled(count == 0)
                 .accessibilityIdentifier("lutty.batch.export")
             if !workspace.exportJobs.isEmpty {
-                LuttyIconButton(title: "Export Queue", systemImage: "list.bullet.clipboard", showsTitle: true) {
+                // Not Paste Special's clipboard list, which sits just above in Copied Edits.
+                LuttyIconButton(title: "Export Queue", systemImage: "tray.full",
+                                detail: "Open the Export tab to follow the queued exports.",
+                                showsTitle: true) {
                     workspace.page = .export
                 }
             }
         }
+        if count == 0 { note("Select files to export.") }
     }
 }

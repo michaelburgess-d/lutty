@@ -42,11 +42,13 @@ extension Workspace {
             if unify.plan != nil { scopes.insert(.video) }
             return scopes
         case .generation:
-            scopes.insert(.generation)
-            // The shared tray's transport is on screen on every tab, so its keys follow it.
+            // The shared tray, its transport and the one selection are on screen on every tab, so their keys
+            // follow it. Select Shown and Clear Selection have no default chord, so they never take a text key.
+            scopes.formUnion([.generation, .browser])
             if isVideo { scopes.insert(.video) }
             return scopes
         case .automation, .settings, .help:
+            scopes.insert(.browser)
             if isVideo { scopes.insert(.video) }
             return scopes
         }
@@ -253,7 +255,7 @@ extension Workspace {
             case .video: "Needs a video"
             case .asset: "Needs selected media on an editing tab"
             case .media: "Only on the Media tab"
-            case .browser: "Only on Media, Batch or Unify"
+            case .browser: "Not on AI Generation, Workflows, Settings or Help"
             case .picture: "Only on the Picture tab"
             case .audio: "Only on the Audio tab"
             case .crop: "Only while editing a crop"

@@ -174,7 +174,7 @@ struct MediaPanel: View {
                             shortcut: .selectVisible, action: workspace.selectShown)
                 .disabled(workspace.visibleMedia.isEmpty)
             LuttyIconButton(title: "Clear Selection", systemImage: "xmark",
-                            detail: "Deselect every file, including files hidden by the filters.",
+                            detail: "Deselect every file, including files hidden by filters.",
                             shortcut: .clearSelection, action: workspace.clearSelection)
                 .disabled(workspace.batchSelection.isEmpty)
             if workspace.libraryFiltersActive {

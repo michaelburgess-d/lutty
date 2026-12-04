@@ -52,6 +52,8 @@ extension Workspace {
 
     func exportUnavailableReason(preset: ExportTarget, scope: AppExportScope) -> String? {
         guard selection != nil else { return "Select media to export." }
+        // Selected Media is the one selection, which a plain click no longer fills.
+        if scope == .selected, batchSelection.isEmpty { return "Select files to export, or choose Current Media." }
         guard deliveryBudget.enabled else { return nil }
         guard deliveryBudget.targetBytes != nil else { return "Set a delivery size target." }
         if preset == .custom && !isVideo && customExport.imageFormat == .png && scope == .current {

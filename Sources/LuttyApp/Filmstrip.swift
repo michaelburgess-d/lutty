@@ -86,7 +86,8 @@ struct Filmstrip: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if media.count > 1 && role != .storyboardMembership {
-                arrow("Previous media", icon: "chevron.left", enabled: (index ?? 0) > 0) {
+                arrow("Previous media", detail: "Show the previous file in the preview. The selection does not change.",
+                      icon: "chevron.left", enabled: (index ?? 0) > 0) {
                     if let index, index > 0 { workspace.chooseMedia(media[index - 1], modifiers: []) }
                 }
                 .padding(.bottom, clearance)
@@ -109,7 +110,8 @@ struct Filmstrip: View {
             }
             .frame(height: height + clearance)
             if media.count > 1 && role != .storyboardMembership {
-                arrow("Next media", icon: "chevron.right", enabled: (index ?? -1) + 1 < media.count) {
+                arrow("Next media", detail: "Show the next file in the preview. The selection does not change.",
+                      icon: "chevron.right", enabled: (index ?? -1) + 1 < media.count) {
                     let next = (index ?? -1) + 1
                     if media.indices.contains(next) { workspace.chooseMedia(media[next], modifiers: []) }
                 }
@@ -138,8 +140,9 @@ struct Filmstrip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Filtered · Clear")
-        .accessibilityHint("Clears the filters. The selection does not change.")
+        .accessibilityLabel("Clear Filters")
+        .accessibilityValue(hidden > 0 ? "Library filtered, \(hidden) selected hidden" : "Library filtered")
+        .accessibilityHint("Shows every file. The selection does not change.")
         .optionTooltip("Filtered · Clear", detail: detail)
         .accessibilityIdentifier("lutty.tray.filtered")
     }
@@ -154,14 +157,15 @@ struct Filmstrip: View {
         }
     }
 
-    private func arrow(_ title: String, icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
+                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).frame(width: 21, height: 30).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .accessibilityLabel(title)
-        .optionTooltip(title, detail: "Select and scroll to the adjacent item in the filmstrip.")
+        .optionTooltip(title, detail: detail)
     }
 
     private func accessibilityLabel(_ role: TraySelectorRole, compact: Bool) -> String {
@@ -289,7 +293,7 @@ struct Filmstrip: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(selected ? "Deselect" : "Select")
+            .accessibilityLabel("\(selected ? "Deselect" : "Select"): \(workspace.mediaTitle(url))")
         case .storyboardMembership:
             Group {
                 if let position = unify?.position(of: url) {
@@ -313,6 +317,7 @@ struct Filmstrip: View {
         case .choose:
             let mark = workspace.workflow.mark(for: url)
             return ([workspace.batchSelection.contains(url) ? "Selected" : "Not selected"]
+                + (workspace.selection == url ? ["Current"] : [])
                 + (mark == .unmarked ? [] : [mark.title])).joined(separator: ", ")
         case .storyboardMembership:
             let count = unify?.selection.count ?? 0

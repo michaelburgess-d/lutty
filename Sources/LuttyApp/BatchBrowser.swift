@@ -35,8 +35,15 @@ extension Workspace {
         unify.add(ordered)
         let added = unify.selection.count - before
         page = .unify
-        status = added == ordered.count ? "Added \(added) selected file\(added == 1 ? "" : "s") to the reel."
-            : "Added \(added) selected file\(added == 1 ? "" : "s") to the reel. \(ordered.count - added) were already in it."
+        let skipped = ordered.count - added
+        let files = "\(added) selected file\(added == 1 ? "" : "s")"
+        status = if added == 0 {
+            ordered.count == 1 ? "The selected file is already in the reel." : "All \(ordered.count) selected files are already in the reel."
+        } else if skipped == 0 {
+            "Added \(files) to the end of the reel."
+        } else {
+            "Added \(files) to the end of the reel. \(skipped) \(skipped == 1 ? "was" : "were") already in it."
+        }
     }
 }
 
@@ -103,7 +110,7 @@ struct BatchToolbar: View {
                                 action: workspace.selectShown)
                     .disabled(assets.isEmpty)
                 LuttyIconButton(title: "Clear Selection", systemImage: "xmark",
-                                detail: "Deselect every file, including files hidden by the filters.",
+                                detail: "Deselect every file, including files hidden by filters.",
                                 shortcut: .clearSelection, action: workspace.clearSelection)
                 .disabled(workspace.batchSelection.isEmpty)
             }
@@ -161,7 +168,7 @@ struct BatchBrowser: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Click to preview. Command-click or the circle selects or deselects a file; shift-click adds a range.")
+                    Text("Click to preview. Command-click or the check selects or deselects a file; shift-click adds a range.")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
@@ -190,7 +197,7 @@ struct BatchBrowser: View {
         let state: [String] = [member ? "Selected" : "Not selected", current ? "Current" : "",
                                mark == .unmarked ? "" : mark.title, origin]
         let value = state.filter { !$0.isEmpty }.joined(separator: ", ")
-        let detail = origin + "\nClick to preview. Command-click or the circle selects or deselects it; shift-click adds a range."
+        let detail = origin + "\nClick to preview. Command-click or the check selects or deselects it; shift-click adds a range."
         return ZStack(alignment: .topTrailing) {
             Button {
                 workspace.chooseMedia(url, modifiers: MediaTileClick.modifiers())
@@ -326,13 +333,15 @@ struct BatchBrowser: View {
     }
 
     private var noMatches: some View {
+        let total = workspace.media.count
         let hidden = workspace.batchSelection.count
+        let library = "The filters hide \(total == 1 ? "the only file" : "all \(total) files") in the library."
         return VStack(spacing: 12) {
             Image(systemName: "line.3.horizontal.decrease.circle").font(.system(size: 30)).accessibilityHidden(true)
             Text("No files match the filters.")
                 .font(LuttyTheme.bodyFont.weight(.semibold))
-            Text(hidden == 0 ? "\(workspace.media.count) files in the library are hidden."
-                 : "\(workspace.media.count) files in the library are hidden. \(hidden) selected still apply and export.")
+            Text(hidden == 0 ? library : library + " \(hidden) selected \(hidden == 1 ? "file is" : "files are") among "
+                 + "them; Apply and Export still include \(hidden == 1 ? "it" : "them").")
                 .foregroundStyle(LuttyTheme.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)

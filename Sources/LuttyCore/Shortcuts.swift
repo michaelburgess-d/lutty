@@ -192,7 +192,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .extendNextMedia: "Extend Selection to Next Media"
         case .openInPicture: "Open Selected Media in Picture"
         case .focusSearch: "Focus Search"
-        case .selectVisible: "Select Visible Media"
+        case .selectVisible: "Select Shown"
         case .clearSelection: "Clear Selection"
         case .markPick: "Mark Pick"
         case .markReject: "Mark Reject"

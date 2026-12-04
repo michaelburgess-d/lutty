@@ -261,7 +261,7 @@ extension Workspace {
                 guard media.contains(change.media),
                       EditHistoryChange(media: change.media, before: change.before,
                                         after: resolvedGrade(for: change.media)).inferredScope == nil else {
-                    throw LuttyError.message("An asset changed while the recipe was running.")
+                    throw LuttyError.message("A file changed while the recipe was running, so nothing was changed. Try again.")
                 }
             }
             applyGradeChanges(changes, grades: grades, label: "Apply " + recipe.name, scope: .batch)
@@ -361,7 +361,7 @@ extension Workspace {
                               !usesMoments || self.clipMoments(for: url) == originalMoments,
                               !usesEnhance || self.enhanceDeclined(for: url) == declines else {
                             grades[url] = nil
-                            items[index] = .init(id: url, error: "The asset changed while the workflow was running.")
+                            items[index] = .init(id: url, error: "The file changed while the workflow was running.")
                             continue
                         }
                         if next.input == current.input, next.autoMode == current.autoMode,
@@ -391,12 +391,19 @@ extension Workspace {
                         }
                     }
                 }
-                var message = "\(grades.count) of \(urls.count) assets can run this workflow."
+                let total = urls.count
+                var message = "\(grades.count) of \(total) \(total == 1 ? "file" : "files") can run this workflow. "
+                    + "Nothing was changed."
                 var failed = grades.isEmpty
                 if purpose == .apply {
-                    failed = grades.count != urls.count
-                    message = failed ? "Choose compatible assets to apply this workflow." :
-                        "Applied workflow to \(grades.count) assets."
+                    // Apply is all or nothing, so one Undo always restores every file.
+                    failed = grades.count != total
+                    let refused = total - grades.count
+                    message = failed
+                        ? "Nothing was changed: \(refused) of \(total) \(total == 1 ? "file" : "files") can’t run this "
+                            + "workflow. Deselect \(refused == 1 ? "it" : "them") and apply again."
+                        : "Applied \(workflow.name) to \(total) \(total == 1 ? "file" : "files"). "
+                            + "Undo restores \(total == 1 ? "it" : "them all")."
                 }
                 // The app no longer applies a workflow at export time: Batch applies it, then exports committed
                 // edits. The CLI's `export batch --workflow` keeps its headless pipeline.
