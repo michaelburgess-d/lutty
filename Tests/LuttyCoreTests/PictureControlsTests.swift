@@ -193,12 +193,19 @@ private let extremes: [Double] = [-1, 0, 1]
     #expect(minimumSlope > 0.03)
 }
 
+/// Saturation and Vibrance scale Oklab chroma at constant lightness, so a ramp of one hue stays ordered in Oklab
+/// lightness and in linear-light luminance. Rec.709 weights applied to *encoded* values are not luminance: doubling the
+/// chroma of a magenta at constant lightness lowers its encoded green enough to drop that weighted sum by up to 0.0076
+/// while Y and L still rise. The CPU reference measured this for these hues with every slider extreme, with no gamut
+/// clipping and with GPU output matching the reference.
 @Test(.fastTest, .timeLimit(.minutes(1))) func colouredRampsKeepTheirLuminanceOrderUnderSaturationAndVibrance() {
     let engine = GradeEngine()
     let hues: [SIMD3<Float>] = [SIMD3(1, 0.6, 0.3), SIMD3(0.3, 0.7, 1), SIMD3(0.5, 1, 0.45), SIMD3(1, 0.45, 0.9)]
     let weights = SIMD3<Float>(0.2126, 0.7152, 0.0722)
+    func luminance(_ encoded: SIMD3<Float>) -> Float { dot(ColourReference.linear(simd_max(encoded, .zero)), weights) }
     for hue in hues {
-        let source = row((0...128).map { hue * (Float($0) / 128) })
+        let ramp = (0...128).map { hue * (Float($0) / 128) }
+        let source = row(ramp)
         for saturation in extremes { for vibrance in extremes { for blackPoint in extremes {
             for contrast in [-1.0, 1.0] {
                 var adjustment = PictureAdjustments()
@@ -208,9 +215,17 @@ private let extremes: [Double] = [-1, 0, 1]
                 adjustment.contrast = contrast
                 let out = values(engine.adjustPicture(source, with: adjustment), engine: engine)
                 for (lower, upper) in zip(out, out.dropFirst()) {
-                    #expect(dot(upper, weights) >= dot(lower, weights) - 0.0015)
+                    #expect(luminance(upper) >= luminance(lower) - 0.00002)
+                    #expect(oklab(upper).lightness >= oklab(lower).lightness - 0.0005)
                     #expect(upper.min() >= 0)
                 }
+                // The order is judged on the GPU output, which must still follow the CPU reference.
+                var worst: Float = 0
+                for (input, output) in zip(ramp, out) {
+                    let difference = output - ColourReference.picture(input, adjustment)
+                    worst = max(worst, abs(difference.x), abs(difference.y), abs(difference.z))
+                }
+                #expect(worst < 0.003, "GPU differs from the CPU reference by \(worst)")
             }
         } } }
     }

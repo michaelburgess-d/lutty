@@ -20,6 +20,7 @@ extension Workspace {
         let task = Task {
             await restoreLibraryAndExamples()
             installKeyboardControls()
+            observeStyleFiles()
             loadedExamples = true
         }
         loadExamplesTask = task
@@ -308,7 +309,10 @@ extension Workspace {
             var parsed: [(URL, Result<Cube, any Error>)] = []
             for url in styles where !knownStyles.contains(url) {
                 do {
+                    // The revision is taken before reading, so a change during the parse is reloaded later.
+                    let revision = UnifyFileFingerprint.resolved(url)
                     let cube = try await Cube.load(file: url, library: library)
+                    styleRevisions.record(url, revision: revision)
                     knownStyles.insert(url)
                     parsed.append((url, .success(cube)))
                 } catch {
@@ -368,12 +372,123 @@ extension Workspace {
         }
     }
 
+    // MARK: Imported style files changed on disk
+
+    typealias StyleReloadOutcome = (url: URL, previous: Cube, revision: UnifyFileFingerprint,
+                                    result: Result<Cube, any Error>)
+
+    /// Checks again whenever Lutty becomes the active app, for example after saving a LUT in another application.
+    func observeStyleFiles() {
+        guard styleFileObservation == nil else { return }
+        styleFileObservation = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadChangedStyleFiles() }
+        }
+    }
+
+    /// Reloads imported creative, technical and layer style files that changed on disk at the same path. Checking costs
+    /// one `stat` per file; parsing runs off the main actor and table LUTs reuse the parse cache, keyed by their bytes.
+    ///
+    /// A reloaded style keeps its identity and path token, so saved edits, undo history and Automation recordings are
+    /// unchanged while the editor, exports and Unify all render the new file. A file that is missing, or that no longer
+    /// parses, keeps the version already loaded: the picture never changes silently, nothing is removed from any grade,
+    /// and the file is loaded again when a readable revision appears at that path.
+    func reloadChangedStyleFiles() {
+        guard styleReloadTask == nil else {
+            styleReloadRequested = true
+            return
+        }
+        var linked: [URL: Cube] = [:]
+        for look in looks {
+            if let file = styleFiles[look.id], linked[file] == nil { linked[file] = look }
+        }
+        var pending: [(url: URL, look: Cube, revision: UnifyFileFingerprint)] = []
+        var missing: [URL] = []
+        for (url, change) in styleRevisions.changes(in: linked.keys.sorted { $0.path < $1.path }) {
+            switch change {
+            case .modified(let revision): if let look = linked[url] { pending.append((url, look, revision)) }
+            case .missing: missing.append(url)
+            }
+        }
+        if let file = missing.first {
+            let subject = missing.count == 1 ? file.lastPathComponent : "\(missing.count) style files"
+            status = "\(subject) cannot be found. Lutty keeps using the version it loaded until the file returns."
+        }
+        guard !pending.isEmpty else { return }
+        let library = Array(importedLooks)
+        styleReloadTask = Task { [weak self] in
+            var results: [StyleReloadOutcome] = []
+            for item in pending {
+                do {
+                    let fresh = try await item.look.reloaded(from: item.url, library: library)
+                    results.append((url: item.url, previous: item.look, revision: item.revision,
+                                    result: Result<Cube, any Error>.success(fresh)))
+                } catch {
+                    results.append((url: item.url, previous: item.look, revision: item.revision,
+                                    result: Result<Cube, any Error>.failure(error)))
+                }
+            }
+            guard let self else { return }
+            self.styleReloadTask = nil
+            self.finishStyleReload(results)
+            if self.styleReloadRequested {
+                self.styleReloadRequested = false
+                self.reloadChangedStyleFiles()
+            }
+        }
+    }
+
+    private func finishStyleReload(_ results: [StyleReloadOutcome]) {
+        var reloaded: [String] = []
+        var failures: [String] = []
+        var replaced = Set<UUID>()
+        for item in results {
+            // Recording a failed revision too keeps a broken file from being parsed again until it changes.
+            styleRevisions.record(item.url, revision: item.revision)
+            // The style may have been removed or imported again while the file was parsing.
+            guard styleFiles[item.previous.id] == item.url,
+                  let index = looks.firstIndex(where: { $0.id == item.previous.id }) else { continue }
+            switch item.result {
+            case .success(let fresh):
+                looks[index] = fresh
+                replaced.insert(fresh.id)
+                reloaded.append(item.url.lastPathComponent)
+                if let notice = fresh.importNotice { styleNotice = notice }
+            case .failure(let error):
+                failures.append("\(item.url.lastPathComponent) changed but cannot be read: \(error.localizedDescription) "
+                                + "Lutty keeps using the version it loaded.")
+            }
+        }
+        if !replaced.isEmpty {
+            let current = Dictionary(looks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for (url, decision) in decisions {
+                decisions[url] = decision.refreshingStyles(current, reloaded: replaced)
+            }
+            // Identities are unchanged, so this neither records history nor marks the grade as edited.
+            var refreshed = grade.refreshingStyles(current, reloaded: replaced)
+            refreshed.layerStyles = importedLayerStyles
+            grade = refreshed
+            forgetAutoResults(technical: replaced)
+            invalidateStyleThumbnails()
+            // The viewer keys renders by look identity, so a new frame revision makes it draw the new tables.
+            frameRevision += 1
+            if unifyLoaded, page == .unify { unify.gradesChanged() }
+        }
+        if let failure = failures.first {
+            status = failure
+        } else if let name = reloaded.first {
+            status = reloaded.count == 1 ? "Reloaded \(name) from disk." : "Reloaded \(reloaded.count) style files from disk."
+        }
+    }
+
     func select(_ url: URL?, keepSelection: Bool = false) {
         if !keepSelection {
             mediaSelection = url.map { [$0] } ?? []
             selectionAnchor = url
         }
         guard selection != url else { return }
+        reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {
             let kind = url.map { GradeEngine.isVideo($0) ? "video" : "still" } ?? "none"
             profilePreviewRequest = profile.begin("media.select", page: page.automationName, outcome: kind)

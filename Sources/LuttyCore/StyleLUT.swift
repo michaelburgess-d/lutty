@@ -173,7 +173,9 @@ public struct Cube: Identifiable, Sendable {
     public static let supportedExtensions: Set<String> = ["cube", "3dl", "png", "clf", "ctf", "xmp", "pp3", "dtstyle"]
     static let tableExtensions: Set<String> = ["cube", "3dl", "png", "clf", "ctf"]
 
-    public let id = UUID()
+    /// Stable across an in-place reload of the same file (`reloaded(from:library:)`), so grades, undo history and
+    /// saved tokens keep referring to the look.
+    public internal(set) var id = UUID()
     public let title: String
     public let kind: Kind
     public let applied: [String]

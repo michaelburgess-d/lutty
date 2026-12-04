@@ -329,6 +329,11 @@ final class Workspace: ObservableObject {
     @Published var styleNotice: String?
     let styleThumbnails = StyleThumbnailRenderer()
     @Published private(set) var styleThumbnailGeneration = 0
+    func invalidateStyleThumbnails() {
+        styleThumbnailGeneration += 1
+        let generation = styleThumbnailGeneration
+        Task { [styleThumbnails] in await styleThumbnails.reset(to: generation) }
+    }
     @Published var exportPreviewPlan: ProductionExport.Plan?
     let previewEngine = GradeEngine()
     var frameRevision = 0
@@ -345,6 +350,11 @@ final class Workspace: ObservableObject {
     }
     private var autoResults: [AutoAnalysisKey: AutoAdjustment] = [:]
     var loadedAutoKey: AutoAnalysisKey?
+    /// Drops Auto results measured through technical LUTs whose file was reloaded. Their identity is unchanged.
+    func forgetAutoResults(technical ids: Set<UUID>) {
+        autoResults = autoResults.filter { key, _ in key.technical.map { !ids.contains($0) } ?? true }
+        if let technical = loadedAutoKey?.technical, ids.contains(technical) { loadedAutoKey = nil }
+    }
     @Published var compareMode: String?
     var applyingCreativeStyles: Bool {
         grade.look != nil || grade.styleLayers.contains { $0.enabled && $0.styleKey != nil }
@@ -706,6 +716,11 @@ final class Workspace: ObservableObject {
     var styleImportTask: Task<Void, Never>?
     var pendingStyleImports = 0
     var styleFiles: [UUID: URL] = [:]
+    /// The on-disk revision each imported style was parsed from. See `reloadChangedStyleFiles()`.
+    var styleRevisions = StyleFileRevisions()
+    var styleReloadTask: Task<Void, Never>?
+    var styleReloadRequested = false
+    var styleFileObservation: NSObjectProtocol?
     @Published var recentFolders: [URL] = []
     @Published var missingFiles: [URL] = []
     var snapshot = LibrarySnapshot()

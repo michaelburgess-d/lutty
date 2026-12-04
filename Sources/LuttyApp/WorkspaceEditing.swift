@@ -119,7 +119,10 @@ extension Workspace {
         let originalTime = originalTimeline.sourceTime(at: playhead, sourceDuration: sourceDuration)
         applyingEditHistory = true
         defer { applyingEditHistory = false }
-        for (url, decision) in application.grades {
+        let styles = currentStyles
+        for (url, recorded) in application.grades {
+            // History holds looks as they were parsed then; a style file reloaded since renders its current revision.
+            let decision = recorded.refreshingStyles(styles)
             decisions[url] = decision
             if url == currentSelection {
                 grade = decision
@@ -156,7 +159,9 @@ extension Workspace {
         }
         applyingEditHistory = true
         defer { applyingEditHistory = false }
-        for (url, decision) in grades {
+        let styles = currentStyles
+        for (url, prepared) in grades {
+            let decision = prepared.refreshingStyles(styles)
             decisions[url] = decision
             if url == selection {
                 grade = decision

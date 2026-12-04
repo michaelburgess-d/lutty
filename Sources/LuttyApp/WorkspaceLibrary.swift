@@ -33,9 +33,20 @@ extension Workspace {
         }
     }
 
+    /// Every imported style at its loaded revision, by identity. Grades captured before a reload, such as undo history,
+    /// pass through `Grade.refreshingStyles` with this so they render the current file.
+    var currentStyles: [UUID: Cube] {
+        Dictionary(looks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     func resolvedGrade(for file: URL, includingSelection: Bool = true) -> Grade {
         if includingSelection && file == selection { return grade }
-        if var existing = decisions[file] ?? savedGrade(for: file) {
+        if let decision = decisions[file] {
+            var existing = decision.refreshingStyles(currentStyles)
+            existing.layerStyles = importedLayerStyles
+            return existing
+        }
+        if var existing = savedGrade(for: file) {
             existing.layerStyles = importedLayerStyles
             return existing
         }
@@ -93,9 +104,12 @@ extension Workspace {
     }
 
     /// Each file's grade as the editor would use it now, with a fingerprint that changes when its edits change, when
-    /// an imported style it links to is imported again, or when that style's file changes on disk at the same path.
-    /// The media file itself is stamped by the Unify tab.
+    /// an imported style it links to is imported again, or when that style's file is reloaded after changing on disk
+    /// at the same path. Styles are stamped with the revision loaded in memory, not the file on disk now, so a plan
+    /// keyed before a reload is never reused for the new content. A changed file starts a reload, which plans again
+    /// when it finishes. The media file itself is stamped by the Unify tab.
     func unifyGrades(for files: [URL]) -> [(grade: Grade, fingerprint: Data)] {
+        reloadChangedStyleFiles()
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var stamps: [URL: Data] = [:]
@@ -104,7 +118,7 @@ extension Workspace {
             guard let look, look.kind != .stock else { return Data() }
             var result = Data(look.id.uuidString.utf8)
             if let file = styleFiles[look.id] {
-                if stamps[file] == nil { stamps[file] = UnifyWorkspace.fileStamp(file) }
+                if stamps[file] == nil { stamps[file] = styleRevisions.stamp(file) ?? UnifyWorkspace.fileStamp(file) }
                 result += stamps[file] ?? Data()
             }
             return result
