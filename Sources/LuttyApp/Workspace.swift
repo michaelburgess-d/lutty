@@ -111,12 +111,32 @@ final class Workspace: ObservableObject {
 
     var hasPhotoStyles: Bool { page == .media && selection != nil && !isVideo && !previewFullscreen }
 
-    /// The shared stage layout. It depends on the media and gallery, not the tab, apart from the Media tab's
-    /// style shelf for stills, so the selector and transport stay put when switching tabs.
+    /// The layout of the left-hand column shared by every tab: primary content above one tray. The tray depends
+    /// on the media, gallery and what its transport drives (the clip, or the Unify storyboard), never on the tab's
+    /// own content, so the media selector and transport stay put when switching tabs.
     func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
-        LuttyCore.PreviewLayout(in: size, video: isVideo, mode: previewMode,
-                                hasFilmstrip: !visibleMedia.isEmpty, hasPhotoStyles: hasPhotoStyles,
+        LuttyCore.PreviewLayout(in: size, transport: trayTransport, mode: previewMode,
+                                hasFilmstrip: showsTraySelector, hasPhotoStyles: hasPhotoStyles,
                                 mediaGallery: previewGallery)
+    }
+
+    /// What the shared tray's transport controls on the current tab.
+    var trayTransport: TrayTransport { page.surface.transport(video: isVideo) }
+
+    /// What a click in the shared media selector does on the current tab.
+    var traySelectorRole: TraySelectorRole { TraySelectorRole(page: page.automationName) }
+
+    /// The selector strip is shown whenever the library has media, whatever the current tab's filters, so it
+    /// keeps its place; a tab whose filters match nothing shows an empty strip.
+    var showsTraySelector: Bool { !media.isEmpty || !visibleMedia.isEmpty }
+
+    /// The media the shared selector lists on the current tab, in order.
+    var trayMedia: [URL] {
+        switch traySelectorRole {
+        case .choose: visibleMedia
+        case .batchSelection: workflow.visibleBatchMedia(media)
+        case .storyboardMembership: unifyVisibleMedia
+        }
     }
 
     func doubleClickPreview() {
@@ -474,6 +494,8 @@ final class Workspace: ObservableObject {
     @Published var exportDirectory: URL?
     @Published var deliveryBudget = DeliveryBudget()
     @Published var batchSelection: Set<URL> = []
+    /// The last file added to or removed from the Batch selection; shift-click in the media selector extends from it.
+    var batchSelectionAnchor: URL?
     @Published var batchTarget = ExportTarget.custom
     @Published var batchCustomExport = CustomExportSettings()
     @Published var batchStyle = ""
@@ -540,6 +562,7 @@ final class Workspace: ObservableObject {
             if oldValue == .picture, cropEditing { finishCrop() }
             if oldValue == .looks || oldValue == .media { cancelStylePreview() }
             if page == .picture { beginCrop() }
+            // The tray drives the clip on every tab but Unify, whose tray transport plays the storyboard.
             if !page.surface.keepsPlayback, playing {
                 stopTransport()
                 invalidateNavigation()

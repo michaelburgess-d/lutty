@@ -2,52 +2,32 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// The shared left-hand stage for every editing tab: preview canvas, video transport and lanes, the tab's shelf
-/// accessory and the media selector. `PreviewLayout` places them from the bottom up, so switching tabs keeps the
-/// selector and transport where they were, along with the selection and playhead held by `Workspace`.
+/// The shared preview canvas: the primary content of every editing tab and of Batch. It sits above the shared
+/// tray (`WorkspaceTray`), which `WorkspaceView` draws once for every tab. Because every editing tab and Batch
+/// use this one view in the same place, switching between them keeps the Viewer, selection and playhead.
 ///
-/// Tabs with their own working surface (Unify, Batch) and full pages (AI Generation, Automation, Workflows,
-/// Settings, Help) do not use the stage; `WorkspaceSurface` lists which is which.
+/// Tab-specific content stays here rather than in the tray: Batch's filters above the canvas, and the Media tab's
+/// photo style carousel for stills below it. `WorkspaceSurface` lists which tabs use the stage.
 @MainActor
 struct WorkspaceStage: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
+    @Environment(\.workspaceStyleShelfHeight) private var styleShelfHeight
 
     var body: some View {
-        GeometryReader { geometry in
-            let layout = workspace.previewLayout(in: geometry.size)
-            VStack(spacing: 0) {
-                previewCanvas
-                    .frame(height: layout.canvasHeight)
-                    .accessibilityIdentifier("lutty.stage.preview")
-                if workspace.isVideo {
-                    HStack(spacing: 4) {
-                        TransportView(workspace: workspace)
-                        VideoFrameActions(workspace: workspace).padding(.trailing, 8)
-                    }
-                    .background(LuttyTheme.rail)
-                    .accessibilityIdentifier("lutty.stage.transport")
-                    VStack(spacing: 0) {
-                        TimelineEditor(workspace: workspace)
-                        AudioTimeline(workspace: workspace)
-                    }
-                    .background(LuttyTheme.rail)
-                    .accessibilityIdentifier("lutty.stage.timeline")
-                }
-                if layout.styleCarouselHeight > 0 {
-                    // The Media tab's shelf accessory for stills. It uses the slot a clip gives to its transport.
-                    PhotoStyleCarousel(workspace: workspace)
-                        .frame(height: layout.styleCarouselHeight)
-                        .accessibilityIdentifier("lutty.stage.styleShelf")
-                }
-                if layout.filmstripHeight > 0 {
-                    Filmstrip(workspace: workspace)
-                        .frame(height: layout.filmstripHeight)
-                        .background(LuttyTheme.rail)
-                        .accessibilityIdentifier("lutty.stage.mediaSelector")
-                }
+        VStack(spacing: 0) {
+            if workspace.page == .batch && !workspace.previewFullscreen {
+                BatchToolbar(workspace: workspace)
             }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+            previewCanvas
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("lutty.stage.preview")
+            if styleShelfHeight > 0 {
+                // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
+                PhotoStyleCarousel(workspace: workspace)
+                    .frame(height: styleShelfHeight)
+                    .accessibilityIdentifier("lutty.stage.styleShelf")
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Preview")
@@ -102,7 +82,9 @@ struct WorkspaceStage: View {
                                         detail: "Open AI cleanup for the selected media.",
                                         action: workspace.openCleanup)
                     }
-                    PreviewFullscreenButton(workspace: workspace)
+                    if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
+                        PreviewFullscreenButton(workspace: workspace)
+                    }
                 }
                 .padding(9)
             }
@@ -111,4 +93,52 @@ struct WorkspaceStage: View {
 
     private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")
         .flatMap(NSImage.init(contentsOf:))
+}
+
+/// The one tray at the bottom of the left-hand column on every tab: transport and lanes, then the media selector.
+/// `WorkspaceView` creates it once, outside the per-tab content, so its identity, scroll position and the
+/// playhead it shows survive every tab switch. Its transport drives the selected clip, or the Unify storyboard
+/// while Unify is open; its selector's click follows `TraySelectorRole`.
+@MainActor
+struct WorkspaceTray: View {
+    @ObservedObject var workspace: Workspace
+    let layout: PreviewLayout
+
+    var body: some View {
+        VStack(spacing: 0) {
+            switch layout.transport {
+            case .clip:
+                HStack(spacing: 4) {
+                    TransportView(workspace: workspace)
+                    VideoFrameActions(workspace: workspace).padding(.trailing, 8)
+                }
+                .frame(height: PreviewLayout.transportHeight)
+                .background(LuttyTheme.rail)
+                .accessibilityIdentifier("lutty.tray.transport")
+                VStack(spacing: 0) {
+                    TimelineEditor(workspace: workspace)
+                    AudioTimeline(workspace: workspace)
+                }
+                .frame(height: PreviewLayout.videoLaneHeight + PreviewLayout.audioLaneHeight, alignment: .top)
+                .clipped()
+                .background(LuttyTheme.rail)
+                .accessibilityIdentifier("lutty.tray.timeline")
+            case .storyboard:
+                UnifyTransport(unify: workspace.unify)
+                    .accessibilityIdentifier("lutty.tray.transport")
+            case .none:
+                EmptyView()
+            }
+            if layout.filmstripHeight > 0 {
+                Filmstrip(workspace: workspace)
+                    .frame(height: layout.filmstripHeight)
+                    .background(LuttyTheme.rail)
+                    .accessibilityIdentifier("lutty.tray.mediaSelector")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Transport and media")
+        .accessibilityIdentifier("lutty.tray")
+    }
 }

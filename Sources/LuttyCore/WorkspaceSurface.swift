@@ -1,28 +1,32 @@
 import Foundation
 
-/// How a workspace tab uses the area to the left of the inspector. The app, the CLI layout report and native
-/// capture all read this one table, so a new tab has to choose its surface deliberately.
+/// What a workspace tab shows above the shared tray, to the left of its inspector. Every tab has the same
+/// left-hand column: its primary content on top and one shared tray (transport, timeline lanes and media
+/// selector) anchored at the bottom. The app, the CLI layout report and native capture all read this one table,
+/// so a new tab has to choose its primary content and tray routing deliberately.
 public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
-    /// The shared stage: preview, transport, timeline and media selector in one column. Switching between stage
-    /// tabs keeps the stage geometry, selection and playhead.
+    /// The shared preview canvas. Editing tabs and Batch show the selected media here.
     case stage
-    /// A multi-asset working surface (Unify storyboard, Batch grid) that replaces the stage while its tab is open.
-    /// Playback stops on entry; the selection and playhead are kept for the return to a stage tab.
-    case workingSurface
-    /// A full-width page with no preview column.
+    /// The Unify storyboard: its own preview of the planned video and the storyboard strip.
+    case storyboard
+    /// A tab's own page (AI Generation, Automation, Workflows, Settings, Help) above the tray.
     case page
 
+    /// Editing tabs. Only these offer full-screen preview and tab-specific canvas tools.
     public static let stagePages = ["media", "looks", "picture", "audio", "text", "export"]
-    public static let workingSurfacePages = ["unify", "batch"]
+    public static let storyboardPages = ["unify"]
+    /// Tabs whose primary content is the shared canvas: the editing tabs plus Batch.
+    public static let previewPages = stagePages + ["batch"]
     public static let fullPages = ["generation", "automation", "workflows", "settings", "help"]
-    public static let allPages = stagePages + workingSurfacePages + fullPages
+    /// Every tab in rail order.
+    public static let allPages = stagePages + ["unify", "batch"] + fullPages
 
     /// The surface for an automation page name, such as `looks` or `generation`.
     public init?(page: String) {
-        if Self.stagePages.contains(page) {
+        if Self.previewPages.contains(page) {
             self = .stage
-        } else if Self.workingSurfacePages.contains(page) {
-            self = .workingSurface
+        } else if Self.storyboardPages.contains(page) {
+            self = .storyboard
         } else if Self.fullPages.contains(page) {
             self = .page
         } else {
@@ -30,7 +34,56 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// The shared tray is part of every tab's left-hand column.
+    public var showsTray: Bool { true }
+    /// The shared preview canvas is on screen.
     public var showsStage: Bool { self == .stage }
-    /// Video keeps playing only while the stage stays on screen.
-    public var keepsPlayback: Bool { self == .stage }
+    /// The tray's transport drives the selected clip everywhere except Unify, where it drives the storyboard.
+    /// Clip playback therefore continues across every other tab.
+    public var keepsPlayback: Bool { self != .storyboard }
+
+    /// What the tray's transport slot shows for this surface.
+    public func transport(video: Bool) -> TrayTransport {
+        switch self {
+        case .storyboard: .storyboard
+        case .stage, .page: video ? .clip : .none
+        }
+    }
+}
+
+/// What the shared tray's transport slot controls.
+public enum TrayTransport: String, Codable, CaseIterable, Sendable {
+    /// A still or no media: the slot is empty and the canvas or page takes the room.
+    case none
+    /// The selected clip: transport row, video lane and audio lane.
+    case clip
+    /// The Unify storyboard: one transport row for the planned video. Clip lanes are hidden.
+    case storyboard
+
+    public var height: CGFloat {
+        switch self {
+        case .none: 0
+        case .clip: PreviewLayout.videoShelfHeight
+        case .storyboard: PreviewLayout.transportHeight
+        }
+    }
+}
+
+/// What a click in the shared media selector does on a tab. The selector always lists the same library, so it
+/// keeps its place; only the action and badges change.
+public enum TraySelectorRole: String, Codable, CaseIterable, Sendable {
+    /// Choose the media shown and edited (shift and command extend the selection, as before).
+    case choose
+    /// Choose the media shown; the check badge, command-click and shift-click change the Batch selection.
+    case batchSelection
+    /// Add the media to the end of the Unify video, or remove it.
+    case storyboardMembership
+
+    public init(page: String) {
+        switch page {
+        case "batch": self = .batchSelection
+        case "unify": self = .storyboardMembership
+        default: self = .choose
+        }
+    }
 }

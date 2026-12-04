@@ -66,17 +66,40 @@ struct WorkspaceView: View {
         .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
     }
 
-    @ViewBuilder
+    /// Every tab has the same left-hand column: its own content on top and one shared tray at the bottom. The tray
+    /// is created here, once, outside the per-tab content, so it is the same view on every tab and keeps its
+    /// place, scroll position and the playhead. Each tab's `LuttyWorkspaceSplit` leaves the tray's space empty
+    /// under its content; the inspector keeps the full height.
     private func workspaceContent(inspectorWidth: CGFloat) -> some View {
+        GeometryReader { geometry in
+            let showsInspector = !workspace.previewFullscreen
+            let columnWidth = max(1, geometry.size.width - (showsInspector ? inspectorWidth + 1 : 0))
+            let layout = workspace.previewLayout(in: CGSize(width: columnWidth, height: geometry.size.height))
+            ZStack(alignment: .bottomLeading) {
+                tabContent(inspectorWidth: inspectorWidth, showsInspector: showsInspector)
+                    .environment(\.workspaceTrayInset, layout.trayHeight)
+                    .environment(\.workspaceStyleShelfHeight, layout.styleCarouselHeight)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                if layout.trayHeight > 0 {
+                    WorkspaceTray(workspace: workspace, layout: layout)
+                        .frame(width: columnWidth, height: layout.trayHeight)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tabContent(inspectorWidth: CGFloat, showsInspector: Bool) -> some View {
         switch workspace.page.surface {
         case .page:
             fullPage(fullPageContent(inspectorWidth: inspectorWidth))
-        case .stage, .workingSurface:
-            LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, showsInspector: !workspace.previewFullscreen) {
-                switch workspace.page {
-                case .batch: BatchBrowser(workspace: workspace)
-                case .unify: UnifyBrowser(workspace: workspace, unify: workspace.unify)
-                default: WorkspaceStage(workspace: workspace)
+        case .stage, .storyboard:
+            LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, showsInspector: showsInspector) {
+                // Editing tabs and Batch share one canvas view, so switching between them keeps the Viewer.
+                if workspace.page == .unify {
+                    UnifyBrowser(workspace: workspace, unify: workspace.unify)
+                } else {
+                    WorkspaceStage(workspace: workspace)
                 }
             } inspector: {
                 editorControls

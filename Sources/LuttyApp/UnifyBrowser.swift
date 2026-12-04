@@ -34,16 +34,16 @@ struct UnifyBrowser: View {
             if workspace.media.isEmpty && (workspace.examples.isEmpty || !workspace.showExamples) && unify.selection.isEmpty {
                 emptyLibrary
             } else {
+                // Sources are added and removed in the shared media selector below; its transport plays the
+                // storyboard. The preview takes the room the storyboard does not need.
                 GeometryReader { geometry in
                     VStack(spacing: 0) {
-                        // Nothing selected: keep the preview and storyboard compact so the picker gets the room.
                         UnifyPreview(unify: unify)
                             .frame(height: unify.selection.isEmpty
-                                ? min(max(120, geometry.size.height * 0.22), 200)
-                                : max(180, geometry.size.height * 0.44))
+                                ? min(max(120, geometry.size.height * 0.4), 260)
+                                : max(140, geometry.size.height - UnifyStoryboard.preferredHeight))
                         UnifyStoryboard(workspace: workspace, unify: unify)
-                        Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-                        picker(visible)
+                            .frame(maxHeight: .infinity, alignment: .top)
                     }
                 }
             }
@@ -141,97 +141,6 @@ struct UnifyBrowser: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-
-    @ViewBuilder
-    private func picker(_ visible: [URL]) -> some View {
-        if visible.isEmpty {
-            ContentUnavailableView("No Matching Media", systemImage: "photo.on.rectangle.angled")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 150), spacing: 10)], spacing: 10) {
-                    ForEach(visible, id: \.self) { url in
-                        UnifyMediaTile(url: url, name: workspace.mediaTitle(url), posters: workspace.posters,
-                                       position: unify.position(of: url), count: unify.selection.count,
-                                       issue: unify.issues[url],
-                                       load: { await workspace.loadMediaThumbnail(url) }) {
-                            unify.toggle(url)
-                        }
-                    }
-                }
-                .padding(12)
-            }
-            .frame(maxHeight: .infinity)
-        }
-    }
-}
-
-private struct UnifyMediaTile: View {
-    let url: URL
-    let name: String
-    let posters: MediaPosters
-    let position: Int?
-    let count: Int
-    let issue: String?
-    let load: () async -> Void
-    let action: () -> Void
-
-    var body: some View {
-        let isVideo = GradeEngine.isVideo(url)
-        let selected = position != nil
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                Rectangle().fill(.black.opacity(0.7))
-                    .aspectRatio(1.4, contentMode: .fit)
-                    .overlay {
-                        if let poster = posters.images[url] {
-                            Image(decorative: poster, scale: 1).resizable().scaledToFit()
-                        } else {
-                            Image(systemName: isVideo ? "film" : "photo").foregroundStyle(.secondary)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                    .overlay(alignment: .topTrailing) {
-                        Group {
-                            if let position {
-                                Text(position.formatted()).font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.black)
-                                    .frame(minWidth: 20, minHeight: 20)
-                                    .background(LuttyTheme.accent, in: Capsule())
-                            } else {
-                                Image(systemName: "circle").font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .background(Color.black.opacity(0.65), in: Circle())
-                            }
-                        }
-                        .padding(5)
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        if issue != nil {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                                .padding(4).background(.black.opacity(0.65), in: Circle()).padding(5)
-                        }
-                    }
-                Label(name, systemImage: isVideo ? "film" : "photo").lineLimit(1)
-                    .font(LuttyTheme.secondaryFont)
-            }
-            .padding(5)
-            .background(selected ? Color.accentColor.opacity(0.19) : Color.primary.opacity(0.05),
-                        in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(name), \(isVideo ? "video" : "photo")")
-        .accessibilityValue(position.map { "Source \($0) of \(count) in the video" } ?? "Not in the video")
-        .accessibilityHint(issue ?? (selected ? "Removes it from the video." : "Adds it to the end of the video."))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .help([url.lastPathComponent, position.map { "Source \($0) of \(count). Click to remove it from the video." }
-                ?? "Click to add it to the end of the video.", issue].compactMap { $0 }.joined(separator: "\n"))
-        .task(id: posters.revision) { await load() }
-    }
 }
 
 private struct UnifyPreview: View {
@@ -263,7 +172,6 @@ private struct UnifyPreview: View {
                 }
             }
             .clipped()
-            controls
         }
     }
 
@@ -310,6 +218,14 @@ private struct UnifyPreview: View {
             }
         }
     }
+}
+
+/// The storyboard's transport. The shared tray shows it in its transport slot while Unify is open, so the
+/// storyboard has one play control and one scrubber, and the selected clip's transport is not shown beside it.
+struct UnifyTransport: View {
+    @ObservedObject var unify: UnifyWorkspace
+
+    var body: some View { controls }
 
     private var controls: some View {
         HStack(spacing: 10) {
@@ -346,12 +262,15 @@ private struct UnifyPreview: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .frame(height: PreviewLayout.transportHeight)
         .background(LuttyTheme.rail)
     }
 }
 
 private struct UnifyStoryboard: View {
+    /// Room for the header and one row of segment tiles; the preview takes the rest of the column.
+    static let preferredHeight: CGFloat = 190
+
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
 
@@ -567,7 +486,7 @@ private struct UnifyStoryboard: View {
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url, allowsUnregistered: true) }
     }
 
-    /// The badge shows the source number, matching the numbers in the picker below, rather than the timeline
+    /// The badge shows the source number, matching the numbers in the media selector below, rather than the timeline
     /// position, which title cards and date or shuffled order make different. Cards show only their symbol.
     @ViewBuilder
     private func badges(_ segment: UnifyPlan.Segment) -> some View {

@@ -1,7 +1,32 @@
 import SwiftUI
 
+/// Space the shared tray takes at the bottom of the left-hand column. `WorkspaceView` sets it and draws the one
+/// tray instance there; the first `LuttyWorkspaceSplit` below it leaves that space empty under its content, and
+/// clears the value so a nested split does not reserve it twice.
+private struct WorkspaceTrayInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+/// Height of the Media tab's photo style carousel, which sits at the bottom of the stage directly above the tray.
+private struct WorkspaceStyleShelfKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var workspaceTrayInset: CGFloat {
+        get { self[WorkspaceTrayInsetKey.self] }
+        set { self[WorkspaceTrayInsetKey.self] = newValue }
+    }
+
+    var workspaceStyleShelfHeight: CGFloat {
+        get { self[WorkspaceStyleShelfKey.self] }
+        set { self[WorkspaceStyleShelfKey.self] = newValue }
+    }
+}
+
 struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
     @Environment(\.guidedTutorials) private var tutorials
+    @Environment(\.workspaceTrayInset) private var trayInset
     let width: CGFloat
     let page: Page
     var inspectorTitle: String?
@@ -11,8 +36,13 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            content()
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            VStack(spacing: 0) {
+                content()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .environment(\.workspaceTrayInset, 0)
+                // The shared tray is drawn over this space by WorkspaceView, so it is the same view on every tab.
+                Color.clear.frame(height: trayInset).accessibilityHidden(true)
+            }
             if showsInspector {
                 Rectangle().fill(LuttyTheme.divider).frame(width: 1)
                 inspectorPane
@@ -40,6 +70,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
         }
         .frame(width: width)
         .background(LuttyTheme.inspector)
+        .environment(\.workspaceTrayInset, 0)
     }
 
     private var inspectorScroll: some View {

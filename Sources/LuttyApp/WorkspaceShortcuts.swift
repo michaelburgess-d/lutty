@@ -41,13 +41,20 @@ extension Workspace {
             scopes.insert(.browser)
             if unify.plan != nil { scopes.insert(.video) }
             return scopes
-        case .generation: scopes.insert(.generation); return scopes
-        case .automation, .workflows, .settings, .help: return scopes
+        case .generation:
+            scopes.insert(.generation)
+            // The shared tray's transport is on screen on every tab, so its keys follow it.
+            if isVideo { scopes.insert(.video) }
+            return scopes
+        case .automation, .workflows, .settings, .help:
+            if isVideo { scopes.insert(.video) }
+            return scopes
         }
         if page == .media || page == .batch { scopes.insert(.browser) }
         if selection != nil { scopes.insert(.asset) }
         if cropEditing { scopes.insert(.crop) }
-        if isVideo && page != .batch {
+        // Batch shows the shared canvas and tray too, so the transport keys work there as on the editing tabs.
+        if isVideo {
             scopes.insert(.video)
             if selectedTimelineSegment != nil && page != .text { scopes.insert(.timelineSelection) }
         }
@@ -130,7 +137,7 @@ extension Workspace {
             else if page == .unify { unify.add(unifyVisibleMedia) }
             else { mediaSelection = Set(visibleMedia) }
         case .clearSelection:
-            if page == .batch { batchSelection = [] }
+            if page == .batch { batchSelection = []; batchSelectionAnchor = nil }
             else if page == .unify { unify.clear() }
             else { mediaSelection = [] }
         case .markPick: markCurrent(.pick)

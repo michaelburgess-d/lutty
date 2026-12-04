@@ -676,41 +676,42 @@ struct WorkspaceOperation {
         let width = try command.number(command["width"] ?? "800", in: 1...32_768, label: "width")
         let height = try command.number(command["height"] ?? "600", in: 1...32_768, label: "height")
         let mode = state.view.previewMode ?? .editor
-        let editor = WorkspaceState.ViewState.editorPages.contains(state.view.page)
+        let surface = WorkspaceSurface(page: state.view.page) ?? .page
         let source = state.current.map { URL(fileURLWithPath: $0) }
-        let video = editor && (source.map(GradeEngine.isVideo) ?? false)
+        let video = source.map(GradeEngine.isVideo) ?? false
+        let transport = surface.transport(video: video)
         let photoStyles = state.view.page == "media" && (source.map(GradeEngine.isStill) ?? false)
-        let filmstrip = editor && !state.filtered().isEmpty
-        // The stage layout is shared by every editing tab; only the Media tab adds the style shelf for stills.
-        let gallery = editor ? state.view.previewGallery ?? .filmstrip : nil
-        let preview = PreviewLayout(in: CGSize(width: width, height: height), video: video,
+        // Every tab shares one left-hand column: its content above one tray. The selector depends on the library,
+        // not the tab's filters, so it keeps its place on every tab. Only the Media tab adds the still style shelf.
+        let filmstrip = !state.files.isEmpty
+        let gallery = state.view.previewGallery ?? .filmstrip
+        let preview = PreviewLayout(in: CGSize(width: width, height: height), transport: transport,
                                     mode: mode, hasFilmstrip: filmstrip,
                                     hasPhotoStyles: photoStyles, mediaGallery: gallery)
-        let surface = WorkspaceSurface(page: state.view.page) ?? .page
         var layout: [String: Any] = [
             "page": state.view.page, "surface": surface.rawValue, "previewMode": mode.rawValue,
             "showsInspector": mode.showsEditorChrome,
             "showsRail": mode.showsEditorChrome, "showsFilmstrip": preview.filmstripHeight > 0,
-            "showsTransport": video, "showsStyleCarousel": preview.styleCarouselHeight > 0,
+            "showsTransport": transport != .none, "trayTransport": transport.rawValue,
+            "traySelector": TraySelectorRole(page: state.view.page).rawValue,
+            "showsStyleCarousel": preview.styleCarouselHeight > 0,
+            "previewGallery": gallery.rawValue,
+            // `canvasHeight` is the primary content above the tray: the preview canvas on editing tabs and Batch
+            // (Batch's filter bar sits inside it), the Unify preview and storyboard, or the tab's page.
+            "canvasHeight": preview.canvasHeight, "filmstripHeight": preview.filmstripHeight,
+            "styleCarouselHeight": preview.styleCarouselHeight,
+            "trayTop": preview.trayTop, "trayHeight": preview.trayHeight,
         ]
-        if editor {
-            layout["canvasHeight"] = preview.canvasHeight
-            layout["filmstripHeight"] = preview.filmstripHeight
-            layout["styleCarouselHeight"] = preview.styleCarouselHeight
-            if let gallery {
-                layout["previewGallery"] = gallery.rawValue
-                if preview.filmstripHeight > 0 {
-                    layout["mediaSelectorTop"] = preview.mediaSelectorTop
-                    layout["galleryRows"] = gallery.rowCount
-                    layout["galleryThumbnailScale"] = gallery.thumbnailScale
-                }
-            }
-            if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.canvasHeight }
-            if video {
-                layout["transportTop"] = preview.canvasHeight
-                layout["timelineTop"] = preview.canvasHeight + PreviewLayout.transportHeight
-                layout["audioLaneTop"] = preview.canvasHeight + PreviewLayout.transportHeight + PreviewLayout.videoLaneHeight
-            }
+        if preview.filmstripHeight > 0 {
+            layout["mediaSelectorTop"] = preview.mediaSelectorTop
+            layout["galleryRows"] = gallery.rowCount
+            layout["galleryThumbnailScale"] = gallery.thumbnailScale
+        }
+        if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.canvasHeight }
+        if transport != .none { layout["transportTop"] = preview.transportTop }
+        if transport == .clip {
+            layout["timelineTop"] = preview.transportTop + PreviewLayout.transportHeight
+            layout["audioLaneTop"] = preview.transportTop + PreviewLayout.transportHeight + PreviewLayout.videoLaneHeight
         }
         return layout
     }

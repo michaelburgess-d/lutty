@@ -215,9 +215,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 state.transport.playing.toggle()
             }
         case .toggleMediaGrid:
-            if WorkspaceState.ViewState.editorPages.contains(state.view.page) {
-                state.view.previewGallery = state.view.previewGallery == .grid ? .filmstrip : .grid
-            }
+            // The media selector is part of the shared tray on every tab, so its toggle works on every tab.
+            state.view.previewGallery = state.view.previewGallery == .grid ? .filmstrip : .grid
         case .openCleanup:
             let file = try state.item()
             let source = URL(fileURLWithPath: file)

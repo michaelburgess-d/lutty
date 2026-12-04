@@ -448,11 +448,43 @@ def media_preview_layout(cli, root):
     still_export = cli.call("view", "layout", "--width", 840, "--height", 700)
     assert not still_export["showsStyleCarousel"] and still_export["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
     assert still_export["canvasHeight"] == layout["canvasHeight"] + layout["styleCarouselHeight"]
+    # One tray on every tab, not only the editing tabs: the media selector never moves, and the transport keeps
+    # its place for the same media. Unify routes the transport to its storyboard and drops the clip lanes.
+    tray_keys = ("canvasHeight", "transportTop", "timelineTop", "filmstripHeight", "mediaSelectorTop",
+                 "trayTop", "trayHeight")
+    other_tabs = ("media", "looks", "picture", "audio", "text", "export",
+                  "batch", "generation", "automation", "workflows", "settings", "help")
+    cli.call("media", "select", clip)
+    for page in other_tabs:
+        assert cli.call("view", "page", page)["page"] == page
+        tab = cli.call("view", "layout", "--width", 840, "--height", 700)
+        assert tab["trayTransport"] == "clip" and tab["previewGallery"] == "grid", page
+        assert tab["traySelector"] == ("batchSelection" if page == "batch" else "choose"), page
+        assert tab["surface"] == ("page" if page in ("generation", "automation", "workflows", "settings", "help")
+                                  else "stage"), page
+        for key in tray_keys:
+            assert tab[key] == video_grid[key], (page, key)
     assert cli.call("view", "page", "unify")["page"] == "unify"
     unify = cli.call("view", "layout", "--width", 840, "--height", 700)
-    assert unify["surface"] == "workingSurface" and "canvasHeight" not in unify
-    assert cli.call("view", "page", "generation")["page"] == "generation"
-    assert cli.call("view", "layout")["surface"] == "page"
+    assert unify["surface"] == "storyboard" and unify["trayTransport"] == "storyboard"
+    assert unify["traySelector"] == "storyboardMembership" and "timelineTop" not in unify
+    assert unify["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
+    assert unify["transportTop"] == unify["mediaSelectorTop"] - 34
+    cli.call("media", "select", photo)
+    for page in other_tabs:
+        cli.call("view", "page", page)
+        tab = cli.call("view", "layout", "--width", 840, "--height", 700)
+        assert tab["trayTransport"] == "none" and "transportTop" not in tab, page
+        assert tab["mediaSelectorTop"] == video_grid["mediaSelectorTop"], page
+        assert tab["trayTop"] == tab["mediaSelectorTop"] and tab["trayHeight"] == tab["filmstripHeight"], page
+        assert tab["showsStyleCarousel"] == (page == "media"), page
+        if page != "media":
+            assert tab["canvasHeight"] == layout["canvasHeight"] + layout["styleCarouselHeight"], page
+    cli.call("view", "page", "unify")
+    assert cli.call("view", "layout", "--width", 840, "--height", 700)["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
+    # The selector toggle belongs to the shared tray, so it works away from the editing tabs too.
+    assert cli.call("ui", "action", "toggle-media-grid")["state"]["previewGallery"] == "filmstrip"
+    cli.call("view", "gallery", "grid")
     cli.call("view", "page", "media")
     cli.call("media", "select", photo)
     cli.call("view", "fullscreen", "on")

@@ -10,13 +10,90 @@ struct WorkspaceStageTests {
         #expect(Set(pages).count == pages.count)
         #expect(pages.count == 13)
         #expect(WorkspaceSurface.stagePages == ["media", "looks", "picture", "audio", "text", "export"])
-        for page in WorkspaceSurface.stagePages { #expect(WorkspaceSurface(page: page) == .stage) }
-        #expect(WorkspaceSurface(page: "unify") == .workingSurface)
-        #expect(WorkspaceSurface(page: "batch") == .workingSurface)
-        #expect(WorkspaceSurface(page: "generation") == .page)
-        #expect(WorkspaceSurface(page: "help") == .page)
+        for page in WorkspaceSurface.previewPages { #expect(WorkspaceSurface(page: page) == .stage) }
+        #expect(WorkspaceSurface(page: "batch") == .stage)
+        #expect(WorkspaceSurface(page: "unify") == .storyboard)
+        for page in WorkspaceSurface.fullPages { #expect(WorkspaceSurface(page: page) == .page) }
         #expect(WorkspaceSurface(page: "styles") == nil)
-        #expect(WorkspaceSurface.stage.keepsPlayback && !WorkspaceSurface.workingSurface.keepsPlayback)
+        for surface in WorkspaceSurface.allCases { #expect(surface.showsTray) }
+        #expect(WorkspaceSurface.stage.keepsPlayback && WorkspaceSurface.page.keepsPlayback)
+        #expect(!WorkspaceSurface.storyboard.keepsPlayback)
+    }
+
+    /// Every tab routes the tray: the clip everywhere but Unify, whose transport drives the storyboard, and one
+    /// selector action per tab.
+    @Test func everyPageRoutesTheSharedTray() throws {
+        for page in WorkspaceSurface.allPages {
+            let surface = try #require(WorkspaceSurface(page: page))
+            let unify = page == "unify"
+            #expect(surface.transport(video: true) == (unify ? .storyboard : .clip), "\(page)")
+            #expect(surface.transport(video: false) == (unify ? .storyboard : TrayTransport.none), "\(page)")
+            let role = TraySelectorRole(page: page)
+            #expect(role == (unify ? .storyboardMembership : page == "batch" ? .batchSelection : .choose), "\(page)")
+        }
+        #expect(TrayTransport.clip.height == PreviewLayout.videoShelfHeight)
+        #expect(TrayTransport.storyboard.height == PreviewLayout.transportHeight)
+        #expect(TrayTransport.none.height == 0)
+    }
+
+    /// The tray is the same on every tab for the same media: same selector top, same transport top and the same
+    /// tray height. Only Media adds its still style shelf, which sits above the tray, not in it.
+    @Test func trayKeepsItsPlaceOnEveryTab() throws {
+        let size = CGSize(width: 840, height: 700)
+        for video in [true, false] {
+            var selectorTops: Set<CGFloat> = []
+            var clipTrays: Set<CGFloat> = []
+            for page in WorkspaceSurface.allPages {
+                let surface = try #require(WorkspaceSurface(page: page))
+                let layout = PreviewLayout(in: size, transport: surface.transport(video: video), mode: .editor,
+                                           hasFilmstrip: true, hasPhotoStyles: page == "media" && !video,
+                                           mediaGallery: .grid)
+                selectorTops.insert(layout.mediaSelectorTop)
+                #expect(layout.mediaSelectorTop + layout.filmstripHeight == 700, "\(page)")
+                #expect(layout.trayTop + layout.trayHeight == 700, "\(page)")
+                #expect(layout.trayHeight == layout.videoControlsHeight + layout.filmstripHeight, "\(page)")
+                #expect(layout.canvasHeight + layout.styleCarouselHeight == layout.trayTop, "\(page)")
+                if page != "unify" { clipTrays.insert(layout.trayTop) }
+                if page == "media" && !video {
+                    #expect(layout.styleCarouselHeight == PreviewLayout.videoShelfHeight)
+                } else {
+                    #expect(layout.styleCarouselHeight == 0, "\(page)")
+                }
+            }
+            #expect(selectorTops.count == 1)
+            #expect(clipTrays.count == 1)
+        }
+    }
+
+    /// Switching media type moves only the canvas edge: the selector stays, the transport slot grows above it.
+    @Test func mediaTypeChangesOnlyMoveTheCanvasEdge() {
+        let size = CGSize(width: 1120 - 330, height: 740 - 40)
+        let still = PreviewLayout(in: size, transport: .none, mode: .editor, hasFilmstrip: true)
+        let clip = PreviewLayout(in: size, transport: .clip, mode: .editor, hasFilmstrip: true)
+        let storyboard = PreviewLayout(in: size, transport: .storyboard, mode: .editor, hasFilmstrip: true)
+        #expect(still.mediaSelectorTop == clip.mediaSelectorTop && clip.mediaSelectorTop == storyboard.mediaSelectorTop)
+        #expect(still.canvasHeight - clip.canvasHeight == PreviewLayout.videoShelfHeight)
+        #expect(still.canvasHeight - storyboard.canvasHeight == PreviewLayout.transportHeight)
+        #expect(clip.transportTop == clip.mediaSelectorTop - PreviewLayout.videoShelfHeight)
+        #expect(storyboard.transportTop == storyboard.mediaSelectorTop - PreviewLayout.transportHeight)
+        // The legacy initializer still describes the clip tray.
+        let legacy = PreviewLayout(in: size, video: true, mode: .editor, hasFilmstrip: true)
+        #expect(legacy.transport == .clip && legacy.trayTop == clip.trayTop)
+    }
+
+    /// Planned window sizes, from the minimum window to a large display. The column is the window less the
+    /// inspector and rail; every tab keeps a usable primary area above the tray.
+    @Test func plannedWindowSizesLeaveRoomAboveTheTray() {
+        for (width, height) in [(820.0, 570.0), (1120, 740), (1280, 800), (1440, 900), (2560, 1600)] {
+            // Leave room for the rail, inspector and status line; the exact inspector width does not matter here.
+            let column = CGSize(width: width * 0.6, height: height - 40)
+            for transport in TrayTransport.allCases {
+                let layout = PreviewLayout(in: column, transport: transport, mode: .editor, hasFilmstrip: true,
+                                           hasPhotoStyles: transport == .none, mediaGallery: .filmstrip)
+                #expect(layout.filmstripHeight == PreviewLayout.mediaSelectorHeight, "\(width)x\(height)")
+                #expect(layout.canvasHeight >= 150, "\(width)x\(height) \(transport)")
+            }
+        }
     }
 
     /// Video on any stage tab: the layout no longer depends on the tab, so transport and selector stay put.
@@ -38,8 +115,8 @@ struct WorkspaceStageTests {
         #expect(filmstrip.mediaSelectorTop + filmstrip.filmstripHeight == 700)
     }
 
-    /// A still on Media fills the shelf slot with styles; other tabs give it to the canvas. The selector stays put
-    /// and lines up with the selector shown for a clip.
+    /// A still on Media shows its style shelf directly above the tray; other tabs give that room to the canvas.
+    /// The selector stays put and lines up with the selector shown for a clip.
     @Test func stillStyleShelfOnlyMovesTheCanvasEdge() {
         let size = CGSize(width: 840, height: 700)
         let media = PreviewLayout(in: size, video: false, mode: .editor, hasFilmstrip: true, hasPhotoStyles: true,
