@@ -79,7 +79,7 @@ struct TabArtwork: View {
 
     private static let names: [Page: String] = [
         .media: "TabMedia", .looks: "TabStyles", .picture: "TabPicture", .audio: "TabAudio", .text: "TabText",
-        .export: "TabExport", .batch: "TabBatch", .settings: "TabSettings",
+        .export: "TabExport", .unify: "TabUnify", .batch: "TabBatch", .settings: "TabSettings",
         .generation: "TabGeneration", .automation: "TabAutomation", .workflows: "TabWorkflows", .help: "TabHelp",
     ]
     private static let cache: NSCache<NSString, CGImage> = {

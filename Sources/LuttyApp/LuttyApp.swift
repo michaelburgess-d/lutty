@@ -78,6 +78,7 @@ enum Page: String, CaseIterable {
     case audio = "Audio"
     case text = "Text"
     case export = "Export"
+    case unify = "Unify"
     case batch = "Batch"
     case generation = "AI Generation"
     case automation = "Automation"
@@ -93,6 +94,7 @@ enum Page: String, CaseIterable {
         case .audio: "waveform"
         case .text: "textformat"
         case .export: "square.and.arrow.up"
+        case .unify: "film.stack"
         case .batch: "square.stack"
         case .generation: "sparkles.rectangle.stack"
         case .automation: "flowchart"
@@ -110,6 +112,7 @@ enum Page: String, CaseIterable {
         case .audio: "Adjust stereo EQ, levels, loudness and voice cleanup."
         case .text: "Add titles, text overlays, and watermarks."
         case .export: "Choose an output preset, framing, and destination."
+        case .unify: "Turn many photos and videos into one finished video with a chosen style."
         case .batch: "Apply shared picture settings and export multiple files."
         case .generation: "Generate images, videos, and vector artwork with OpenRouter."
         case .automation: "Record edits and build a workflow."
@@ -135,6 +138,7 @@ enum Page: String, CaseIterable {
         case .audio: .audioTab
         case .text: .textTab
         case .export: .exportTab
+        case .unify: .unifyTab
         case .batch: .batchTab
         case .generation: .generationTab
         case .automation: .automationTab
@@ -222,6 +226,8 @@ struct WorkspaceView: View {
             LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, showsInspector: !workspace.previewFullscreen) {
                 if workspace.page == .batch {
                     BatchBrowser(workspace: workspace)
+                } else if workspace.page == .unify {
+                    UnifyBrowser(workspace: workspace, unify: workspace.unify)
                 } else {
                     editor
                 }
@@ -328,7 +334,7 @@ struct WorkspaceView: View {
         .flatMap(NSImage.init(contentsOf:))
 
     private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .export]
-    private static let utilityTabs: [Page] = [.batch, .generation]
+    private static let utilityTabs: [Page] = [.unify, .batch, .generation]
 
     private var navigationRail: some View {
         VStack(spacing: 6) {
@@ -373,6 +379,7 @@ struct WorkspaceView: View {
             case .generation: workspace.page = .generation
             case .photos, .media: workspace.page = .media
             case .automation: workspace.page = .automation
+            case .unify: workspace.page = .unify
             }
         }
     }
@@ -406,6 +413,8 @@ struct WorkspaceView: View {
             TextPanel(workspace: workspace)
         case .export:
             ExportPanel(workspace: workspace)
+        case .unify:
+            UnifyPanel(workspace: workspace, unify: workspace.unify)
         case .batch:
             BatchPanel(workspace: workspace)
         case .generation, .automation, .workflows, .settings, .help:
@@ -425,6 +434,11 @@ final class Workspace: ObservableObject {
     lazy var generation = GenerationWorkspace(jobMonitor: jobs)
     let automation = AutomationWorkspace()
     let photos = PhotosWorkspace()
+    private(set) lazy var unify: UnifyWorkspace = {
+        let model = UnifyWorkspace(jobs: jobs)
+        model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
+        return model
+    }()
     let tutorials = GuidedTutorials()
     @Published private(set) var nativeFullscreen = false
     @Published private(set) var previewMode = PreviewMode.editor
@@ -1177,10 +1191,12 @@ final class Workspace: ObservableObject {
             if oldValue == .picture, cropEditing { finishCrop() }
             if oldValue == .looks || oldValue == .media { cancelStylePreview() }
             if page == .picture { beginCrop() }
-            if [.batch, .generation, .automation, .workflows, .settings, .help].contains(page), playing {
+            if [.unify, .batch, .generation, .automation, .workflows, .settings, .help].contains(page), playing {
                 stopTransport()
                 invalidateNavigation()
             }
+            if oldValue == .unify { unify.pausePlayback() }
+            if page == .unify { unify.refresh() }
         }
     }
     @Published var grade = Grade() {
@@ -1948,7 +1964,7 @@ final class Workspace: ObservableObject {
     var awaitingCapture: Bool {
         guard captureReceipt != nil, !captureComplete else { return false }
         if page == .export && exportPreviewPlan == nil { return false }
-        if page == .settings || page == .generation { return true }
+        if page == .settings || page == .generation || page == .unify { return true }
         if page == .batch {
             return media.isEmpty || posters.images.count >= min(3, media.count)
         }
@@ -1962,7 +1978,7 @@ final class Workspace: ObservableObject {
         guard let captureReceipt, awaitingCapture, let window, window.windowNumber > 0 else { return }
         if page == .audio, isVideo, audioChannelCount == 0, audioLaneStatus == "Reading audio…" { return }
         if let captureContent {
-            guard image != nil || [.batch, .settings, .generation, .automation, .workflows, .help].contains(page) else { return }
+            guard image != nil || [.unify, .batch, .settings, .generation, .automation, .workflows, .help].contains(page) else { return }
             captureComplete = true
             if let image {
                 // Replace the Metal surface before AppKit captures the hosting view.
@@ -2563,6 +2579,7 @@ final class Workspace: ObservableObject {
         case .text: scopes.insert(.text)
         case .export: scopes.insert(.export)
         case .batch: scopes.insert(.batch)
+        case .unify: scopes.insert(.browser); return scopes
         case .generation: scopes.insert(.generation); return scopes
         case .automation, .workflows, .settings, .help: return scopes
         }
@@ -2628,6 +2645,7 @@ final class Workspace: ObservableObject {
         case .audioTab: page = .audio
         case .textTab: page = .text
         case .exportTab: page = .export
+        case .unifyTab: page = .unify
         case .batchTab: page = .batch
         case .generationTab: page = .generation
         case .automationTab: page = .automation
@@ -2645,9 +2663,12 @@ final class Workspace: ObservableObject {
         case .focusSearch: searchFocusRequest += 1
         case .selectVisible:
             if page == .batch { batchSelection.formUnion(workflow.visibleBatchMedia(media)) }
+            else if page == .unify { unify.add(unifyVisibleMedia) }
             else { mediaSelection = Set(visibleMedia) }
         case .clearSelection:
-            if page == .batch { batchSelection = [] } else { mediaSelection = [] }
+            if page == .batch { batchSelection = [] }
+            else if page == .unify { unify.clear() }
+            else { mediaSelection = [] }
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
@@ -3234,7 +3255,24 @@ final class Workspace: ObservableObject {
     private func saveDecision(_ decision: Grade, for file: URL) {
         guard saveEnabled else { return }
         let bookmark = snapshot.edits[file.path]?.bookmark ?? (try? file.bookmarkData(options: .minimalBookmark))
-        snapshot.edits[file.path] = .init(bookmark: bookmark, input: decision.input.rawValue, look: styleToken(decision.look),
+        snapshot.edits[file.path] = libraryEdit(decision, bookmark: bookmark)
+    }
+
+    /// Each file's grade as the editor would use it now, with a fingerprint that changes when its edits change.
+    func unifyGrades(for files: [URL]) -> [(grade: Grade, fingerprint: Data)] {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return files.map { file in
+            let grade = resolvedGrade(for: file)
+            var fingerprint = (try? encoder.encode(libraryEdit(grade, bookmark: nil))) ?? Data()
+            fingerprint += Data(grade.styleLayers.compactMap(\.styleKey).compactMap { importedLayerStyles[$0]?.id.uuidString }
+                .joined(separator: "|").utf8)
+            return (grade, fingerprint)
+        }
+    }
+
+    private func libraryEdit(_ decision: Grade, bookmark: Data?) -> LibrarySnapshot.Edit {
+        .init(bookmark: bookmark, input: decision.input.rawValue, look: styleToken(decision.look),
             technical: styleToken(decision.technicalLook), strength: decision.strength, crop: decision.crop.rawValue,
             rectangle: decision.cropRectangle, customCropRatio: decision.customCropRatio,
             cropVariants: decision.cropVariants.isEmpty ? nil : decision.cropVariants,

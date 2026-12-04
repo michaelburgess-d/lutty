@@ -326,7 +326,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
     private let shortcutPages: [ShortcutAction: String] = [
         .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .audioTab: "audio", .textTab: "text",
-        .exportTab: "export", .batchTab: "batch", .generationTab: "generation", .automationTab: "automation",
+        .exportTab: "export", .unifyTab: "unify", .batchTab: "batch", .generationTab: "generation", .automationTab: "automation",
         .workflowsTab: "workflows", .settingsTab: "settings",
     ]
 
@@ -335,7 +335,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         var scopes: Set<ShortcutScope> = [.global]
         if let tab = ShortcutScope(rawValue: page) { scopes.insert(tab) }
         if ["settings", "generation", "automation", "workflows", "help"].contains(page) { return scopes }
-        if page == "media" || page == "batch" { scopes.insert(.browser) }
+        if page == "media" || page == "batch" || page == "unify" { scopes.insert(.browser) }
+        if page == "unify" { return scopes }
         if let current = state.current {
             scopes.insert(.asset)
             if GradeEngine.isVideo(URL(fileURLWithPath: current)) { scopes.insert(.video) }

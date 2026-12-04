@@ -55,6 +55,18 @@ import Testing
     #expect(migrated.bindings(for: .importMedia).isEmpty)
 }
 
+@Test func unifyTabDefaultYieldsToExistingCustomBinding() throws {
+    let unifyDefault = ShortcutChord("u", [.command, .shift])
+    #expect(ShortcutAction.unifyTab.defaults == [unifyDefault])
+    #expect(ShortcutProfile().conflicts(for: unifyDefault, assigning: .unifyTab).isEmpty)
+    var previous = ShortcutProfile()
+    previous.set(unifyDefault, for: .addTitle)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .addTitle) == [unifyDefault])
+    #expect(migrated.bindings(for: .unifyTab).isEmpty)
+}
+
 @Test func tooltipStaysLeftOfTabRailAndShrinksOrHidesAtScreenEdge() throws {
     let screen = CGRect(x: -1900, y: 12, width: 1800, height: 920)
     let railButton = CGRect(x: -147, y: 500, width: 36, height: 36)

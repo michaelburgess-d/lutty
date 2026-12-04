@@ -97,7 +97,7 @@ public struct ShortcutChord: Codable, Hashable, Sendable {
 }
 
 public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
-    case openFolder, importMedia, importStyles, mediaTab, stylesTab, pictureTab, audioTab, textTab, exportTab, batchTab, settingsTab
+    case openFolder, importMedia, importStyles, mediaTab, stylesTab, pictureTab, audioTab, textTab, exportTab, unifyTab, batchTab, settingsTab
     case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, selectVisible, clearSelection
     case markPick, markReject, clearMark
     case playPause, stop, previousFrame, nextFrame, slower, faster, shuttleReverse, shuttleForward, fastReverse, fastForward
@@ -113,7 +113,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var worksWhileTyping: Bool {
         switch self {
         case .openFolder, .importMedia, .importStyles, .settingsTab, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch:
+             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch:
             true
         default: false
         }
@@ -137,8 +137,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
 
     public var group: Group {
         switch self {
-        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .batchTab,
-             .generationTab, .automationTab, .workflowsTab, .settingsTab:
+        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
              .clearSelection, .markPick, .markReject, .clearMark:
@@ -176,6 +176,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .audioTab: "Go to Audio"
         case .textTab: "Go to Text"
         case .exportTab: "Go to Export"
+        case .unifyTab: "Go to Unify"
         case .batchTab: "Go to Batch"
         case .generationTab: "Go to AI Generation"
         case .automationTab: "Go to Automation"
@@ -276,8 +277,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
-        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .batchTab,
-             .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
+        case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits:
             .global
         }
@@ -305,6 +306,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .audioTab: [.init("0", .command)]
         case .textTab: [.init("4", .command)]
         case .exportTab: [.init("5", .command)]
+        case .unifyTab: [.init("u", [.command, .shift])]
         case .batchTab: [.init("6", .command)]
         case .generationTab: [.init("7", .command)]
         case .automationTab: [.init("8", .command)]
@@ -377,7 +379,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         overrides = try container.decode([String: Override].self, forKey: .overrides)
         // These actions were added after editable profiles shipped. Older mappings
         // win when they already use one of the newly introduced defaults.
-        for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame]
+        for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

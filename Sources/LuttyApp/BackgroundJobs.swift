@@ -8,6 +8,7 @@ struct BackgroundJob: Identifiable, Equatable {
         case photos = "Apple Photos"
         case automation = "Automation"
         case media = "Media"
+        case unify = "Unify"
 
         var symbol: String {
             switch self {
@@ -16,6 +17,7 @@ struct BackgroundJob: Identifiable, Equatable {
             case .photos: "photo.on.rectangle"
             case .automation: "play.square.stack"
             case .media: "film"
+            case .unify: "film.stack"
             }
         }
     }

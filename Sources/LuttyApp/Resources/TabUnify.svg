@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300">
+  <defs>
+    <radialGradient id="field">
+      <stop stop-color="#83a2c1" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#83a2c1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="246" cy="146" rx="226" ry="146" fill="url(#field)"/>
+  <g fill="none" stroke="#83a2c1" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(118 52) rotate(-9)" stroke-opacity="0.4">
+      <rect width="96" height="70" rx="6"/>
+      <path d="M12 56l22-24 18 16 14-12 18 20"/>
+    </g>
+    <g transform="translate(126 170) rotate(8)" stroke-opacity="0.5">
+      <rect width="96" height="70" rx="6"/>
+      <path d="M38 22v26l22-13Z" fill="#83a2c1" fill-opacity=".12"/>
+    </g>
+    <path d="M222 92C258 104 268 128 284 146M228 206C262 192 270 168 284 152" stroke-opacity="0.34" stroke-dasharray="2 11"/>
+    <g transform="translate(292 96)">
+      <rect width="132" height="104" rx="8" fill="#83a2c1" fill-opacity=".06" stroke-opacity="0.66"/>
+      <path d="M0 18h132M0 86h132" stroke-opacity="0.4"/>
+      <path d="M12 9h8M36 9h8M60 9h8M84 9h8M108 9h8M12 95h8M36 95h8M60 95h8M84 95h8M108 95h8" stroke-opacity="0.5"/>
+      <path d="M56 36v32l28-16Z" fill="#83a2c1" fill-opacity=".18" stroke-opacity="0.72"/>
+    </g>
+  </g>
+</svg>
