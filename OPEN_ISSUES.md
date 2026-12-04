@@ -17,6 +17,27 @@ Slow builds and slow, hanging test runs have been the biggest drag on this proje
 - **Tests build the app.** The test target depends on `LuttyCore`, but `swift test` also builds the `LuttyApp` and `LuttyCLI` executables.
 - **Toolchain gaps.** The build runs on Command Line Tools without Xcode: Swift Testing macros need the plugin-path workaround, and the linker warns that `/Library/Developer/CommandLineTools/Developer/Library/Frameworks` is missing.
 
+#### Measured: changing build flags recompiles everything, including the 15 MB C file
+
+On 4 December the same unchanged tree was built several times in one shared build folder, and the commands were timed:
+
+| Build | `rnnoise_data.c` recompiled | Time |
+|---|---|---|
+| `swift build`, right after a test build | yes | 16 s |
+| `swift build` again, same flags | no | 0.2 s |
+| `swift build --build-tests -Xswiftc -plugin-path …` | no (Swift rebuilt) | 23 s |
+| `swift build` again, without the plugin flags | yes | 53 s |
+| `swift build -Xswiftc -plugin-path …`, after the build above | yes | 14 s |
+| the same command again | no | 20 s |
+
+- **Cause: the flag set changed between commands.** `swift test` needs `-Xswiftc -plugin-path …` for the macro workaround, and plain `swift build` was run without it. SwiftPM treats a different flag set as a different build configuration, so each switch recompiles the whole package, including the unchanged 15 MB `rnnoise_data.c`. The previous `AGENTS.md` commands made this happen every time someone built and then tested.
+- **Separate build folders made it worse.** Every agent with its own `--scratch-path` compiled everything, including the C file, from nothing.
+- **A no-op build still took 20 s** with the plugin flags and nothing changed. Investigate why: possibly plugin or test-discovery steps that rerun, or a file that is regenerated on each build.
+- **Fix:**
+  1. Every build and test command in a worktree must pass exactly the same flags. Put them in one wrapper (`Scripts/build.sh` / `Scripts/test.sh`); `AGENTS.md` now uses one shared flag set.
+  2. Better, remove the need for `-Xswiftc` by fixing the toolchain (full Xcode or a pinned toolchain).
+  3. Move the RNNoise weights out of C source, as below, so a rebuild never recompiles 15 MB.
+
 #### Investigation and fixes
 
 1. **Measure first.** Record clean and incremental build times per target. Find slow type-checking with `-Xfrontend -debug-time-function-bodies` and `-Xfrontend -warn-long-function-bodies=200`, and per-file times with `-driver-time-compilation`. Commit the numbers and the script that produces them.

@@ -6,25 +6,26 @@ Read this before starting work, and before starting subagents. It sets out how t
 
 The repo builds with Command Line Tools and no Xcode. That needs one workaround: Swift Testing's macro plugin must be passed explicitly.
 
+Every build and test command must pass **exactly the same flags**. Changing the flag set between commands makes SwiftPM recompile the whole package, including the unchanged 15 MB RNNoise C file. That is why `swift build` below also passes the plugin path, even though only tests need it.
+
 ```sh
+FLAGS=(--jobs 4 -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing)
+
 # Fast compile check for core-only changes
-swift build --target LuttyCore --jobs 4
+swift build --target LuttyCore "${FLAGS[@]}"
 
 # Whole package (app, CLI, core)
-swift build --jobs 4
+swift build "${FLAGS[@]}"
 
-# Focused tests: always filter, always pass the plugin path
-swift test --jobs 4 \
-  -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing \
-  --filter 'GeometryTests|PictureControlsTests'
+# Focused tests: always filter
+swift test "${FLAGS[@]}" --filter 'GeometryTests|PictureControlsTests'
 
 # Whole suite (coordinator only, serial, expect several minutes)
-swift test --no-parallel --jobs 4 \
-  -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
+swift test --no-parallel "${FLAGS[@]}"
 ```
 
 - **Use the worktree's default `.build` folder.** Don't pass `--scratch-path` to a private folder. When two processes use the same `.build`, SwiftPM makes the second wait, which serialises builds for free. A private folder per agent forces a full 3–8 minute build for each one, all at the same time.
-- **Cap `--jobs`.** Use `--jobs 4` on this 8-core machine, or `--jobs 3` if anything else is building.
+- **Cap `--jobs`.** `FLAGS` uses `--jobs 4` on this 8-core machine. Don't change it per command, because that changes the flag set too. Wait for other builds instead.
 - **Run the whole suite serially.** Parallel runs can hang on AVFoundation reads; serial runs of the same tests finish in seconds. Only the coordinator runs the whole suite or `Scripts/test_cli.py`.
 - **Stop anything that runs too long.** Give up on a filtered test run after 5 minutes. A test using a full core for minutes is hung or doing too much: kill it, find the test, and bound it or move it to a script.
 - **Check load before building.** `uptime` should show a load average below about 12. If it doesn't, wait.
