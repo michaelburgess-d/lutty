@@ -12,6 +12,8 @@ private struct UnifyPlanner {
     static let minimumTrimmedClip = 1.0
     static let audioTrimPadding = 0.15
     static let transitionShare = 0.4
+    /// Before / After keeps transitions shorter on short shots, so the original and the reveal have room.
+    static let comparisonTransitionShare = 0.25
     static let minimumFittedPhoto = 0.8
     static let minimumFittedClip = 1.5
 
@@ -224,7 +226,8 @@ private struct UnifyPlanner {
     }
 
     private func clampedTransition(_ before: Double, _ after: Double) -> Double {
-        min(recipe.transitionSeconds, Self.transitionShare * min(before, after))
+        let share = recipe.beforeAfter ? Self.comparisonTransitionShare : Self.transitionShare
+        return min(recipe.transitionSeconds, share * min(before, after))
     }
 
     private func timing(_ durations: [Double]) -> Layout {
@@ -330,7 +333,13 @@ private struct UnifyPlanner {
             }
             applyLook(to: &segment, item: item, ordinal: ordinal, unedited: &unedited)
             if recipe.beforeAfter {
-                segment.comparison = .init(beforeEnd: duration * 0.30, wipeEnd: duration * 0.55)
+                // Time the reveal inside the part of the segment no transition covers, so the original is seen
+                // on its own after the incoming transition and the finished grade before the outgoing one.
+                let clearIn = index == 0 ? fadeIn
+                    : max(fadeIn, kind.overlaps || kind == .flash ? transitionSeconds : 0)
+                let outgoing = index + 1 < list.count && kind.overlaps ? layout.transitions[index + 1] : 0
+                segment.comparison = .fitted(duration: duration, clearIn: clearIn,
+                                             clearOut: duration - max(fadeOut, outgoing))
             } else if entry.kind == .photo {
                 segment.motion = Self.motion(recipe.motion, ordinal: ordinal)
             }
@@ -397,6 +406,71 @@ private struct UnifyPlanner {
 
     static func seconds(_ value: Double) -> String {
         value < 90 ? "\(Int(value.rounded())) s" : "\(Int((value / 60).rounded())) min"
+    }
+}
+
+public extension UnifyPlan.Comparison {
+    /// The shortest time the original is shown on its own, when the segment has room for it.
+    static let minimumBeforeHold = 0.6
+    /// The shortest and longest wipe.
+    static let wipeSeconds = 0.4...1.5
+
+    /// A reveal placed inside `clearIn...clearOut`, the seconds of a `duration`-long segment that no transition
+    /// covers. The original holds for about 30% of that span, the wipe takes about 25%, and the finished grade
+    /// keeps the rest, at least 30%. Short spans scale every part down rather than overlap a transition.
+    static func fitted(duration: Double, clearIn: Double, clearOut: Double) -> Self {
+        let start = min(max(0, clearIn), max(0, duration))
+        let end = max(start, min(duration, clearOut))
+        let visible = end - start
+        let hold = min(max(minimumBeforeHold, visible * 0.3), visible * 0.4)
+        let wipe = min(max(wipeSeconds.lowerBound, visible * 0.25), visible * 0.3, wipeSeconds.upperBound)
+        return Self(beforeEnd: start + hold, wipeEnd: start + hold + wipe)
+    }
+}
+
+public extension UnifyPlan {
+    /// Seconds into segment `index`, from its start, during which no transition, fade or flash covers it.
+    func clearSpan(of index: Int) -> ClosedRange<Double> {
+        guard segments.indices.contains(index) else { return 0...0 }
+        let segment = segments[index]
+        var clearIn = segment.fadeIn
+        if index > 0, segment.transition.overlaps || segment.transition == .flash {
+            clearIn = max(clearIn, segment.transitionSeconds)
+        }
+        var outgoing = segment.fadeOut
+        if index + 1 < segments.count { outgoing = max(outgoing, segments[index + 1].overlapIn) }
+        let lower = min(max(0, clearIn), segment.duration)
+        return lower...max(lower, segment.duration - outgoing)
+    }
+
+    /// A representative time for segment `index`'s storyboard poster: its own picture, clear of the transitions on
+    /// either side, and after any Before / After wipe so the poster shows the finished grade.
+    func posterTime(for index: Int) -> Double {
+        guard segments.indices.contains(index) else { return 0 }
+        let segment = segments[index]
+        let span = clearSpan(of: index)
+        let local: Double
+        if let comparison = segment.comparison {
+            let settled = comparison.wipeEnd + min(0.25, max(0, span.upperBound - comparison.wipeEnd) / 2)
+            local = min(max(settled, span.lowerBound), span.upperBound)
+        } else {
+            local = (span.lowerBound + span.upperBound) / 2
+        }
+        let frame = 1 / Double(max(1, fps))
+        let latest = max(segment.start, min(segment.end - frame, duration - frame))
+        return min(max(segment.start, segment.start + local), latest)
+    }
+}
+
+public extension Unify {
+    /// A frame rate as reports should show it: a whole number when the measured rate is within a thousandth of one,
+    /// as AVFoundation's 29.999998 for 30 fps is, and otherwise the measured rate to three decimals, so genuine
+    /// fractional rates such as 29.97 and 23.976 are preserved. Zero for an unknown or invalid rate.
+    static func nominalFrameRate(_ rate: Double) -> Double {
+        guard rate.isFinite, rate > 0 else { return 0 }
+        let whole = rate.rounded()
+        if abs(rate - whole) < 0.001 { return whole }
+        return (rate * 1000).rounded() / 1000
     }
 }
 

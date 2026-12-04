@@ -217,8 +217,9 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(plan.segments.allSatisfy { $0.motion == nil })
     #expect(plan.segments.allSatisfy { $0.comparison != nil })
     let comparison = try #require(plan.segments[1].comparison)
-    #expect(near(comparison.beforeEnd, 1.5) && near(comparison.wipeEnd, 2.75))
-    #expect(comparison.wipe(at: 1) == 0 && comparison.wipe(at: 3) == 1 && near(comparison.wipe(at: 2.125), 0.5))
+    // 5 s with 0.5 s dissolves on both sides leaves 4 s clear: 1.2 s original after the dissolve, a 1 s wipe.
+    #expect(near(comparison.beforeEnd, 1.7) && near(comparison.wipeEnd, 2.7))
+    #expect(comparison.wipe(at: 1) == 0 && comparison.wipe(at: 3) == 1 && near(comparison.wipe(at: 2.2), 0.5))
     #expect(plan.segments[0].grading == .edits)
     #expect(plan.segments[1].grading == .enhance && plan.segments[1].look?.stockLook == .richContrast)
     #expect(plan.warnings == ["3 items have no edits. Before / After shows an automatic enhancement for them."])
@@ -389,4 +390,162 @@ private func motionPath(_ kind: UnifyMotion) -> UnifyPlan.Motion? {
     var options = UnifyOptions()
     options.motion = kind
     return try? Unify.plan(items: photos(1), options: options).segments[0].motion
+}
+
+// MARK: Before / After timing and posters
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterRevealFitsBetweenTransitionsOnShortShots() throws {
+    let items = [photo("a"), clip("short", duration: 1), photo("b", edited: true), clip("c", duration: 3), photo("d")]
+    for transition in UnifyTransition.allCases {
+        for seconds in [1.0, 1.6, 2.5, 5.0] {
+            var options = UnifyOptions(style: .beforeAfter)
+            options.transition = transition
+            options.photoSeconds = seconds
+            options.maxClipSeconds = seconds
+            options.title = UnifyCard(title: "Trip")
+            let plan = try Unify.plan(items: items, options: options)
+            for segment in plan.segments where segment.item != nil {
+                let context = "\(transition) \(seconds) s segment \(segment.index)"
+                let comparison = try #require(segment.comparison, "\(context)")
+                let span = plan.clearSpan(of: segment.index)
+                let visible = span.upperBound - span.lowerBound
+                // The original holds on its own after the incoming transition, and the wipe ends before the outgoing one.
+                #expect(comparison.beforeEnd >= span.lowerBound + min(UnifyPlan.Comparison.minimumBeforeHold, visible * 0.3) - 1e-9,
+                        "\(context)")
+                #expect(comparison.beforeEnd >= span.lowerBound + visible * 0.3 - 1e-9, "\(context)")
+                #expect(comparison.wipeEnd > comparison.beforeEnd || visible == 0, "\(context)")
+                #expect(comparison.wipeEnd <= span.upperBound - visible * 0.3 + 1e-9, "\(context)")
+                #expect(comparison.wipe(at: span.lowerBound) == 0 || visible == 0, "\(context)")
+                #expect(comparison.wipe(at: span.upperBound) == 1 || visible == 0, "\(context)")
+                // The poster is the segment's own finished picture, clear of both transitions.
+                let poster = plan.posterTime(for: segment.index)
+                #expect(poster >= segment.start + comparison.wipeEnd - 1e-9 || visible == 0, "\(context)")
+                #expect(poster >= segment.start + span.lowerBound - 1e-9 && poster <= segment.start + span.upperBound + 1e-9,
+                        "\(context)")
+                #expect(plan.activeSegments(at: poster).map(\.index) == [segment.index], "\(context)")
+            }
+        }
+    }
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterHoldsLongerOnLongerShots() throws {
+    var options = UnifyOptions(style: .beforeAfter)
+    options.transition = .cut
+    options.photoSeconds = 10
+    let comparison = try #require(try Unify.plan(items: photos(3), options: options).segments[1].comparison)
+    // Cuts leave the whole segment clear: 3 s of original, then the wipe at its 1.5 s cap.
+    #expect(near(comparison.beforeEnd, 3) && near(comparison.wipeEnd, 4.5))
+    let fitted = UnifyPlan.Comparison.fitted(duration: 1, clearIn: 0.4, clearOut: 0.6)
+    #expect(fitted.beforeEnd >= 0.4 && fitted.wipeEnd <= 0.6 + 1e-9 && fitted.wipeEnd > fitted.beforeEnd)
+    let empty = UnifyPlan.Comparison.fitted(duration: 1, clearIn: 0.7, clearOut: 0.3)
+    #expect(near(empty.beforeEnd, 0.7) && near(empty.wipeEnd, 0.7) && empty.wipe(at: 0.69) == 0 && empty.wipe(at: 0.7) == 1)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPostersAvoidNeighbouringTransitions() throws {
+    for style in [UnifyStyle.slideshow, .nightVibe, .partyVibe, .screensaver, .beatSync] {
+        var options = UnifyOptions(style: style)
+        options.audio.soundtrack = style == .beatSync ? URL(fileURLWithPath: "/media/click.wav") : nil
+        options.title = UnifyCard(title: "Title")
+        options.endCard = UnifyCard(title: "End")
+        let items = [photo("a"), clip("b", duration: 1.2), photo("c"), clip("d", duration: 0.8), photo("e")]
+        let plan = try Unify.plan(items: items, options: options, soundtrack: style == .beatSync ? soundtrack : nil)
+        for segment in plan.segments {
+            let poster = plan.posterTime(for: segment.index)
+            let span = plan.clearSpan(of: segment.index)
+            #expect(plan.activeSegments(at: poster).map(\.index) == [segment.index], "\(style) \(segment.index)")
+            #expect(poster - segment.start >= span.lowerBound - 1e-9 && poster - segment.start <= span.upperBound + 1e-9,
+                    "\(style) \(segment.index)")
+            #expect(poster < plan.duration)
+        }
+    }
+    #expect(try Unify.plan(items: photos(1), options: UnifyOptions()).posterTime(for: 7) == 0)
+}
+
+// MARK: Picture deltas, frame rates and commits
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyVibesScaleAndAddEveryToneControl() throws {
+    var delta = PictureAdjustments()
+    delta.blackPoint = 0.2
+    delta.vibrance = 0.4
+    delta.tint = -0.3
+    delta.definition = 0.6
+    delta.sharpness = 0.5
+    let half = delta.scaled(by: 0.5)
+    #expect(near(half.blackPoint, 0.1) && near(half.vibrance, 0.2) && near(half.tint, -0.15) && near(half.definition, 0.3))
+    #expect(half.sharpness == 0.5)
+    var base = PictureAdjustments()
+    base.definition = 0.7
+    base.tint = -0.9
+    base.vibrance = 0.1
+    let sum = base.adding(delta)
+    #expect(sum.definition == 1 && sum.tint == -1 && near(sum.vibrance, 0.5) && near(sum.blackPoint, 0.2))
+    #expect(sum.sharpness == 0, "Sharpness stays the item's own")
+    base.definition = 0
+    #expect(base.adding({ var negative = PictureAdjustments(); negative.definition = -0.5; return negative }()).definition == 0)
+
+    var segment = try Unify.plan(items: photos(1), options: UnifyOptions(style: .highlights)).segments[0]
+    segment.look?.picture = delta
+    var grade = Grade()
+    grade.picture.vibrance = 0.2
+    #expect(near(grade.unify(segment).picture.vibrance, 0.6))
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyReportsNominalFrameRates() {
+    #expect(Unify.nominalFrameRate(29.999998) == 30)
+    #expect(Unify.nominalFrameRate(30) == 30)
+    #expect(Unify.nominalFrameRate(24.0004) == 24)
+    #expect(Unify.nominalFrameRate(30_000.0 / 1_001) == 29.97)
+    #expect(Unify.nominalFrameRate(24_000.0 / 1_001) == 23.976)
+    #expect(Unify.nominalFrameRate(60_000.0 / 1_001) == 59.94)
+    #expect(Unify.nominalFrameRate(12.5) == 12.5)
+    #expect(Unify.nominalFrameRate(0) == 0 && Unify.nominalFrameRate(.nan) == 0 && Unify.nominalFrameRate(-30) == 0)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyCommitsLabelChangesAndRoundTripForTheCLI() throws {
+    let a = URL(fileURLWithPath: "/media/a.jpg")
+    let b = URL(fileURLWithPath: "/media/b.mov")
+    let c = URL(fileURLWithPath: "/media/c.jpg")
+    var options = UnifyOptions(style: .nightVibe)
+    options.draft = true
+    let base = UnifyCommit(files: [a, b, a], options: options)
+    #expect(base.files == [a, b] && base.options.draft == false)
+    #expect(UnifyCommit(files: [b, a], options: options).label(from: base) == "Reorder Unify Media")
+    #expect(UnifyCommit(files: [a, b, c], options: options).label(from: base) == "Add Unify Media")
+    #expect(UnifyCommit(files: [b], options: options).label(from: base) == "Remove Unify Media")
+    #expect(UnifyCommit(files: [c], options: options).label(from: base) == "Change Unify Media")
+    var changed = options
+    changed.style = .noir
+    #expect(UnifyCommit(files: [a, b], options: changed).label(from: base) == "Choose Noir")
+    changed = options
+    changed.title = UnifyCard(title: "Hello")
+    #expect(UnifyCommit(files: [a, b], options: changed).label(from: base) == "Edit Unify Cards")
+    changed = options
+    changed.audio.soundtrackVolume = 0.4
+    #expect(UnifyCommit(files: [a, b], options: changed).label(from: base) == "Adjust Unify Audio")
+    changed = options
+    changed.beatSync = true
+    #expect(UnifyCommit(files: [a, b], options: changed).label(from: base) == "Change Unify Overrides")
+    changed = options
+    changed.photoSeconds = 3
+    #expect(UnifyCommit(files: [a, b], options: changed).label(from: base) == "Adjust Unify Options")
+
+    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyUnifyCommit-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    changed.audio.soundtrack = URL(fileURLWithPath: "/music/track.wav")
+    let commit = UnifyCommit(files: [a, b], options: changed)
+    try commit.write(to: directory)
+    // files.json is a JSON array of paths, the form `--files-from` reads.
+    let paths = try JSONDecoder().decode([String].self, from: Data(contentsOf: directory.appending(path: UnifyCommit.filesName)))
+    #expect(paths == ["/media/a.jpg", "/media/b.mov"])
+    #expect(try UnifyCommit.read(from: directory) == commit)
+    try Data(#"{"style":"noir","audio":{"soundtrack":"music/song.wav"}}"#.utf8)
+        .write(to: directory.appending(path: UnifyCommit.optionsName))
+    let relative = try UnifyCommit.read(from: directory)
+    #expect(relative.options.audio.soundtrack?.path == directory.appending(path: "music/song.wav").standardizedFileURL.path)
+    let encoded = try JSONEncoder().encode(commit)
+    #expect(try JSONDecoder().decode(UnifyCommit.self, from: encoded) == commit)
+    #expect(throws: (any Error).self) {
+        try JSONDecoder().decode(UnifyCommit.self, from: Data(#"{"files":["relative.jpg"]}"#.utf8))
+    }
 }

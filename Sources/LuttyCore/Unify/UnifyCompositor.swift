@@ -221,18 +221,44 @@ final class UnifyCompositor {
     }
 
     private lazy var labels: (before: CIImage, after: CIImage) = {
-        let y = plan.letterbox ? 0.83 : 0.92
         func label(_ text: String, left: Bool) -> CIImage {
-            var overlay = TextOverlay(kind: .text)
-            overlay.content = text
-            overlay.fontName = "HelveticaNeue-Medium"
-            overlay.fontScale = 0.026
-            overlay.opacity = 0.8
-            overlay.position = CGPoint(x: 0.5, y: y)
-            return textLayer([anchored(overlay, left: left, margin: 0.035)])
+            let overlay = comparisonLabel(text, left: left)
+            let rendered = textLayer([overlay])
+            guard let backing = labelBacking(for: overlay) else { return rendered }
+            return rendered.composited(over: backing)
         }
         return (label("BEFORE", left: false), label("AFTER", left: true))
     }()
+
+    /// The Before / After label text: white, medium weight, about 3.4% of the short edge, near the top corner on its
+    /// side. "After" sits on the left, where the wipe reveals the finished grade first.
+    func comparisonLabel(_ text: String, left: Bool) -> TextOverlay {
+        var overlay = TextOverlay(kind: .text)
+        overlay.content = text
+        overlay.fontName = "HelveticaNeue-Medium"
+        overlay.fontScale = 0.034
+        overlay.position = CGPoint(x: 0.5, y: plan.letterbox ? 0.83 : 0.92)
+        return anchored(overlay, left: left, margin: 0.035)
+    }
+
+    /// The canvas rectangle behind a comparison label: its text box padded by 45% of the text height across and 25%
+    /// down, kept inside the canvas.
+    func labelRect(for overlay: TextOverlay) -> CGRect? {
+        guard let text = overlay.layout(in: canvas)?.rect, text.width > 0, text.height > 0 else { return nil }
+        let rect = text.insetBy(dx: -text.height * 0.45, dy: -text.height * 0.25).integral
+        let fitted = rect.intersection(canvas)
+        return fitted.isEmpty ? nil : fitted
+    }
+
+    /// A rounded, translucent dark plate that keeps a white label legible over bright pictures.
+    private func labelBacking(for overlay: TextOverlay) -> CIImage? {
+        guard let rect = labelRect(for: overlay),
+              let plate = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
+                  "inputExtent": CIVector(cgRect: rect), "inputRadius": rect.height * 0.3,
+                  "inputColor": CIColor(red: 0, green: 0, blue: 0, alpha: 0.55),
+              ])?.outputImage else { return nil }
+        return plate.cropped(to: rect)
+    }
 
     // MARK: Text
 

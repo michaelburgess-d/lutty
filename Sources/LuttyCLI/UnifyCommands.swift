@@ -202,8 +202,18 @@ enum UnifyCommands {
         return objects.map { item in
             var item = item
             item.removeValue(forKey: "activity")
+            if let rate = item["fps"] as? Double { item.merge(frameRate(rate)) { $1 } }
             return item
         }
+    }
+
+    /// `fps` as a whole number when the measured rate is within a thousandth of one (29.999998 reports 30), or the
+    /// measured rate to three decimals (29.97). `measuredFps` keeps the exact rate whenever `fps` rounds it.
+    static func frameRate(_ rate: Double) -> [String: Any] {
+        let nominal = Unify.nominalFrameRate(rate)
+        var result: [String: Any] = ["fps": nominal == nominal.rounded() ? Int(nominal) as Any : nominal as Any]
+        if nominal != rate { result["measuredFps"] = rate }
+        return result
     }
 
     static func frame(_ command: Invocation, input: Input) async throws -> [String: Any] {
@@ -295,10 +305,12 @@ enum UnifyCommands {
         let oriented = CGRect(origin: .zero, size: size).applying(transform).size
         let audio = try await asset.loadTracks(withMediaType: .audio)
         let bytes = (try? movie.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        return [
+        var result: [String: Any] = [
             "output": movie.path, "width": Int(abs(oriented.width).rounded()), "height": Int(abs(oriented.height).rounded()),
-            "duration": duration, "fps": Double(rate), "frameCount": Int((frames.duration.seconds * Double(rate)).rounded()),
+            "duration": duration, "frameCount": Int((frames.duration.seconds * Double(rate)).rounded()),
             "hasAudio": !audio.isEmpty, "fileSize": bytes,
         ]
+        result.merge(frameRate(Double(rate))) { $1 }
+        return result
     }
 }

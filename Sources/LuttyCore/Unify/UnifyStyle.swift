@@ -297,13 +297,21 @@ extension PictureAdjustments {
     func adding(_ delta: Self) -> Self {
         var result = self
         for key in Self.toneKeys {
-            let range: ClosedRange<Double> = key == \.exposure ? -4...4 : (key == \.vignette ? 0...1 : -1...1)
-            result[keyPath: key] = Self.clamp(self[keyPath: key] + delta[keyPath: key], to: range)
+            result[keyPath: key] = Self.clamp(self[keyPath: key] + delta[keyPath: key], to: Self.toneRange(key))
         }
         return result
     }
 
-    private static var toneKeys: [WritableKeyPath<Self, Double>] {
-        [\.exposure, \.contrast, \.brilliance, \.saturation, \.highlights, \.shadows, \.warmth, \.vignette]
+    /// The picture controls a vibe can adjust. Noise reduction and sharpness are left to the item's own grade.
+    static var toneKeys: [WritableKeyPath<Self, Double>] {
+        [\.exposure, \.contrast, \.brilliance, \.blackPoint, \.saturation, \.vibrance, \.highlights, \.shadows,
+         \.warmth, \.tint, \.definition, \.vignette]
+    }
+
+    /// The range `adjustPicture` honours for a tone control.
+    static func toneRange(_ key: WritableKeyPath<Self, Double>) -> ClosedRange<Double> {
+        if key == \.exposure { return -4...4 }
+        if key == \.vignette || key == \.definition { return 0...1 }
+        return -1...1
     }
 }

@@ -45,10 +45,19 @@ final class UnifyWorkspace: ObservableObject {
         var output: URL { savedTo ?? destination }
     }
 
-    /// One source as it was when a plan was made: its grade and a fingerprint of that grade.
+    /// One source as it was when a plan was made: a fingerprint of its grade and of the file on disk, so editing the
+    /// grade or replacing the file at the same path makes a new source.
     struct Source: Hashable {
         let url: URL
         let fingerprint: Data
+    }
+
+    /// What a plan, draft or export depends on. Two equal signatures give the same movie.
+    struct Signature: Equatable {
+        let keys: [Source]
+        let options: UnifyOptions
+        /// The soundtrack file's identity, size and modification time; nil without a soundtrack.
+        let soundtrack: Data?
     }
 
     /// Everything a plan was made from. Item indices in the plan refer to `sources`.
@@ -56,20 +65,45 @@ final class UnifyWorkspace: ObservableObject {
         let sources: [UnifySource]
         let keys: [Source]
         let options: UnifyOptions
+        let soundtrackStamp: Data?
         let items: [UnifyItem]
         let soundtrack: UnifySoundtrack?
         let plan: UnifyPlan
+
+        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp) }
     }
 
     private struct Snapshot {
         let sources: [UnifySource]
         let keys: [Source]
         let options: UnifyOptions
+        let soundtrackStamp: Data?
+
+        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp) }
     }
 
-    @Published private(set) var selection: [URL] = []
+    /// A soundtrack's analysis and the file it was made from.
+    private struct AnalyzedSoundtrack {
+        let stamp: Data
+        let soundtrack: UnifySoundtrack
+    }
+
+    /// The Unify tab's own undo and redo: committed selections and options. Grades have their own history.
+    private struct HistoryEntry {
+        let state: UnifyCommit
+        let label: String
+        let time: ContinuousClock.Instant
+    }
+
+    @Published private(set) var selection: [URL] = [] {
+        didSet { if selection != oldValue { recordCommit(UnifyCommit(files: oldValue, options: options)) } }
+    }
     @Published var options = UnifyOptions() {
-        didSet { if options != oldValue { scheduleRefresh() } }
+        didSet {
+            guard options != oldValue else { return }
+            recordCommit(UnifyCommit(files: selection, options: oldValue))
+            scheduleRefresh()
+        }
     }
     @Published var browserKind = MediaKind.all
     @Published var browserQuery = ""
@@ -115,16 +149,34 @@ final class UnifyWorkspace: ObservableObject {
 
     private let jobs: BackgroundJobs
     private let engine = GradeEngine()
+    /// Analysis by file and grade revision, including each clip's audio activity envelope. Pruned after each plan
+    /// to the selected revisions plus a few recent ones, so undoing an edit does not analyse again.
     private var items: [Source: UnifyItem] = [:]
-    private var soundtracks: [URL: UnifySoundtrack] = [:]
+    /// When each analysis was last used, for pruning.
+    private var itemUse: [Source: UInt64] = [:]
+    private var useClock: UInt64 = 0
+    private var soundtracks: [URL: AnalyzedSoundtrack] = [:]
+    /// The soundtrack file last checked as mixable, so an unchanged file is not checked on every plan.
+    private var validatedSoundtrack: (url: URL, stamp: Data)?
     private var thumbnailCache: [Data: CGImage] = [:]
+    private var undoStack: [HistoryEntry] = []
+    private var redoStack: [HistoryEntry] = []
+    /// Set while undo, redo or a replayed commit changes the selection and options, so they are not recorded again.
+    private var applyingCommit = false
+    /// Older grade revisions kept per selected file, and analyses kept for files no longer selected.
+    private static let retainedRevisions = 2
+    private static let retainedUnselected = 24
+    private static let retainedSoundtracks = 3
+    private static let historyLimit = 100
+    /// Option changes closer together than this, with the same label, undo as one step, as a slider drag should.
+    private static let coalescingWindow = Duration.milliseconds(800)
     private var refreshTask: Task<Void, Never>?
     private var thumbnailTask: Task<Void, Never>?
     private var stillTask: Task<Void, Never>?
     private var draftTask: Task<Void, Never>?
     private var draftJob: UUID?
     private var draftURL: URL?
-    private var draftKeys: (keys: [Source], options: UnifyOptions)?
+    private var draftSignature: Signature?
     private var exportTasks: [UUID: Task<Void, Never>] = [:]
     /// Draft renders by job until they finish, including discarded ones still removing their files.
     private var draftTasks: [UUID: Task<Void, Never>] = [:]
@@ -248,8 +300,11 @@ final class UnifyWorkspace: ObservableObject {
         guard let from = selection.firstIndex(of: url) else { return }
         let to = min(max(0, from + offset), selection.count - 1)
         guard to != from else { return }
-        selection.remove(at: from)
-        selection.insert(url, at: to)
+        // One assignment, so undo records a single reorder.
+        var reordered = selection
+        reordered.remove(at: from)
+        reordered.insert(url, at: to)
+        selection = reordered
         scheduleRefresh()
     }
 
@@ -298,6 +353,84 @@ final class UnifyWorkspace: ObservableObject {
         options.audio.noiseReduction = nil
     }
 
+    // MARK: Undo and recorded commits
+
+    /// The reel as committed now: the selection in order and the options.
+    var commit: UnifyCommit { UnifyCommit(files: selection, options: options) }
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    /// "Undo Choose Night Vibe", for the Edit menu and shortcut tooltips.
+    var undoTitle: String? { undoStack.last.map { "Undo \($0.label)" } }
+    var redoTitle: String? { redoStack.last.map { "Redo \($0.label)" } }
+    /// Labels of the steps that can be undone, most recent first.
+    var undoLabels: [String] { undoStack.reversed().map(\.label) }
+
+    private static let coalescedLabels: Set<String> = ["Adjust Unify Options", "Adjust Unify Audio", "Edit Unify Cards"]
+
+    /// Record the state before a change to the selection or options. Slider drags and typing in a card coalesce
+    /// into one step while changes keep arriving within `coalescingWindow`.
+    private func recordCommit(_ previous: UnifyCommit) {
+        guard !applyingCommit else { return }
+        let current = commit
+        guard current != previous else { return }
+        let label = current.label(from: previous)
+        let now = ContinuousClock.now
+        redoStack.removeAll()
+        if let last = undoStack.last, last.label == label, Self.coalescedLabels.contains(label),
+           now - last.time < Self.coalescingWindow {
+            undoStack[undoStack.count - 1] = HistoryEntry(state: last.state, label: label, time: now)
+            return
+        }
+        push(HistoryEntry(state: previous, label: label, time: now))
+    }
+
+    private func push(_ entry: HistoryEntry) {
+        undoStack.append(entry)
+        if undoStack.count > Self.historyLimit { undoStack.removeFirst(undoStack.count - Self.historyLimit) }
+    }
+
+    /// A time that never coalesces with the next change.
+    private static var settled: ContinuousClock.Instant { ContinuousClock.now - coalescingWindow * 2 }
+
+    /// Undo the last change to the Unify selection, order or options. Grade edits are undone on their own tabs.
+    func undo() {
+        guard let entry = undoStack.popLast() else { return }
+        redoStack.append(HistoryEntry(state: commit, label: entry.label, time: Self.settled))
+        restore(entry.state)
+    }
+
+    func redo() {
+        guard let entry = redoStack.popLast() else { return }
+        push(HistoryEntry(state: commit, label: entry.label, time: Self.settled))
+        restore(entry.state)
+    }
+
+    /// Replace the selection and options with a recorded commit, for example one read with `UnifyCommit.read(from:)`
+    /// from a folder the CLI also replays. It is one undoable step.
+    func replay(_ recorded: UnifyCommit) {
+        let previous = commit
+        guard recorded != previous else { return }
+        redoStack.removeAll()
+        push(HistoryEntry(state: previous, label: "Apply Unify Recipe", time: Self.settled))
+        restore(recorded)
+    }
+
+    /// Write the current commit as `files.json` and `options.json`, which
+    /// `lutty-cli unify run OUT.mp4 --files-from files.json --options-file options.json` replays.
+    func writeCommit(to folder: URL) throws {
+        try commit.write(to: folder)
+    }
+
+    private func restore(_ state: UnifyCommit) {
+        applyingCommit = true
+        defer { applyingCommit = false }
+        selection = state.files
+        options = state.options
+        let selected = Set(selection)
+        issues = issues.filter { selected.contains($0.key) }
+        scheduleRefresh(after: .zero)
+    }
+
     // MARK: Planning
 
     /// Re-read grades and plan again. Call when the tab appears, since edits happen on other tabs.
@@ -316,6 +449,7 @@ final class UnifyWorkspace: ObservableObject {
     func retry(_ url: URL? = nil) {
         let targets = Set(url.map { [$0] } ?? Array(issues.keys))
         items = items.filter { !targets.contains($0.key.url) }
+        itemUse = itemUse.filter { items[$0.key] != nil }
         for target in targets { issues[target] = nil }
         if url == nil, soundtrackIssue != nil { retrySoundtrack() }
         thumbnailCache.removeAll()
@@ -326,6 +460,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Check and analyze the soundtrack again, for example after replacing the file.
     func retrySoundtrack() {
         if let url = options.audio.soundtrack { soundtracks[url] = nil }
+        validatedSoundtrack = nil
         soundtrackIssue = nil
         scheduleRefresh(after: .zero, force: true)
     }
@@ -350,9 +485,29 @@ final class UnifyWorkspace: ObservableObject {
         var options = options
         options.draft = draft
         return Snapshot(sources: zip(selection, resolved).map { UnifySource(url: $0, grade: $1.grade) },
-                        keys: zip(selection, resolved).map { Source(url: $0, fingerprint: $1.fingerprint) },
-                        options: options)
+                        keys: zip(selection, resolved).map { url, resolved in
+                            Source(url: url, fingerprint: resolved.fingerprint + Self.fileStamp(url))
+                        },
+                        options: options, soundtrackStamp: options.audio.soundtrack.map(Self.fileStamp))
     }
+
+    /// The identity, size and modification time of the file at `url`, following symbolic links, or a fixed marker
+    /// when it cannot be read. A file replaced or rewritten at the same path gets a new stamp.
+    /// TODO(coordinator): replace with the shared core file-identity fingerprint helper once it lands.
+    nonisolated static func fileStamp(_ url: URL) -> Data {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return Data("missing".utf8) }
+        let fields: [Int64] = [
+            Int64(info.st_dev), Int64(bitPattern: UInt64(info.st_ino)), Int64(info.st_size),
+            Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec),
+            Int64(info.st_birthtimespec.tv_sec), Int64(info.st_birthtimespec.tv_nsec),
+        ]
+        return fields.withUnsafeBytes { Data($0) }
+    }
+
+    /// Plan again when the saved grades may have changed while the Unify tab is on screen, for example after undo or
+    /// redo of an editor edit. Unchanged grades leave the storyboard as it is.
+    func gradesChanged() { scheduleRefresh() }
 
     private func rebuild(force: Bool = false) async {
         let snapshot = snapshot()
@@ -367,7 +522,7 @@ final class UnifyWorkspace: ObservableObject {
             status = .empty
             return
         }
-        if !force, let prepared, prepared.keys == snapshot.keys, prepared.options == snapshot.options {
+        if !force, let prepared, prepared.signature == snapshot.signature {
             isStale = false
             if status != .ready { status = .ready }
             return
@@ -382,6 +537,7 @@ final class UnifyWorkspace: ObservableObject {
             isStale = false
             publish(next)
             status = .ready
+            pruneCaches(keeping: next)
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled else { return }
@@ -396,22 +552,31 @@ final class UnifyWorkspace: ObservableObject {
         }
     }
 
-    /// Analyze the sources not yet measured with their current grade, then plan. Analysis is cached per file and grade.
+    /// Analyze the sources not yet measured with their current grade and file, then plan off the main actor.
+    /// Analysis is cached per file revision and grade; the analyses this plan uses are held locally, so pruning by a
+    /// plan that finishes first cannot remove them.
     private func prepare(_ snapshot: Snapshot, reporting: Bool) async throws -> Prepared {
         try snapshot.options.validate()
-        let missing = snapshot.keys.indices.filter { items[snapshot.keys[$0]] == nil }
+        var analyzed: [Source: UnifyItem] = [:]
+        for key in snapshot.keys { if let item = items[key] { analyzed[key] = item } }
+        let missing = snapshot.keys.indices.filter { analyzed[snapshot.keys[$0]] == nil }
         // Every file is tried, so one unreadable file is reported alongside any others rather than hiding them.
         var failed: [URL: String] = [:]
         for (done, index) in missing.enumerated() {
             if reporting { status = .analyzing(done: done, total: missing.count) }
             try Task.checkCancellation()
             let key = snapshot.keys[index]
-            if items[key] != nil { continue }
+            if analyzed[key] != nil { continue }
+            if let cached = items[key] {
+                analyzed[key] = cached
+                continue
+            }
             do {
                 guard let item = try await Unify.analyze([snapshot.sources[index]]).first else {
                     throw LuttyError.message("\(key.url.lastPathComponent) could not be read.")
                 }
                 items[key] = item
+                analyzed[key] = item
                 if reporting { issues[key.url] = nil }
             } catch {
                 try Task.checkCancellation()
@@ -423,19 +588,24 @@ final class UnifyWorkspace: ObservableObject {
             if reporting { issues.merge(failed) { $1 } }
             throw ItemFailure(names: snapshot.keys.map(\.url).filter { failed[$0] != nil }.map(\.lastPathComponent))
         }
+        touch(snapshot.keys)
         if reporting { status = .planning }
         var soundtrack: UnifySoundtrack?
-        if let url = snapshot.options.audio.soundtrack {
+        if let url = snapshot.options.audio.soundtrack, let stamp = snapshot.soundtrackStamp {
             do {
                 // Match the CLI: a soundtrack the render cannot mix fails planning, with or without Beat Sync.
-                try await Unify.validateSoundtrack(url)
+                // An unchanged file that passed is not checked again.
+                if validatedSoundtrack?.url != url || validatedSoundtrack?.stamp != stamp {
+                    try await Unify.validateSoundtrack(url)
+                    validatedSoundtrack = (url, stamp)
+                }
                 if snapshot.options.recipe.beatSync {
-                    if let cached = soundtracks[url] {
-                        soundtrack = cached
+                    if let cached = soundtracks[url], cached.stamp == stamp {
+                        soundtrack = cached.soundtrack
                     } else {
-                        let analyzed = try await Unify.analyzeSoundtrack(url)
-                        soundtracks[url] = analyzed
-                        soundtrack = analyzed
+                        let result = try await Unify.analyzeSoundtrack(url)
+                        soundtracks[url] = AnalyzedSoundtrack(stamp: stamp, soundtrack: result)
+                        soundtrack = result
                     }
                 }
             } catch {
@@ -445,20 +615,72 @@ final class UnifyWorkspace: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        let analyzed = try snapshot.keys.map { key in
-            guard let item = items[key] else { throw LuttyError.message("Could not read \(key.url.lastPathComponent).") }
+        let ordered = try snapshot.keys.map { key in
+            guard let item = analyzed[key] else { throw LuttyError.message("Could not read \(key.url.lastPathComponent).") }
             return item
         }
-        let plan = try Unify.plan(items: analyzed, options: snapshot.options, soundtrack: soundtrack)
-        return Prepared(sources: snapshot.sources, keys: snapshot.keys, options: snapshot.options, items: analyzed,
-                        soundtrack: soundtrack, plan: plan)
+        let plan = try await Self.makePlan(ordered, options: snapshot.options, soundtrack: soundtrack)
+        return Prepared(sources: snapshot.sources, keys: snapshot.keys, options: snapshot.options,
+                        soundtrackStamp: snapshot.soundtrackStamp, items: ordered, soundtrack: soundtrack, plan: plan)
+    }
+
+    /// Plan on a background thread: a long clip's loudest-window search must not stall the interface.
+    private nonisolated static func makePlan(_ items: [UnifyItem], options: UnifyOptions,
+                                         soundtrack: UnifySoundtrack?) async throws -> UnifyPlan {
+        let work = Task.detached(priority: .userInitiated) {
+            try Unify.plan(items: items, options: options, soundtrack: soundtrack)
+        }
+        return try await withTaskCancellationHandler {
+            let plan = try await work.value
+            try Task.checkCancellation()
+            return plan
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    private func touch(_ keys: [Source]) {
+        for key in keys {
+            useClock += 1
+            itemUse[key] = useClock
+        }
+    }
+
+    /// Drop analyses no plan is likely to need again: keep the revisions in `prepared`, up to `retainedRevisions`
+    /// recent earlier revisions of each file so undoing a grade edit is instant, and at most `retainedUnselected`
+    /// analyses of files no longer selected. Thumbnails of dropped revisions go too, and soundtrack analyses are kept
+    /// for the current track and a few recent ones.
+    private func pruneCaches(keeping prepared: Prepared) {
+        let live = Set(prepared.keys)
+        let selected = Set(prepared.keys.map(\.url))
+        var drop: [Source] = []
+        var unselected: [Source] = []
+        for (url, keys) in Dictionary(grouping: items.keys.filter { !live.contains($0) }, by: \.url) {
+            let recent = keys.sorted { (itemUse[$0] ?? 0) > (itemUse[$1] ?? 0) }
+            drop += recent.dropFirst(Self.retainedRevisions)
+            if !selected.contains(url) { unselected += recent.prefix(Self.retainedRevisions) }
+        }
+        drop += unselected.sorted { (itemUse[$0] ?? 0) > (itemUse[$1] ?? 0) }.dropFirst(Self.retainedUnselected)
+        for key in drop {
+            items[key] = nil
+            itemUse[key] = nil
+        }
+        if !drop.isEmpty {
+            // Thumbnail keys end with the fingerprints of the revisions they show.
+            let gone = drop.map(\.fingerprint).filter { !$0.isEmpty }
+            thumbnailCache = thumbnailCache.filter { key, _ in !gone.contains { key.range(of: $0) != nil } }
+        }
+        let current = prepared.options.audio.soundtrack
+        if soundtracks.count > Self.retainedSoundtracks {
+            for url in soundtracks.keys where url != current { soundtracks[url] = nil }
+        }
     }
 
     private func publish(_ next: Prepared?) {
         prepared = next
         thumbnails = [:]
         thumbnailTask?.cancel()
-        if let draftKeys, draftKeys.keys != next?.keys || draftKeys.options != next?.options { discardDraft() }
+        if let draftSignature, draftSignature != next?.signature { discardDraft() }
         if case .failed = draft { draft = .none }
         guard let next else {
             inspectedSegment = nil
@@ -475,7 +697,7 @@ final class UnifyWorkspace: ObservableObject {
             inspectedSegment = first.index
         }
         inspectTime = min(inspectTime, max(0, next.plan.duration - 1 / Double(next.plan.fps)))
-        if let inspectedSegment { inspectTime = Self.posterTime(next.plan.segments[inspectedSegment]) }
+        if let inspectedSegment { inspectTime = next.plan.posterTime(for: inspectedSegment) }
         renderStill()
         renderThumbnails(next)
     }
@@ -503,14 +725,6 @@ final class UnifyWorkspace: ObservableObject {
 
     // MARK: Stills
 
-    /// A representative time inside a segment, after any Before / After wipe and clear of its transitions.
-    static func posterTime(_ segment: UnifyPlan.Segment) -> Double {
-        if let comparison = segment.comparison {
-            return segment.start + min(segment.duration * 0.92, comparison.wipeEnd + 0.25)
-        }
-        return segment.start + segment.duration * 0.55
-    }
-
     /// Show a storyboard segment. While the draft is on screen it jumps there and keeps playing or paused;
     /// otherwise the preview shows the segment's poster frame.
     func inspect(segment index: Int) {
@@ -521,7 +735,7 @@ final class UnifyWorkspace: ObservableObject {
             return
         }
         showsDraft = false
-        inspect(time: Self.posterTime(plan.segments[index]))
+        inspect(time: plan.posterTime(for: index))
     }
 
     /// Move the storyboard time from the slider: the draft when it is on screen, the still otherwise.
@@ -612,7 +826,8 @@ final class UnifyWorkspace: ObservableObject {
                 let image: CGImage?
                 do {
                     image = try await Self.frame(prepared.sources, prepared.plan, prepared.options,
-                                                 at: Self.posterTime(segment), longEdge: 320, engine: engine)
+                                                 at: prepared.plan.posterTime(for: segment.index), longEdge: 320,
+                                                 engine: engine)
                 } catch {
                     guard !Task.isCancelled, !(error is CancellationError), let self,
                           self.prepared?.plan == prepared.plan else { continue }
@@ -664,7 +879,7 @@ final class UnifyWorkspace: ObservableObject {
     // MARK: Draft playback
 
     var draftIsCurrent: Bool {
-        !isStale && draft == .ready && draftKeys?.keys == prepared?.keys && draftKeys?.options == prepared?.options
+        !isStale && draft == .ready && draftSignature != nil && draftSignature == prepared?.signature
     }
 
     /// Whether the storyboard can be played or exported: a plan exists and is not out of date.
@@ -713,7 +928,7 @@ final class UnifyWorkspace: ObservableObject {
         let title = "Unify Draft · \(options.style.title)"
         let job = jobs.start(title, kind: .unify, detail: "Preparing") { [weak self] in self?.draftTask?.cancel() }
         draftJob = job
-        draftKeys = (full.keys, full.options)
+        draftSignature = full.signature
         draft = .rendering(0)
         draftTask = Task { [weak self] in
             guard let self else { return }
@@ -747,7 +962,7 @@ final class UnifyWorkspace: ObservableObject {
                 self.jobs.finish(job, state: cancelled ? .cancelled : .failed,
                                  detail: cancelled ? nil : error.localizedDescription)
                 if self.draftJob == job {
-                    self.draftKeys = nil
+                    self.draftSignature = nil
                     self.draft = cancelled ? .none : .failed(error.localizedDescription)
                 }
             }
@@ -778,7 +993,7 @@ final class UnifyWorkspace: ObservableObject {
         player.replaceCurrentItem(with: nil)
         if let draftURL { try? FileManager.default.removeItem(at: draftURL) }
         draftURL = nil
-        draftKeys = nil
+        draftSignature = nil
         showsDraft = false
         playing = false
         draft = .none
@@ -894,7 +1109,7 @@ final class UnifyWorkspace: ObservableObject {
             let outcome: UnifyExportOutcome
             do {
                 let prepared: Prepared
-                if let current = self.prepared, current.keys == snapshot.keys, current.options == snapshot.options {
+                if let current = self.prepared, current.signature == snapshot.signature {
                     prepared = current
                 } else {
                     prepared = try await self.prepare(snapshot, reporting: false)

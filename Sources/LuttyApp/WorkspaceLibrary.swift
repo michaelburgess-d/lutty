@@ -91,15 +91,31 @@ extension Workspace {
         snapshot.edits[file.path] = libraryEdit(decision, bookmark: bookmark)
     }
 
-    /// Each file's grade as the editor would use it now, with a fingerprint that changes when its edits change.
+    /// Each file's grade as the editor would use it now, with a fingerprint that changes when its edits change, when
+    /// an imported style it links to is imported again, or when that style's file changes on disk at the same path.
+    /// The media file itself is stamped by the Unify tab.
     func unifyGrades(for files: [URL]) -> [(grade: Grade, fingerprint: Data)] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
+        var stamps: [URL: Data] = [:]
+        let layerStyles = importedLayerStyles
+        func stamp(_ look: Cube?) -> Data {
+            guard let look, look.kind != .stock else { return Data() }
+            var result = Data(look.id.uuidString.utf8)
+            if let file = styleFiles[look.id] {
+                if stamps[file] == nil { stamps[file] = UnifyWorkspace.fileStamp(file) }
+                result += stamps[file] ?? Data()
+            }
+            return result
+        }
         return files.map { file in
             let grade = resolvedGrade(for: file)
             var fingerprint = (try? encoder.encode(libraryEdit(grade, bookmark: nil))) ?? Data()
-            fingerprint += Data(grade.styleLayers.compactMap(\.styleKey).compactMap { importedLayerStyles[$0]?.id.uuidString }
+            fingerprint += Data(grade.styleLayers.compactMap(\.styleKey).compactMap { layerStyles[$0]?.id.uuidString }
                 .joined(separator: "|").utf8)
+            var linked: [Cube?] = [grade.look, grade.technicalLook]
+            linked += grade.styleLayers.map { layer in layer.styleKey.flatMap { layerStyles[$0] } }
+            for look in linked { fingerprint += stamp(look) }
             return (grade, fingerprint)
         }
     }
@@ -123,6 +139,9 @@ extension Workspace {
     }
 
     func scheduleLibraryWrite() {
+        // Every committed grade change, including undo and redo applied to an editor that is not on screen, comes
+        // through here. A visible Unify tab plans again; unchanged fingerprints leave its storyboard alone.
+        if unifyLoaded, page == .unify { unify.gradesChanged() }
         guard saveEnabled else { return }
         writeLibraryTask?.cancel()
         writeLibraryTask = Task { [weak self] in

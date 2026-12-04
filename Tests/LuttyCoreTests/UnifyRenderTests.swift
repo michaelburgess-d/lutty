@@ -65,8 +65,9 @@ private func clicks(bpm: Double, offset: Double = 0) -> (Double) -> Float {
     }
 }
 
-/// A short H.264 clip at 30 fps with a slowly changing solid colour and optional AAC stereo audio.
-private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil, in directory: URL) async throws {
+/// A short H.264 clip at 30 fps with a slowly changing solid colour, or a constant `color`, and optional AAC stereo audio.
+private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil, color: CIColor? = nil,
+                  in directory: URL) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension == "mov" ? .mov : .mp4)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
         AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 96,
@@ -107,7 +108,7 @@ private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil
             CVPixelBufferPoolCreatePixelBuffer(nil, try #require(adaptor.pixelBufferPool), &buffer)
             let pixels = try #require(buffer)
             let level = 0.3 + 0.4 * Double(frame) / Double(frames)
-            context.render(CIImage(color: CIColor(red: level, green: 0.5, blue: 1 - level))
+            context.render(CIImage(color: color ?? CIColor(red: level, green: 0.5, blue: 1 - level))
                 .cropped(to: CGRect(x: 0, y: 0, width: 160, height: 96)), to: pixels)
             try #require(adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)))
             frame += 1
@@ -622,4 +623,90 @@ private actor ProgressLog {
     #expect(abs(info.duration - project.plan.duration) <= 1.0 / 30 + 0.03)
     let samples = try await decodedAudio(output)
     #expect((samples.map(abs).max() ?? 0) > 0.1)
+}
+
+// MARK: Before / After labels and short shots
+
+/// Rec.709 luma of every pixel in `rect` of `image`.
+private func lumas(_ image: CIImage, in rect: CGRect, engine: GradeEngine) -> [Float] {
+    let bounds = rect.integral
+    let width = Int(bounds.width)
+    let height = Int(bounds.height)
+    guard width > 0, height > 0 else { return [] }
+    var pixels = [Float](repeating: 0, count: width * height * 4)
+    pixels.withUnsafeMutableBytes { buffer in
+        engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: width * 16, bounds: bounds, format: .RGBAf,
+                              colorSpace: GradeEngine.rec709)
+    }
+    return stride(from: 0, to: pixels.count, by: 4).map { 0.2126 * pixels[$0] + 0.7152 * pixels[$0 + 1] + 0.0722 * pixels[$0 + 2] }
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterLabelsStayLegibleOnWhite() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appending(path: "white.png")
+    try still(url, width: 64, height: 36, bands: [(1, 1, 1)])
+    var options = draftOptions(.beforeAfter)
+    options.styling = .keepEdits
+    options.photoSeconds = 3
+    let sources = [UnifySource(url: url)]
+    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
+    let segment = plan.segments[0]
+    let comparison = try #require(segment.comparison)
+    let engine = GradeEngine()
+    let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
+    for (text, left, time) in [("BEFORE", false, (plan.clearSpan(of: 0).lowerBound + comparison.beforeEnd) / 2),
+                               ("AFTER", true, (comparison.wipeEnd + plan.clearSpan(of: 0).upperBound) / 2)] {
+        let rect = try #require(compositor.labelRect(for: compositor.comparisonLabel(text, left: left)))
+        // Large enough to read on a phone: at least 3% of the 540 px draft canvas tall, inside the canvas.
+        #expect(rect.height >= 0.03 * Double(plan.height) && CGRect(x: 0, y: 0, width: plan.width, height: plan.height).contains(rect))
+        #expect(left ? rect.midX < Double(plan.width) / 2 : rect.midX > Double(plan.width) / 2)
+        let frame = try await Unify.frame(sources: sources, plan: plan, options: options, at: segment.start + time, engine: engine)
+        let inside = lumas(frame, in: rect, engine: engine)
+        let dark = inside.filter { $0 < 0.6 }.count
+        // The plate darkens most of the label box on a white picture, and the white text still reads on top of it.
+        #expect(Double(dark) > 0.4 * Double(inside.count), "\(text): \(dark) of \(inside.count) pixels dark")
+        #expect((inside.max() ?? 0) > 0.85, "\(text) text is missing")
+        // Beside the text, inside the plate's padding, the picture shows through: translucent, not opaque black.
+        let plate = lumas(frame, in: CGRect(x: rect.minX + rect.height * 0.2, y: rect.midY, width: 1, height: 1), engine: engine)
+        #expect((0.3...0.6).contains(plate.first ?? 0), "\(text) plate \(plate)")
+        // Outside the plate the picture is untouched.
+        let beside = lumas(frame, in: CGRect(x: rect.midX - 4, y: rect.minY - 24, width: 8, height: 8), engine: engine)
+        #expect((beside.min() ?? 0) > 0.9, "\(text) plate leaked")
+    }
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyBeforeAfterShowsTheOriginalOfAShortClip() async throws {
+    let directory = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let photoURL = directory.appending(path: "orange.png")
+    try still(photoURL, width: 64, height: 36, bands: [(0.95, 0.55, 0.1)])
+    let clipURL = directory.appending(path: "short.mp4")
+    try await clip(clipURL, seconds: 1, color: CIColor(red: 0.95, green: 0.55, blue: 0.1), in: directory)
+    var mono = Grade()
+    mono.look = Cube(stock: .starkMono)
+    let sources = [UnifySource(url: photoURL, grade: mono), UnifySource(url: clipURL, grade: mono),
+                   UnifySource(url: photoURL, grade: mono)]
+    var options = draftOptions(.beforeAfter)
+    options.photoSeconds = 1.5
+    let plan = try Unify.plan(items: try await Unify.analyze(sources), options: options)
+    let segment = try #require(plan.segments.first { $0.kind == .clip })
+    let comparison = try #require(segment.comparison)
+    let span = plan.clearSpan(of: segment.index)
+    #expect(comparison.beforeEnd > span.lowerBound && comparison.wipeEnd < span.upperBound)
+    let engine = GradeEngine()
+    func centre(_ local: Double) async throws -> [Float] {
+        rgb(try await Unify.frame(sources: sources, plan: plan, options: options, at: segment.start + local, engine: engine),
+            x: 0.5, y: 0.5, engine: engine)
+    }
+    // Clear of the incoming dissolve, the clip shows its original colour; after the wipe, its monochrome grade.
+    let original = try await centre((span.lowerBound + comparison.beforeEnd) / 2)
+    let finished = try await centre((comparison.wipeEnd + span.upperBound) / 2)
+    #expect(chroma(original) > 0.2, "\(original)")
+    #expect(chroma(finished) < 0.03, "\(finished)")
+    let poster = plan.posterTime(for: segment.index)
+    #expect(plan.activeSegments(at: poster).map(\.index) == [segment.index])
+    let posterPixel = rgb(try await Unify.frame(sources: sources, plan: plan, options: options, at: poster, engine: engine),
+                          x: 0.5, y: 0.5, engine: engine)
+    #expect(chroma(posterPixel) < 0.03, "The poster shows the clip's own finished grade: \(posterPixel)")
 }
