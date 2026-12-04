@@ -121,7 +121,7 @@ private struct SectionTitleFit: Hashable {
 
 /// One word of a grouped page title. It is a button, but reads as title text: no background, border or pill.
 /// Every word keeps the same weight, so the title does not shift as the current page changes. The current word is
-/// the brightest; the others are dimmer and brighten under the pointer.
+/// the brightest and the others are dimmer. The pointer shows each word's tooltip; there is no hover state.
 private struct SectionTitleWord: View {
     static let reach: CGFloat = 5
 
@@ -132,7 +132,6 @@ private struct SectionTitleWord: View {
 
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var hovering = false
 
     var body: some View {
         let emphasise = differentiateWithoutColor || contrast == .increased
@@ -140,7 +139,7 @@ private struct SectionTitleWord: View {
             Text(section.sectionTitle)
                 .font(.system(size: fit.size, weight: .semibold).width(fit.width))
                 .underline(current && emphasise)
-                .foregroundStyle(current || hovering ? LuttyTheme.primary
+                .foregroundStyle(current ? LuttyTheme.primary
                     : LuttyTheme.secondary.opacity(emphasise ? 1 : 0.72))
                 .lineLimit(1)
                 .padding(.horizontal, fit.gap)
@@ -148,7 +147,6 @@ private struct SectionTitleWord: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
         .optionTooltip(section.sectionTitle, detail: section.detail, action: section.shortcut)
         .accessibilityLabel(section.accessibilityTitle)
         .accessibilityValue(current ? "Current page" : "")
