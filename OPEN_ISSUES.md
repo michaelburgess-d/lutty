@@ -2,6 +2,16 @@
 
 This file lists known work that is not done yet, as of 4 December 2026. Covered: the review fixes merged to `main` in `ae24def` and `2776392`, the expert pass merged in `d0c77a9`, and the feature plans in `Plans/`. The Unify generator is tracked separately in `UNIFY-RESUME.md`.
 
+## v0.3.0 execution record
+
+The release worktree starts at fetched `origin/main` revision `2f27d598`. Use the signed universal app, checksum and installer produced from the verified main commit for v0.3.0.
+
+| Item | Evidence so far | Verification still required |
+| --- | --- | --- |
+| 1a.2 workspace split | Two staged patches separate the views and eight workspace responsibilities. The first patch passes the baseline applicability check. | Compile, check member access, compare incremental rebuild timings and exercise the app. |
+| 1a.3 RNNoise packaging | The proposed 2,849,789-byte compressed asset has SHA-256 `38d0e081c55abbe17916057a96a7b3e5bd49cc5a968189e52abe3794dbecb0b8`. The source patch applies cleanly. | Independent review, integration, DSP parity and relocated app/CLI checks. |
+| 1b test tiers | The 39-file staged patch passes `git apply --check --whitespace=error`. | Integrate with the shared build wrapper, compile and run each tier, and measure elapsed time. |
+
 ## 1. Build and test speed (top priority)
 
 Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.
