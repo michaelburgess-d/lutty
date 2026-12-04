@@ -40,8 +40,6 @@
 #define PITCH_FRAME_SIZE 960
 #define PITCH_BUF_SIZE (PITCH_MAX_PERIOD+PITCH_FRAME_SIZE)
 
-extern const WeightArray rnnoise_arrays[];
-
 extern const int eband20ms[];
 
 

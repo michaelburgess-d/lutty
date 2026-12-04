@@ -235,8 +235,9 @@ struct RNNModel {
 
 RNNModel *rnnoise_model_from_buffer(const void *ptr, int len) {
   RNNModel *model;
-  model = malloc(sizeof(*model));
-  model->blob = NULL;
+  if (ptr == NULL || len <= 0) return NULL;
+  model = calloc(1, sizeof(*model));
+  if (model == NULL) return NULL;
   model->const_blob = ptr;
   model->blob_len = len;
   return model;
@@ -294,21 +295,13 @@ int rnnoise_init(DenoiseState *st, RNNModel *model) {
   memset(st, 0, sizeof(*st));
 #if !TRAINING
   if (model != NULL) {
-    WeightArray *list;
-    int ret = 1;
-    parse_weights(&list, model->blob ? model->blob : model->const_blob, model->blob_len);
-    if (list != NULL) {
-      ret = init_rnnoise(&st->model, list);
-      opus_free(list);
-    }
-    if (ret != 0) return -1;
+    const void *blob = model->blob ? model->blob : model->const_blob;
+    if (rnn_init_model_from_blob(&st->model, blob, model->blob_len) != 0) return -1;
+  } else {
+    const RNNoise *default_model = rnn_default_model();
+    if (default_model == NULL) return -1;
+    st->model = *default_model;
   }
-#ifndef USE_WEIGHTS_FILE
-  else {
-    int ret = init_rnnoise(&st->model, rnnoise_arrays);
-    if (ret != 0) return -1;
-  }
-#endif
   st->arch = rnn_select_arch();
 #else
   (void)model;

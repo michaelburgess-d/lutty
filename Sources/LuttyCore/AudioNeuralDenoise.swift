@@ -78,6 +78,7 @@ public final class AudioNeuralDenoiser {
     private let forward: PolyphaseKernel?
     private let reverse: PolyphaseKernel?
     private let channels: [ChannelState]
+    private let hasModel: Bool
 
     private var inputFrames: Int64 = 0
     private var middleFrames: Int64 = 0
@@ -126,7 +127,7 @@ public final class AudioNeuralDenoiser {
         let middleBlockSize = reverse == nil ? 0 : Int(ceil(Double(blockSize) * Self.rnnoiseSampleRate / rate)) + 1
         let latency = latencyFrames
         let inputBlockSize = blockSize
-        channels = (0..<self.channelCount).map { _ in
+        let channelStates = (0..<self.channelCount).map { _ in
             ChannelState(
                 latency: latency,
                 inputCapacity: fwdHalf == 0 ? 0 : 2 * fwdHalf + inputBlockSize,
@@ -135,6 +136,8 @@ public final class AudioNeuralDenoiser {
                 outputBlockSize: revHalf == 0 ? 0 : inputBlockSize
             )
         }
+        channels = channelStates
+        hasModel = channelStates.allSatisfy { $0.model != nil }
     }
 
     /// Clears model history, resampling state, the dry delay and the VAD envelope.
@@ -232,7 +235,7 @@ public final class AudioNeuralDenoiser {
 
     private func processPCM(_ pcm: PCM, frames: Int) {
         guard frames > 0 else { return }
-        if amount == 0 {
+        if amount == 0 || !hasModel {
             if !wasBypassed {
                 for index in channels.indices { lastVADProbabilities[index] = 0 }
                 wasBypassed = true
@@ -240,7 +243,8 @@ public final class AudioNeuralDenoiser {
             for (index, channel) in channels.enumerated() {
                 let (samples, stride) = pcm.channel(index, offset: 0)
                 for i in 0..<frames {
-                    samples[i * stride] = channel.dryDelay.pushPop(samples[i * stride])
+                    let delayed = channel.dryDelay.pushPop(samples[i * stride])
+                    samples[i * stride] = amount == 0 || delayed.isFinite ? delayed : 0
                 }
             }
             return
@@ -272,7 +276,9 @@ public final class AudioNeuralDenoiser {
         gateHoldSamplesRemaining = 0
         for (index, channel) in channels.enumerated() {
             lastVADProbabilities[index] = 0
-            _ = rnnoise_init(channel.model, nil)
+            if let model = channel.model {
+                _ = rnnoise_init(model, nil)
+            }
             for i in channel.output.indices { channel.output[i] = 0 }
             channel.forward.reset()
             channel.reverse.reset()
@@ -418,7 +424,7 @@ public final class AudioNeuralDenoiser {
 }
 
 private final class ChannelState {
-    let model: OpaquePointer
+    let model: OpaquePointer?
     var input = [Float](repeating: 0, count: AudioNeuralDenoiser.rnnoiseFrameSize)
     // The previous model output serves as a FIFO until the next frame is ready.
     var output = [Float](repeating: 0, count: AudioNeuralDenoiser.rnnoiseFrameSize)
@@ -429,10 +435,7 @@ private final class ChannelState {
     var wetScratch: [Float]
 
     init(latency: Int, inputCapacity: Int, middleCapacity: Int, middleBlockSize: Int, outputBlockSize: Int) {
-        guard let model = rnnoise_create(nil) else {
-            fatalError("Failed to allocate RNNoise state")
-        }
-        self.model = model
+        model = rnnoise_create(nil)
         dryDelay = DelayLine(length: latency)
         forward = SlidingBuffer(capacity: inputCapacity)
         reverse = SlidingBuffer(capacity: middleCapacity)
@@ -443,6 +446,7 @@ private final class ChannelState {
     deinit { rnnoise_destroy(model) }
 
     func runModel() -> Float {
+        guard let model else { return 0 }
         let probability = input.withUnsafeBufferPointer { source in
             output.withUnsafeMutableBufferPointer { destination in
                 rnnoise_process_frame(model, destination.baseAddress, source.baseAddress)

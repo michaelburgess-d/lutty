@@ -24,6 +24,8 @@ lutty_pin_release_toolchain
 lutty_lock_build
 binaries=$(lutty_swift build "${build_args[@]}" --show-bin-path)
 
+model_bundle="$binaries/Lutty_CRNNoise.bundle"
+
 release_cache_entry() {
     local commit=${LUTTY_RELEASE_COMMIT:-}
     local changes
@@ -36,7 +38,8 @@ release_cache_entry() {
     [[ -z $changes && -x $binaries/Lutty && -x $binaries/lutty-cli ]] || return 1
     printf '%s\n' "$commit" "$lutty_release_compiler" "$lutty_release_sdk_build" \
         "${build_args[@]}" "${lutty_swift_flags[@]}"
-    /usr/bin/shasum -a 256 "$binaries/Lutty" "$binaries/lutty-cli"
+    /usr/bin/shasum -a 256 "$binaries/Lutty" "$binaries/lutty-cli" \
+        "$model_bundle/Contents/Resources/rnnoise-model.lzfse" "$model_bundle/Contents/Resources/COPYING"
 }
 
 # Swift Build 27.0 may invalidate unchanged objects when its CLT toolchain
@@ -55,6 +58,8 @@ fi
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$binaries/Lutty" "$bundle/Contents/MacOS/Lutty"
 install -m 755 "$binaries/lutty-cli" "$output_dir/lutty-cli"
+/usr/bin/ditto "$model_bundle" "$bundle/Contents/Resources/Lutty_CRNNoise.bundle"
+/usr/bin/ditto "$model_bundle" "$output_dir/Lutty_CRNNoise.bundle"
 bundled_samples="$bundle/Contents/Resources/Samples"
 rm -rf "$bundled_samples"
 mkdir -p "$bundled_samples/Looks" "$bundled_samples/Media" "$bundled_samples/Extra"

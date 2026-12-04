@@ -51,5 +51,7 @@ typedef struct {
 } RNNoise;
 
 int init_rnnoise(RNNoise *model, const WeightArray *arrays);
+int rnn_init_model_from_blob(RNNoise *model, const void *blob, int len);
+const RNNoise *rnn_default_model(void);
 
 #endif /* RNNOISE_DATA_H */

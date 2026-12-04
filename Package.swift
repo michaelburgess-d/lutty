@@ -12,7 +12,8 @@ let package = Package(
     targets: [
         .target(
             name: "CRNNoise",
-            exclude: ["COPYING", "README.md"],
+            exclude: ["README.md"],
+            resources: [.copy("Resources/rnnoise-model.lzfse"), .copy("COPYING")],
             cSettings: [
                 .headerSearchPath("src"),
                 .define("DISABLE_DEBUG_FLOAT", to: "1"),
