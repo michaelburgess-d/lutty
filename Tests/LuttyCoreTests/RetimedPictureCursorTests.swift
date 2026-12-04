@@ -106,6 +106,19 @@ struct RetimedPictureCursorTests {
     }
 
     @Test(.fastTest)
+    func sourceEditGapAndLateResumptionStayBlack() throws {
+        let clip = segment(edited: span(0..<8), source: span(0..<8))
+        let sourceGap = CMTimeRange(start: time(2), end: time(5))
+        let source = SyntheticSource([0, 1, 6, 7])
+        let cursor = try RetimedPictureCursor(segments: [clip], frameDuration: time(1),
+                                              sourceGaps: [sourceGap], readSample: source.next)
+        let frames = try take(8, from: cursor)
+        #expect(try frames.map(Self.frameID) == [0, 1, nil, nil, nil, nil, 6, 7])
+        #expect(frames[2].sourceTime == time(2))
+        #expect(try cursor.next() == nil)
+    }
+
+    @Test(.fastTest)
     func sourceExhaustionHoldsOnlyWithinTheCurrentSection() throws {
         let clip = segment(edited: span(0..<3), source: span(0..<3))
         let incoming = segment(edited: span(3..<5), source: span(3..<5))

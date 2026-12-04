@@ -261,11 +261,12 @@ extension Workspace {
                 guard media.contains(change.media),
                       EditHistoryChange(media: change.media, before: change.before,
                                         after: resolvedGrade(for: change.media)).inferredScope == nil else {
-                    throw LuttyError.message("An asset changed while the recipe was running.")
+                    throw LuttyError.message("A file changed while the recipe was running, so nothing was changed. Try again.")
                 }
             }
             applyGradeChanges(changes, grades: grades, label: "Apply " + recipe.name, scope: .batch)
             status = "Applied \(recipe.name) to \(grades.count) files."
+            if tutorials.includesTutorialSamples(targets) { tutorials.perform(.apply) }
         } catch {
             status = error.localizedDescription
         }
@@ -279,14 +280,12 @@ extension Workspace {
         else { return }
         let usesMoments = workflow.hasMomentSteps
         let usesEnhance = workflow.steps.contains { $0.enhance != nil }
-        let checkSourceRevisions = (usesMoments || usesEnhance) && purpose == .apply
+        let checkSourceRevisions = (usesMoments || usesEnhance || workflow.hasRetouchSteps) && purpose == .apply
         let originals = urls.map {
             ($0, resolvedGrade(for: $0), usesMoments ? clipMoments(for: $0) : ClipMoments(),
              usesEnhance ? enhanceDeclined(for: $0) : [])
         }
         let styles = importedLayerStyles
-        let preset = batchTarget
-        let custom = batchCustomExport
         let monitor = jobs
         let job = monitor.start(workflow.name, kind: .automation)
         monitor.update(job, completed: 0, total: originals.count)
@@ -314,12 +313,6 @@ extension Workspace {
                         sourceRevisions[url] = revision
                     }
                     let video = GradeEngine.isVideo(url)
-                    if purpose == .export || purpose == .batchPreview {
-                        let settings = preset == .custom ? custom.settings(video: video) : [:]
-                        guard try !ProductionExport.outputExtensions(source: url, preset: preset.rawValue, settings: settings).isEmpty else {
-                            throw LuttyError.message("The Batch export preset does not support this asset.")
-                        }
-                    }
                     if usesMoments {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(url) : nil
                         let result = try await prepared.apply(to: grade, moments: originalMoments, source: url,
@@ -369,11 +362,13 @@ extension Workspace {
                               !usesMoments || self.clipMoments(for: url) == originalMoments,
                               !usesEnhance || self.enhanceDeclined(for: url) == declines else {
                             grades[url] = nil
-                            items[index] = .init(id: url, error: "The asset changed while the workflow was running.")
+                            items[index] = .init(id: url, error: "The file changed while the workflow was running.")
                             continue
                         }
                         if next.input == current.input, next.autoMode == current.autoMode,
-                           next.technicalLook?.id == current.technicalLook?.id {
+                           next.technicalLook?.id == current.technicalLook?.id,
+                           next.geometry.rawLensCorrection == current.geometry.rawLensCorrection,
+                           next.retouch == current.retouch {
                             next.autoAdjustment = current.autoAdjustment
                         }
                         grades[url] = next
@@ -399,31 +394,36 @@ extension Workspace {
                         }
                     }
                 }
-                var message = "\(grades.count) of \(urls.count) assets can run this workflow."
+                let total = urls.count
+                var message = "\(grades.count) of \(total) \(total == 1 ? "file" : "files") can run this workflow. "
+                    + "Nothing was changed."
                 var failed = grades.isEmpty
                 if purpose == .apply {
-                    failed = grades.count != urls.count
-                    message = failed ? "Choose compatible assets to apply this workflow." :
-                        "Applied workflow to \(grades.count) assets."
+                    // Apply is all or nothing, so one Undo always restores every file.
+                    failed = grades.count != total
+                    let refused = total - grades.count
+                    message = failed
+                        ? "Nothing was changed: \(refused) of \(total) \(total == 1 ? "file" : "files") can’t run this "
+                            + "workflow. Deselect \(refused == 1 ? "it" : "them") and apply again."
+                        : "Applied \(workflow.name) to \(total) \(total == 1 ? "file" : "files"). "
+                            + "Undo restores \(total == 1 ? "it" : "them all")."
                 }
-                if purpose == .export, !grades.isEmpty {
-                    let eligible = urls.filter { grades[$0] != nil }
-                    let count = self.exportJobs.count
-                    failed = !self.enqueueExports(eligible, preset: preset, aspect: .keep,
-                        location: [.highDefImage, .highDefVideo].contains(preset), batch: true,
-                        workflowGrades: grades, workflowExportSettings: custom)
-                    message = failed ? self.status : "Queued \(self.exportJobs.count - count) exports using \(workflow.name)."
-                }
+                // The app no longer applies a workflow at export time: Batch applies it, then exports committed
+                // edits. The CLI's `export batch --workflow` keeps its headless pipeline.
                 if usesMoments, !failed {
-                    if purpose == .export {
-                        message += " Evaluated \(workflow.momentStepCount) moment steps for this export. The changes are temporary."
-                    } else if purpose == .preview || purpose == .batchPreview {
+                    if purpose == .preview {
                         message += " Previewed \(workflow.momentStepCount) moment steps. Apply the workflow to save them."
                     }
                 }
                 if skippedMoments > 0 { message += " Skipped \(skippedMoments) moment operations." }
                 self.automation.endRun(items, message: message)
                 monitor.finish(job, state: failed ? .failed : .completed, detail: message)
+                // Workflows' Apply ▸ Selection finishes the Workflows tutorial; Batch's Apply with a workflow is
+                // the Batch tutorial's Apply step. Each is a no-op unless it is the step the tutorial expects.
+                if purpose == .apply, !failed, self.tutorials.includesTutorialSamples(urls) {
+                    self.tutorials.perform(.apply)
+                    self.tutorials.perform(.runWorkflow)
+                }
             } catch is CancellationError {
                 self.automation.endRun([], message: "Workflow cancelled.")
                 monitor.finish(job, state: .cancelled)

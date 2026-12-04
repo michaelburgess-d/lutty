@@ -1,0 +1,226 @@
+import Foundation
+import LuttyCore
+
+/// CLI history stays with the workspace so separate invocations share the same edit journal.
+struct WorkspaceHistory: Codable {
+    private static let limit = 100
+
+    enum Field: String, Codable {
+        case picture, retouch, text, styles, audio, timeline, moments
+
+        var scope: EditScope {
+            switch self {
+            case .picture, .styles: .styles
+            case .retouch: .picture
+            case .text: .text
+            case .audio: .audio
+            case .timeline, .moments: .timeline
+            }
+        }
+
+        init?(command: String) {
+            switch command {
+            case "picture set", "picture reset": self = .picture
+            case "picture retouch add", "picture retouch set", "picture retouch remove", "picture retouch clear": self = .retouch
+            case "text add", "text set", "text remove": self = .text
+            case "style layers add", "style layers set", "style layers move", "style layers remove": self = .styles
+            case "audio set", "audio preset": self = .audio
+            case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
+            case "media moments add", "media moments set", "media moments remove": self = .moments
+            default: return nil
+            }
+        }
+
+        func value(for file: String, in state: WorkspaceState) -> Value {
+            let decision = state.decision(file)
+            return switch self {
+            case .picture: .picture(decision.picture)
+            case .retouch: .retouch(decision.retouch)
+            case .text: .text(decision.textOverlays)
+            case .styles: .styles(decision.styleLayers)
+            case .audio: .audio(decision.audio)
+            case .timeline: .timeline(decision.timeline)
+            case .moments: .moments(state.moments(for: file))
+            }
+        }
+    }
+
+    enum Value: Codable, Equatable {
+        case picture(PictureAdjustments?)
+        case retouch([RetouchSpot]?)
+        case text([TextOverlay]?)
+        case styles([StyleLayerDecision]?)
+        case audio(AudioEdits?)
+        case timeline(TimelineEdits?)
+        case moments(ClipMoments)
+
+        func apply(to state: inout WorkspaceState, file: String, removeIfDefault: Bool) {
+            var decision = state.decision(file)
+            switch self {
+            case .picture(let picture): decision.picture = picture
+            case .retouch(let retouch): decision.retouch = retouch
+            case .text(let overlays): decision.textOverlays = overlays
+            case .styles(let layers): decision.styleLayers = layers
+            case .audio(let audio): decision.audio = audio
+            case .timeline(let timeline): decision.timeline = timeline
+            case .moments(let moments):
+                state.setMoments(moments, for: file)
+                return
+            }
+            if removeIfDefault, decision == AdditionalCommands.defaultDecision(file, state: state) {
+                state.decisions[file] = nil
+            } else {
+                state.decisions[file] = decision
+            }
+        }
+    }
+
+    struct Patch: Codable {
+        var file: String
+        let before: Value
+        let after: Value
+        let hadDecision: Bool
+    }
+
+    struct Entry: Codable {
+        let sequence: Int
+        let command: String
+        let field: Field
+        var patches: [Patch]
+
+        var summary: [String: Any] {
+            ["sequence": sequence, "command": command, "scope": field.scope.rawValue, "files": patches.map(\.file)]
+        }
+    }
+
+    private var applied: [Entry] = []
+    private var undone: [Entry] = []
+    private var sequence = 0
+
+    var listing: [String: Any] {
+        ["undo": applied.reversed().map(\.summary), "redo": undone.reversed().map(\.summary)]
+    }
+
+    func references(_ file: String) -> Bool {
+        applied.contains { entry in entry.patches.contains { $0.file == file } }
+            || undone.contains { entry in entry.patches.contains { $0.file == file } }
+    }
+
+    mutating func relink(from old: String, to new: String) {
+        func relink(_ entries: inout [Entry]) {
+            for index in entries.indices {
+                for patch in entries[index].patches.indices where entries[index].patches[patch].file == old {
+                    entries[index].patches[patch].file = new
+                }
+            }
+        }
+        relink(&applied)
+        relink(&undone)
+    }
+
+    static func recording(command: String, before: WorkspaceState, after: inout WorkspaceState) throws {
+        // Relink already migrated every reference while the workspace was locked.
+        if command == "workspace relink" { return }
+        guard let field = Field(command: command) else {
+            // A change outside this journal can invalidate the assumptions of a pending redo.
+            if after.history?.undone.isEmpty == false,
+               before.decisions != after.decisions || before.momentsByFile != after.momentsByFile {
+                after.history?.undone.removeAll()
+            }
+            return
+        }
+        var files = Set(before.decisions.keys).union(after.decisions.keys)
+        if field == .moments {
+            if let before = before.momentsByFile { files.formUnion(before.keys) }
+            if let after = after.momentsByFile { files.formUnion(after.keys) }
+        }
+        let patches = files.sorted().compactMap { file -> Patch? in
+            let old = field.value(for: file, in: before)
+            let new = field.value(for: file, in: after)
+            guard old != new else { return nil }
+            return Patch(file: file, before: old, after: new, hadDecision: before.decisions[file] != nil)
+        }
+        guard !patches.isEmpty else { return }
+        var history = before.history ?? WorkspaceHistory()
+        let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
+        guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
+        history.sequence = nextSequence
+        history.applied.append(Entry(sequence: history.sequence, command: command, field: field, patches: patches))
+        if history.applied.count > limit { history.applied.removeFirst(history.applied.count - limit) }
+        history.undone.removeAll()
+        after.history = history
+    }
+
+    static func run(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
+        var history = state.history ?? WorkspaceHistory()
+        let action = command.command.id
+        if action == "history list" { return (history.listing, nil) }
+
+        let direction: EditDirection = action == "history undo" ? .undo : .redo
+        let entries: [Entry]
+        if direction == .undo {
+            let scope = try command["scope"].map { raw in
+                guard let scope = EditScope(rawValue: raw) else { throw CLIError.usage("Choose a valid edit scope.") }
+                return scope
+            }
+            let candidates = history.applied.filter { scope == nil || $0.field.scope == scope }
+            if let raw = command["to"] {
+                let target = try command.integer(raw, in: 1...Int.max, label: "to")
+                guard candidates.contains(where: { $0.sequence == target }) else {
+                    throw CLIError.failed("E_HISTORY", "Choose an applied edit in this scope.")
+                }
+                entries = Array(candidates.filter { $0.sequence >= target }.reversed())
+            } else {
+                entries = candidates.last.map { [$0] } ?? []
+            }
+        } else {
+            entries = history.undone.last.map { [$0] } ?? []
+        }
+        guard !entries.isEmpty else { throw CLIError.failed("E_HISTORY", "Nothing to \(direction.title.lowercased()).") }
+
+        var next = state
+        let registered = Set(state.files)
+        for entry in entries {
+            for patch in entry.patches {
+                guard registered.contains(patch.file) else {
+                    throw CLIError.failed("E_HISTORY", "An item in this edit is outside the open workspace.")
+                }
+                let expected = direction == .undo ? patch.after : patch.before
+                guard entry.field.value(for: patch.file, in: next) == expected else {
+                    throw CLIError.failed("E_HISTORY", "The saved \(entry.field.scope.title) values changed after this edit.")
+                }
+                let value = direction == .undo ? patch.before : patch.after
+                value.apply(to: &next, file: patch.file, removeIfDefault: direction == .undo && !patch.hadDecision)
+            }
+        }
+        if let current = next.current, entries.contains(where: { entry in
+            entry.field == .timeline && entry.patches.contains { $0.file == current }
+        }) {
+            next.transport.playing = false
+            if next.transport.time > 0 {
+                let url = URL(fileURLWithPath: current)
+                let timeline = next.decision(current).timeline ?? TimelineEdits()
+                let duration: Double? = if let frames = try? await VideoFrameTimeline.load(from: url) {
+                    if timeline.hasRetimeEdits {
+                        try? await frames.retimedSegments(for: timeline).last?.end
+                    } else {
+                        await timeline.duration(sourceDuration: frames.duration)
+                    }
+                } else { nil }
+                try Task.checkCancellation()
+                if let duration { next.transport.time = min(next.transport.time, duration) }
+            }
+        }
+        if direction == .undo {
+            let sequences = Set(entries.map(\.sequence))
+            history.applied.removeAll { sequences.contains($0.sequence) }
+            history.undone.append(contentsOf: entries)
+        } else {
+            history.undone.removeLast()
+            history.applied.append(contentsOf: entries)
+            history.applied.sort { $0.sequence < $1.sequence }
+        }
+        next.history = history
+        return (["action": direction.title.lowercased(), "edits": entries.map(\.summary)], next)
+    }
+}

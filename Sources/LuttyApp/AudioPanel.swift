@@ -158,7 +158,9 @@ struct AudioPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Level").font(LuttyTheme.sectionFont)
             adjustment("Gain", value: $workspace.grade.audio.gainDB, range: AudioEdits.gainRange)
+                .paletteTarget(.audioGain)
             Toggle("Normalize Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
+                .paletteTarget(.normalizeLoudness)
             if workspace.grade.audio.normalizeLoudness {
                 let automatic = ProductionExport.defaultLoudnessTarget(forPreset: workspace.exportTarget.rawValue)
                 LuttyPicker("Target", selection: loudnessTarget,

@@ -21,7 +21,8 @@ struct RecipeControls: View {
         let library = workspace.workflow.recipes
         let current = batch ? workspace.workflow.batchRecipe : library.first { $0.id == state.selectedID }
         VStack(alignment: .leading, spacing: 8) {
-            Text("Edit Recipes").font(LuttyTheme.bodyFont.weight(.semibold))
+            // Batch's Apply section names the choice above its controls.
+            if !batch { Text("Edit Recipes").font(LuttyTheme.bodyFont.weight(.semibold)) }
             if !library.isEmpty {
                 LuttyPicker("Recipe", selection: selection,
                             choices: [.init(nil, "None")] + library.map { .init($0.id, $0.name) })
@@ -34,8 +35,9 @@ struct RecipeControls: View {
                     LuttyIconMenu(title: "Apply Recipe", systemImage: "checkmark.circle") {
                         Button("Current Media") { apply(current, to: workspace.selection.map { [$0] } ?? []) }
                             .disabled(workspace.selection == nil)
-                        Button("Selected Media") { apply(current, to: workspace.mediaSelection) }
-                            .disabled(workspace.mediaSelection.isEmpty)
+                        // The selection when the current file is in it, otherwise the current file.
+                        Button("Selected Media") { apply(current, to: workspace.selectedTargets) }
+                            .disabled(workspace.selectedTargets.isEmpty)
                     }
                     .disabled(state.included.isEmpty)
                 }
@@ -93,7 +95,7 @@ struct RecipeControls: View {
             TextField("Name", text: $state.name)
             groupChoices(Set(RecipeGroup.allCases), selected: $state.savedGroups)
             if state.savedGroups.contains(.crop) {
-                Toggle("Run Auto Frame on each asset", isOn: $state.autoFrame)
+                Toggle("Run Auto Frame on each file", isOn: $state.autoFrame)
             }
             HStack {
                 LuttyIconButton(title: "Cancel", systemImage: "xmark", role: .cancel, showsTitle: true) { state.saving = false }

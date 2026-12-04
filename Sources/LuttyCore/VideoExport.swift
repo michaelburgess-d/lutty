@@ -26,12 +26,16 @@ struct ExportVideoSource {
     /// frames that went through the HDR input transform (`GradeEngine.receivesHDRInputTransform`).
     let transfer: VideoTransfer
 
+    private let retimedSegments: [TimelineSegment]?
+    private let originalVideoRange: CMTimeRange
+    private let originalVideoGaps: [CMTimeRange]
     /// Keeps the prepared MKV remux in use for this export.
     private let prepared: MediaFormats.PreparedVideo
 
-    init(_ url: URL, timeline: TimelineEdits = TimelineEdits()) async throws {
+    /// Production opts into native retiming only for grades with speed changes or holds.
+    init(_ url: URL, timeline: TimelineEdits = TimelineEdits(), useNativeRetiming: Bool = false) async throws {
         let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
-        let original = prepared.makeAsset()
+        let original = prepared.makeAsset(preciseTiming: useNativeRetiming)
         guard let originalTrack = try await original.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("This file has no video track.")
         }
@@ -41,11 +45,18 @@ struct ExportVideoSource {
         let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
         let frameDuration = Self.resolvedFrameDuration(minFrameDuration: originalMinFrameDuration,
                                                        timeScale: originalScale, fps: fps)
-        let asset = try await timeline.asset(from: original)
+        let retimedSegments: [TimelineSegment]? = if useNativeRetiming {
+            try await timeline.snappedSegments(sourceDuration: originalDuration, track: originalTrack)
+        } else { nil }
+        let asset: AVAsset = if useNativeRetiming { original } else { try await timeline.asset(from: original) }
         let duration: CMTime
         let times: CMTimeRange
         let track: AVAssetTrack
-        if timeline.changesPlayback {
+        if let retimedSegments {
+            track = originalTrack
+            duration = retimedSegments.last?.endTime ?? .zero
+            times = originalTimes
+        } else if timeline.changesPlayback {
             guard let editedTrack = try await asset.loadTracks(withMediaType: .video).first else {
                 throw LuttyError.message("The edited timeline has no video track.")
             }
@@ -65,10 +76,22 @@ struct ExportVideoSource {
         let audioRange = CMTimeRange(start: .zero, end: duration)
         var audio: [AVAssetTrack] = []
         for audioTrack in try await asset.loadTracks(withMediaType: .audio) {
-            if try await Self.hasAudioMedia(in: audioRange, track: audioTrack) { audio.append(audioTrack) }
+            let hasMedia = if let retimedSegments {
+                try await Self.hasRetimedAudioMedia(in: retimedSegments, track: audioTrack)
+            } else {
+                try await Self.hasAudioMedia(in: audioRange, track: audioTrack)
+            }
+            if hasMedia { audio.append(audioTrack) }
         }
-        let gaps = timeline.gapRanges(sourceDuration: originalDuration)
+        let gaps = retimedSegments.map { segments in
+            segments.filter(\.isGap).map { CMTimeRange(start: $0.startTime, end: $0.endTime) }
+        } ?? timeline.gapRanges(sourceDuration: originalDuration)
         self.prepared = prepared
+        self.retimedSegments = retimedSegments
+        self.originalVideoRange = originalTimes
+        self.originalVideoGaps = if useNativeRetiming {
+            try await originalTrack.load(.segments).filter(\.isEmpty).map(\.timeMapping.target).filter { !$0.isEmpty }
+        } else { [] }
         self.asset = asset
         self.original = original
         self.track = track
@@ -77,7 +100,7 @@ struct ExportVideoSource {
         self.orientation = orientation
         self.bounds = bounds
         self.duration = duration
-        self.videoEnd = min(max(times.end, gaps.last?.end ?? .zero), duration)
+        self.videoEnd = useNativeRetiming ? duration : min(max(times.end, gaps.last?.end ?? .zero), duration)
         self.fps = fps
         self.frameDuration = frameDuration
         self.timelineChangesPlayback = timeline.changesPlayback
@@ -90,12 +113,15 @@ struct ExportVideoSource {
     func audioPlans(for plan: ProductionExport.Plan, edits: AudioEdits,
                     truncated: Bool = false) async throws -> [CMPersistentTrackID: AudioTrackPlan] {
         guard plan.audioMode != .none else { return [:] }
+        guard retimedSegments == nil || !truncated else {
+            throw LuttyError.message("Truncation is unavailable for retimed audio export.")
+        }
         var plans: [CMPersistentTrackID: AudioTrackPlan] = [:]
         for track in audio {
             plans[track.trackID] = try await AudioTrackPlan.resolve(
                 track: track, bitrate: plan.audioBitrate, requestedChannels: plan.audioMode.channelCount,
                 container: plan.container == "mov" ? "mov" : "mp4", edits: edits,
-                timelineChangesPlayback: timelineChangesPlayback, truncated: truncated)
+                timelineChangesPlayback: retimedSegments != nil || timelineChangesPlayback, truncated: truncated)
         }
         return plans
     }
@@ -136,10 +162,35 @@ struct ExportVideoSource {
         }
     }
 
+    func retimedOutputTimeScale(configuration: ProductionExport.Configuration, plan: ProductionExport.Plan)
+        throws -> CMTimeScale? {
+        guard retimedSegments != nil else { return nil }
+        guard plan.targetBytes == nil, configuration.delivery.targetBytes == nil else {
+            throw LuttyError.message("Target-size delivery is unavailable for native retimed export.")
+        }
+        let end = exportEnd(configuration: configuration)
+        guard end == duration || plan.audioMode == .none else {
+            throw LuttyError.message("Truncation is unavailable for retimed audio export.")
+        }
+        return try Self.retimedTimeScale(step: retimedStep(for: plan), end: end)
+    }
+
+    private func exportEnd(configuration: ProductionExport.Configuration) -> CMTime {
+        configuration.id == "prototype" ? min(duration, CMTime(value: 3, timescale: 1)) : duration
+    }
+
+    private func retimedStep(for plan: ProductionExport.Plan) -> CMTime {
+        (plan.frameRate ?? FrameRate.resolve(sourceFPS: fps, acceptedRates: nil, frameDuration: frameDuration).rate)
+            .frameDuration
+    }
+
     func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
                progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws -> (audioTracks: Int, warnings: [String]) {
+        let end = exportEnd(configuration: configuration)
+        let truncated = end < duration
+        let retimedScale = try retimedOutputTimeScale(configuration: configuration, plan: plan)
         let isProRes = plan.codec.hasPrefix("prores")
         let decodeSettings = try await GradeEngine.videoPixelSettings(for: track, pixelFormat422: isProRes)
         let quickTime = destination.pathExtension == "mov"
@@ -152,9 +203,15 @@ struct ExportVideoSource {
             throw LuttyError.message("The video encoder cannot use the requested format.")
         }
         let pictureInput = AVAssetWriterInput(mediaType: .video, outputSettings: encodeSettings)
-        let sourceTimeScale = try await track.load(.naturalTimeScale)
         let frameStep = plan.frameStep
-        pictureInput.mediaTimeScale = plan.outputTimeScale(sourceTimeScale: sourceTimeScale, hasGaps: !gaps.isEmpty)
+        let retimedStep = retimedStep(for: plan)
+        if let scale = retimedScale {
+            pictureInput.mediaTimeScale = scale
+            writer.movieTimeScale = scale
+        } else {
+            let sourceTimeScale = try await track.load(.naturalTimeScale)
+            pictureInput.mediaTimeScale = plan.outputTimeScale(sourceTimeScale: sourceTimeScale, hasGaps: !gaps.isEmpty)
+        }
         let isEightBit = !isProRes && plan.codec != MediaFormats.VideoCodec.hevc10.rawValue
         guard plan.dynamicRange == .sdr || !isEightBit else {
             throw LuttyError.message("HLG export needs HEVC 10-bit or ProRes.")
@@ -170,18 +227,23 @@ struct ExportVideoSource {
         guard writer.canAdd(pictureInput) else { throw LuttyError.message("Could not set up video encoding.") }
         writer.add(pictureInput)
 
-        let end = configuration.id == "prototype" ? min(duration, CMTime(value: 3, timescale: 1)) : duration
-        let truncated = end < duration
         let outputRange = CMTimeRange(start: .zero, end: end)
-        let mappings: [CMTimeMapping]
-        if timelineChangesPlayback {
-            let segments = try await track.load(.segments)
-            mappings = segments.filter { !$0.isEmpty }.map(\.timeMapping)
+        let videoReader: ExportPictureReader
+        if let retimedSegments {
+            videoReader = try ExportPictureReader(asset: original, track: sourceTrack, settings: decodeSettings,
+                                                  segments: retimedSegments, trackRange: originalVideoRange,
+                                                  preroll: frameDuration, editedEnd: end)
         } else {
-            mappings = [CMTimeMapping(source: outputRange, target: outputRange)]
+            let mappings: [CMTimeMapping]
+            if timelineChangesPlayback {
+                let segments = try await track.load(.segments)
+                mappings = segments.filter { !$0.isEmpty }.map(\.timeMapping)
+            } else {
+                mappings = [CMTimeMapping(source: outputRange, target: outputRange)]
+            }
+            videoReader = ExportPictureReader(asset: original, track: sourceTrack, settings: decodeSettings,
+                                              mappings: mappings, range: outputRange)
         }
-        let videoReader = ExportPictureReader(asset: original, track: sourceTrack,
-                                              settings: decodeSettings, mappings: mappings, range: outputRange)
         defer { videoReader.cancel() }
 
         var sound: [AudioPipe] = []
@@ -191,29 +253,58 @@ struct ExportVideoSource {
             for audioTrack in audio {
                 guard var trackPlan = plans[audioTrack.trackID] else { continue }
                 if truncated, !(try await Self.hasAudioMedia(in: outputRange, track: audioTrack)) { continue }
-                let boundaries = if trackPlan.processedDelivery != nil {
-                    try await audioCalibration.boundaries(for: audioTrack)
-                } else { AudioEditing.BoundaryPlan.empty }
-                // Validate the effective route on the actual reader and writer before calibration.
-                // Each audio track has its own reader across composition edit boundaries.
-                let range = truncated ? CMTimeRange(start: .zero, end: end) : nil
-                let audioReader = try AVAssetReader(asset: asset)
-                if let range { audioReader.timeRange = range }
-                let route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
+                let range = truncated ? outputRange : nil
+                let route: AudioPipe.Setup
+                let retimedInput: RetimedAudioExportInput?
+                let boundaries: AudioEditing.BoundaryPlan
+                var gain: Double
+                if let retimedSegments {
+                    guard let delivery = trackPlan.processedDelivery else {
+                        throw LuttyError.message("Retimed audio export requires a processed delivery.")
+                    }
+                    let trackRange = try await audioTrack.load(.timeRange)
+                    let input = try RetimedAudioExportInput(
+                        asset: original, track: audioTrack, segments: retimedSegments,
+                        trackRange: trackRange, sampleRate: delivery.sampleRate)
+                    guard input.plan.runs.contains(where: { $0.sourceFrames != nil }) else { continue }
+                    retimedInput = input
+                    boundaries = .empty
+                    route = try AudioPipe.setup(retimed: input, plan: trackPlan, writer: writer, timeRange: range)
+                    gain = try await AudioEditing.gain(for: input, edits: grade.audio, delivery: delivery)
+                } else {
+                    retimedInput = nil
+                    boundaries = if trackPlan.processedDelivery != nil {
+                        try await audioCalibration.boundaries(for: audioTrack)
+                    } else { .empty }
+                    // Each audio track has its own reader across composition edit boundaries.
+                    let audioReader = try AVAssetReader(asset: asset)
+                    if let range { audioReader.timeRange = range }
+                    route = try AudioPipe.setup(track: audioTrack, plan: trackPlan, boundaries: boundaries,
                                                 reader: audioReader, writer: writer)
-                var gain: Double = if let delivery = route.plan.processedDelivery {
-                    try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
-                                                analysis: loudness, delivery: delivery, boundaries: boundaries)
-                } else { 1 }
+                    gain = if let delivery = route.plan.processedDelivery {
+                        try await AudioEditing.gain(for: audioTrack, asset: asset, edits: grade.audio,
+                                                    analysis: loudness, delivery: delivery, boundaries: boundaries)
+                    } else { 1 }
+                }
                 if route.plan.verifiesAAC {
-                    let key = AudioCalibrationCache.Key(delivery: trackPlan.delivery, edits: grade.audio,
-                                                        gain: gain, range: range)
-                    let calibrated = try await audioCalibration.resolve(trackID: audioTrack.trackID, key: key) {
+                    let calibrated: AudioCalibrationCache.Result
+                    if let retimedInput {
+                        // The legacy retry cache does not identify a snapped timeline.
                         let result = try await AudioCodecCeiling.calibrate(
-                            trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
-                            timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout)
-                        return AudioCalibrationCache.Result(plan: result.plan, gain: result.gain,
-                                                            loudnessShortfallLU: result.loudnessShortfallLU)
+                            trackPlan, retimed: retimedInput, edits: grade.audio, gain: gain,
+                            timeRange: range, in: staging, stallTimeout: stallTimeout)
+                        calibrated = .init(plan: result.plan, gain: result.gain,
+                                           loudnessShortfallLU: result.loudnessShortfallLU)
+                    } else {
+                        let key = AudioCalibrationCache.Key(delivery: trackPlan.delivery, edits: grade.audio,
+                                                            gain: gain, range: range)
+                        calibrated = try await audioCalibration.resolve(trackID: audioTrack.trackID, key: key) {
+                            let result = try await AudioCodecCeiling.calibrate(
+                                trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
+                                timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout)
+                            return .init(plan: result.plan, gain: result.gain,
+                                         loudnessShortfallLU: result.loudnessShortfallLU)
+                        }
                     }
                     (trackPlan, gain) = (calibrated.plan, calibrated.gain)
                     if let miss = calibrated.loudnessShortfallLU {
@@ -246,6 +337,23 @@ struct ExportVideoSource {
             for buffer in audioBuffers { buffer.close() }
         }
 
+        let readFrame: () throws -> (CVPixelBuffer?, CMTime)?
+        if let retimedSegments {
+            let cursor = try RetimedPictureCursor(segments: retimedSegments, frameDuration: retimedStep,
+                                                  sourceGaps: originalVideoGaps, truncateAt: end,
+                                                  isAborted: { pumpState.isAborted }) {
+                try videoReader.next().map { RetimedPictureCursor.Sample(time: $0.time, pixels: $0.pixels) }
+            }
+            readFrame = {
+                try cursor.next().map { ($0.sample?.pixels, $0.editedTime) }
+            }
+        } else {
+            let frames = ExportFrames(reader: videoReader, step: frameStep, end: min(end, videoEnd), gaps: gaps,
+                                      gapStep: FrameRate.matching(fps).frameDuration, frameDuration: frameDuration,
+                                      discardSlivers: timelineChangesPlayback, isAborted: { pumpState.isAborted })
+            readFrame = frames.next
+        }
+
         try Task.checkCancellation()
         try staging.requireUnused(destination)
         let beforeStart = try staging.writerEntries()
@@ -255,13 +363,9 @@ struct ExportVideoSource {
         try staging.recordMovie(destination, since: beforeStart)
         writer.startSession(atSourceTime: .zero)
 
-        let frames = ExportFrames(reader: videoReader, step: frameStep, end: min(end, videoEnd), gaps: gaps,
-                                  gapStep: FrameRate.matching(fps).frameDuration,
-                                  frameDuration: frameDuration, discardSlivers: timelineChangesPlayback,
-                                  isAborted: { pumpState.isAborted })
         let videoPump = ExportTrackPump(
             label: "video", writerQueue: videoWriterQueue, buffer: videoBuffer, input: pictureInput, state: pumpState,
-            requiresSamples: true, read: frames.next
+            requiresSamples: true, read: readFrame, onReaderExit: videoReader.stopReading
         ) { [weak writer] sample, frameIndex in
             guard let writer else { throw CancellationError() }
             try append(sample.0, at: sample.1, frameIndex: frameIndex, isEightBit: isEightBit,
@@ -336,6 +440,39 @@ struct ExportVideoSource {
                                                keeping: staging.holdForReadback())
         }
         return (sound.count, warnings)
+    }
+
+    /// Preserve both the output frame timestamps and the exact session end in the movie.
+    private static func retimedTimeScale(step: CMTime, end: CMTime) throws -> CMTimeScale {
+        guard TimelineTimeMath.isTimelineTime(step), step > .zero, !step.hasBeenRounded,
+              TimelineTimeMath.isTimelineTime(end), end > .zero, !end.hasBeenRounded else {
+            throw LuttyError.message("Retimed export requires exact frame and duration times.")
+        }
+        func gcd(_ a: Int64, _ b: Int64) -> Int64 {
+            var (a, b) = (a, b)
+            while b != 0 { (a, b) = (b, a % b) }
+            return a
+        }
+        let grid = Int64(step.timescale) / gcd(Int64(step.timescale), step.value)
+        let duration = Int64(end.timescale) / gcd(Int64(end.timescale), end.value)
+        let scale = grid / gcd(grid, duration) * duration
+        guard let timeScale = CMTimeScale(exactly: scale) else {
+            throw LuttyError.message("The retimed duration and frame grid cannot share an exact movie timescale.")
+        }
+        return 120_000 % timeScale == 0 ? 120_000 : timeScale
+    }
+
+    private static func hasRetimedAudioMedia(in segments: [TimelineSegment], track: AVAssetTrack) async throws -> Bool {
+        let (trackRange, edits) = try await track.load(.timeRange, .segments)
+        guard trackRange.start.isNumeric, trackRange.end.isNumeric else {
+            throw LuttyError.message("Audio track time range is unavailable.")
+        }
+        let media = edits.isEmpty ? [trackRange] : edits.filter { !$0.isEmpty }.map { $0.timeMapping.target }
+        return segments.contains { segment in
+            segment.kind == .clip && media.contains {
+                max(segment.sourceStartTime, $0.start) < min(segment.sourceEndTime, $0.end)
+            }
+        }
     }
 
     /// Omit an interval with no source media before adding writer inputs. A track expected to contain
@@ -468,10 +605,17 @@ private struct ExportPicture {
 /// Each kept range has its own decoder. Reading straight from the original track
 /// avoids an AVAssetReader composition seek at the same time as the audio splice.
 private final class ExportPictureReader: @unchecked Sendable {
+    private struct Span {
+        let decodeRange: CMTimeRange
+        let start: CMTime
+        let end: CMTime
+        let mapping: CMTimeMapping?
+    }
+
     private let asset: AVURLAsset
     private let track: AVAssetTrack
     private let settings: [String: Any]
-    private let mappings: [CMTimeMapping]
+    private let spans: [Span]
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
     // The reader queue owns the current decoder and range index.
     private var index = 0
@@ -483,25 +627,83 @@ private final class ExportPictureReader: @unchecked Sendable {
         self.asset = asset
         self.track = track
         self.settings = settings
-        self.mappings = mappings.compactMap { mapping in
+        self.spans = mappings.compactMap { mapping in
             let target = mapping.target.intersection(range)
             if !target.isValid || target.isEmpty { return nil }
             let source = CMTimeMapTimeFromRangeToRange(target.start, fromRange: mapping.target, toRange: mapping.source)
             let end = CMTimeMapTimeFromRangeToRange(target.end, fromRange: mapping.target, toRange: mapping.source)
-            return CMTimeMapping(source: CMTimeRange(start: source, end: end), target: target)
+            let decodeRange = CMTimeRange(start: source, end: end)
+            return Span(decodeRange: decodeRange, start: decodeRange.start, end: decodeRange.end,
+                        mapping: CMTimeMapping(source: decodeRange, target: target))
+        }
+    }
+
+    init(asset: AVURLAsset, track: AVAssetTrack, settings: [String: Any], segments: [TimelineSegment],
+         trackRange: CMTimeRange, preroll: CMTime, editedEnd: CMTime) throws {
+        self.asset = asset
+        self.track = track
+        self.settings = settings
+        let trackStart = max(.zero, trackRange.start)
+        let trackEnd = TimelineTimeMath.add(trackRange.start, trackRange.duration)
+        guard TimelineTimeMath.isTimelineTime(trackEnd), !trackEnd.hasBeenRounded else {
+            throw LuttyError.message("The original video track end cannot be represented exactly.")
+        }
+        var sourceRanges: [Range<CMTime>] = []
+        for (index, segment) in segments.enumerated() {
+            // A freeze owns the first sample of its following clip, even if the
+            // prototype stops before that clip starts.
+            if segment.startTime >= editedEnd {
+                guard index > 0, segments[index - 1].kind == .freeze,
+                      segments[index - 1].startTime < editedEnd else { break }
+            }
+            guard segment.kind == .clip else { continue }
+            let sourceEnd = if segment.startTime < editedEnd && editedEnd < segment.endTime {
+                segment.sourceTime(at: editedEnd)
+            } else { segment.sourceEndTime }
+            guard TimelineTimeMath.isTimelineTime(segment.sourceStartTime), !segment.sourceStartTime.hasBeenRounded,
+                  TimelineTimeMath.isTimelineTime(sourceEnd), !sourceEnd.hasBeenRounded else {
+                throw LuttyError.message("The retimed video read boundary cannot be represented exactly.")
+            }
+            let start = max(trackStart, segment.sourceStartTime)
+            let end = min(trackEnd, sourceEnd)
+            guard start < end else { continue }
+            if let previous = sourceRanges.last, previous.upperBound == start {
+                sourceRanges[sourceRanges.count - 1] = previous.lowerBound..<end
+            } else {
+                sourceRanges.append(start..<end)
+            }
+        }
+        spans = try sourceRanges.map { source in
+            // Start before a kept cut so a boundary-trimmed leading sample is outside
+            // the accepted interval. Each disjoint kept range gets its own bounded seek.
+            let start = source.lowerBound
+            let before = TimelineTimeMath.offset(start, from: preroll, to: .zero)
+            let prerollStart = before.isNumeric && !before.hasBeenRounded ? before
+                : CMTime(value: start.value - 1, timescale: start.timescale)
+            let decodeStart = max(trackStart, prerollStart)
+            let duration = TimelineTimeMath.offset(.zero, from: decodeStart, to: source.upperBound)
+            guard duration.isNumeric, duration > .zero, !duration.hasBeenRounded else {
+                throw LuttyError.message("The retimed video read range cannot be represented exactly.")
+            }
+            return Span(decodeRange: CMTimeRange(start: decodeStart, duration: duration),
+                        start: start, end: source.upperBound, mapping: nil)
         }
     }
 
     func next() throws -> ExportPicture? {
-        while !cancelled.withLock({ $0 }), index < mappings.count {
-            let mapping = mappings[index]
-            if output == nil, try !startReading(mapping.source) { return nil }
+        while !cancelled.withLock({ $0 }), index < spans.count {
+            let span = spans[index]
+            if output == nil, try !startReading(span.decodeRange) { return nil }
             if let sample = output?.copyNextSampleBuffer() {
                 let sourceTime = sample.presentationTimeStamp
-                guard sourceTime.isNumeric, mapping.source.containsTime(sourceTime),
-                      let pixels = sample.imageBuffer else { continue }
-                let time = CMTimeMapTimeFromRangeToRange(sourceTime, fromRange: mapping.source, toRange: mapping.target)
-                return ExportPicture(pixels: pixels, time: time)
+                guard sourceTime.isNumeric, let pixels = sample.imageBuffer else { continue }
+                if let mapping = span.mapping {
+                    guard mapping.source.containsTime(sourceTime) else { continue }
+                    let time = CMTimeMapTimeFromRangeToRange(sourceTime, fromRange: mapping.source, toRange: mapping.target)
+                    return ExportPicture(pixels: pixels, time: time)
+                }
+                guard sourceTime >= span.start, sourceTime < span.end else { continue }
+                return ExportPicture(pixels: pixels, time: sourceTime)
             } else {
                 if let error = reader?.error { throw error }
                 output = nil
@@ -535,6 +737,13 @@ private final class ExportPictureReader: @unchecked Sendable {
     func cancel() {
         // Cancelling AVAssetReader while copyNextSampleBuffer is in flight can crash it.
         cancelled.withLock { $0 = true }
+    }
+
+    /// Called on the decoder queue, after its last read returns.
+    func stopReading() {
+        if reader?.status == .reading { reader?.cancelReading() }
+        output = nil
+        reader = nil
     }
 }
 

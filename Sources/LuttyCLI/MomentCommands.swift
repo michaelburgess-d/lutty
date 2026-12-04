@@ -7,8 +7,9 @@ enum MomentCommands {
         let file = try state.item(command["file"])
         let url = URL(fileURLWithPath: file)
         guard GradeEngine.isVideo(url) else { throw CLIError.usage("Choose a video for moments.") }
-        let asset = try await MediaFormats.prepareVideoAsset(url)
-        guard try await !asset.loadTracks(withMediaType: .video).isEmpty else {
+        let timeline = state.decision(file).timeline ?? TimelineEdits()
+        let asset = try await MediaFormats.prepareVideoAsset(url, preciseTiming: timeline.hasRetimeEdits)
+        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
             throw CLIError.failed("E_MEDIA", "This file has no video track.")
         }
         let sourceDuration = try await asset.load(.duration)
@@ -16,8 +17,12 @@ enum MomentCommands {
             throw CLIError.failed("E_MEDIA", "Video duration is unavailable.")
         }
 
-        let timeline = state.decision(file).timeline ?? TimelineEdits()
-        let duration = timeline.segments(sourceDuration: sourceDuration).last?.endTime ?? .zero
+        let segments = if timeline.hasRetimeEdits {
+            try await timeline.snappedSegments(sourceDuration: sourceDuration, track: video)
+        } else {
+            timeline.segments(sourceDuration: sourceDuration)
+        }
+        let duration = segments.last?.endTime ?? .zero
         let before = state.moments(for: file)
         var moments = before
 
@@ -27,8 +32,8 @@ enum MomentCommands {
             return CMTime(seconds: seconds, preferredTimescale: 30_000_000)
         }
 
-        func describe(_ moment: Moment) throws -> [String: Any] {
-            let projection = try moment.projection(timeline: timeline, sourceDuration: sourceDuration)
+        func describe(_ moment: Moment) -> [String: Any] {
+            let projection = moment.projection(segments: segments)
             let projectedTime = projection.time.map { $0.seconds as Any } ?? NSNull()
             var result: [String: Any] = [
                 "id": moment.id.uuidString, "origin": moment.origin.rawValue, "score": moment.score,
@@ -51,15 +56,15 @@ enum MomentCommands {
             let filter = try command.choice(command["state"] ?? "all",
                                             from: ["all", "suggested", "kept", "dismissed"], label: "moment state")
             let listed = moments.moments.filter { filter == "all" || $0.state.rawValue == filter }
-            return (["file": file, "moments": try listed.map(describe)], nil)
+            return (["file": file, "moments": listed.map(describe)], nil)
         case "media moments add":
             let point = try editedTime(command.arguments[0], label: "moment time")
             let start = try command["start"].map { try editedTime($0, label: "moment start") }
             let end = try command["end"].map { try editedTime($0, label: "moment end") }
             let moment = try Moment.manual(at: point, start: start, end: end, label: command["label"],
-                                           timeline: timeline, sourceDuration: sourceDuration)
+                                           segments: segments)
             try moments.upsert(moment)
-            result = ["file": file, "moment": try describe(moment)]
+            result = ["file": file, "moment": describe(moment)]
         case "media moments set", "media moments remove":
             guard let momentID = UUID(uuidString: command.arguments[0]) else {
                 throw CLIError.usage("Use the ID from media moments list.")
@@ -72,21 +77,21 @@ enum MomentCommands {
                 result = ["file": file, "removed": momentID.uuidString]
             } else {
                 if command["start"] != nil || command["end"] != nil {
-                    let projection = try moment.projection(timeline: timeline, sourceDuration: sourceDuration)
+                    let projection = moment.projection(segments: segments)
                     let current = projection.fragments.count == 1 ? projection.fragments.first : nil
                     let start = try command["start"].map { try editedTime($0, label: "moment start") } ?? current?.lowerBound
                     let end = try command["end"].map { try editedTime($0, label: "moment end") } ?? current?.upperBound
                     guard let start, let end else {
                         throw CLIError.usage("Provide both bounds when the moment has no single visible range.")
                     }
-                    moment = try moment.adjusted(start: start, end: end, timeline: timeline, sourceDuration: sourceDuration)
+                    moment = try moment.adjusted(start: start, end: end, segments: segments)
                 }
                 if let requested = command["state"] {
                     let name = try command.choice(requested, from: ["kept", "dismissed"], label: "moment state")
                     if let requested = Moment.State(rawValue: name) { moment.state = requested }
                 }
                 try moments.upsert(moment)
-                result = ["file": file, "moment": try describe(moment)]
+                result = ["file": file, "moment": describe(moment)]
             }
         default:
             throw CLIError.usage("Choose a supported moments command.")

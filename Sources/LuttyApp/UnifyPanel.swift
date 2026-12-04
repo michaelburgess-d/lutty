@@ -46,14 +46,21 @@ struct UnifyPanel: View {
                 LuttyIconButton(title: unify.draftIsCurrent ? "Play Draft" : "Render and Play Draft", systemImage: "play.fill",
                                 detail: unify.draftIsCurrent ? "Play the draft from the beginning."
                                     : "Render a half-size preview of the storyboard and play it here.",
-                                showsTitle: true) { unify.playDraft() }
+                                showsTitle: true) {
+                    unify.playDraft()
+                    workspace.tutorials.perform(.reelDraft)
+                }
                     .disabled(!unify.canRender)
+                    .tutorialTarget(.reelDraft)
             }
             LuttyIconButton(title: "Export Video…", systemImage: "square.and.arrow.up",
                             detail: "Render the full-size MP4 in the background.", prominent: true, showsTitle: true) {
-                unify.chooseExportDestination(defaultFolder: workspace.currentFolder)
+                unify.chooseExportDestination(defaultFolder: workspace.currentFolder) { [weak tutorials = workspace.tutorials] export in
+                    if let tutorials { Self.report(export, to: tutorials) }
+                }
             }
                 .disabled(!unify.canRender)
+                .tutorialTarget(.reelExport)
         }
         if case let .failed(message) = unify.draft {
             Label(message, systemImage: "exclamationmark.triangle").font(LuttyTheme.secondaryFont).foregroundStyle(.yellow)
@@ -64,6 +71,30 @@ struct UnifyPanel: View {
     private var failed: Bool {
         if case .failed = unify.status { return true }
         return false
+    }
+
+    /// Reports an export started from Export Video… to the guided tutorial. Only the export the tutorial waits for
+    /// can finish it; a refused export shows its reason in the tutorial's callout.
+    private static func report(_ export: UnifyWorkspace.Export, to tutorials: GuidedTutorials) {
+        let waitingForThis = tutorials.run?.pendingReel == export.destination
+        switch export.state {
+        case .preparing, .rendering:
+            tutorials.reelExportStarted(destination: export.destination)
+        case .completed:
+            if waitingForThis { tutorials.reelExportFinished(success: true, message: nil, savedTo: export.savedTo) }
+        case .cancelled:
+            if waitingForThis {
+                tutorials.reelExportFinished(success: false,
+                                             message: "The export was cancelled. Click Export Video… to try again.")
+            }
+        case let .failed(message):
+            if waitingForThis {
+                tutorials.reelExportFinished(success: false, message: message)
+            } else if tutorials.expected == .reelExport, tutorials.run?.isWaiting == false {
+                // Refused before it was queued, such as a file that cannot be replaced.
+                tutorials.exportFailed(message)
+            }
+        }
     }
 
     private var statusText: String {
@@ -151,7 +182,10 @@ struct UnifyPanel: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
                 ForEach(UnifyStyle.allCases) { style in
                     let selected = unify.options.style == style
-                    Button { unify.choose(style) } label: {
+                    Button {
+                        unify.choose(style)
+                        workspace.tutorials.perform(.reelStyle(style))
+                    } label: {
                         VStack(spacing: 5) {
                             Image(systemName: style.icon).font(.system(size: 20)).frame(height: 24)
                             Text(style.title).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
@@ -166,6 +200,7 @@ struct UnifyPanel: View {
                     .accessibilityHint(style.detail)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .optionTooltip(style.title, detail: style.detail)
+                    .tutorialTarget(.reelStyle(style))
                 }
             }
             Text(unify.options.style.detail).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)

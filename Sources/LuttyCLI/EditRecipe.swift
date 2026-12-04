@@ -114,7 +114,7 @@ struct EditRecipe {
             result.strength = number
         }
         if let picture = fields["picture"] {
-            result.picture = try Self.updating(input.picture ?? PictureAdjustments(), with: picture)
+            result.picture = try Self.updatingPicture(input.picture ?? PictureAdjustments(), with: picture)
         }
         if let geometry = fields["geometry"] {
             if geometry is NSNull {
@@ -134,9 +134,7 @@ struct EditRecipe {
         if let layers = fields["styleLayers"] {
             guard let layers = layers as? [[String: Any]] else { throw CLIError.usage("Style layers must be an array.") }
             result.styleLayers = try layers.map { layer in
-                var value = try Self.updating(StyleLayerDecision(), with: layer, optional: ["styleKey", "texture"])
-                if let key = value.styleKey { value.styleKey = try state.creative(key) }
-                return value
+                return try Self.updatingStyleLayer(StyleLayerDecision(), with: layer, state: state)
             }
         }
         if let overlays = fields["textOverlays"] {
@@ -157,16 +155,30 @@ struct EditRecipe {
                     }
                     defaults = TextOverlay(kind: kind)
                 }
-                let value = try Self.updating(defaults, with: properties,
-                                              optional: ["background", "start", "end", "scaleX", "scaleY", "presetID"])
-                guard (value.scaleX.map(TextOverlay.canvasScaleRange.contains) ?? true),
-                      (value.scaleY.map(TextOverlay.canvasScaleRange.contains) ?? true) else {
-                    throw CLIError.usage("Text scaleX and scaleY must be between 0.125 and 8.")
-                }
-                return value
+                return try Self.updatingOverlay(defaults, with: properties)
             }
         }
         return result
+    }
+
+    static func updatingPicture(_ settings: PictureAdjustments, with object: Any) throws -> PictureAdjustments {
+        try updating(settings, with: object)
+    }
+
+    static func updatingStyleLayer(_ layer: StyleLayerDecision, with changes: [String: Any],
+                                   state: WorkspaceState) throws -> StyleLayerDecision {
+        var value = try updating(layer, with: changes, optional: ["styleKey", "texture"])
+        if changes["styleKey"] != nil, let key = value.styleKey { value.styleKey = try state.creative(key) }
+        return value
+    }
+
+    static func updatingOverlay(_ overlay: TextOverlay, with object: Any) throws -> TextOverlay {
+        let value = try updating(overlay, with: object, optional: ["background", "start", "end", "scaleX", "scaleY", "presetID"])
+        guard (value.scaleX.map(TextOverlay.canvasScaleRange.contains) ?? true),
+              (value.scaleY.map(TextOverlay.canvasScaleRange.contains) ?? true) else {
+            throw CLIError.usage("Text scaleX and scaleY must be between 0.125 and 8.")
+        }
+        return value
     }
 
     static func updatingAudio(_ defaults: AudioEdits, with object: Any) throws -> AudioEdits {

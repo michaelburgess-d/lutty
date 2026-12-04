@@ -66,7 +66,7 @@ private let versionOneDocument = """
     let id = UUID().uuidString
     let style = #"{"id":"\#(UUID().uuidString)","title":"Choose Noir","style":"noir"}"#
     // A newer format is reported as such, even when its steps would not decode here.
-    let future = try decode(#"{"id":"\#(id)","version":7,"name":"Later","steps":[{"unknown":true}]}"#)
+    let future = try decode(#"{"id":"\#(id)","version":9,"name":"Later","steps":[{"unknown":true}]}"#)
     #expect(throws: LuttyError.self) { try future.validate() }
     do { try future.validate() } catch { #expect(error.localizedDescription.contains("newer version")) }
     // Unify steps need version 2.

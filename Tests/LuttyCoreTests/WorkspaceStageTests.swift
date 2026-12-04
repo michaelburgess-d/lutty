@@ -8,7 +8,10 @@ struct WorkspaceStageTests {
     @Test func everyPageHasExactlyOneSurface() {
         let pages = WorkspaceSurface.allPages
         #expect(Set(pages).count == pages.count)
-        #expect(pages.count == 13)
+        #expect(pages.count == 12)
+        // Workflows and Repeat are one page, named `automation`; the CLI accepts `workflows` as an alias for it.
+        #expect(WorkspaceSurface.fullPages == ["generation", "automation", "settings", "help"])
+        #expect(WorkspaceSurface(page: "workflows") == nil)
         #expect(WorkspaceSurface.stagePages == ["media", "looks", "picture", "audio", "text", "export"])
         for page in WorkspaceSurface.previewPages { #expect(WorkspaceSurface(page: page) == .stage) }
         #expect(WorkspaceSurface(page: "batch") == .stage)
@@ -29,7 +32,7 @@ struct WorkspaceStageTests {
             #expect(surface.transport(video: true) == (unify ? .storyboard : .clip), "\(page)")
             #expect(surface.transport(video: false) == (unify ? .storyboard : TrayTransport.none), "\(page)")
             let role = TraySelectorRole(page: page)
-            #expect(role == (unify ? .storyboardMembership : page == "batch" ? .batchSelection : .choose), "\(page)")
+            #expect(role == (unify ? .storyboardMembership : .choose), "\(page)")
         }
         #expect(TrayTransport.clip.height == PreviewLayout.videoShelfHeight)
         #expect(TrayTransport.storyboard.height == PreviewLayout.transportHeight)

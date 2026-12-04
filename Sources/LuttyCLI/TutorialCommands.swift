@@ -22,7 +22,8 @@ enum TutorialCommands {
 
     private static func guide(_ input: String) throws -> TutorialGuide {
         guard let guide = TutorialGuide(rawValue: input) else {
-            throw CLIError.usage("Use video or photo as the tutorial guide.")
+            let names = TutorialGuide.allCases.map(\.rawValue)
+            throw CLIError.usage("Use \(names.dropLast().joined(separator: ", ")) or \(names.last ?? "") as the tutorial guide.")
         }
         return guide
     }
@@ -36,6 +37,8 @@ enum TutorialCommands {
             "step": index + 1, "action": step.action.id, "title": step.title, "detail": step.detail
         ]
         if let page = step.requiredPage { record["page"] = page }
+        // The bundled examples the step highlights and counts, by base name.
+        if !step.samples.isEmpty { record["samples"] = step.samples }
         return record
     }
 

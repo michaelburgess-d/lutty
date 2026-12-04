@@ -5,6 +5,8 @@ import SwiftUI
 enum TutorialMarker: Hashable {
     case target(TutorialTarget)
     case viewport(TutorialArea)
+    /// A control the command palette can jump to (PaletteJump.swift). Never a tutorial step.
+    case control(PaletteDestination)
 }
 
 struct TutorialTargetPreference: PreferenceKey {
@@ -39,10 +41,34 @@ extension View {
         }
     }
 
+    /// Marks a rail icon. While the tutorial expects a section reached from a grouped title, such as Workflows under
+    /// Batch, and that title is not on screen, the group's rail icon stands in for it.
+    func tutorialRailTarget(_ page: Page, current: Page, tutorials: GuidedTutorials) -> some View {
+        modifier(TutorialRailTarget(tutorials: tutorials, page: page, current: current))
+    }
+
     func tutorialViewport(_ area: TutorialArea) -> some View {
         transformAnchorPreference(key: TutorialTargetPreference.self, value: .bounds) { markers, anchor in
             markers[.viewport(area)] = anchor
         }
+    }
+}
+
+private struct TutorialRailTarget: ViewModifier {
+    @ObservedObject var tutorials: GuidedTutorials
+    let page: Page
+    let current: Page
+
+    func body(content: Content) -> some View {
+        content.tutorialTarget(target)
+    }
+
+    private var target: TutorialTarget {
+        if case .tab(let wanted) = tutorials.expected, wanted != page, wanted.railPage == page,
+           current.railPage != page {
+            return .tab(wanted)
+        }
+        return .tab(page)
     }
 }
 
@@ -64,9 +90,11 @@ struct TutorialAutoScroll: ViewModifier {
 
 struct TutorialPanel: View {
     @ObservedObject private var tutorials: GuidedTutorials
+    private let workspace: Workspace
     let paneWidth: CGFloat
 
     init(workspace: Workspace, paneWidth: CGFloat) {
+        self.workspace = workspace
         self.paneWidth = paneWidth
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
@@ -81,19 +109,29 @@ struct TutorialPanel: View {
                         .accessibilityAddTraits(.isHeader)
                     Text(completion.guide.recap)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(completion.output.lastPathComponent)
-                        .font(LuttyTheme.secondaryFont)
-                        .textSelection(.enabled)
-                        .foregroundStyle(LuttyTheme.secondary)
-                    LuttyIconButton(title: "Show Export in Finder", systemImage: "folder", showsTitle: true) {
-                        NSWorkspace.shared.activateFileViewerSelecting([completion.output])
+                    // Workflows writes no file, so it shows the recap only.
+                    if let output = completion.output {
+                        Text(output.lastPathComponent)
+                            .font(LuttyTheme.secondaryFont)
+                            .textSelection(.enabled)
+                            .foregroundStyle(LuttyTheme.secondary)
+                        LuttyIconButton(title: completion.outputIsFolder ? "Show Exports in Finder" : "Show Export in Finder",
+                                        systemImage: "folder", showsTitle: true) {
+                            // A Batch export opens its folder; a single file is selected in its folder.
+                            if completion.outputIsFolder {
+                                NSWorkspace.shared.open(output)
+                            } else {
+                                NSWorkspace.shared.activateFileViewerSelecting([output])
+                            }
+                        }
                     }
                 } else {
                     Text("Choose a tutorial to practice with Lutty’s bundled media. The guide highlights one control at a time and advances when you use it.")
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("The final step renders a copy of your sample to the folder shown in Export.")
+                    Text("Tutorials that end with an export write new files to an export folder. The bundled samples are never overwritten.")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         } inspector: {
@@ -102,7 +140,7 @@ struct TutorialPanel: View {
                 ForEach(TutorialGuide.allCases) { guide in
                     Button {
                         OptionTooltips.dismissAll()
-                        tutorials.begin(guide)
+                        workspace.beginTutorial(guide)
                     } label: {
                         VStack(spacing: 5) {
                             Image(systemName: guide.symbol)
@@ -142,8 +180,8 @@ struct TutorialCoach: View {
         GeometryReader { geometry in
             if let run = tutorials.run {
                 let target = targetFrame(for: run, in: geometry)
-                if let target, run.pendingExport == nil {
-                    TutorialSpotlight(target: target, blocksOtherControls: run.step.target != .split && run.step.target != .export)
+                if let target, !run.isWaiting {
+                    TutorialSpotlight(target: target, blocksOtherControls: run.step.target?.blocksOtherControls ?? true)
                 }
                 TutorialCalloutLayout(target: target) {
                     callout(for: run, targetVisible: target != nil)
@@ -151,18 +189,50 @@ struct TutorialCoach: View {
                 }
             }
         }
-        .onChange(of: tutorials.expected) { _, step in calloutFocused = step != nil }
-        .onChange(of: pendingJob?.status, initial: true) { _, _ in
-            if let pendingJob { tutorials.checkExport(pendingJob) }
+        .background {
+            // `Workspace.unify` is created on first use, so the reel is watched only while a reel step can need it.
+            if tutorials.run?.steps.contains(where: { $0.action.kind == .reelAdd }) == true {
+                TutorialReelWatcher(tutorials: tutorials, unify: workspace.unify)
+            }
+        }
+        .onChange(of: tutorials.expected) { _, step in
+            calloutFocused = step != nil
+            // A step can be met already when it starts, such as a selection left from earlier.
+            tutorials.selectionChanged(workspace.batchSelection)
+        }
+        .onChange(of: workspace.batchSelection) { _, selection in tutorials.selectionChanged(selection) }
+        .onChange(of: pendingJobStates, initial: true) { _, _ in
+            for job in pendingJobs { tutorials.checkExport(job) }
         }
         .onChange(of: tutorials.completion?.id) { _, id in
             if id != nil { workspace.page = .help }
         }
     }
 
-    private var pendingJob: AppExportJob? {
-        guard let id = tutorials.run?.pendingExport else { return nil }
-        return workspace.exportJobs.first { $0.id == id }
+    private var pendingJobs: [AppExportJob] {
+        guard let ids = tutorials.run?.pendingExports, !ids.isEmpty else { return [] }
+        return workspace.exportJobs.filter { ids.contains($0.id) }
+    }
+
+    /// Each pending job's id and status, so any job's change is checked.
+    private var pendingJobStates: [String] {
+        pendingJobs.map { "\($0.id.uuidString):\($0.status.rawValue)" }
+    }
+
+    private func waitingTitle(_ run: GuidedTutorials.Run) -> String {
+        switch run.step.target {
+        case .batchExport: "Rendering your samples"
+        case .reelExport: "Rendering your reel"
+        default: "Rendering your sample"
+        }
+    }
+
+    private func waitingDetail(_ run: GuidedTutorials.Run) -> String {
+        switch run.step.target {
+        case .batchExport: "The tutorial will finish when every export is ready."
+        case .reelExport: "The tutorial will finish when the video is ready."
+        default: "The tutorial will finish when your export is ready."
+        }
     }
 
     private func callout(for run: GuidedTutorials.Run, targetVisible: Bool) -> some View {
@@ -172,7 +242,7 @@ struct TutorialCoach: View {
                     .font(LuttyTheme.secondaryFont.monospacedDigit().weight(.semibold))
                     .foregroundStyle(LuttyTheme.accent)
                 Spacer(minLength: 6)
-                Button(action: cancel) {
+                Button(action: workspace.cancelTutorial) {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .semibold))
                         .frame(width: 23, height: 23)
@@ -183,13 +253,14 @@ struct TutorialCoach: View {
                 .accessibilityLabel("Cancel Tutorial")
                 .help("Cancel Tutorial")
             }
-            Text(run.pendingExport == nil ? run.step.title : "Rendering your sample")
+            Text(run.isWaiting ? waitingTitle(run) : run.step.title)
                 .font(LuttyTheme.sectionFont)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            if run.pendingExport != nil {
+            if run.isWaiting {
                 ProgressView().controlSize(.small).accessibilityLabel("Rendering export")
             }
-            Text(run.pendingExport == nil ? run.step.detail : "The tutorial will finish when your export is ready.")
+            Text(run.isWaiting ? waitingDetail(run) : run.step.detail)
                 .font(LuttyTheme.bodyFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -199,10 +270,12 @@ struct TutorialCoach: View {
                     .foregroundStyle(.orange)
                     .lineLimit(3)
             }
-            if !targetVisible && run.pendingExport == nil {
+            if !targetVisible && !run.isWaiting {
                 LuttyIconButton(title: "Find Control", systemImage: "scope", showsTitle: true) {
                     if let page = run.step.page, workspace.page != page { workspace.page = page }
-                    if let source = run.source, workspace.selection != source { workspace.openExample(source) }
+                    if run.step.target?.followsSource ?? true, let source = run.source, workspace.selection != source {
+                        workspace.openExample(source)
+                    }
                     if run.step.target == .applyCrop, !workspace.cropEditing { workspace.setCropPreset(.square) }
                     tutorials.focusTarget()
                 }
@@ -218,8 +291,9 @@ struct TutorialCoach: View {
     private func targetFrame(for run: GuidedTutorials.Run, in geometry: GeometryProxy) -> CGRect? {
         let step = run.step
         guard step.page == nil || step.page == workspace.page,
-              run.source == nil || run.source == workspace.selection,
-              let action = step.target, let anchor = anchors[.target(action)] else { return nil }
+              let action = step.target,
+              !action.followsSource || run.source == nil || run.source == workspace.selection,
+              let anchor = anchors[.target(action)] else { return nil }
         let bounds = CGRect(origin: .zero, size: geometry.size)
         let viewport = anchors[.viewport(action.area)].map { geometry[$0].intersection(bounds) } ?? bounds
         let target = geometry[anchor]
@@ -228,10 +302,18 @@ struct TutorialCoach: View {
         return visible
     }
 
-    private func cancel() {
-        tutorials.cancel()
-        workspace.cancelCrop()
-        workspace.page = .help
+}
+
+/// Emits `reelAdd` from the Unify reel, which `Workspace` does not publish. It draws nothing.
+private struct TutorialReelWatcher: View {
+    @ObservedObject var tutorials: GuidedTutorials
+    @ObservedObject var unify: UnifyWorkspace
+
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .onChange(of: unify.selection, initial: true) { _, sources in tutorials.reelChanged(sources) }
+            .onChange(of: tutorials.expected) { _, _ in tutorials.reelChanged(unify.selection) }
     }
 }
 

@@ -11,6 +11,8 @@ struct PictureAdjustmentControls: View {
     var onAuto: ((StyleAutoControl) -> Void)?
     /// Why Auto chose each value, appended to the control's tooltip.
     var autoNotes: [StyleAutoControl: String] = [:]
+    /// Marks each slider for command palette jumps. Only the Styles tab sets it, so Batch's copy adds no anchors.
+    var paletteAnchors = false
     /// The control that takes the arrow keys. An AppKit slider only takes keyboard focus when Full Keyboard Access
     /// is on, so a click on a slider or its title focuses the control's row here instead.
     @FocusState private var focusedControl: String?
@@ -28,34 +30,49 @@ struct PictureAdjustmentControls: View {
 
             slider("Exposure / ISO", value: $adjustments.exposure, scale: .exposure, step: 0.05, keyStep: 0.1,
                    readout: exposureReadout, auto: .exposure,
+                   palette: .exposure,
                    detail: "Adjust digital exposure in stops. ISO is an equivalent relative to ISO 100.")
             slider("Brilliance", value: $adjustments.brilliance, auto: .brilliance,
+                   palette: .brilliance,
                    detail: "Lift midtones and soften bright areas.")
             slider("Contrast", value: $adjustments.contrast, auto: .contrast,
+                   palette: .contrast,
                    detail: "Change the separation between dark and light tones.")
             slider("Highlights", value: $adjustments.highlights, auto: .highlights,
+                   palette: .highlights,
                    detail: "Adjust the brightest tones.")
             slider("Shadows", value: $adjustments.shadows, auto: .shadows,
+                   palette: .shadows,
                    detail: "Adjust the darkest tones.")
             slider("Black Point", value: $adjustments.blackPoint, auto: .blackPoint,
+                   palette: .blackPoint,
                    detail: "Deepen the darkest tones toward black, or lift them for a faded look. Midtones and highlights stay put.")
             slider("Saturation", value: $adjustments.saturation,
+                   palette: .saturation,
                    detail: "Change the intensity of colors.")
             slider("Vibrance", value: $adjustments.vibrance, auto: .vibrance,
+                   palette: .vibrance,
                    detail: "Change the intensity of muted colors and leave already vivid colors alone.")
             slider("Warmth", value: $adjustments.warmth, auto: .warmth,
+                   palette: .warmth,
                    detail: "Shift the color balance toward blue or amber (color temperature).")
             slider("Tint", value: $adjustments.tint, auto: .tint,
+                   palette: .tint,
                    detail: "Shift the color balance toward green or magenta.")
             slider("Definition", value: $adjustments.definition, scale: .amount,
+                   palette: .definition,
                    detail: "Add local contrast to the midtones without clipping blacks or whites.")
             slider("Noise Reduction", value: $adjustments.noiseReduction, scale: .amount,
+                   palette: .noiseReduction,
                    detail: "Smooth grain and color noise.")
             slider("Sharpness", value: $adjustments.sharpness, scale: .amount,
+                   palette: .sharpness,
                    detail: "Bring out fine edges and detail.")
             slider("Vignette", value: $adjustments.vignette, scale: .amount,
+                   palette: .vignette,
                    detail: "Darken the picture toward its edges.")
         }
+        .paletteScrollContainer(paletteAnchors ? .styleControls : nil)
     }
 
     private var exposureReadout: String {
@@ -66,7 +83,7 @@ struct PictureAdjustmentControls: View {
 
     private func slider(_ title: String, value: Binding<Double>, scale: StyleControlScale = .bipolar,
                         step: Double = 0.01, keyStep: Double? = nil, readout: String? = nil,
-                        auto: StyleAutoControl? = nil, detail: String) -> some View {
+                        auto: StyleAutoControl? = nil, palette: PaletteDestination, detail: String) -> some View {
         let displayValue = readout ?? value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
         let nudge = keyStep ?? step
         // Native stepped sliders take substantially longer to lay out on macOS. Keep the native continuous
@@ -154,6 +171,7 @@ struct PictureAdjustmentControls: View {
                 .disabled(value.wrappedValue == scale.neutral)
         }
         .optionTooltip(title, detail: note.map { detail + "\n\nAuto: " + $0 } ?? detail)
+        .paletteTarget(paletteAnchors ? palette : nil)
     }
 }
 

@@ -89,7 +89,8 @@ enum AdditionalCommands {
         let result = ["old": old, "new": new]
         guard old != new else { return (result, nil) }
         guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil,
-              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil else {
+              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil,
+              state.history?.references(new) != true else {
             throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
         }
 
@@ -101,6 +102,7 @@ enum AdditionalCommands {
         if state.inheritedDefaults == nil { state.inheritedDefaults = [:] }
         state.inheritedDefaults?[new] = defaults
         if let decision = state.decisions.removeValue(forKey: old) { state.decisions[new] = decision }
+        state.history?.relink(from: old, to: new)
         if let moments = state.momentsByFile?.removeValue(forKey: old) { state.momentsByFile?[new] = moments }
         if let record = state.enhanceByFile?.removeValue(forKey: old) { state.enhanceByFile?[new] = record }
         if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }

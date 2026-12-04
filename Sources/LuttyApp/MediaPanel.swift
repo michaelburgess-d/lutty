@@ -23,6 +23,14 @@ enum MediaKind: String, CaseIterable {
         case .video: "film"
         }
     }
+
+    var filterKind: LibraryFilter.Kind {
+        switch self {
+        case .all: .all
+        case .still: .still
+        case .video: .video
+        }
+    }
 }
 enum MediaSort: String, CaseIterable {
     case name = "Name", modified = "Modified", captured = "Captured", duration = "Duration", size = "Size"
@@ -78,13 +86,14 @@ struct MediaPanel: View {
                       choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
         MediaFilterControls(workspace: workspace)
         LuttyPicker("Sort", selection: $workspace.mediaSort, choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
+            .paletteTarget(.mediaSort)
         LuttyPicker("Group", selection: $workspace.mediaGroup, choices: MediaGroup.allCases.map { .init($0, $0.rawValue) })
+            .paletteTarget(.mediaGroup)
         LuttyPicker("Mark", selection: Binding(
             get: { workspace.workflow.mediaMarkFilter },
             set: { workspace.workflow.mediaMarkFilter = $0 }
         ), choices: [.init(nil, "All")] + MediaMark.allCases.map { .init($0, $0.title) })
-        LuttyIconButton(title: "Select Picks for Batch", systemImage: "flag.fill", action: workspace.selectPicksForBatch)
-            .disabled(!workspace.media.contains { workspace.workflow.mark(for: $0) == .pick })
+        selectionControls
         Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
             .onChange(of: workspace.includeSubfolders) { workspace.rescanFolder() }
         FolderEnhanceToggle(workspace: workspace)
@@ -153,15 +162,39 @@ struct MediaPanel: View {
 
     }
 
+    /// The one selection: its count, including files the filters hide, and the commands that change it. Batch,
+    /// Copy and Paste Edits, recipes, styles and workflows use the same selection.
+    @ViewBuilder private var selectionControls: some View {
+        Text(workspace.selectionSummary)
+            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+            .accessibilityIdentifier("lutty.media.selection")
+        HStack(spacing: 8) {
+            LuttyIconButton(title: "Select Picks", systemImage: "flag.fill",
+                            detail: "Select every file marked Pick, and only those.", action: workspace.selectPicks)
+                .disabled(!workspace.media.contains { workspace.workflow.mark(for: $0) == .pick })
+            LuttyIconButton(title: "Select Shown", systemImage: "checklist", detail: "Add every file shown to the selection.",
+                            shortcut: .selectVisible, action: workspace.selectShown)
+                .disabled(workspace.visibleMedia.isEmpty)
+            LuttyIconButton(title: "Clear Selection", systemImage: "xmark",
+                            detail: "Deselect every file, including files hidden by filters.",
+                            shortcut: .clearSelection, action: workspace.clearSelection)
+                .disabled(workspace.batchSelection.isEmpty)
+            if workspace.libraryFiltersActive {
+                LuttyIconButton(title: "Clear Filters", systemImage: "line.3.horizontal.decrease.circle",
+                                detail: "Show every file in the library. The selection does not change.",
+                                action: workspace.clearLibraryFilters)
+            }
+        }
+    }
+
+    /// The example an `example` step highlights: the step's named sample, else the kind's preferred example.
     private var tutorialExample: (url: URL, kind: TutorialExample)? {
-        guard case .example(let kind) = tutorials.expected,
-              let url = kind.preferred(in: workspace.examples) else { return nil }
-        return (url, kind)
+        tutorials.example(in: workspace.examples)
     }
 }
 
 /// One group's tiles. It observes the collapse state so a header's collapse hides the tiles at once. Collapsing
-/// hides the tiles only; their selection and Batch membership are kept.
+/// hides the tiles only; their selection is kept.
 private struct MediaSectionGrid: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var collapse: MediaSectionCollapse
@@ -186,7 +219,10 @@ private struct MediaTile: View {
 
     var body: some View {
         let mark = workspace.workflow.mark(for: url)
-        let selected = workspace.mediaSelection.contains(url)
+        // Examples join the library when opened; until then they cannot be selected.
+        let selectable = workspace.media.contains(url)
+        let selected = selectable && workspace.batchSelection.contains(url)
+        let current = workspace.selection == url
         Button {
             if example {
                 workspace.openExample(url)
@@ -194,7 +230,8 @@ private struct MediaTile: View {
                     workspace.tutorials.perform(.example(guidedKind), source: url)
                 }
             } else {
-                workspace.chooseMedia(url, modifiers: NSEvent.modifierFlags)
+                // A plain click shows the file; command toggles its selection and shift adds a range.
+                workspace.chooseMedia(url, modifiers: MediaTileClick.modifiers())
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
@@ -213,6 +250,14 @@ private struct MediaTile: View {
                 .frame(height: 55)
                 .overlay(alignment: .bottomTrailing) {
                     if GradeEngine.isVideo(url) { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
+                }
+                .overlay {
+                    if current {
+                        RoundedRectangle(cornerRadius: 5).strokeBorder(LuttyTheme.primary, lineWidth: 1.5)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if selectable && !example { checkBadge(selected: selected) }
                 }
                 HStack(spacing: 3) {
                     Text(workspace.mediaTitle(url)).lineLimit(2)
@@ -236,16 +281,37 @@ private struct MediaTile: View {
             workspace.page = .picture
         })
         .contextMenu {
+            if selectable {
+                Button(selected ? "Deselect" : "Select") { workspace.toggleSelection(url, extends: false) }
+                Divider()
+            }
             MediaMarkMenu(current: mark) { workspace.workflow.mark($0, urls: [url]) }
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url,
-                                   targets: workspace.media.contains(url)
-                                       ? workspace.editPasteTargets(clicked: url, batch: false) : [])
+                                   targets: selectable ? workspace.editPasteTargets(clicked: url) : [])
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, url: url, title: workspace.mediaTitle(url),
-                                    detail: url.lastPathComponent, value: mark.title))
+                                    detail: url.lastPathComponent, value: ([selected ? "Selected" : ""]
+                                        + (mark == .unmarked ? [] : [mark.title])).filter { !$0.isEmpty }
+                                        .joined(separator: ", ")))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
         .tutorialTarget(guidedKind.map(TutorialTarget.example))
+    }
+
+    /// Selects or deselects the file without changing the preview; shift adds a range, as in the tray.
+    private func checkBadge(selected: Bool) -> some View {
+        Button {
+            workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift))
+        } label: {
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(selected ? Color.accentColor : .white)
+                .background(Color.black.opacity(0.65), in: Circle())
+                .padding(3)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(selected ? "Deselect" : "Select"): \(workspace.mediaTitle(url))")
     }
 }

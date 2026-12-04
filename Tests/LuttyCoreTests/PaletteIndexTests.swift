@@ -124,6 +124,22 @@ struct PaletteIndexTests {
         #expect(index.search("directory").first?.isEnabled == true)
     }
 
+    @Test func controlDestinationsHaveStableKindsAndAvailability() {
+        let destinations = PaletteDestination.allCases
+        let entries = destinations.map { $0.entry(hasSelection: false, isVideo: false) }
+        #expect(Set(entries.map(\.id)).count == destinations.count)
+        let index = PaletteIndex(entries: entries)
+        let warmth = index.search("warmth", limit: 1).first
+        #expect(warmth?.id == "control:warmth")
+        #expect(warmth?.kind == .control && warmth?.isEnabled == false)
+        #expect(PaletteDestination.warmth.pageName == "looks")
+        let keyboard = index.search("keyboard shortcuts", limit: 1).first
+        #expect(keyboard?.id == "setting:keyboardSettings")
+        #expect(keyboard?.kind == .setting && keyboard?.isEnabled == true)
+        #expect(!PaletteDestination.normalizeLoudness.entry(hasSelection: true, isVideo: false).isEnabled)
+        #expect(PaletteDestination.normalizeLoudness.entry(hasSelection: true, isVideo: true).isEnabled)
+    }
+
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {
         PaletteEntry(id: id, kind: .style, title: title, keywords: keywords, suggestedAction: "Apply")
     }

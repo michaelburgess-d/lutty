@@ -32,6 +32,8 @@ final class Workspace: ObservableObject {
     let tutorials = GuidedTutorials()
     /// The ⌘K palette's search, results and local usage counts (CommandPalette.swift).
     let commandPalette = CommandPaletteModel()
+    /// The palette's jump to a control or Settings section in progress (PaletteJump.swift).
+    let paletteJump = PaletteJumpModel()
     @Published private(set) var nativeFullscreen = false
     @Published var previewMode = PreviewMode.editor
     @Published var previewGallery = UserDefaults.standard.string(forKey: "LuttyPreviewGallery")
@@ -133,13 +135,13 @@ final class Workspace: ObservableObject {
 
     /// The selector strip is shown whenever the library has media, whatever the current tab's filters, so it
     /// keeps its place; a tab whose filters match nothing shows an empty strip.
-    var showsTraySelector: Bool { !media.isEmpty || !visibleMedia.isEmpty }
+    var showsTraySelector: Bool { !media.isEmpty || !trayMedia.isEmpty }
 
-    /// The media the shared selector lists on the current tab, in order.
+    /// The media the shared selector lists on the current tab, in order: the library filter's files everywhere but
+    /// Unify, whose browser keeps its own filters.
     var trayMedia: [URL] {
         switch traySelectorRole {
         case .choose: visibleMedia
-        case .batchSelection: workflow.visibleBatchMedia(media)
         case .storyboardMembership: unifyVisibleMedia
         }
     }
@@ -168,7 +170,13 @@ final class Workspace: ObservableObject {
     }
     @Published var selection: URL? {
         // Enhance: a run for the previous file is cancelled and never lands (WorkspaceEnhance.swift).
-        didSet { if oldValue != selection { enhanceSelectionChanged() } }
+        didSet {
+            if oldValue != selection {
+                enhanceSelectionChanged()
+                retouchSelectionChanged()
+                shotSelectionChanged()
+            }
+        }
     }
     @Published var media: [URL] = [] {
         didSet {
@@ -180,10 +188,13 @@ final class Workspace: ObservableObject {
         didSet {
             cachedExamples = nil
             refreshMediaCatalog()
+            // Tutorial steps name their samples by base name; they resolve against the bundled examples.
+            tutorials.examples = examples
         }
     }
     @Published var showExamples = true
-    @Published var mediaSelection: Set<URL> = []
+    /// The one library filter's search text and kind, with `workflow.mediaMarkFilter` its mark (`libraryFilter`).
+    /// Media's inspector and Batch's toolbar edit the same values; `visibleMedia` lists what they match.
     @Published var mediaSearch = "" { didSet { invalidateMediaLists() } }
     @Published var mediaKind = MediaKind.all { didSet { invalidateMediaLists() } }
     @Published var mediaSort = MediaSort.name { didSet { mediaOrderChanged(oldValue != mediaSort) } }
@@ -211,6 +222,8 @@ final class Workspace: ObservableObject {
     var mediaDates: [URL: Date] = [:]
     @Published var mediaInfoRevision = 0
     var pendingPosters: Set<URL> = []
+    /// The last file added to or removed from the selection; shift-click extends from it, or from the current
+    /// file when there is none.
     var selectionAnchor: URL?
     private var cachedMedia: [URL]?
     private var cachedMarkedMedia: (revision: Int, urls: [URL])?
@@ -244,11 +257,40 @@ final class Workspace: ObservableObject {
         return marked
     }
 
+    /// The one library filter: search, kind and mark. Media's metadata filters (`mediaFilter`) apply on top.
+    var libraryFilter: LibraryFilter {
+        LibraryFilter(search: mediaSearch, kind: mediaKind.filterKind, mark: workflow.mediaMarkFilter)
+    }
+
+    /// Whether any filter hides part of the library, including Media's metadata filters.
+    var libraryFiltersActive: Bool { libraryFilter.isActive || !mediaFilter.isEmpty }
+
+    /// Shows the whole library again. The selection does not change.
+    func clearLibraryFilters() {
+        if !mediaSearch.isEmpty { mediaSearch = "" }
+        if mediaKind != .all { mediaKind = .all }
+        if workflow.mediaMarkFilter != nil { workflow.mediaMarkFilter = nil }
+        if !mediaFilter.isEmpty { mediaFilter = MediaFilterState() }
+    }
+
+    /// Selected files that the filters hide. They stay selected and are included when the selection is used.
+    var hiddenSelectionCount: Int {
+        batchSelection.isEmpty ? 0 : LibrarySelection.hiddenCount(batchSelection, shown: visibleMedia)
+    }
+
+    /// "12 selected (3 hidden by filters)".
+    var selectionSummary: String {
+        LibrarySelection.summary(selected: batchSelection.count, hidden: hiddenSelectionCount)
+    }
+
+    /// What a "Selected" command acts on: the selection when the current file is in it, otherwise the current file.
+    var selectedTargets: Set<URL> { LibrarySelection.targets(current: selection, selection: batchSelection) }
+
     private func filteredMedia(_ urls: [URL]) -> [URL] {
+        // Mark filtering is cached separately in `visibleMedia`, because marks change without a list change.
+        let filter = LibraryFilter(search: mediaSearch, kind: mediaKind.filterKind)
         let filtered = urls.filter { url in
-            let kind = GradeEngine.isVideo(url) ? MediaKind.video : .still
-            return (mediaKind == .all || mediaKind == kind) &&
-                (mediaSearch.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(mediaSearch))
+            filter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked)
         }
         // Name and Modified without a group or metadata filter keep the immediate scan-based order.
         if mediaCatalogNeeded { return catalogOrdered(filtered) }
@@ -398,6 +440,28 @@ final class Workspace: ObservableObject {
         let input: InputProfile
         let mode: AutoMode
         let technical: UUID?
+        let rawLensCorrection: Bool
+        let retouch: [RetouchSpot]
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(source)
+            hasher.combine(modified)
+            hasher.combine(input)
+            hasher.combine(mode)
+            hasher.combine(technical)
+            hasher.combine(rawLensCorrection)
+            for spot in retouch {
+                hasher.combine(spot.id)
+                hasher.combine(spot.mode)
+                hasher.combine(spot.center.x)
+                hasher.combine(spot.center.y)
+                hasher.combine(spot.radius)
+                hasher.combine(spot.feather)
+                hasher.combine(spot.opacity)
+                hasher.combine(spot.sourceOffset.x)
+                hasher.combine(spot.sourceOffset.y)
+            }
+        }
     }
     struct AutoTaskKey: Equatable {
         let analysis: AutoAnalysisKey
@@ -546,7 +610,9 @@ final class Workspace: ObservableObject {
     var autoKey: AutoAnalysisKey {
         AutoAnalysisKey(source: selection, modified: selection.flatMap { mediaDates[$0] },
                         input: selection.map { grade.input.supported(for: $0) } ?? .display, mode: grade.autoMode,
-                        technical: isVideo ? grade.technicalLook?.id : nil)
+                        technical: isVideo ? grade.technicalLook?.id : nil,
+                        rawLensCorrection: !isRawStill || grade.geometry.rawLensCorrection,
+                        retouch: grade.retouch)
     }
     private var hasCurrentAuto: Bool { loadedAutoKey == autoKey }
     var currentAutoAdjustment: AutoAdjustment? {
@@ -607,19 +673,18 @@ final class Workspace: ObservableObject {
     @Published var exportFillColor = "000000"
     @Published var exportDirectory: URL?
     @Published var deliveryBudget = DeliveryBudget()
+    /// The one multi-selection. Media, the tray on every tab but Unify, Batch, Copy and Paste Edits, recipes, styles
+    /// and workflows all use it; the UI calls it "the selection". A plain click on a tile never changes it.
     @Published var batchSelection: Set<URL> = [] {
         didSet {
             if oldValue != batchSelection, batchEnhance.running { batchEnhanceMembershipChanged() }
         }
     }
-    /// The last file added to or removed from the Batch selection; shift-click in the media selector extends from it.
-    var batchSelectionAnchor: URL?
+    /// What Batch's Apply section commits to the selection. Choosing a Batch workflow elsewhere shows Workflow.
+    @Published var batchApplyKind = BatchApplyKind.enhance
+    var batchWorkflowWatch: AnyCancellable?
     @Published var batchTarget = ExportTarget.custom
     @Published var batchCustomExport = CustomExportSettings()
-    @Published var batchStyle = ""
-    @Published var batchStyleStrength = 1.0
-    @Published var batchApplyPicture = false
-    @Published var batchPicture = PictureAdjustments()
     @Published var exportScope = AppExportScope.current
     @Published var exportLocation = false
     @Published var highDefCodec = "prores"
@@ -649,9 +714,15 @@ final class Workspace: ObservableObject {
     @Published var audioEngines: AudioCleanupEngines?
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
     weak var audioPlaybackItem: AVPlayerItem?
+    var retimedCarrier: RetimedPlaybackCarrier?
 
     @Published var selectedTimelineSegment: UUID? {
-        didSet { if selectedTimelineSegment != nil { selectedMomentID = nil } }
+        didSet {
+            if selectedTimelineSegment != nil {
+                selectedMomentID = nil
+                if shots.selected != nil { shots.selected = nil }
+            }
+        }
     }
     @Published var selectedMomentID: UUID?
     var momentMarkerFocused = false
@@ -660,8 +731,14 @@ final class Workspace: ObservableObject {
 
     private(set) var timelineSegments: [TimelineSegment] = []
 
+    // MARK: Shot suggestions (WorkspaceShotDetection.swift). Session-only, in exact source time, never saved.
+    @Published var shots = ShotSuggestionState()
+    var shotTask: Task<Void, Never>?
+    var shotRequest = 0
+    var shotMarkerFocused = false
+
     private func refreshTimelineSegments() {
-        timelineSegments = grade.timeline.segments(sourceDuration: sourceDuration)
+        timelineSegments = retimedCarrier?.snappedSegments ?? grade.timeline.segments(sourceDuration: sourceDuration)
     }
 
     @Published var playing = false
@@ -689,6 +766,7 @@ final class Workspace: ObservableObject {
             shortcuts.cancelHeld()
             OptionTooltips.dismissAll()
             compareMode = nil
+            if oldValue == .picture, retouchEditing { endRetouch(resumeCrop: false) }
             if oldValue == .picture, cropEditing { finishCrop() }
             if oldValue == .looks || oldValue == .media { cancelStylePreview() }
             if page == .picture { beginCrop() }
@@ -704,6 +782,9 @@ final class Workspace: ObservableObject {
     @Published var grade = Grade() {
         didSet {
             if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
+            if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
+                selectRetouchSpot(selectedRetouchSpot)
+            }
             if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
             if !switchingMedia, isRawStill, let selection {
                 if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
@@ -722,7 +803,7 @@ final class Workspace: ObservableObject {
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
                 oldValue.geometry != grade.geometry ||
                 oldValue.autoMode != grade.autoMode || oldValue.autoBias != grade.autoBias ||
-                oldValue.picture != grade.picture ||
+                oldValue.picture != grade.picture || oldValue.retouch != grade.retouch ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio {
                 if !switchingMedia, !applyingEditHistory, let selection {
@@ -756,10 +837,20 @@ final class Workspace: ObservableObject {
     }
     @Published var sourceSize = CGSize.zero {
         didSet {
-            if page == .picture && oldValue == .zero { beginCrop() }
+            // A still loaded while Retouch is open stays in Retouch instead of opening the crop.
+            if page == .picture && oldValue == .zero && !retouchEditing { beginCrop() }
         }
     }
     @Published var cropEditing = false
+    /// Picture › Retouch is open: the viewer shows the delivered picture with spot guides and takes clicks.
+    /// Never true while `cropEditing` is; each mode leaves the other through its normal API.
+    @Published var retouchEditing = false
+    @Published var selectedRetouchSpot: UUID?
+    /// The settings for the next spot, and the selected spot's settings while one is selected.
+    @Published var retouchBrush = RetouchBrush()
+    @Published var showRetouchSpots = true
+    /// Pointer, drag and source-search state for Retouch, published separately from the workspace.
+    let retouchSession = RetouchSession()
     @Published var cropPreset = FrameCrop.original
     @Published var cropGuide = CropGuideOverlay(rawValue: UserDefaults.standard.string(forKey: "LuttyCropGuide") ?? "") ?? .thirds {
         didSet { UserDefaults.standard.set(cropGuide.rawValue, forKey: "LuttyCropGuide") }
@@ -833,7 +924,10 @@ final class Workspace: ObservableObject {
     var needsContentSnapshot: Bool { captureContent != nil }
     var captureTargetTime: Double?
     var lastFrameTime: Double?
-    var overlayTime: Double? { isVideo ? (playing ? lastFrameTime ?? playhead : playhead) : nil }
+    var overlayTime: Double? {
+        guard isVideo else { return nil }
+        return playing || retimedCarrier != nil ? lastFrameTime ?? playhead : playhead
+    }
     var captureState = CaptureState.pending
     @Published var captureImage: NSImage?
     var decisions: [URL: Grade] = [:]
@@ -883,6 +977,12 @@ final class Workspace: ObservableObject {
     }
 
     init() {
+        // Workflows' "Use in Batch" sets the Batch workflow, so Batch's Apply picker shows Workflow.
+        batchWorkflowWatch = automation.$batchWorkflowID.dropFirst().removeDuplicates()
+            .sink { [weak self] id in
+                guard id != nil else { return }
+                MainActor.assumeIsolated { self?.batchApplyKind = .workflow }
+            }
         profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
         profilePreviewRequest = profileTabRequest
         playerRateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
@@ -958,6 +1058,10 @@ final class Workspace: ObservableObject {
         if original.crop != grade.crop || original.cropRectangle != grade.cropRectangle ||
             original.customCropRatio != grade.customCropRatio || original.cropVariants != grade.cropVariants {
             return ("Change Crop", .picture)
+        }
+        if original.retouch != grade.retouch, let selection {
+            let change = EditHistoryChange(media: selection, before: original, after: grade)
+            return (change.inferredLabel, change.inferredScope ?? .picture)
         }
         if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
         if original.input != grade.input, original.input == .cameraRaw || grade.input == .cameraRaw {

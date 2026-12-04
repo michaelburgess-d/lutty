@@ -101,6 +101,12 @@ public struct Moment: Identifiable, Codable, Equatable, Sendable {
     public static func manual(at time: CMTime, start: CMTime? = nil, end: CMTime? = nil,
                               label: String? = nil, timeline: TimelineEdits, sourceDuration: CMTime) throws -> Self {
         let map = try MomentTimeline(timeline, sourceDuration: sourceDuration)
+        return try manual(at: time, start: start, end: end, label: label, segments: map.segments)
+    }
+
+    package static func manual(at time: CMTime, start: CMTime? = nil, end: CMTime? = nil,
+                               label: String? = nil, segments: [TimelineSegment]) throws -> Self {
+        let map = MomentTimeline(segments: segments)
         let source = try map.sourceTimes(at: time, start: start, end: end)
         return try Self(sourceTime: source.time, sourceStart: source.start, sourceEnd: source.end,
                         origin: .user, score: 1, reasons: [.manual], state: .kept, label: label)
@@ -110,6 +116,11 @@ public struct Moment: Identifiable, Codable, Equatable, Sendable {
     public func adjusted(start: CMTime, end: CMTime, timeline: TimelineEdits,
                          sourceDuration: CMTime) throws -> Self {
         let map = try MomentTimeline(timeline, sourceDuration: sourceDuration)
+        return try adjusted(start: start, end: end, segments: map.segments)
+    }
+
+    package func adjusted(start: CMTime, end: CMTime, segments: [TimelineSegment]) throws -> Self {
+        let map = MomentTimeline(segments: segments)
         guard let time = map.editedPoint(for: sourceTime) else {
             throw LuttyError.message("The moment point is outside visible clip footage.")
         }
@@ -138,6 +149,10 @@ public struct Moment: Identifiable, Codable, Equatable, Sendable {
     /// Projects visible footage into edited coordinates. The point can be hidden even when fragments remain.
     public func projection(timeline: TimelineEdits, sourceDuration: CMTime) throws -> Projection {
         try MomentTimeline(timeline, sourceDuration: sourceDuration).projection(of: self)
+    }
+
+    package func projection(segments: [TimelineSegment]) -> Projection {
+        MomentTimeline(segments: segments).projection(of: self)
     }
 }
 
@@ -183,8 +198,9 @@ public struct ClipMoments: Codable, Equatable, Sendable {
 private struct MomentTimeline {
     let segments: [TimelineSegment]
 
+    init(segments: [TimelineSegment]) { self.segments = segments }
+
     init(_ timeline: TimelineEdits, sourceDuration: CMTime) throws {
-        try timeline.requireUnretimedPlayback()
         guard TimelineTimeMath.isTimelineTime(sourceDuration), sourceDuration > .zero else {
             throw LuttyError.message("A positive source duration is needed to map moments.")
         }
@@ -196,6 +212,9 @@ private struct MomentTimeline {
         guard let segment = TimelineSegment.containing(time, in: segments), time < segment.endTime,
               let index = segments.firstIndex(where: { $0.id == segment.id }) else {
             throw LuttyError.message("The moment point is outside the edited clip.")
+        }
+        if segment.isFreeze {
+            throw LuttyError.message("A moment point cannot be placed on a freeze frame.")
         }
         guard segment.kind == .clip else {
             throw LuttyError.message("A moment point cannot be placed in a timeline gap.")
@@ -216,6 +235,9 @@ private struct MomentTimeline {
             throw LuttyError.message("A moment range must stay within the edited clip.")
         }
         guard start >= first.startTime, end <= last.endTime else {
+            if segments.contains(where: { $0.isFreeze && start < $0.endTime && $0.startTime < end }) {
+                throw LuttyError.message("A moment range cannot cross a freeze frame.")
+            }
             throw LuttyError.message("A moment range cannot cross a timeline gap or cut over removed footage.")
         }
 

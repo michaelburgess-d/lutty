@@ -222,7 +222,7 @@ public extension GradeEngine {
     }
 
     internal func measureFrameSamples(_ image: CIImage, with grade: Grade) -> [SIMD3<Float>] {
-        let normalized = normalize(image, with: grade)
+        let normalized = normalize(retouched(image, spots: grade.retouch), with: grade)
         let extent = normalized.extent
         let longEdge = max(extent.width, extent.height)
         guard extent.width > 0, extent.height > 0, longEdge.isFinite else { return [] }

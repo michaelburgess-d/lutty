@@ -20,12 +20,15 @@ final class RetimedPictureCursor {
     }
 
     private let segments: [TimelineSegment]
+    private let sourceGaps: [CMTimeRange]
     private let frameDuration: CMTime
     private let end: CMTime
     private let isAborted: () -> Bool
     private let readSample: () throws -> Sample?
 
     private var segmentIndex = 0
+    private var sourceGapIndex = 0
+    private var precedingGapEnd = CMTime.zero
     private var nextEditedTime = CMTime.zero
     private var lastRequestedTime: CMTime?
     private var previous: Sample?
@@ -36,7 +39,8 @@ final class RetimedPictureCursor {
     /// original asset's timeline coordinates. Preserve the video track's leading offset and
     /// supply only pictures from its available media. Nil is end of stream. Throw on reader failure.
     /// The last eligible sample holds through a section if the feed runs out.
-    init(segments: [TimelineSegment], frameDuration: CMTime, truncateAt: CMTime? = nil,
+    init(segments: [TimelineSegment], frameDuration: CMTime, sourceGaps: [CMTimeRange] = [],
+         truncateAt: CMTime? = nil,
          isAborted: @escaping () -> Bool = { false }, readSample: @escaping () throws -> Sample?) throws {
         guard Self.isExactTime(frameDuration), frameDuration > .zero else {
             throw LuttyError.message("Retimed picture requires a positive, exact output frame duration.")
@@ -63,7 +67,11 @@ final class RetimedPictureCursor {
             sourceEnd = segment.sourceEndTime
         }
 
+        guard sourceGaps.allSatisfy({ $0.isValid && !$0.isEmpty && Self.isExactTime($0.start) && Self.isExactTime($0.end) }) else {
+            throw LuttyError.message("Retimed picture source gaps need exact start and end times.")
+        }
         self.segments = segments
+        self.sourceGaps = sourceGaps.sorted { $0.start < $1.start }
         self.frameDuration = frameDuration
         end = min(editedEnd, truncateAt ?? editedEnd)
         self.isAborted = isAborted
@@ -93,7 +101,15 @@ final class RetimedPictureCursor {
                   requested >= (lastRequestedTime ?? .zero) else {
                 throw LuttyError.message("Retimed picture source time is invalid or moved backward.")
             }
-            let sample = try selectSample(at: requested, sectionStart: segment.sourceStartTime)
+            while sourceGapIndex < sourceGaps.count, sourceGaps[sourceGapIndex].end <= requested {
+                precedingGapEnd = max(precedingGapEnd, sourceGaps[sourceGapIndex].end)
+                sourceGapIndex += 1
+            }
+            let sample = if sourceGapIndex < sourceGaps.count, sourceGaps[sourceGapIndex].containsTime(requested) {
+                Optional<Sample>.none
+            } else {
+                try selectSample(at: requested, sectionStart: max(segment.sourceStartTime, precedingGapEnd))
+            }
             lastRequestedTime = requested
             frame = Frame(editedTime: editedTime, sourceTime: requested, sample: sample, sectionID: segment.sectionID)
         }

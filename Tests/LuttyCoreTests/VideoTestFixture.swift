@@ -9,7 +9,8 @@ func writeTestVideo(
     height: Int = 36,
     frameRate: FrameRate = .rate30,
     frameCount: Int = 30,
-    colorForFrame: @Sendable (Int) -> (UInt8, UInt8, UInt8) = { _ in (255, 255, 255) }
+    colorForFrame: @Sendable (Int) -> (UInt8, UInt8, UInt8) = { _ in (255, 255, 255) },
+    colorForPixel: (@Sendable (Int, Int, Int) -> (UInt8, UInt8, UInt8))? = nil
 ) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension == "mov" ? .mov : .mp4)
     let settings: [String: Any] = [
@@ -68,11 +69,12 @@ func writeTestVideo(
         CVPixelBufferLockBaseAddress(buffer, [])
         if let base = CVPixelBufferGetBaseAddress(buffer) {
             let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-            let (r, g, b) = colorForFrame(index)
+            let frameColor = colorForFrame(index)
             let ptr = base.assumingMemoryBound(to: UInt8.self)
             for y in 0..<height {
                 let row = ptr.advanced(by: y * bytesPerRow)
                 for x in 0..<width {
+                    let (r, g, b) = colorForPixel?(index, x, y) ?? frameColor
                     row[x * 4 + 0] = b
                     row[x * 4 + 1] = g
                     row[x * 4 + 2] = r

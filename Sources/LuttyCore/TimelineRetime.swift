@@ -1,11 +1,11 @@
 import CoreMedia
 
 /// Source time advanced per unit of edited time.
-struct RationalRate: Equatable, Sendable {
-    let numerator: Int32
-    let denominator: Int32
+public struct RationalRate: Equatable, Sendable {
+    public let numerator: Int32
+    public let denominator: Int32
 
-    init?(numerator: Int32, denominator: Int32) {
+    public init?(numerator: Int32, denominator: Int32) {
         guard numerator > 0, denominator > 0,
               Int64(numerator) * 10 >= Int64(denominator),
               Int64(numerator) <= Int64(denominator) * 16 else { return nil }
@@ -14,8 +14,8 @@ struct RationalRate: Equatable, Sendable {
         self.denominator = denominator / divisor
     }
 
-    var isUnit: Bool { numerator == denominator }
-    var value: Double { Double(numerator) / Double(denominator) }
+    public var isUnit: Bool { numerator == denominator }
+    public var value: Double { Double(numerator) / Double(denominator) }
 
     func sourceTime(at time: CMTime, editedStart: CMTime, sourceStart: CMTime) -> CMTime {
         TimelineTimeMath.offset(sourceStart, from: editedStart, to: time,
@@ -31,6 +31,35 @@ struct RationalRate: Equatable, Sendable {
 enum TimelineTimeMath {
     static func isTimelineTime(_ time: CMTime) -> Bool {
         time.isNumeric && time.timescale > 0 && time.epoch == 0
+    }
+
+    static func isExactTime(_ time: CMTime) -> Bool {
+        isTimelineTime(time) && !time.hasBeenRounded
+    }
+
+    /// Starts at the tick displayed at the supplied time and pins to the half-open output range.
+    static func steppedOutputTime(from time: CMTime, by frames: Int, end: CMTime, step: CMTime) -> CMTime? {
+        guard isTimelineTime(time), isExactTime(end), end > .zero,
+              isExactTime(step), step > .zero else { return nil }
+
+        func gridPosition(of time: CMTime) -> (index: UInt64, onGrid: Bool)? {
+            let product = UInt64(time.value).multipliedFullWidth(by: UInt64(step.timescale))
+            let scale = UInt64(time.timescale)
+            guard product.high < scale else { return nil }
+            let ticks = scale.dividingFullWidth(product)
+            let frame = UInt64(step.value)
+            return (ticks.quotient / frame, ticks.remainder == 0 && ticks.quotient % frame == 0)
+        }
+
+        guard let limit = gridPosition(of: end),
+              let cursor = gridPosition(of: min(max(time, .zero), end)) else { return nil }
+        let last = limit.onGrid ? limit.index - 1 : limit.index
+        let current = min(cursor.index, last)
+        let distance = UInt64(frames.magnitude)
+        let target = frames >= 0 ? current + min(distance, last - current) : current - min(distance, current)
+        let (ticks, overflow) = target.multipliedReportingOverflow(by: UInt64(step.value))
+        guard !overflow, let value = Int64(exactly: ticks) else { return nil }
+        return CMTime(value: value, timescale: step.timescale)
     }
 
     fileprivate static func gcd(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {

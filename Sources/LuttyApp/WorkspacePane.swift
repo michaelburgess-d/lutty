@@ -26,6 +26,7 @@ extension EnvironmentValues {
 
 struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
     @Environment(\.guidedTutorials) private var tutorials
+    @Environment(\.paletteJump) private var paletteJump
     @Environment(\.workspaceTrayInset) private var trayInset
     let width: CGFloat
     let page: Page
@@ -59,12 +60,8 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
             Rectangle().fill(LuttyTheme.divider).frame(height: 1)
                 .padding(.horizontal, LuttyTheme.paneInset)
             ScrollViewReader { proxy in
-                if let tutorials {
-                    inspectorScroll
-                        .modifier(TutorialAutoScroll(tutorials: tutorials, area: .inspector, proxy: proxy))
-                } else {
-                    inspectorScroll
-                }
+                inspectorScroll
+                    .modifier(InspectorAutoScroll(tutorials: tutorials, jump: paletteJump, proxy: proxy))
             }
             .frame(maxHeight: .infinity)
         }
@@ -81,6 +78,29 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .tutorialViewport(.inspector)
+    }
+}
+
+/// Scrolls the inspector to the current tutorial step and to the command palette's control, whichever exist.
+private struct InspectorAutoScroll: ViewModifier {
+    let tutorials: GuidedTutorials?
+    let jump: PaletteJumpModel?
+    let proxy: ScrollViewProxy
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        switch (tutorials, jump) {
+        case let (tutorials?, jump?):
+            content
+                .modifier(TutorialAutoScroll(tutorials: tutorials, area: .inspector, proxy: proxy))
+                .modifier(PaletteAutoScroll(jump: jump, proxy: proxy))
+        case let (tutorials?, nil):
+            content.modifier(TutorialAutoScroll(tutorials: tutorials, area: .inspector, proxy: proxy))
+        case let (nil, jump?):
+            content.modifier(PaletteAutoScroll(jump: jump, proxy: proxy))
+        case (nil, nil):
+            content
+        }
     }
 }
 

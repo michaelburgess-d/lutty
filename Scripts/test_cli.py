@@ -164,11 +164,13 @@ def grade_and_view(cli, root):
     cli.call("look", "preview", "Warm", warm, expected=("E_EXISTS", 1))
     cli.call("look", "preview", "Warm", root / "thumb.png", "--long-edge", 160)
     assert probe(root / "thumb.png")["width"] == 160
-    for page in ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "workflows", "settings"]:
+    for page in ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "settings"]:
         assert cli.call("view", "page", page)["page"] == page
         assert cli.call("grade", "show")["crop"] == "1:1"
+    # Workflows and Repeat are one page named "automation"; "workflows" and ⌘9 still reach it.
+    assert cli.call("view", "page", "workflows")["page"] == "automation"
     workflow_key = '{"key":"9","command":true}'
-    assert cli.call("ui", "action", "key", "--value", workflow_key)["state"]["page"] == "workflows"
+    assert cli.call("ui", "action", "key", "--value", workflow_key)["state"]["page"] == "automation"
     import_key = '{"key":"i","command":true,"shift":true}'
     assert cli.call("ui", "action", "key", "--value", import_key)["state"]["shortcutAction"] == "importMedia"
     render = root / "viewer.png"
@@ -379,7 +381,7 @@ def preview_and_tutorial(cli, root):
     def tutorial(*args, **kwargs):
         return cli.call("tutorial", *args, without_workspace=True, **kwargs)
 
-    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo"]
+    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo", "batch", "workflows", "unify"]
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -396,6 +398,20 @@ def preview_and_tutorial(cli, root):
     assert result["nextStep"]["action"] == "play"
     events.write_text(json.dumps(["unknown"]))
     tutorial("verify", "video", events, expected=("E_USAGE", 2))
+    batch = tutorial("show", "batch")
+    assert batch["title"] == "Edit Many at Once" and batch["stepCount"] == 6
+    assert [step["action"] for step in batch["steps"]] == [
+        "tab:batch", "select:2", "apply-kind:Enhance", "apply", "batch-preset:whatsapp-480p", "batch-export",
+    ]
+    assert batch["steps"][1]["samples"] == ["Lavender-Rec709", "Pacific-Arena-Cove-Stereo"]
+    assert batch["steps"][1]["page"] == "batch" and "samples" not in batch["steps"][0]
+    events.write_text(json.dumps([step["action"] for step in batch["steps"]]))
+    result = tutorial("verify", "batch", events)
+    assert result == {"guide": "batch", "complete": True, "completedSteps": 6, "totalSteps": 6, "ignoredEvents": 0}
+    events.write_text(json.dumps(["tab:batch", "apply", "select:2", "batch-export"]))
+    result = tutorial("verify", "batch", events)
+    assert not result["complete"] and result["completedSteps"] == 2 and result["ignoredEvents"] == 2
+    assert result["nextStep"]["action"] == "apply-kind:Enhance"
 
 
 def media_preview_layout(cli, root):
@@ -467,14 +483,14 @@ def media_preview_layout(cli, root):
     tray_keys = ("canvasHeight", "transportTop", "timelineTop", "filmstripHeight", "mediaSelectorTop",
                  "trayTop", "trayHeight")
     other_tabs = ("media", "looks", "picture", "audio", "text", "export",
-                  "batch", "generation", "automation", "workflows", "settings", "help")
+                  "batch", "generation", "automation", "settings", "help")
     cli.call("media", "select", clip)
     for page in other_tabs:
         assert cli.call("view", "page", page)["page"] == page
         tab = cli.call("view", "layout", "--width", 840, "--height", 700)
         assert tab["trayTransport"] == "clip" and tab["previewGallery"] == "grid", page
-        assert tab["traySelector"] == ("batchSelection" if page == "batch" else "choose"), page
-        assert tab["surface"] == ("page" if page in ("generation", "automation", "workflows", "settings", "help")
+        assert tab["traySelector"] == "choose", page
+        assert tab["surface"] == ("page" if page in ("generation", "automation", "settings", "help")
                                   else "stage"), page
         for key in tray_keys:
             assert tab[key] == video_grid[key], (page, key)
@@ -636,7 +652,6 @@ def visual(cli, root, app):
         "batch": bundled / "Extra/Lavender-Rec709.mp4",
         "generation": None,
         "automation": None,
-        "workflows": None,
         "settings": bundled / "Extra/Lavender-Rec709.mp4",
         "help": None,
     }
@@ -680,6 +695,11 @@ def command_palette(cli, root):
     assert actions == [{"id": "action:pictureTab", "kind": "action", "title": "Go to Picture",
                         "action": "Run", "enabled": True, "shortcut": "⌘3"}]
     assert cli.call("palette", "search", "", "--limit", "0", without_workspace=True) == []
+    controls = cli.call("palette", "search", "warmth", "--limit", "1", without_workspace=True)
+    assert controls[0]["id"] == "control:warmth" and not controls[0]["enabled"]
+    settings = cli.call("ui", "action", "palette", "--value", '{"query":"keyboard shortcuts","run":0}',
+                        without_workspace=True)["state"]
+    assert settings["page"] == "settings" and settings["paletteDestination"] == "setting:keyboardSettings"
     disabled = cli.call("palette", "search", "Split at Playhead", "--limit", "1", without_workspace=True)[0]
     assert disabled["id"] == "action:split" and not disabled["enabled"] and disabled["disabledReason"]
     cli.call("ui", "action", "palette", "--value", '{"query":"Split at Playhead","run":0}',
@@ -696,6 +716,10 @@ def command_palette(cli, root):
     palette = cli.call("ui", "action", "palette", "--value", '{"query":"Go to Picture","run":0}')["state"]
     shortcut = cli.call("ui", "action", "key", "--value", '{"key":"3","command":true}')["state"]
     assert palette == shortcut and palette["page"] == "picture"
+    control = cli.call("ui", "action", "palette", "--value", '{"query":"warmth","run":0}')["state"]
+    assert control["page"] == "looks" and control["paletteDestination"] == "control:warmth"
+    assert control["current"] == str(photo) and not control["history"]
+    cli.call("ui", "action", "palette", "--value", '{"query":"normalize loudness","run":0}', expected=("E_UI", 1))
     style = cli.call("ui", "action", "palette", "--value", '{"query":"Warm","run":0}')["state"]
     assert style["lookCommitted"] and style["committedLook"] == "warm" and style["history"]
     results = cli.call("palette", "search", "Palette Test Photo", "--limit", "1")
@@ -724,6 +748,11 @@ def manual_moments(cli, root):
     assert moment["fragments"] == [{"start": 0.25, "end": 1.25}]
     assert (moment["state"], moment["origin"], moment["label"]) == ("kept", "user", "Opening")
     assert str(clip) not in cli.call("workspace", "status")["decisions"]
+    cli.call("history", "undo", "--scope", "timeline")
+    assert cli.call("media", "moments", "list")["moments"] == []
+    cli.call("history", "redo")
+    assert cli.call("media", "moments", "list")["moments"] == [moment]
+    assert str(clip) not in cli.call("workspace", "status")["decisions"]
     before = digest(cli.workspace)
     listed = cli.call("media", "moments", "list", "--file", clip, "--state", "kept")["moments"]
     assert listed == [moment]
@@ -746,6 +775,9 @@ def manual_moments(cli, root):
     assert cli.call("media", "moments", "list")["moments"] == [adjusted]
     assert cli.call("media", "moments", "remove", moment_id)["removed"] == moment_id
     assert cli.call("media", "moments", "list")["moments"] == []
+    cli.call("history", "undo", "--scope", "timeline")
+    assert cli.call("media", "moments", "list")["moments"] == [adjusted]
+    cli.call("history", "redo")
     cli.call("media", "moments", "remove", moment_id, expected=("E_MOMENT", 1))
 
 

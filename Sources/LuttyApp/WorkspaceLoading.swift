@@ -85,8 +85,42 @@ extension Workspace {
         }
         if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
             page = .help
-            tutorials.begin(guide)
+            beginTutorial(guide)
         }
+    }
+
+    /// Starts a guided tutorial. Batch, Workflows and Unify work on several samples, which have to be in the library
+    /// for the tray, Batch's grid and the selection to reach them. The samples their selection steps name are added
+    /// first, and a library filter that would hide one is cleared. Single-file steps still open their example from
+    /// Media, so a sample named only by an `example` step is not added.
+    func beginTutorial(_ guide: TutorialGuide) {
+        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
+        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
+        let kinds = Set(guide.steps.map(\.action.kind))
+        // The steps say "Apply to 2" and "Export 2": an earlier selection must not be edited or exported with the
+        // samples.
+        if kinds.contains(.select) { clearSelection() }
+        if kinds.contains(.record) {
+            // The Record step needs the Record button, and its steps must not join a saved workflow left open.
+            pauseWorkflowRecording()
+            if automation.canEdit, !automation.unsaved, automation.draft.stepCount > 0 { automation.select(nil) }
+        }
+        tutorials.begin(guide)
+        guard !samples.isEmpty else { return }
+        let missing = samples.filter { !media.contains($0) }
+        if !missing.isEmpty { add(missing, preservingOrder: true) }
+        if libraryFiltersActive { clearLibraryFilters() }
+    }
+
+    /// Cancels the running tutorial and returns to Help. A recording the tutorial started on its sample is paused,
+    /// so later edits are not recorded unnoticed.
+    func cancelTutorial() {
+        let source = tutorials.run?.source
+        let records = tutorials.run?.guide.steps.contains { $0.action.kind == .record } == true
+        tutorials.cancel()
+        cancelCrop()
+        if records, let source, automation.recordingAsset == source { pauseWorkflowRecording() }
+        page = .help
     }
 
     func openExample(_ url: URL) {
@@ -144,14 +178,12 @@ extension Workspace {
                         snapshot.recentFolders = recentFolders.map(\.path)
                         scheduleLibraryWrite()
                     }
-                    mediaSelection = []
                     mediaDates = [:]
                     posterCache.clearEntries()
                     posters.reset()
                 }, completion: { [self] in
                     folderScan = nil
                     requestedFolder = nil
-                    if let selection { mediaSelection = [selection] }
                     scheduleFolderEnhance()
                     completion?()
                 })
@@ -201,21 +233,16 @@ extension Workspace {
         return true
     }
 
+    /// A click on a media tile in the tray, Media's catalogue or Batch's grid, or a keyboard move. A plain click shows
+    /// the file in the preview and never changes the selection. Command toggles the file's place in the selection
+    /// and leaves the preview alone. Shift adds every shown file from the last toggled one (or the current file)
+    /// and shows the clicked file, so Shift-arrow keys extend as they move.
     func chooseMedia(_ url: URL, modifiers: NSEvent.ModifierFlags) {
-        let visible = visibleMedia
-        if modifiers.contains(.shift), let anchor = selectionAnchor,
-           let start = visible.firstIndex(of: anchor), let end = visible.firstIndex(of: url) {
-            mediaSelection.formUnion(visible[min(start, end)...max(start, end)])
-            select(url, keepSelection: true)
+        if modifiers.contains(.shift) {
+            toggleSelection(url, extends: true)
+            select(url)
         } else if modifiers.contains(.command) {
-            if mediaSelection.contains(url) {
-                mediaSelection.remove(url)
-                if selection == url { select(visible.first(where: { mediaSelection.contains($0) }), keepSelection: true) }
-            } else {
-                mediaSelection.insert(url)
-                selectionAnchor = url
-                select(url, keepSelection: true)
-            }
+            toggleSelection(url, extends: false)
         } else {
             select(url)
         }
@@ -226,7 +253,7 @@ extension Workspace {
         return settings.look != nil || settings.styleLayers.contains(where: { $0.enabled && $0.styleKey != nil }) ||
             settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
             !settings.cropVariants.isEmpty || !settings.geometry.isIdentity ||
-            settings.picture != PictureAdjustments() ||
+            settings.picture != PictureAdjustments() || !settings.retouch.isEmpty ||
             !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
     }
 
@@ -594,11 +621,8 @@ extension Workspace {
         }
     }
 
-    func select(_ url: URL?, keepSelection: Bool = false) {
-        if !keepSelection {
-            mediaSelection = url.map { [$0] } ?? []
-            selectionAnchor = url
-        }
+    /// Shows `url` in the preview: it becomes the current file. The selection does not change.
+    func select(_ url: URL?) {
         guard selection != url else { return }
         let styleWarning = reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {
@@ -717,6 +741,7 @@ extension Workspace {
     func loadVideo(_ url: URL, startingAt: CMTime? = nil) {
         resetAudioPreview()
         previewLoadFailed = false
+        let timeline = grade.timeline
         let profile = LuttyProfiler.active
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "video")
         let preparingMatroska = MediaFormats.isMatroska(url)
@@ -727,9 +752,12 @@ extension Workspace {
             var outcome = "cancelled"
             defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
             do {
+                if preparingMatroska, timeline.hasRetimeEdits {
+                    throw LuttyError.message("Retimed playback does not support MKV input.")
+                }
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
-                let asset = prepared.makeAsset()
+                let asset = prepared.makeAsset(preciseTiming: timeline.hasRetimeEdits)
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                     throw LuttyError.message("This file has no video track.")
                 }
@@ -738,16 +766,35 @@ extension Workspace {
                 let sourceLength = try await asset.load(.duration)
                 let length = sourceLength.seconds
                 let rate = Double(try await track.load(.nominalFrameRate))
-                let timeline = grade.timeline
-                let editedAsset = try await timeline.asset(from: asset)
-                let playbackEnd = if startingAt != nil, timeline.changesPlayback {
-                    try await editedAsset.load(.duration)
+                let carrier = if timeline.hasRetimeEdits {
+                    try await RetimedPlaybackCarrier(original: asset, timeline: timeline)
+                } else { Optional<RetimedPlaybackCarrier>.none }
+                let item: AVPlayerItem
+                let playbackEnd: CMTime
+                var session: AudioEditing.PlaybackSession?
+                if let carrier {
+                    var startupAudio = grade.audio
+                    startupAudio.normalizeLoudness = false
+                    let initialTime = queuedSeek?.time ?? startingAt
+                        ?? TimelineEdits.roundedTime(captureTargetTime ?? 0)
+                    let playback = try await carrier.makePlayerItem(
+                        edits: startupAudio, startingAt: min(max(.zero, initialTime), carrier.duration)
+                    )
+                    item = playback.item
+                    session = playback.audioSession
+                    playbackEnd = carrier.duration
                 } else {
-                    sourceLength
+                    let editedAsset = try await timeline.asset(from: asset)
+                    item = AVPlayerItem(asset: editedAsset)
+                    item.audioTimePitchAlgorithm = .spectral
+                    playbackEnd = if startingAt != nil, timeline.changesPlayback {
+                        try await editedAsset.load(.duration)
+                    } else { sourceLength }
                 }
                 let descriptions = try await track.load(.formatDescriptions)
                 let pixelSettings = GradeEngine.videoPixelSettings(for: descriptions)
                 try Task.checkCancellation()
+                guard selection == url else { return }
                 preparedVideo = prepared
                 orientation = transform
                 let geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
@@ -758,11 +805,10 @@ extension Workspace {
                 videoFrameRate = rate.isFinite && rate > 0 ? rate : 30
                 sourceSize = geometry.bounds.size
                 sourceDurationTime = sourceLength
+                retimedCarrier = carrier
                 sourceDuration = length.isFinite ? max(0, length) : 0
-                duration = grade.timeline.duration(sourceDuration: sourceDuration)
+                duration = carrier?.duration.seconds ?? timeline.duration(sourceDuration: sourceDuration)
                 let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelSettings)
-                let item = AVPlayerItem(asset: editedAsset)
-                item.audioTimePitchAlgorithm = .spectral
                 item.add(output)
                 let pullDelegate = VideoOutputPullDelegate { [weak self] in
                     Task { @MainActor in self?.requestViewerRedraw() }
@@ -779,6 +825,12 @@ extension Workspace {
                         self.requestViewerRedraw()
                     }
                 }
+                if let session {
+                    audioPlaybackSession = session
+                    audioPlaybackItem = item
+                    reportAudioPreviewIssue(of: session, item: item)
+                }
+                updatePlayerMute()
                 player.replaceCurrentItem(with: item)
                 requestViewerRedraw()
                 outcome = "ready"

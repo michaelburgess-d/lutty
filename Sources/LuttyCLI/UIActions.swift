@@ -88,6 +88,8 @@ enum WorkspaceInteraction {
     case deleteOverlay(Int)
     case timelineCut(Double)
     case timelineDelete(TimelineDelete)
+    case detectShots
+    case acceptShotSplits
     case fullscreen(String)
     case previewDoubleClick
     case previewSingleClick
@@ -99,7 +101,7 @@ enum WorkspaceInteraction {
 
     var needsVideo: Bool {
         switch self {
-        case .scrub, .timelineCut, .timelineDelete: true
+        case .scrub, .timelineCut, .timelineDelete, .detectShots, .acceptShotSplits: true
         case .sequence(let steps): steps.contains(where: \.needsVideo)
         default: false
         }
@@ -128,11 +130,13 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let playhead: Double
     let playing: Bool
     let shortcutAction: String?
+    let paletteDestination: String?
     let styleLayers: [StyleLayerDecision]
     let overlayCount: Int
     let timelineDuration: Double?
     let moments: [Moment]?
     let selectedMomentID: UUID?
+    let shotSuggestions: [Double]?
     let history: [UIActionEdits.HistoryEntry]
     let previewMode: PreviewMode
     let previewGallery: PreviewGallery
@@ -155,7 +159,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var geometryDraft: PictureGeometry?
     private var draftFile: String?
     private var shortcutAction: ShortcutAction?
+    private var paletteDestination: PaletteDestination?
     private var selectedMoment: (file: String, id: UUID)?
+    private var selectionAnchor: String?
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
     /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
@@ -190,9 +196,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             crop: cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: cropDraft != nil,
             cropGeometry: geometryDraft,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
+            paletteDestination: paletteDestination?.entryID,
             styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) },
-            moments: moments.isEmpty ? nil : moments, selectedMomentID: selectedMomentID, history: edits.entries,
+            moments: moments.isEmpty ? nil : moments, selectedMomentID: selectedMomentID,
+            shotSuggestions: source.flatMap { edits.shotSuggestions(for: $0, in: state) }, history: edits.entries,
             previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.previewGallery ?? .filmstrip,
             cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
             unify: state.view.page == "unify" || reel.isChanged ? reel.snapshot : nil
@@ -201,6 +209,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
     mutating func perform(_ interaction: WorkspaceInteraction) async throws {
         committedStyle = false
+        paletteDestination = nil
         switch interaction {
         case .drop(let paths):
             previewLook = nil
@@ -242,6 +251,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if let time = try await edits.deleteSection(at: deletion.time, ripple: deletion.ripple ?? true, in: state) {
                 state.transport.time = time
             }
+        case .detectShots: try await edits.detectShots(in: state)
+        case .acceptShotSplits: try await edits.acceptShotSplits(in: state)
         case .fullscreen(let choice):
             let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)
             if show, state.current == nil { throw CLIError.usage("Select media before opening full-screen preview.") }
@@ -307,6 +318,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let matched = event.chords.compactMap { chord in
             shortcuts.matching(chord, in: scopes) { action in
                 if action == .enhance, enhanceUnavailableReason != nil { return false }
+                if action == .detectShots, shotDetectionUnavailableReason != nil { return false }
                 return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
             }
         }.first
@@ -327,17 +339,40 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.current != nil, state.view.page == "media" { state.view.navigate(to: "picture") }
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia:
             let files = state.filtered()
-            guard state.view.page == "media", !files.isEmpty else { return }
+            guard state.view.page == "media", let current = state.current,
+                  let index = files.firstIndex(of: current) else { return }
             let offset = matched == .previousMedia || matched == .extendPreviousMedia ? -1 : 1
-            let index = state.current.flatMap { files.firstIndex(of: $0) } ?? (offset > 0 ? -1 : files.count)
-            let target = min(files.count - 1, max(0, index + offset))
-            state.select([files[target]], extend: matched == .extendPreviousMedia || matched == .extendNextMedia)
-        case .selectVisible: state.select(state.filtered(), extend: true)
-        case .clearSelection: state.selected = []
+            let target = files[min(files.count - 1, max(0, index + offset))]
+            if matched == .extendPreviousMedia || matched == .extendNextMedia {
+                let selected = LibrarySelection.toggling(target, in: Set(state.selected), shown: files,
+                                                         anchor: selectionAnchor ?? current, extends: true)
+                state.selected = LibrarySelection.ordered(selected, shown: files, library: state.files)
+                selectionAnchor = target
+            }
+            state.activate(target)
+        case .selectVisible:
+            if state.view.page == "unify" {
+                try reel.perform(.add(state.files))
+            } else {
+                let selected = Set(state.selected)
+                state.selected.append(contentsOf: state.filtered().filter { !selected.contains($0) })
+            }
+        case .clearSelection:
+            if state.view.page == "unify" { try reel.perform(.clear) }
+            else {
+                state.selected = []
+                selectionAnchor = nil
+            }
         case .playPause: state.transport.playing.toggle()
         case .stop: state.transport.playing = false
         case .split:
             if let cut = try await edits.cut(at: state.transport.time, in: state) { state.transport.time = cut }
+        case .freezeFrame:
+            if let hold = try await edits.freeze(at: state.transport.time, in: state) {
+                state.transport.time = hold
+                state.transport.playing = false
+            }
+        case .detectShots: try await edits.detectShots(in: state)
         case .addMoment:
             if let file = state.current {
                 let id = try await edits.addMoment(at: state.transport.time, in: state)
@@ -421,7 +456,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
     func paletteResults(_ query: String, limit: Int) -> [PaletteEntry] {
         let actions = PaletteIndex.shortcutEntries(profile: shortcuts, disabledReason: shortcutUnavailableInPalette)
-        let tabs = shortcutPages.map { action, page in
+        // ⌘9's Go to Workflows (Alternate) opens the same page as ⌘8, so the page is listed once.
+        let tabs = shortcutPages.filter { $0.key != .workflowsTab }.map { action, page in
             PaletteEntry(id: "tab:\(page)", kind: .tab, title: String(action.title.dropFirst("Go to ".count)),
                          shortcutText: shortcuts.bindings(for: action).first?.display,
                          suggestedAction: "Open", shortcutAction: action)
@@ -452,8 +488,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             PaletteEntry(id: "textPreset:\(preset.rawValue)", kind: .textPreset, title: preset.title, suggestedAction: "Add",
                          disabledReason: "Available in the app")
         }
-        return PaletteIndex(entries: actions + tabs + stock + imported + media + folders + presets + text)
+        let selected = state.current.map { URL(fileURLWithPath: $0) }
+        let hasVideo = selected.map(GradeEngine.isVideo) ?? false
+        let controls = PaletteDestination.allCases.map {
+            $0.entry(hasSelection: selected != nil, isVideo: hasVideo)
+        }
+        return PaletteIndex(entries: actions + tabs + stock + imported + media + folders + presets + text + controls)
             .search(query, limit: limit)
+    }
+
+    private var shotDetectionUnavailableReason: String? {
+        guard let video = try? state.video(), !MediaFormats.isMatroska(video) else { return "Needs a native video clip" }
+        return nil
     }
 
     private var enhanceUnavailableReason: String? {
@@ -473,6 +519,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         switch action {
         case .enhance:
             return enhanceUnavailableReason
+        case .freezeFrame:
+            guard let file = try? state.video(), !MediaFormats.isMatroska(file) else { return "Needs a native video clip" }
+            return nil
+        case .detectShots: return shotDetectionUnavailableReason
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
              .markPick, .markReject, .clearMark, .autoFrame, .resetEdits,
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
@@ -502,10 +552,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let target = String(entry.id.dropFirst(entry.kind.rawValue.count + 1))
         switch entry.kind {
         case .tab: state.view.navigate(to: target)
+        case .control, .setting:
+            guard let destination = PaletteDestination(rawValue: target) else {
+                throw CLIError.failed("E_UI", "That palette destination is unavailable.")
+            }
+            paletteDestination = destination
+            state.view.navigate(to: destination.pageName)
         case .style:
             previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)
-        case .media: state.select([try state.item(target)])
+        case .media: state.activate(try state.item(target))
         case .recentFolder:
             previewLook = nil
             try state.open(target, recursive: false)
@@ -535,16 +591,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private let shortcutPages: [ShortcutAction: String] = [
         .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .audioTab: "audio", .textTab: "text",
         .exportTab: "export", .unifyTab: "unify", .batchTab: "batch", .generationTab: "generation", .automationTab: "automation",
-        .workflowsTab: "workflows", .settingsTab: "settings",
+        .workflowsTab: "automation", .settingsTab: "settings",
     ]
 
     private var shortcutScopes: Set<ShortcutScope> {
         let page = state.view.page == "looks" ? "styles" : state.view.page
-        var scopes: Set<ShortcutScope> = [.global]
+        var scopes: Set<ShortcutScope> = [.global, .browser]
         if let tab = ShortcutScope(rawValue: page) { scopes.insert(tab) }
-        if ["settings", "generation", "automation", "workflows", "help"].contains(page) { return scopes }
-        if page == "media" || page == "batch" || page == "unify" { scopes.insert(.browser) }
         if page == "unify" { return scopes }
+        if ["settings", "generation", "automation", "help"].contains(page) {
+            if (try? state.video()) != nil { scopes.insert(.video) }
+            return scopes
+        }
         if let current = state.current {
             scopes.insert(.asset)
             if GradeEngine.isVideo(URL(fileURLWithPath: current)) { scopes.insert(.video) }
@@ -631,6 +689,8 @@ extension AdditionalCommands {
         if action == "preview-double-click", command["value"] == nil { return .previewDoubleClick }
         if action == "preview-single-click", command["value"] == nil { return .previewSingleClick }
         if action == "toggle-media-grid", command["value"] == nil { return .toggleMediaGrid }
+        if action == "detect-shots", command["value"] == nil { return .detectShots }
+        if action == "accept-shot-splits", command["value"] == nil { return .acceptShotSplits }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
         return try uiInteraction(action: action, data: Data(value.utf8), command: command)
     }
@@ -638,6 +698,8 @@ extension AdditionalCommands {
     private static func uiInteraction(action: String, data: Data, command: Invocation) throws -> WorkspaceInteraction {
         let decoder = JSONDecoder()
         switch action {
+        case "detect-shots": return .detectShots
+        case "accept-shot-splits": return .acceptShotSplits
         case "drop":
             guard let paths = try? decoder.decode([String].self, from: data),
                   (1...MediaFiles.limit).contains(paths.count), paths.allSatisfy({ !$0.isEmpty }) else {

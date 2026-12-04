@@ -16,6 +16,8 @@ struct WorkspaceView: View {
     @MainActor private final class Navigation: ObservableObject {
         @Published var settingsSection = SettingsSection.keyboard
         @Published var windowNumber: Int?
+        /// The last palette jump whose Settings section was applied, so a resubscription does not reapply it.
+        var appliedJump: Int?
     }
 
     private var pasteSpecialRequest: Binding<EditClipboard.SpecialRequest?> {
@@ -78,11 +80,24 @@ struct WorkspaceView: View {
         .font(LuttyTheme.bodyFont)
         .luttyFormControls()
         .overlayPreferenceValue(TutorialTargetPreference.self) { targets in
-            TutorialCoach(workspace: workspace, anchors: targets)
+            ZStack {
+                TutorialCoach(workspace: workspace, anchors: targets)
+                PaletteHighlight(jump: workspace.paletteJump, anchors: targets, page: workspace.page,
+                                 selection: workspace.selection)
+            }
         }
         .overlay { CommandPaletteOverlay(workspace: workspace, palette: workspace.commandPalette) }
         .environmentObject(workspace)
         .environment(\.guidedTutorials, workspace.tutorials)
+        .environment(\.paletteJump, workspace.paletteJump)
+        .onReceive(workspace.paletteJump.$request) { request in
+            // A palette jump to a Settings entry opens that section, as choosing it in Settings does.
+            guard let request, request.id != navigation.appliedJump else { return }
+            navigation.appliedJump = request.id
+            if let section = request.destination.settingsSection, navigation.settingsSection != section {
+                navigation.settingsSection = section
+            }
+        }
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
         .background(PreviewWindowProbe(workspace: workspace) { window in
             navigation.windowNumber = window.windowNumber
@@ -148,8 +163,6 @@ struct WorkspaceView: View {
             }
         case .automation:
             AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
-        case .workflows:
-            WorkflowsPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
         case .help:
             TutorialPanel(workspace: workspace, paneWidth: inspectorWidth)
         default:
@@ -232,7 +245,7 @@ struct WorkspaceView: View {
         .optionTooltip(page.rawValue, detail: page.railDetail, placement: .left, action: page.shortcut)
         .accessibilityLabel(page.rawValue)
         .accessibilityAddTraits(active ? .isSelected : [])
-        .tutorialTarget(.tab(page))
+        .tutorialRailTarget(page, current: workspace.page, tutorials: workspace.tutorials)
     }
 
     @ViewBuilder private var editorControls: some View {
@@ -253,7 +266,7 @@ struct WorkspaceView: View {
             UnifyPanel(workspace: workspace, unify: workspace.unify)
         case .batch:
             BatchPanel(workspace: workspace)
-        case .generation, .automation, .workflows, .settings, .help:
+        case .generation, .automation, .settings, .help:
             EmptyView()
         }
     }

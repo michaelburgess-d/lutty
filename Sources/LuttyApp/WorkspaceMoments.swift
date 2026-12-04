@@ -16,18 +16,21 @@ extension Workspace {
 
     var canAddMoment: Bool {
         guard isVideo, sourceDurationTime.isNumeric, sourceDurationTime > .zero,
-              playhead >= 0, playhead < duration,
-              (try? grade.timeline.requireUnretimedPlayback()) != nil else { return false }
-        return TimelineSegment.containing(playhead, in: timelineSegments)?.isGap == false
+              playhead >= 0, playhead < duration, retimedCarrier?.isPictureGap(at: playhead) != true,
+              let segment = TimelineSegment.containing(playhead, in: momentSegments) else { return false }
+        return !segment.isGap && !segment.isFreeze
+    }
+
+    private var momentSegments: [TimelineSegment] {
+        retimedCarrier?.snappedSegments ?? grade.timeline.segments(sourceDuration: sourceDurationTime)
     }
 
     var momentLaneEntries: [MomentsLaneEntry] {
         guard hasMomentLane, let file = selection else { return [] }
+        let segments = momentSegments
         return clipMoments(for: file).moments.compactMap { moment in
-            guard moment.state != .dismissed,
-                  let projection = try? moment.projection(timeline: grade.timeline, sourceDuration: sourceDurationTime) else {
-                return nil
-            }
+            guard moment.state != .dismissed else { return nil }
+            let projection = moment.projection(segments: segments)
             let bounds = projection.editableBounds.map { $0.lowerBound.seconds...$0.upperBound.seconds }
             return MomentsLaneEntry(moment: moment, projection: projection, editableBounds: bounds)
         }
@@ -53,8 +56,7 @@ extension Workspace {
     func addMoment(at seconds: Double) {
         guard let file = selection, canAddMoment else { return }
         do {
-            let moment = try Moment.manual(at: momentEditedTime(seconds), timeline: grade.timeline,
-                                           sourceDuration: sourceDurationTime)
+            let moment = try Moment.manual(at: momentEditedTime(seconds), segments: momentSegments)
             var moments = clipMoments(for: file)
             try moments.upsert(moment)
             commitMoments(moments, for: file, label: "Add Moment")
@@ -70,7 +72,7 @@ extension Workspace {
         guard let original = moments.moments.first(where: { $0.id == id }) else { return }
         do {
             let adjusted = try original.adjusted(start: momentEditedTime(start), end: momentEditedTime(end),
-                                                 timeline: grade.timeline, sourceDuration: sourceDurationTime)
+                                                 segments: momentSegments)
             try moments.upsert(adjusted)
             commitMoments(moments, for: file, label: "Adjust Moment")
         } catch {
@@ -101,7 +103,7 @@ extension Workspace {
     }
 
     private func momentEditedTime(_ seconds: Double) -> CMTime {
-        for segment in grade.timeline.segments(sourceDuration: sourceDurationTime) {
+        for segment in momentSegments {
             if segment.startTime.seconds == seconds { return segment.startTime }
             if segment.endTime.seconds == seconds { return segment.endTime }
         }

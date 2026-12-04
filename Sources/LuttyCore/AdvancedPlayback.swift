@@ -6,6 +6,8 @@ import Foundation
 public actor VideoFrameTimeline {
     public let duration: Double
     public let fps: Double
+    package let durationTime: CMTime
+    private let outputFrameDuration: CMTime
     private let asset: AVURLAsset
     private let track: AVAssetTrack
     private let range: CMTimeRange
@@ -22,11 +24,11 @@ public actor VideoFrameTimeline {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw LuttyError.message("This file has no video track.")
         }
-        let duration = try await asset.load(.duration).seconds
-        let (nominalRate, range, segments, transform) = try await track.load(
-            .nominalFrameRate, .timeRange, .segments, .preferredTransform
+        let duration = try await asset.load(.duration)
+        let (nominalRate, range, segments, transform, minimum, scale) = try await track.load(
+            .nominalFrameRate, .timeRange, .segments, .preferredTransform, .minFrameDuration, .naturalTimeScale
         )
-        guard duration.isFinite, duration > 0, range.isValid, !range.isEmpty,
+        guard duration.isNumeric, duration > .zero, range.isValid, !range.isEmpty,
               range.start.isNumeric, range.end.isNumeric else {
             throw LuttyError.message("Video duration is unavailable.")
         }
@@ -39,8 +41,12 @@ public actor VideoFrameTimeline {
         self.edits = segments.filter { !$0.isEmpty }.map(\.timeMapping)
         self.geometry = geometry
         self.pixelSettings = pixelSettings
-        self.duration = duration
-        self.fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
+        self.duration = duration.seconds
+        self.durationTime = duration
+        let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
+        self.fps = fps
+        let nativeStep = ExportVideoSource.resolvedFrameDuration(minFrameDuration: minimum, timeScale: scale, fps: fps)
+        self.outputFrameDuration = FrameRate.resolve(sourceFPS: fps, acceptedRates: nil, frameDuration: nativeStep).rate.frameDuration
     }
 
     public static func load(from source: URL) async throws -> VideoFrameTimeline {
@@ -69,6 +75,54 @@ public actor VideoFrameTimeline {
     public func frame(at seconds: Double, input: InputProfile, longEdge: Int = .max) async throws -> VideoPreviewFrame {
         let time = try sampleTime(from: seconds, by: 0)
         return try decodeFrame(at: time, input: input, longEdge: longEdge)
+    }
+
+    package func retimedSegments(for timeline: TimelineEdits) async throws -> [TimelineSegment] {
+        // AVURLAsset tracks are read-only. The resolver loads metadata and creates its own sample cursors.
+        nonisolated(unsafe) let videoTrack = track
+        let segments = try await timeline.snappedSegments(sourceDuration: durationTime, track: videoTrack)
+        guard let end = segments.last?.endTime, end > .zero, !end.hasBeenRounded else {
+            throw LuttyError.message("The video has no exact retimed duration.")
+        }
+        return segments
+    }
+
+    package func retimedTime(from seconds: Double, by frames: Int, end: CMTime) -> CMTime? {
+        guard seconds.isFinite else { return nil }
+        let cursor = min(max(seconds, 0), end.seconds)
+        let time = TimelineEdits.roundedTime(cursor, scale: 1_000_000_000) + CMTime(value: 1, timescale: 1_000_000_000)
+        return retimedTime(from: time, by: frames, end: end)
+    }
+
+    func retimedTime(from time: CMTime, by frames: Int, end: CMTime) -> CMTime? {
+        return TimelineTimeMath.steppedOutputTime(from: time, by: frames, end: end, step: outputFrameDuration)
+    }
+
+    package func retimedFrame(at seconds: Double, segments: [TimelineSegment], input: InputProfile,
+                              longEdge: Int = .max) throws -> (image: CIImage, time: Double, isGap: Bool) {
+        guard let end = segments.last?.endTime,
+              let tick = retimedTime(from: seconds, by: 0, end: end),
+              let segment = TimelineSegment.containing(tick, in: segments) else {
+            throw LuttyError.message("The video has no retimed frame at this time.")
+        }
+        let black = CIImage(color: .black).cropped(to: geometry.bounds)
+        guard !segment.isGap, let sample = try displayedSample(at: segment.sourceTime(at: tick)),
+              sample >= segment.sourceStartTime else { return (black, tick.seconds, true) }
+        let frame = try decodeFrame(at: sample, input: input, longEdge: longEdge)
+        return (frame.image, tick.seconds, false)
+    }
+
+    func displayedSample(at source: CMTime) throws -> CMTime? {
+        guard range.containsTime(source), edits.isEmpty || edits.contains(where: { $0.target.containsTime(source) }) else {
+            return nil
+        }
+        let sample: CMTime
+        if let exact = sampleInEdits(at: source, by: 0) {
+            sample = exact
+        } else {
+            sample = try sampleTime(from: source.seconds, by: 0)
+        }
+        return sample <= source ? sample : nil
     }
 
     private func sampleTime(from seconds: Double, by frames: Int) throws -> CMTime {

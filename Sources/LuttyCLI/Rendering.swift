@@ -160,12 +160,24 @@ enum Playback {
 
     private static func playEdited(_ source: URL, from start: Double, rate: Double, seconds: Double,
                                    edits: TimelineEdits) async throws -> Result {
-        try edits.requireUnretimedPlayback()
-        let info = try await GradeEngine.videoInfo(source)
-        let duration = edits.duration(sourceDuration: info.duration)
+        let frames = edits.hasRetimeEdits ? try await VideoFrameTimeline.load(from: source) : nil
+        let resolved = try await frames?.retimedSegments(for: edits)
+        let (duration, fps, sourceDuration): (Double, Double, Double)
+        if let frames, let end = resolved?.last?.end {
+            guard !MediaFormats.isMatroska(source) else {
+                throw CLIError.failed("E_PLAYBACK", "Retimed playback does not support MKV input.")
+            }
+            duration = end
+            fps = min(30, await frames.fps)
+            sourceDuration = await frames.duration
+        } else {
+            let info = try await GradeEngine.videoInfo(source)
+            duration = edits.duration(sourceDuration: info.duration)
+            fps = min(30, info.fps)
+            sourceDuration = info.duration
+        }
         let origin = min(duration, max(0, start))
         let boundary = rate < 0 ? 0 : duration
-        let fps = min(30, info.fps)
         let scrubber = VideoScrubber(source: source, longEdge: 640)
         let began = ContinuousClock.now
         var times: [Double] = []
@@ -174,7 +186,9 @@ enum Playback {
             let elapsed = min(seconds, Double(frame) / fps)
             try await Task.sleep(until: began.advanced(by: .seconds(elapsed)), clock: .continuous)
             position = min(duration, max(0, origin + rate * elapsed))
-            if let sourceTime = edits.sourceTime(at: position, sourceDuration: info.duration) {
+            if let frames, let resolved {
+                _ = try await frames.retimedFrame(at: position, segments: resolved, input: .display, longEdge: 640)
+            } else if let sourceTime = edits.sourceTime(at: position, sourceDuration: sourceDuration) {
                 _ = try await scrubber.frame(at: sourceTime, precision: .exact)
             }
             _ = append(position, rate: rate, to: &times)

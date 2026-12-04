@@ -14,6 +14,7 @@ struct UIActionEdits {
     private var grades: [URL: Grade] = [:]
     private var momentsByFile: [URL: ClipMoments] = [:]
     private var lengths: [URL: Double] = [:]
+    private var shotDetection: (file: URL, fingerprint: SourceFingerprint, duration: CMTime, times: [CMTime])?
 
     var entries: [HistoryEntry] {
         history.entries.map { .init(sequence: $0.sequence, scope: $0.scope.rawValue,
@@ -106,6 +107,63 @@ struct UIActionEdits {
         return cut.time.seconds
     }
 
+    mutating func freeze(at time: Double, in state: WorkspaceState) async throws -> Double? {
+        let file = try state.video()
+        guard !MediaFormats.isMatroska(file) else { return nil }
+        let frames = try await VideoFrameTimeline.load(from: file)
+        let duration = await frames.durationTime
+        lengths[file] = duration.seconds
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        guard let hold = try await next.timeline.insertFreezeFrame(
+            atEditedTime: TimelineEdits.roundedTime(time, scale: 1_000_000_000),
+            duration: CMTime(value: 2, timescale: 1), sourceDuration: duration, using: frames
+        ), let freeze = try await frames.retimedSegments(for: next.timeline).first(where: { $0.id == hold }) else { return nil }
+        guard record(file, previous: previous, next: next, label: "Insert Freeze Frame", scope: .timeline) else { return nil }
+        return freeze.start
+    }
+
+    func shotSuggestions(for file: URL, in state: WorkspaceState) -> [Double]? {
+        guard let shotDetection, shotDetection.file == file, let grade = try? grade(for: file, in: state) else { return nil }
+        let clips = grade.timeline.segments(sourceDuration: shotDetection.duration).filter { !$0.isGap && !$0.isFreeze }
+        return shotDetection.times.compactMap { time in
+            clips.contains { $0.sourceStartTime < time && time < $0.sourceEndTime } ? time.seconds : nil
+        }
+    }
+
+    mutating func detectShots(in state: WorkspaceState) async throws {
+        let file = try state.video()
+        guard let fingerprint = SourceFingerprint(file) else {
+            throw CLIError.failed("E_MEDIA", "The source video is unavailable.")
+        }
+        let result = try await ShotDetection.detect(file, cache: nil)
+        try Task.checkCancellation()
+        guard SourceFingerprint(file) == fingerprint else {
+            throw CLIError.failed("E_MEDIA", "The source video changed during shot detection.")
+        }
+        lengths[file] = result.sourceDuration.seconds
+        shotDetection = (file, fingerprint, result.sourceDuration, result.boundaries.map(\.sourceTime))
+    }
+
+    mutating func acceptShotSplits(in state: WorkspaceState) async throws {
+        let file = try state.video()
+        guard let shotDetection, shotDetection.file == file,
+              SourceFingerprint(file) == shotDetection.fingerprint else {
+            throw CLIError.failed("E_UI", "Detect shots for the current source before accepting splits.")
+        }
+        let frames = try await VideoFrameTimeline.load(from: file)
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        let splits = try await next.timeline.applySplits(atSourceTimes: shotDetection.times, using: frames)
+        guard SourceFingerprint(file) == shotDetection.fingerprint else {
+            throw CLIError.failed("E_MEDIA", "The source video changed before the shot splits were applied.")
+        }
+        let accepted = splits.count { $0.sectionID != nil }
+        if accepted > 0 {
+            record(file, previous: previous, next: next, label: "Accept \(accepted) Shot Splits", scope: .timeline)
+        }
+    }
+
     mutating func deleteSection(at time: Double, ripple: Bool, in state: WorkspaceState) async throws -> Double? {
         let file = try state.video()
         let length: Double
@@ -126,10 +184,10 @@ struct UIActionEdits {
 
     mutating func addMoment(at seconds: Double, in state: WorkspaceState) async throws -> UUID {
         let file = try state.video()
-        let duration = try await GradeEngine.videoDuration(file)
         let grade = try grade(for: file, in: state)
         let time = CMTime(seconds: seconds, preferredTimescale: 30_000_000)
-        let moment = try Moment.manual(at: time, timeline: grade.timeline, sourceDuration: duration)
+        let segments = try await momentSegments(for: file, timeline: grade.timeline)
+        let moment = try Moment.manual(at: time, segments: segments)
         let before = moments(for: file, in: state)
         var after = before
         try after.upsert(moment)
@@ -150,11 +208,11 @@ struct UIActionEdits {
 
     func navigationMoment(from playhead: Double, forward: Bool, in state: WorkspaceState) async throws -> (id: UUID, time: Double)? {
         let file = try state.video()
-        let duration = try await GradeEngine.videoDuration(file)
         let timeline = try grade(for: file, in: state).timeline
+        let segments = try await momentSegments(for: file, timeline: timeline)
         var closest: (id: UUID, time: Double)?
         for moment in moments(for: file, in: state).moments where moment.state != .dismissed {
-            let projection = try moment.projection(timeline: timeline, sourceDuration: duration)
+            let projection = moment.projection(segments: segments)
             guard let time = (projection.fragments.first?.lowerBound ?? projection.time)?.seconds else { continue }
             let offset = forward ? time - playhead : playhead - time
             guard offset > 0.05 else { continue }
@@ -162,6 +220,14 @@ struct UIActionEdits {
             closest = (moment.id, time)
         }
         return closest
+    }
+
+    private func momentSegments(for file: URL, timeline: TimelineEdits) async throws -> [TimelineSegment] {
+        if timeline.hasRetimeEdits {
+            let frames = try await VideoFrameTimeline.load(from: file)
+            return try await frames.retimedSegments(for: timeline)
+        }
+        return try await timeline.segments(sourceDuration: GradeEngine.videoDuration(file))
     }
 
     private mutating func recordMoments(_ file: URL, grade: Grade, before: ClipMoments, after: ClipMoments, label: String) {
