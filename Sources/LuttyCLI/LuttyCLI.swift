@@ -43,9 +43,10 @@ struct LuttyCLI {
                     "unifyStyles": UnifyStyle.allCases.map { ["id": $0.rawValue, "title": $0.title, "icon": $0.icon] }]])
                 return
             }
-            let key = args.first == "style" ? (["look"] + args.dropFirst().prefix(1)).joined(separator: " ")
-                : args.prefix(2).joined(separator: " ")
-            if let spec = Command.all.first(where: { $0.id == key }) {
+            let key = args.prefix(2).joined(separator: " ")
+            let legacyStyleAlias = args.first == "style" ? "look " + (args.dropFirst().first ?? "") : nil
+            if let spec = Command.all.first(where: { $0.id == key })
+                ?? Command.all.first(where: { $0.id == legacyStyleAlias }) {
                 if args.dropFirst(2) == ["--help"] { print(spec.usage); return }
                 let invocation = try Invocation(spec, tokens: args.dropFirst(2))
                 if spec.status == "planned" { throw CLIError.pending(spec.id.replacingOccurrences(of: " ", with: ".")) }

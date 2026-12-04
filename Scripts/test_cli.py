@@ -135,6 +135,11 @@ def grade_and_view(cli, root):
     assert cli.call("look", "list", "--search", "oo")[0]["title"] == "Cool"
     assert cli.call("style", "inspect", "Warm")["path"] == str(WARM)
     assert cli.call("style", "inspect", "mono")["title"] == "Mono"
+    methods = cli.call("style", "methods")
+    assert methods["default"] == "balanced"
+    assert {m["id"] for m in methods["methods"]} == {"balanced", "subtle", "levels"}
+    measured = cli.call("style", "auto", "--method", "subtle", "--controls", "exposure", "--dry-run")
+    assert measured["method"] == "subtle" and measured["files"] == [str(CHART)]
     assert cli.call("view", "page", "styles")["page"] == "looks"
     bad = root / "bad.cube"
     bad.write_text("LUT_3D_SIZE 3\n0 0 0\n")
