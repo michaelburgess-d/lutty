@@ -19,6 +19,8 @@ The package built from the code at `8588b15` passed strict signing. Thirteen end
 
 All 15 signed-package content captures succeeded, covering all 13 tabs, two Generation modes and a still. Inspection shows a decoded Batch frame, visible text selection handles, loaded style thumbnails and the Generation action row above the tray. Each capture used a separate window. See `rendered-editor-captures-5nyp3qvh/`.
 
+The built CLI at `7260074` measured a 3.8 s soundtrack loop in a 5 s movie with two native-rate audio tracks. Two fresh processes produced identical plans. Across two loop boundaries, 18 planned beats followed the decoded clicks in a 9.708 s MP4 with 1.26 ms maximum variation around the measured 11.88 ms analysis offset. See `cli-loop-edges-zxlhj29r/summary.json`.
+
 <details>
 <summary>Earlier checkpoints and measurements, in execution order</summary>
 
