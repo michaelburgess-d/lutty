@@ -76,7 +76,7 @@ def preset_library(root, name, cube):
 
 def workspace(cli, root, name):
     from test_cli import CLI
-    return CLI(cli.binary, root / f"{name}.json")
+    return CLI(cli.binary, root / f"{name}-workspace.json")
 
 
 def target_crop_variants(cli, root):
@@ -134,7 +134,7 @@ def creative_slot_scene_exposure(cli, root):
     exposure_style(style)
     cli.call("workspace", "init")
     cli.call("media", "add", clip)
-    cli.call("grade", "input", "slog3Cine")
+    cli.call("grade", "input", "slog3-cine")
     cli.call("grade", "auto", "off")
     cli.call("look", "import", style)
     cli.call("look", "select", style, "--strength", "0.5")
