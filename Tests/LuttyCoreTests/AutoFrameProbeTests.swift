@@ -249,3 +249,55 @@ func autoFrameProbe() throws {
     try out.write(toFile: directory + "/probe.txt", atomically: true, encoding: .utf8)
     try ("{" + overlays.joined(separator: ",\n") + "}").write(toFile: directory + "/overlays.json", atomically: true, encoding: .utf8)
 }
+
+/// Level accuracy at known tilts on the generated scenes, for `Scripts/autoframe-level-accuracy.sh`, which runs one
+/// scene per process under its own deadline and summarises the rows. Writes one tab-separated row per analysis.
+/// Runs only when LUTTY_AUTOFRAME_LEVEL names the output file. Optional settings: LUTTY_AUTOFRAME_ONLY (comma-separated
+/// scenes), LUTTY_AUTOFRAME_TILTS (comma-separated degrees), LUTTY_AUTOFRAME_LIMIT (seconds, checked before every
+/// analysis) and LUTTY_AUTOFRAME_CUES=none (measured lines only, without Vision).
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(4)),
+      .enabled(if: ProcessInfo.processInfo.environment["LUTTY_AUTOFRAME_LEVEL"] != nil))
+func autoFrameLevelAccuracy() throws {
+    let environment = ProcessInfo.processInfo.environment
+    guard let output = environment["LUTTY_AUTOFRAME_LEVEL"] else { return }
+    let only = environment["LUTTY_AUTOFRAME_ONLY"].map { Set($0.split(separator: ",").map(String.init)) }
+    let tilts = (environment["LUTTY_AUTOFRAME_TILTS"] ?? "0,0.5,-0.5,1,-2,3,5,-8,-12")
+        .split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+    let limit = min(220, max(1, Int(environment["LUTTY_AUTOFRAME_LIMIT"] ?? "") ?? 180))
+    let linesOnly = environment["LUTTY_AUTOFRAME_CUES"] == "none"
+    let deadline = ContinuousClock.now + .seconds(limit)
+    let engine = GradeEngine()
+    var rows = ["scene\ttilt\tsuggested\terror\toutcome\tms\tsummary"]
+    var stopped = false
+    scenes: for scene in ProbeScene.allCases where only?.contains(scene.rawValue) ?? true {
+        for tilt in tilts {
+            guard ContinuousClock.now < deadline else {
+                stopped = true
+                break scenes
+            }
+            let image = ProbeFixture.image(scene, tilt: tilt, width: 360, height: 240)
+            let started = ContinuousClock.now
+            let advice = engine.frameAdvice(for: image, grade: Grade(), mode: .level, cues: linesOnly ? FrameCues.none : nil)
+            let milliseconds = (ContinuousClock.now - started) / .milliseconds(1)
+            // The scene is turned counter-clockwise by `tilt`, so a correct straighten is `-tilt`.
+            let outcome: String
+            let suggested: Double
+            if let suggestion = advice.suggestion {
+                outcome = "levelled"
+                suggested = suggestion.geometry.straighten
+            } else if advice.summary.contains("already level") {
+                outcome = "claimedLevel"
+                suggested = 0
+            } else {
+                outcome = "abstained"
+                suggested = .nan
+            }
+            let error = suggested + tilt
+            rows.append([scene.rawValue, String(format: "%g", tilt), String(format: "%.2f", suggested), String(format: "%.2f", error),
+                         outcome, String(format: "%.0f", milliseconds), advice.summary.replacingOccurrences(of: "\t", with: " ")]
+                .joined(separator: "\t"))
+        }
+    }
+    if stopped { rows.append("# stopped at the \(limit) s limit") }
+    try (rows.joined(separator: "\n") + "\n").write(toFile: output, atomically: true, encoding: .utf8)
+}

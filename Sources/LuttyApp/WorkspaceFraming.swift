@@ -16,10 +16,12 @@ extension Workspace {
         if cropPreset != grade.crop { cropPreset = grade.crop }
         cropRegion.geometry = grade.geometry
         cropRegion.customRatio = grade.customCropRatio
+        if cropRegion.variants != grade.cropVariants { cropRegion.variants = grade.cropVariants }
         if cropRegion.rect != rectangle { cropRegion.rect = rectangle }
         cropDragStart = nil
         cropRegion.endInteraction()
         autoFrameUndo = nil
+        autoFrameResult = nil
         if playing { togglePlayback() }
         cropEditing = true
     }
@@ -31,8 +33,12 @@ extension Workspace {
         let savedRatio = grade.crop == .custom ? grade.customCropRatio : nil
         return cropPreset != grade.crop || draftRatio != savedRatio ||
             cropRegion.rect != grade.normalizedCrop(for: sourceSize) ||
-            cropRegion.geometry.normalized != grade.geometry.normalized
+            cropRegion.geometry.normalized != grade.geometry.normalized ||
+            cropRegion.variants != grade.cropVariants
     }
+
+    /// Saved crops as the Picture page shows them: the draft's while the canvas is open.
+    var activeCropVariants: [String: CGRect] { cropEditing ? cropRegion.variants : grade.cropVariants }
 
     /// Whether resizing the draft keeps its aspect ratio.
     var cropAspectLocked: Bool {
@@ -48,7 +54,7 @@ extension Workspace {
             }
             let variantKey = preset == .custom
                 ? cropRegion.customRatio.map(FrameCrop.formatRatio) : preset.rawValue
-            if let key = variantKey, let saved = grade.cropVariants[key], CropGeometry.isValid(saved) {
+            if let key = variantKey, let saved = cropRegion.variants[key], CropGeometry.isValid(saved) {
                 cropRegion.rect = activeFraming.fit(saved)
             } else {
                 var centered = Grade()
@@ -93,7 +99,15 @@ extension Workspace {
             settings.customCropRatio = cropPreset == .custom ? cropRegion.customRatio : nil
             settings.geometry = normalizedGeometry
             settings.cropRectangle = cropRegion.rect
-            grade = settings
+            // Saved crops follow the draft's turns and flips, so they are committed, undone and redone with it.
+            settings.cropVariants = cropRegion.variants
+            if let mode = replayableAutoFrameMode() {
+                recordedAutoFrameMode = mode
+                edit("Auto Frame", scope: .picture, grade: settings)
+                recordedAutoFrameMode = nil
+            } else {
+                grade = settings
+            }
         }
         cancelCrop()
     }
@@ -101,10 +115,39 @@ extension Workspace {
     func cancelCrop() {
         stopAutoFrame()
         autoFrameUndo = nil
+        autoFrameResult = nil
         cropDragStart = nil
         cropRegion.endInteraction()
         geometryDragging = false
         cropEditing = false
+        // A draft-only RAW lens change is discarded with the draft, so show the saved setting again.
+        refreshRawLensPreview()
+    }
+
+    /// The Auto Frame mode to record for Apply, when the draft is exactly an Auto Frame suggestion made from the
+    /// saved framing. Then a workflow reanalyses each target instead of copying this asset's numbers. A crop
+    /// adjusted by hand after the suggestion, or a suggestion made on top of an unsaved turn, flip or
+    /// correction, is recorded as the numbers it ended with.
+    private func replayableAutoFrameMode() -> AutoFrameMode? {
+        guard let applied = autoFrameResult, let before = autoFrameUndo else { return nil }
+        let draft = currentDraftGrade()
+        guard draft.crop == applied.draft.crop, draft.customCropRatio == applied.draft.customCropRatio,
+              draft.geometry.normalized == applied.draft.geometry.normalized,
+              draft.cropRectangle == applied.draft.cropRectangle, draft.cropVariants == applied.draft.cropVariants else {
+            return nil
+        }
+        // The suggestion must have started from the saved geometry and saved crops, and from either the saved
+        // rectangle or the default rectangle for the chosen shape, which is where a replay starts too.
+        var fresh = Grade()
+        fresh.crop = before.crop
+        fresh.customCropRatio = before.customCropRatio
+        fresh.geometry = before.geometry
+        let startingRect = before.cropRectangle
+        guard before.geometry.normalized == grade.geometry.normalized, before.cropVariants == grade.cropVariants,
+              startingRect == grade.normalizedCrop(for: sourceSize) || startingRect == fresh.normalizedCrop(for: sourceSize) else {
+            return nil
+        }
+        return applied.mode
     }
 
     func saveCurrentCropVariant() {
@@ -119,13 +162,22 @@ extension Workspace {
         }
         let rect = cropEditing ? cropRegion.rect : grade.normalizedCrop(for: sourceSize)
         guard CropGeometry.isValid(rect) else { return }
+        if cropEditing {
+            cropRegion.variants[key] = rect
+            // A crop saved under an unapplied turn, flip or correction is in the draft's coordinates, so it waits
+            // for Apply. Escape discards it with the draft.
+            guard cropRegion.geometry.normalized == grade.geometry.normalized else {
+                reportCrop("Saved the \(key) crop. Apply to keep it with the new geometry.")
+                return
+            }
+        }
         var settings = grade
         settings.cropVariants[key] = rect
         edit("Save \(key) Crop Variant", scope: .picture, grade: settings)
     }
 
     func selectCropVariant(_ key: String) {
-        guard let rect = grade.cropVariants[key], CropGeometry.isValid(rect) else { return }
+        guard let rect = activeCropVariants[key], CropGeometry.isValid(rect) else { return }
         if !cropEditing { beginCrop() }
         if let preset = FrameCrop(rawValue: key) {
             cropPreset = preset
@@ -283,6 +335,7 @@ extension Workspace {
             autoFrameUndo = settings
             cropRegion.geometry = suggestion.geometry
             cropRegion.rect = activeFraming.fit(suggestion.rectangle)
+            autoFrameResult = (mode, currentDraftGrade())
             reportCrop("\(suggestion.reason). Apply to keep it, or Undo to go back.")
         }
     }
@@ -301,13 +354,16 @@ extension Workspace {
     func revertAutoFrameSuggestion() -> Bool {
         guard cropEditing, let before = autoFrameUndo else { return false }
         autoFrameUndo = nil
+        autoFrameResult = nil
         stopAutoFrame()
         cropDragStart = nil
         cropRegion.endInteraction()
         cropPreset = before.crop
         cropRegion.customRatio = before.customCropRatio
         cropRegion.geometry = before.geometry
+        cropRegion.variants = before.cropVariants
         cropRegion.rect = activeFraming.fit(before.cropRectangle ?? before.normalizedCrop(for: sourceSize))
+        refreshRawLensPreview()
         reportCrop("Restored the crop from before Auto Frame.")
         return true
     }
@@ -324,6 +380,7 @@ extension Workspace {
             settings.customCropRatio = cropPreset == .custom ? cropRegion.customRatio : nil
             settings.geometry = cropRegion.geometry
             settings.cropRectangle = cropRegion.rect
+            settings.cropVariants = cropRegion.variants
         }
         return settings
     }
@@ -333,9 +390,22 @@ extension Workspace {
             cropPreset = settings.crop
             cropRegion.customRatio = settings.customCropRatio
             cropRegion.geometry = settings.geometry
+            cropRegion.variants = settings.cropVariants
             cropRegion.rect = settings.normalizedCrop(for: sourceSize)
+            refreshRawLensPreview()
             return
         }
         edit(label, scope: .picture, grade: settings)
+    }
+
+    /// Develops a RAW still again when the RAW lens profile setting on show differs from the one it was developed
+    /// with, so toggling the profile in the draft shows its effect before Apply, and Auto Frame measures the same
+    /// pixels the draft shows.
+    func refreshRawLensPreview() {
+        guard !switchingMedia, let selection, !isVideo, selection.pathExtension.lowercased() == "arw" else { return }
+        let wanted = activeGeometry.rawLensCorrection
+        guard stillLensCorrection != nil, stillLensCorrection != wanted else { return }
+        loadTask?.cancel()
+        loadStill(selection, lensCorrection: wanted)
     }
 }

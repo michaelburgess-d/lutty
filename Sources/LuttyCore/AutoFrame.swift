@@ -25,6 +25,9 @@ public struct FrameAdvice: Sendable {
     public var summary: String
     /// Size of the analysed frame. Only its proportions are meaningful.
     var sourceSize = CGSize.zero
+    /// Every head this frame protects, as the corners of its box normalized to the analysed source.
+    /// A clip-wide choice is checked against the heads of every sampled frame.
+    var protectedHeads: [[CGPoint]] = []
 }
 
 /// What Vision reports about a frame, in coordinates normalized to it from the lower left.
@@ -41,15 +44,33 @@ struct FrameCues: Sendable {
 
     static let none = FrameCues()
 
+    enum Detection: Hashable, Sendable {
+        case horizon, faces, people, saliency
+    }
+
+    /// What each mode asks Vision for. Every mode looks for people as well as faces: someone facing away
+    /// still has a head that a crop must keep.
+    static func detections(for mode: AutoFrameMode) -> Set<Detection> {
+        switch mode {
+        case .auto: [.horizon, .faces, .people, .saliency]
+        case .level: [.horizon, .faces, .people]
+        case .frame: [.faces, .people]
+        case .compose: [.faces, .people, .saliency]
+        }
+    }
+
     static func detect(in image: CIImage, mode: AutoFrameMode, context: CIContext) -> FrameCues {
         let horizon = VNDetectHorizonRequest()
         let faces = VNDetectFaceRectanglesRequest()
         let people = VNDetectHumanRectanglesRequest()
         people.upperBodyOnly = false
         let saliency = VNGenerateAttentionBasedSaliencyImageRequest()
-        var requests: [VNRequest] = mode == .level ? [horizon, faces] : [faces, people]
-        if mode == .auto { requests.append(horizon) }
-        if mode == .auto || mode == .compose { requests.append(saliency) }
+        let wanted = detections(for: mode)
+        var requests: [VNRequest] = []
+        if wanted.contains(.faces) { requests.append(faces) }
+        if wanted.contains(.people) { requests.append(people) }
+        if wanted.contains(.horizon) { requests.append(horizon) }
+        if wanted.contains(.saliency) { requests.append(saliency) }
         try? VNImageRequestHandler(ciImage: image, options: [.ciContext: context]).perform(requests)
         var cues = FrameCues()
         // Vision reports the rotation that levels the picture, so the scene's tilt is its opposite.
@@ -289,17 +310,36 @@ private struct EdgeField {
         }
         guard findBorders else { return (level, [], []) }
         // Lines in the outer 45% of the frame on each side, strongest first.
+        // Written as plain loops with explicit types: the chained closures this replaces took the type checker
+        // over two seconds.
         func candidates(low: Bool) -> [(tilt: Double, rho: Double, rising: Bool)] {
-            let reach = Int((0.05 * Double(depth)).rounded()), edge = depth / 2
-            let range = low ? (radius - edge)...(radius - reach) : (radius + reach)...(radius + edge)
-            var picks = [Int]()
-            let order = (0..<2).flatMap { half in range.map { $0 + half * bins } }
-                .filter { $0 % bins >= 1 && $0 % bins < bins - 1 && strongest[$0] >= 6 }
-                .sorted { strongest[$0] > strongest[$1] }
-            for index in order where picks.count < 3 {
-                if picks.allSatisfy({ abs($0 % bins - index % bins) >= 4 }) { picks.append(index) }
+            let reach: Int = Int((0.05 * Double(depth)).rounded())
+            let edge: Int = depth / 2
+            let lower: Int = low ? radius - edge : radius + reach
+            let upper: Int = low ? radius - reach : radius + edge
+            var order: [Int] = []
+            if lower <= upper {
+                for half in 0..<2 {
+                    for bin in lower...upper {
+                        let index: Int = bin + half * bins
+                        let local: Int = index % bins
+                        if local >= 1 && local < bins - 1 && strongest[index] >= 6 { order.append(index) }
+                    }
+                }
             }
-            return picks.map { (strongestTilt[$0], Double($0 % bins - radius), $0 >= bins) }
+            order.sort { (a: Int, b: Int) -> Bool in strongest[a] > strongest[b] }
+            var picks: [Int] = []
+            for index in order where picks.count < 3 {
+                var separate = true
+                for pick in picks where abs(pick % bins - index % bins) < 4 { separate = false }
+                if separate { picks.append(index) }
+            }
+            var lines: [(tilt: Double, rho: Double, rising: Bool)] = []
+            for index in picks {
+                let rho: Double = Double(index % bins - radius)
+                lines.append((tilt: strongestTilt[index], rho: rho, rising: index >= bins))
+            }
+            return lines
         }
         return (level, candidates(low: true), candidates(low: false))
     }
@@ -593,6 +633,8 @@ private func composedCrop(points: [(point: CGPoint, weight: Double)], heads: [CG
     var bestScore = score(current) + margin
     var best: CGRect?
     for scale in scales {
+        // Each scale scores 81 crops against every point, so stop between scales once the work is cancelled.
+        if Task.isCancelled { return nil }
         let w = largest.width * scale, h = largest.height * scale
         for i in 0...8 {
             for j in 0...8 {
@@ -635,8 +677,10 @@ public extension GradeEngine {
         let canvas = measured.apply(to: corrected).cropped(to: measured.canvas)
             .composited(over: CIImage(color: .clear).cropped(to: measured.canvas))
         guard let sample = FramingSample(image: canvas, context: context) else { return advice }
-        let cues = supplied ?? FrameCues.detect(in: canvas, mode: mode, context: context)
         advice.summary = ""
+        // Vision runs synchronously and cannot be interrupted, so check before starting it as well as after.
+        if Task.isCancelled { return advice }
+        let cues = supplied ?? FrameCues.detect(in: canvas, mode: mode, context: context)
         if Task.isCancelled { return advice }
 
         let lockedAspect = grade.effectiveCropRatio
@@ -660,6 +704,9 @@ public extension GradeEngine {
             // Someone facing away still has a head: the top of their figure.
             CGRect(x: person.minX + 0.2 * person.width, y: person.maxY - 0.22 * person.height,
                    width: 0.6 * person.width, height: 0.22 * person.height).intersection(CropGeometry.full)
+        }.filter { !$0.isNull && !$0.isEmpty }
+        advice.protectedHeads = heads.map { head in
+            corners(head).map { measured.normalizedSourcePoint(for: $0) }
         }
 
         var geometry = current
@@ -868,6 +915,7 @@ public extension GradeEngine {
             }
         }
 
+        if Task.isCancelled { return advice }
         let none = "No change: " + (declined.isEmpty ? "the framing already looks good" : declined.joined(separator: ", and ")) + "."
         guard var rect, !steps.isEmpty else {
             advice.summary = none
@@ -880,6 +928,25 @@ public extension GradeEngine {
             rect = CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h)
         }
         rect = model.fit(rect)
+        // The trim to a locked aspect and the fit onto the picture both move the crop after each step checked
+        // its heads, so check them once more on the crop that will be delivered. Slide or shrink it to keep
+        // them, and suggest nothing rather than cut one off.
+        let protected = heads.map { moved($0, to: model) }
+        func keepsHeads(_ crop: CGRect) -> Bool {
+            protected.allSatisfy { $0.isNull || $0.isEmpty || crop.insetBy(dx: -1e-6, dy: -1e-6).contains($0) }
+        }
+        if !keepsHeads(rect) {
+            let pixelAspect = rect.width * model.canvas.width / max(1e-9, rect.height * model.canvas.height)
+            let repaired = composedCrop(points: [(CGPoint(x: rect.midX, y: rect.midY), 1)], heads: protected, focus: nil,
+                                        eyes: false, model: model, aspect: pixelAspect, current: rect,
+                                        scales: [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6], areaWeight: 1, margin: 0)
+            if Task.isCancelled { return advice }
+            guard let repaired, keepsHeads(repaired) else {
+                advice.summary = "No change: the suggested crop would cut off a face."
+                return advice
+            }
+            rect = repaired
+        }
         let changed = geometry != current ||
             [rect.minX - currentCrop.minX, rect.minY - currentCrop.minY, rect.width - currentCrop.width, rect.height - currentCrop.height]
             .contains { abs($0) > 0.008 }
@@ -910,7 +977,25 @@ public extension GradeEngine {
             let shape = ratio * framing.canvas.height / framing.canvas.width
             if abs(rect.width / rect.height / shape - 1) > 0.01 {
                 let w = min(rect.width, rect.height * shape), h = min(rect.height, rect.width / shape)
-                result.cropRectangle = framing.fit(CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h))
+                var trimmed = framing.fit(CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h))
+                // Trimming about the centre can cut off a head near a side, so slide or shrink it to keep them all.
+                if !Self.keepsHeads(advice.protectedHeads, in: FrameSuggestion(geometry: grade.geometry, rectangle: trimmed, reason: ""),
+                                    sourceSize: advice.sourceSize) {
+                    let heads: [CGRect] = advice.protectedHeads.map { head in
+                        let points = head.map { framing.normalizedPoint(forSource: $0) }
+                        let xs = points.map(\.x), ys = points.map(\.y)
+                        return CGRect(x: xs.min() ?? 0, y: ys.min() ?? 0, width: (xs.max() ?? 0) - (xs.min() ?? 0),
+                                      height: (ys.max() ?? 0) - (ys.min() ?? 0)).intersection(CropGeometry.full)
+                    }.filter { !$0.isNull && !$0.isEmpty }
+                    let pixelAspect = trimmed.width * framing.canvas.width / max(1e-9, trimmed.height * framing.canvas.height)
+                    if let kept = composedCrop(points: [(CGPoint(x: trimmed.midX, y: trimmed.midY), 1)], heads: heads, focus: nil,
+                                               eyes: false, model: framing, aspect: pixelAspect, current: trimmed,
+                                               scales: [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6], areaWeight: 1, margin: 0) {
+                        trimmed = kept
+                    }
+                    try Task.checkCancellation()
+                }
+                result.cropRectangle = trimmed
             }
         }
         return result
@@ -921,17 +1006,24 @@ public extension GradeEngine {
     }
 
     /// For video, analyse five frames spread over the retained footage and require four fifths of them to agree.
+    /// The choice must also keep every head seen in any sampled frame.
     func frameAdvice(for source: URL, grade: Grade, mode: AutoFrameMode = .auto) async throws -> FrameAdvice {
         guard Self.isVideo(source) else {
             let image = try openStill(source, preview: true, lensCorrection: grade.geometry.rawLensCorrection)
-            return frameAdvice(for: image, grade: grade, mode: mode)
+            try Task.checkCancellation()
+            let advice = frameAdvice(for: image, grade: grade, mode: mode)
+            // An interrupted analysis returns early with partial advice, which must not read as "no change".
+            try Task.checkCancellation()
+            return advice
         }
         let info = try await Self.videoInfo(source)
         let sections = grade.timeline.segments(sourceDuration: info.duration).filter { !$0.isGap }
         let length = sections.reduce(0.0) { $0 + $1.sourceEnd - $1.sourceStart }
         guard length > 0 else { return FrameAdvice(suggestion: nil, summary: "No change: the clip has no footage left to frame.") }
         let scrubber = VideoScrubber(source: source, longEdge: 512, input: grade.input)
-        var frames = [CIImage]()
+        // One entry per distinct sampled frame. A frame that could not be developed stays in the count as a
+        // frame that agrees with nothing, so failures cannot turn one remaining vote into agreement.
+        var frames = [CIImage?]()
         var times = Set<Double>()
         for fraction in [0.1, 0.3, 0.5, 0.7, 0.9] {
             try Task.checkCancellation()
@@ -940,57 +1032,107 @@ public extension GradeEngine {
                 let duration = section.sourceEnd - section.sourceStart
                 if offset >= duration { offset -= duration; continue }
                 let frame = try await scrubber.frame(at: section.sourceStart + offset, precision: .exact)
+                try Task.checkCancellation()
                 if times.insert(frame.time).inserted {
                     // Measure the developed picture, and hold it as a small bitmap so the decoded frame can go.
                     let developed = normalize(frame.image, with: grade)
-                    if let bitmap = context.createCGImage(developed, from: developed.extent, format: .RGBA8, colorSpace: Self.sRGB) {
-                        frames.append(CIImage(cgImage: bitmap))
-                    }
+                    frames.append(context.createCGImage(developed, from: developed.extent, format: .RGBA8, colorSpace: Self.sRGB)
+                        .map { CIImage(cgImage: $0) })
                 }
                 break
             }
         }
-        guard let first = frames.first else { return FrameAdvice(suggestion: nil, summary: "No change: the clip could not be read.") }
+        guard let first = frames.lazy.compactMap({ $0 }).first else {
+            return FrameAdvice(suggestion: nil, summary: "No change: the clip could not be read.")
+        }
         let size = first.extent.size
 
-        /// The suggestion most sampled frames agree on, taken from the frame in the middle of those that agree.
-        func consensus(_ mode: AutoFrameMode) throws -> (FrameSuggestion?, [FrameAdvice]) {
-            var advice = [FrameAdvice]()
+        func analyse(_ mode: AutoFrameMode) throws -> [FrameAdvice?] {
+            var advice = [FrameAdvice?]()
             for frame in frames {
                 try Task.checkCancellation()
-                advice.append(frameAdvice(for: frame, grade: grade, mode: mode))
+                advice.append(frame.map { frameAdvice(for: $0, grade: grade, mode: mode) })
+                try Task.checkCancellation()
             }
-            let proposals = advice.compactMap(\.suggestion)
-            var best = [FrameSuggestion]()
-            for candidate in proposals {
-                let matches = proposals.filter { other in
-                    let a = candidate.rectangle, b = other.rectangle
-                    return candidate.steps == other.steps &&
-                        abs(candidate.geometry.straighten - other.geometry.straighten) <= 1 &&
-                        abs(candidate.geometry.horizontal - other.geometry.horizontal) <= 2 &&
-                        abs(candidate.geometry.vertical - other.geometry.vertical) <= 2 &&
-                        [a.minX - b.minX, a.minY - b.minY, a.maxX - b.maxX, a.maxY - b.maxY].allSatisfy { abs($0) < 0.025 }
-                }
-                if matches.count * 5 >= frames.count * 4, matches.count > best.count { best = matches }
-            }
-            let ordered = best.sorted { $0.geometry.straighten < $1.geometry.straighten }
-            return (ordered.isEmpty ? nil : ordered[ordered.count / 2], advice)
+            return advice
         }
 
-        var (proposal, advice) = try consensus(mode)
-        if proposal == nil, mode == .auto, advice.contains(where: { $0.suggestion != nil }) {
+        var advice = try analyse(mode)
+        var outcome = Self.clipConsensus(advice, sourceSize: size)
+        if outcome.suggestion == nil, mode == .auto, advice.contains(where: { $0?.suggestion != nil }) {
             // A moving subject pulls each frame's composition somewhere else. The level can still hold for the whole clip.
-            (proposal, _) = try consensus(.level)
+            let levelled = try analyse(.level)
+            let level = Self.clipConsensus(levelled, sourceSize: size)
+            if level.suggestion != nil || !outcome.cutsHead {
+                advice = levelled
+                outcome = level
+            }
         }
-        if let proposal {
+        if let proposal = outcome.suggestion {
             let count = frames.count
-            return FrameAdvice(suggestion: proposal, summary: proposal.reason + (count > 1 ? ", agreed across \(count) frames." : "."),
+            let agreement = count > 1 ? ", agreed by \(outcome.agreeing) of \(count) sampled frames." : "."
+            return FrameAdvice(suggestion: proposal, summary: proposal.reason + agreement, sourceSize: size,
+                               protectedHeads: advice.compactMap { $0 }.flatMap(\.protectedHeads))
+        }
+        if outcome.cutsHead {
+            return FrameAdvice(suggestion: nil, summary: "No change: the framing the sampled frames agree on would cut off a face seen elsewhere in the clip.",
                                sourceSize: size)
         }
-        if advice.contains(where: { $0.suggestion != nil }) {
+        if advice.contains(where: { $0?.suggestion != nil }) {
             return FrameAdvice(suggestion: nil, summary: "No change: the frames sampled across the clip do not agree on a framing.",
                                sourceSize: size)
         }
-        return FrameAdvice(suggestion: nil, summary: advice.first?.summary ?? "No change: the framing already looks good.", sourceSize: size)
+        let summary = advice.compactMap { $0?.summary }.first { !$0.isEmpty } ?? "No change: the framing already looks good."
+        return FrameAdvice(suggestion: nil, summary: summary, sourceSize: size)
+    }
+
+    /// The suggestion at least four fifths of the sampled frames agree on, taken from the middle of those that
+    /// agree and also keep every head seen in any sampled frame. `advice` holds one entry per sampled frame, nil
+    /// where the frame could not be analysed. `cutsHead` is true when frames agreed but every agreeing choice
+    /// would crop a head seen in some frame.
+    internal static func clipConsensus(_ advice: [FrameAdvice?], sourceSize: CGSize)
+        -> (suggestion: FrameSuggestion?, agreeing: Int, cutsHead: Bool) {
+        let total = advice.count
+        guard total > 0 else { return (nil, 0, false) }
+        let proposals: [FrameSuggestion] = advice.compactMap { $0?.suggestion }
+        let heads: [[CGPoint]] = advice.compactMap { $0 }.flatMap(\.protectedHeads)
+        var best: [FrameSuggestion] = []
+        for candidate in proposals {
+            var matches: [FrameSuggestion] = []
+            for other in proposals where Self.agrees(candidate, other) { matches.append(other) }
+            if matches.count * 5 >= total * 4, matches.count > best.count { best = matches }
+        }
+        guard !best.isEmpty else { return (nil, 0, false) }
+        let safe = best.filter { keepsHeads(heads, in: $0, sourceSize: sourceSize) }
+        guard !safe.isEmpty else { return (nil, best.count, true) }
+        let ordered = safe.sorted { $0.geometry.straighten < $1.geometry.straighten }
+        return (ordered[ordered.count / 2], best.count, false)
+    }
+
+    private static func agrees(_ a: FrameSuggestion, _ b: FrameSuggestion) -> Bool {
+        guard a.steps == b.steps, abs(a.geometry.straighten - b.geometry.straighten) <= 1,
+              abs(a.geometry.horizontal - b.geometry.horizontal) <= 2, abs(a.geometry.vertical - b.geometry.vertical) <= 2 else {
+            return false
+        }
+        let x = a.rectangle, y = b.rectangle
+        let differences: [Double] = [x.minX - y.minX, x.minY - y.minY, x.maxX - y.maxX, x.maxY - y.maxY]
+        return differences.allSatisfy { abs($0) < 0.025 }
+    }
+
+    /// True when a suggestion's crop, in its own geometry, contains every protected head.
+    internal static func keepsHeads(_ heads: [[CGPoint]], in suggestion: FrameSuggestion, sourceSize: CGSize) -> Bool {
+        guard !heads.isEmpty else { return true }
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return false }
+        let model = PictureFraming(source: CGRect(origin: .zero, size: sourceSize), geometry: suggestion.geometry)
+        let crop = suggestion.rectangle.insetBy(dx: -1e-6, dy: -1e-6)
+        for head in heads where head.count == 4 {
+            let points = head.map { model.normalizedPoint(forSource: $0) }
+            let xs = points.map(\.x), ys = points.map(\.y)
+            guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { continue }
+            let box = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).intersection(CropGeometry.full)
+            if box.isNull || box.isEmpty { continue }
+            if !crop.contains(box) { return false }
+        }
+        return true
     }
 }

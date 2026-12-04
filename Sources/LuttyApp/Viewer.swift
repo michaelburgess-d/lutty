@@ -34,6 +34,7 @@ struct Viewer: NSViewRepresentable {
 
     func updateNSView(_ view: CanvasView, context: Context) {
         _ = workspace.activeGeometry // Observe draft-only geometry while the canvas is open.
+        _ = workspace.cropRegion.rect // Text is laid out in the draft crop while the whole canvas is shown.
         context.coordinator.updateDrawing(in: view)
     }
 
@@ -368,9 +369,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         var zoom = workspace.zoom
         var pan = workspace.pan
         if workspace.cropEditing || workspace.brushEditing {
+            // The rectangle only places text in the frame it will be delivered in; the whole canvas is still shown.
+            // Without visible text it stays nil, so moving the crop does not re-render the picture.
+            let showsText = grade.textOverlays.contains { $0.isVisible(at: time) }
+            let textFrame = workspace.cropEditing ? workspace.cropRegion.rect : workspace.grade.normalizedCrop(for: workspace.sourceSize)
             if workspace.cropEditing { grade.geometry = workspace.activeGeometry }
             grade.crop = .original
-            grade.cropRectangle = nil
+            grade.cropRectangle = showsText && CropGeometry.isValid(textFrame) ? textFrame : nil
             zoom = 1
             pan = .zero
         }

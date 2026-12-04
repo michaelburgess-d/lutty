@@ -18,6 +18,8 @@ final class CropDraft {
     var rect = CropGeometry.full
     var geometry = PictureGeometry()
     var customRatio: Double?
+    /// Saved crops in the draft geometry's coordinates. Turns and flips carry them; Apply commits them with it.
+    var variants: [String: CGRect] = [:]
     /// Outlined while an edit is being stopped by the edge of the picture.
     private(set) var flashEdgeRect: CGRect?
     /// Whether the pixel size readout is showing.

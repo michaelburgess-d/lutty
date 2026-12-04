@@ -289,7 +289,7 @@ struct PicturePanel: View {
 
     @ViewBuilder
     private var savedCrops: some View {
-        let keys = workspace.grade.cropVariants.keys.sorted()
+        let keys = workspace.activeCropVariants.keys.sorted()
         if !keys.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 groupLabel("Saved Crops")

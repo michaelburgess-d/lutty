@@ -857,3 +857,93 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
         }
     }
 }
+
+// MARK: Brush support, warp fallback and text while editing
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func brushStrokesBesideThePictureAreDroppedAndCutAtItsEdge() {
+    let framing = PictureFraming(source: frame, geometry: geometry { $0.straighten = 20 })
+    // A straightened picture leaves empty corners on its canvas.
+    #expect(framing.visibleSourcePoint(for: CGPoint(x: 0.01, y: 0.01)) == nil)
+    let middle = framing.visibleSourcePoint(for: framing.centre)
+    #expect(middle.map { abs($0.x - 0.5) < 1e-6 && abs($0.y - 0.5) < 1e-6 } == true)
+
+    // A dab or a drag entirely over empty canvas paints nothing, instead of a line along the picture's edge.
+    #expect(framing.sourceStrokes(forCanvas: [CGPoint(x: 0.01, y: 0.01)]).isEmpty)
+    #expect(framing.sourceStrokes(forCanvas: [CGPoint(x: 0.01, y: 0.01), CGPoint(x: 0.03, y: 0.02)]).isEmpty)
+
+    // A drag that leaves the picture ends on its edge.
+    let leaving = framing.sourceStrokes(forCanvas: [CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.3, y: 0.3), CGPoint(x: 0.01, y: 0.01)])
+    #expect(leaving.count == 1)
+    if let last = leaving.first?.last {
+        let toEdge = min(last.x, last.y, 1 - last.x, 1 - last.y)
+        #expect(toEdge < 0.002)
+    }
+    // Out and back in again is two strokes, each touching the edge where it crosses.
+    let returning = framing.sourceStrokes(forCanvas: [CGPoint(x: 0.4, y: 0.4), CGPoint(x: 0.01, y: 0.01), CGPoint(x: 0.4, y: 0.45)])
+    #expect(returning.count == 2)
+    #expect(returning.flatMap { $0 }.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.y) })
+
+    // Without geometry, every canvas point is a source point.
+    let plain = PictureFraming(source: frame, geometry: PictureGeometry())
+    #expect(plain.sourceStrokes(forCanvas: [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]) == [[CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]])
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func warpFallbackKeepsThePictureRegisteredWithItsCrops() {
+    // If the resampling kernel cannot be used, the fallback must still put each source pixel where crops,
+    // brush masks and text expect it, rather than drop the warp.
+    let engine = GradeEngine()
+    let source = quadrants()
+    let framing = PictureFraming(source: frame, geometry: geometry {
+        $0.straighten = 9
+        $0.vertical = 12
+        $0.horizontal = -6
+    })
+    #expect(PictureFraming.resamplesWithKernel)
+    let kernel = framing.apply(to: source)
+    let fallback = framing.fallbackWarp(source)
+    #expect(fallback.extent == framing.canvas)
+    // Sample well inside each quadrant, away from the colour boundaries and the picture's edge.
+    for point in [CGPoint(x: 30, y: 20), CGPoint(x: 90, y: 20), CGPoint(x: 90, y: 60), CGPoint(x: 30, y: 60)] {
+        let canvasPoint = framing.point(point)
+        let a = pixel(kernel, x: canvasPoint.x.rounded(.down), y: canvasPoint.y.rounded(.down), engine: engine)
+        let b = pixel(fallback, x: canvasPoint.x.rounded(.down), y: canvasPoint.y.rounded(.down), engine: engine)
+        #expect(zip(a, b).allSatisfy { abs(Int($0) - Int($1)) <= 2 }, "\(point): \(a) vs \(b)")
+    }
+    // The empty corners of the canvas stay transparent.
+    #expect(pixel(fallback, x: framing.canvas.minX + 1, y: framing.canvas.minY + 1, engine: engine)[3] == 0)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func textStaysInTheDraftCropWhileTheWholeCanvasIsShown() {
+    let engine = GradeEngine()
+    let source = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 240, height: 120))
+    var grade = Grade()
+    grade.cropRectangle = CGRect(x: 0.5, y: 0.25, width: 0.5, height: 0.5)
+    var caption = TextOverlay(kind: .text)
+    caption.content = "MARK"
+    caption.fontScale = 0.2
+    grade.textOverlays = [caption]
+
+    /// Bounds of the bright pixels, in the rendered image's coordinates.
+    func brightBounds(_ image: CIImage) -> CGRect? {
+        let extent = image.extent.integral
+        let data = bitmap(image, engine: engine)
+        var box = CGRect.null
+        for row in 0..<Int(extent.height) {
+            for column in 0..<Int(extent.width) where data[(row * Int(extent.width) + column) * 4] > 128 {
+                // Bitmap rows run from the top.
+                box = box.union(CGRect(x: column, y: Int(extent.height) - 1 - row, width: 1, height: 1))
+            }
+        }
+        return box.isNull ? nil : box
+    }
+    let delivered = brightBounds(engine.render(source, with: grade))
+    let editing = brightBounds(engine.render(source, with: grade, showFullCanvas: true))
+    #expect(delivered != nil)
+    if let delivered, let editing {
+        // The crop starts at (120, 30) on the canvas, so the text sits that much further in.
+        #expect(abs(editing.minX - (delivered.minX + 120)) <= 1 && abs(editing.minY - (delivered.minY + 30)) <= 1)
+        #expect(abs(editing.width - delivered.width) <= 1 && abs(editing.height - delivered.height) <= 1)
+    } else {
+        Issue.record("The text was not drawn while editing.")
+    }
+}

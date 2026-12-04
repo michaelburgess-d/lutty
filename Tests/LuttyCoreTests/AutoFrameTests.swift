@@ -1,5 +1,8 @@
 import CoreImage
+import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import LuttyCore
 
 private let canvas = CGRect(x: 0, y: 0, width: 120, height: 100)
@@ -9,10 +12,12 @@ private let background = CIImage(color: .black).cropped(to: canvas)
     let panel = CGRect(x: 14, y: 8, width: 87, height: 69)
     let image = CIImage(color: .white).cropped(to: panel).composited(over: background)
     let suggestion = try #require(GradeEngine().suggestFrame(for: image, grade: Grade()))
-    #expect(suggestion.reason == "Internal frame")
+    // The wording may change; what was done, and where, may not.
+    #expect(suggestion.steps == [.frame])
     #expect(abs(suggestion.rectangle.minY - 0.08) < 0.015)
     #expect(abs(suggestion.rectangle.maxY - 0.77) < 0.015)
     #expect(abs(suggestion.rectangle.minX - 14/120) < 0.015)
+    #expect(abs(suggestion.rectangle.maxX - 101/120) < 0.015)
     #expect(suggestion.geometry.isIdentity)
 }
 
@@ -20,6 +25,7 @@ private let background = CIImage(color: .black).cropped(to: canvas)
     let panel = CIImage(color: .white).cropped(to: CGRect(x: 20, y: 14, width: 80, height: 65))
         .transformed(by: CGAffineTransform(rotationAngle: 5 * .pi / 180))
     let suggestion = try #require(GradeEngine().suggestFrame(for: panel.composited(over: background), grade: Grade()))
+    #expect(suggestion.steps.first == .level || suggestion.steps.first == .frame)
     #expect(abs(suggestion.geometry.straighten + 5) <= 1)
 }
 
@@ -29,7 +35,8 @@ private let background = CIImage(color: .black).cropped(to: canvas)
     var grade = Grade()
     grade.crop = .square
     let suggestion = try #require(GradeEngine().suggestFrame(for: image, grade: grade))
-    #expect(suggestion.reason == "Composition")
+    #expect(suggestion.steps.contains(.compose))
+    #expect(suggestion.geometry.isIdentity)
     #expect(abs(suggestion.rectangle.width * 120 - suggestion.rectangle.height * 100) < 0.1)
     #expect(suggestion.rectangle.contains(CGPoint(x: subject.midX/120, y: subject.midY/100)))
 }
@@ -42,8 +49,139 @@ private let background = CIImage(color: .black).cropped(to: canvas)
     let image = CIImage(color: .white).cropped(to: CGRect(x: 18, y: 0, width: 102, height: 100))
         .composited(over: background)
     let proposal = try #require(GradeEngine().suggestFrame(for: image, grade: Grade(), mode: .frame))
-    #expect(proposal.reason == "Aligned to interior edge")
+    #expect(proposal.steps == [.frame])
+    #expect(proposal.geometry.isIdentity)
     #expect(abs(proposal.rectangle.minX - 0.15) < 0.015)
     #expect(proposal.rectangle.maxX == 1)
     #expect(proposal.rectangle.height == 1)
+}
+
+// MARK: Heads, clip consensus and cancellation. These supply their own cues, so they do not run Vision.
+
+/// A tilted white panel on black with some detail, the cue Auto Frame levels against.
+private func tiltedPanel(degrees: Double) -> CIImage {
+    let panel = CIImage(color: .white).cropped(to: CGRect(x: 20, y: 14, width: 80, height: 65))
+        .transformed(by: CGAffineTransform(translationX: -60, y: -50))
+        .transformed(by: CGAffineTransform(rotationAngle: degrees * .pi / 180))
+        .transformed(by: CGAffineTransform(translationX: 60, y: 50))
+    let dot = CIImage(color: CIColor(red: 0.2, green: 0.2, blue: 0.2)).cropped(to: CGRect(x: 52, y: 40, width: 10, height: 10))
+    return dot.composited(over: panel).composited(over: background).cropped(to: canvas)
+}
+
+/// The head box Auto Frame derives from a face, in a suggestion's own canvas.
+private func headBox(face: CGRect, in suggestion: FrameSuggestion, size: CGSize) -> CGRect {
+    let head = CGRect(x: face.minX - 0.15 * face.width, y: face.minY - 0.15 * face.height,
+                      width: 1.3 * face.width, height: 1.6 * face.height).intersection(CropGeometry.full)
+    let model = PictureFraming(source: CGRect(origin: .zero, size: size), geometry: suggestion.geometry)
+    let points = [CGPoint(x: head.minX, y: head.minY), CGPoint(x: head.maxX, y: head.minY),
+                  CGPoint(x: head.minX, y: head.maxY), CGPoint(x: head.maxX, y: head.maxY)]
+        .map { model.normalizedPoint(forSource: $0) }
+    let xs = points.map(\.x), ys = points.map(\.y)
+    return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+        .intersection(CropGeometry.full)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoFrameNeverDeliversACropThatCutsOffAHead() {
+    // Faces near each side, with the aspect locked to another shape than a drawn rectangle, as after a recipe
+    // changes the aspect: the trim to the locked aspect comes after the steps checked their heads.
+    let engine = GradeEngine()
+    let faces = [CGRect(x: 0.02, y: 0.42, width: 0.1, height: 0.12), CGRect(x: 0.86, y: 0.42, width: 0.1, height: 0.12),
+                 CGRect(x: 0.45, y: 0.82, width: 0.1, height: 0.12), CGRect(x: 0.45, y: 0.04, width: 0.1, height: 0.12)]
+    var checked = 0
+    for face in faces {
+        for mode in [AutoFrameMode.auto, .level, .compose] {
+            for shape in [FrameCrop.square, .vertical, .wide] {
+                var grade = Grade()
+                grade.crop = shape
+                grade.cropRectangle = CropGeometry.full
+                let image = tiltedPanel(degrees: 5)
+                let cues = FrameCues(horizonTilt: 5, faces: [face])
+                let advice = engine.frameAdvice(for: image, grade: grade, mode: mode, cues: cues)
+                #expect(advice.protectedHeads.count == 1)
+                guard let suggestion = advice.suggestion else { continue }
+                checked += 1
+                let head = headBox(face: face, in: suggestion, size: advice.sourceSize)
+                #expect(suggestion.rectangle.insetBy(dx: -1e-6, dy: -1e-6).contains(head),
+                        "\(mode) \(shape) cut the head at \(face)")
+            }
+        }
+    }
+    // The invariant must have been exercised, not only met by declining everything.
+    #expect(checked > 0)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoFrameProtectsTheHeadOfSomeoneFacingAway() {
+    // Every mode asks Vision for people, so a figure without a visible face still protects its head.
+    for mode in AutoFrameMode.allCases {
+        #expect(FrameCues.detections(for: mode).contains(.people))
+        #expect(FrameCues.detections(for: mode).contains(.faces))
+    }
+    #expect(FrameCues.detections(for: .level).contains(.horizon))
+    var grade = Grade()
+    grade.crop = .square
+    grade.cropRectangle = CropGeometry.full
+    let person = CGRect(x: 0.0, y: 0.1, width: 0.2, height: 0.8)
+    let advice = GradeEngine().frameAdvice(for: tiltedPanel(degrees: 5), grade: grade, mode: .level,
+                                           cues: FrameCues(horizonTilt: 5, people: [person]))
+    #expect(advice.protectedHeads.count == 1)
+    if let suggestion = advice.suggestion {
+        #expect(GradeEngine.keepsHeads(advice.protectedHeads, in: suggestion, sourceSize: advice.sourceSize))
+    }
+}
+
+private func proposal(_ rect: CGRect, straighten: Double = 0) -> FrameSuggestion {
+    var geometry = PictureGeometry()
+    geometry.straighten = straighten
+    return FrameSuggestion(geometry: geometry, rectangle: rect, reason: "Levelled", steps: [.level])
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func clipConsensusKeepsAHeadSeenInJustOneSampledFrame() {
+    let size = CGSize(width: 120, height: 100)
+    let crop = CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.8)
+    let agreeing = (0..<4).map { _ in FrameAdvice(suggestion: proposal(crop), summary: "", sourceSize: size) }
+    // The fifth frame saw a face at the left edge and so suggested nothing.
+    let edgeHead = [CGPoint(x: 0.02, y: 0.4), CGPoint(x: 0.12, y: 0.4), CGPoint(x: 0.02, y: 0.55), CGPoint(x: 0.12, y: 0.55)]
+    let refusing = FrameAdvice(suggestion: nil, summary: "", sourceSize: size, protectedHeads: [edgeHead])
+    let outcome = GradeEngine.clipConsensus(agreeing + [refusing], sourceSize: size)
+    #expect(outcome.suggestion == nil)
+    #expect(outcome.cutsHead)
+    #expect(outcome.agreeing == 4)
+
+    // A head the agreed crop keeps does not stand in the way, and the count says how many frames agreed.
+    let keptHead = [CGPoint(x: 0.4, y: 0.4), CGPoint(x: 0.5, y: 0.4), CGPoint(x: 0.4, y: 0.55), CGPoint(x: 0.5, y: 0.55)]
+    let keeping = FrameAdvice(suggestion: nil, summary: "", sourceSize: size, protectedHeads: [keptHead])
+    let kept = GradeEngine.clipConsensus(agreeing + [keeping], sourceSize: size)
+    #expect(kept.suggestion?.rectangle == crop)
+    #expect(kept.agreeing == 4)
+    #expect(!kept.cutsHead)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func clipConsensusCountsUnreadableFramesAgainstAgreement() {
+    let size = CGSize(width: 120, height: 100)
+    let crop = CGRect(x: 0.2, y: 0.1, width: 0.6, height: 0.8)
+    let vote = FrameAdvice(suggestion: proposal(crop), summary: "", sourceSize: size)
+    // Three agreeing frames out of five sampled are not four fifths, even when the other two could not be read.
+    #expect(GradeEngine.clipConsensus([vote, vote, vote, nil, nil], sourceSize: size).suggestion == nil)
+    #expect(GradeEngine.clipConsensus([vote, vote, vote, vote, nil], sourceSize: size).suggestion != nil)
+    // One readable frame alone cannot speak for five.
+    #expect(GradeEngine.clipConsensus([vote, nil, nil, nil, nil], sourceSize: size).suggestion == nil)
+    #expect(GradeEngine.clipConsensus([vote], sourceSize: size).suggestion != nil)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoFrameThrowsWhenCancelledInsteadOfReportingNoChange() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyAutoFrameCancel-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "panel.png")
+    let engine = GradeEngine()
+    let image = try #require(engine.context.createCGImage(tiltedPanel(degrees: 5), from: canvas, format: .RGBA8,
+                                                          colorSpace: GradeEngine.sRGB))
+    let destination = try #require(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    #expect(CGImageDestinationFinalize(destination))
+    let task = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await engine.frameAdvice(for: file, grade: Grade(), mode: .auto)
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
 }

@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import Testing
 @testable import LuttyCore
@@ -183,3 +184,43 @@ import Testing
     #expect(throws: LuttyError.self) { _ = try preparedTiming.apply(to: target, isVideo: true) }
 }
 
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func recordedAutoFrameStoresItsModeAndShapeNotTheNumbers() throws {
+    // What the app records when Apply commits an unchanged Auto Frame suggestion.
+    let step = try AutomationStep.autoFrameStep(title: "Auto Frame", aspect: .square, mode: AutoFrameMode.level.rawValue)
+    let request = try #require(step.autoFrameRequest)
+    #expect(request.mode == "level" && request.aspect == .square && request.customRatio == nil)
+    let json = String(decoding: try JSONEncoder().encode(step), as: UTF8.self)
+    #expect(!json.contains("rectangle") && !json.contains("geometry"))
+    let custom = try AutomationStep.autoFrameStep(aspect: .custom, customRatio: 1.25, mode: "compose")
+    #expect(custom.autoFrameRequest?.customRatio == 1.25)
+    // Replaying it needs the target's pixels.
+    let prepared = try AutomationWorkflow(name: "Frame", steps: [step]).prepared(availableStyles: [:])
+    #expect(throws: (any Error).self) { try prepared.apply(to: Grade(), isVideo: false) }
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func recordedAutoFrameAnalysesEachTargetAgain() async throws {
+    // One recorded Auto Frame step replayed on pictures tilted opposite ways straightens each its own way,
+    // where copying the first picture's numbers would tilt the second one further.
+    let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyAutoFrameReplay-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let engine = GradeEngine()
+    let canvas = CGRect(x: 0, y: 0, width: 120, height: 100)
+    func write(tilt: Double) throws -> URL {
+        let panel = CIImage(color: .white).cropped(to: CGRect(x: 20, y: 14, width: 80, height: 65))
+            .transformed(by: CGAffineTransform(rotationAngle: tilt * .pi / 180))
+            .composited(over: CIImage(color: .black).cropped(to: canvas)).cropped(to: canvas)
+        let url = directory.appending(path: "tilt\(Int(tilt)).png")
+        try engine.context.writePNGRepresentation(of: panel, to: url, format: .RGBA8, colorSpace: GradeEngine.sRGB,
+                                                options: [:])
+        return url
+    }
+    let left = try write(tilt: 5), right = try write(tilt: -5)
+    let step = try AutomationStep.autoFrameStep(title: "Auto Frame", mode: AutoFrameMode.auto.rawValue)
+    let prepared = try AutomationWorkflow(name: "Frame", steps: [step]).prepared(availableStyles: [:])
+    let first = try await prepared.apply(to: Grade(), source: left)
+    let second = try await prepared.apply(to: Grade(), source: right)
+    #expect(abs(first.geometry.straighten + 5) <= 1)
+    #expect(abs(second.geometry.straighten - 5) <= 1)
+}

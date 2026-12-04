@@ -303,7 +303,8 @@ public struct GradeEngine: Sendable {
         if let look = grade.look, grade.strength.isFinite, grade.strength > 0 {
             result = look.apply(to: result, strength: min(1, grade.strength))
         }
-        let crop = showFullCanvas ? framing.canvas : grade.cropBounds(in: result.extent)
+        let delivered = grade.cropBounds(in: result.extent)
+        let crop = showFullCanvas ? framing.canvas : delivered
         result = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop) { key in
             grade.layerStyles[key] ?? StockLook.namedLayerStyles[key]
         }
@@ -311,7 +312,16 @@ public struct GradeEngine: Sendable {
         result = result.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
         // Vignette applies after geometry and crop so it is centred on the delivered frame.
         result = applyVignette(result, amount: grade.picture.vignette)
-        return includeText ? compositeText(over: result, overlays: grade.textOverlays, at: time) : result
+        guard includeText, !grade.textOverlays.isEmpty else { return result }
+        if showFullCanvas, grade.cropRectangle != nil {
+            // While the whole canvas is shown for editing, lay text out in the frame it will be delivered in, so
+            // it does not jump when the crop is applied.
+            let frame = delivered.offsetBy(dx: -crop.minX, dy: -crop.minY).intersection(result.extent)
+            guard !frame.isNull, !frame.isEmpty else { return result }
+            return compositeText(over: result.cropped(to: frame), overlays: grade.textOverlays, at: time)
+                .composited(over: result)
+        }
+        return compositeText(over: result, overlays: grade.textOverlays, at: time)
     }
 
     public func viewport(_ graded: CIImage, size: CGSize, zoom: Double, pan: CGSize,

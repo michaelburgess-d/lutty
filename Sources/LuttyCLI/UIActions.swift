@@ -103,6 +103,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let compare: String?
     let crop: [Double]?
     let cropEdited: Bool
+    /// The geometry an Auto Frame suggestion would apply, while it waits in the crop draft.
+    let cropGeometry: PictureGeometry?
     let playhead: Double
     let playing: Bool
     let shortcutAction: String?
@@ -124,6 +126,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var committedStyle = false
     private var compare: String?
     private var cropDraft: CGRect?
+    /// Geometry suggested by Auto Frame for `draftFile`. Like the app, a suggestion waits in the crop draft
+    /// until Return applies it or Escape discards it.
+    private var geometryDraft: PictureGeometry?
+    private var draftFile: String?
     private var shortcutAction: ShortcutAction?
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
@@ -146,6 +152,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             previewLook: previewLook, committedLook: committedLook,
             lookCommitted: committedStyle, compare: compare,
             crop: cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: cropDraft != nil,
+            cropGeometry: geometryDraft,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) }, history: edits.entries,
@@ -175,7 +182,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
             state.transport.playing = false
         case .dragCrop(let rectangle):
+            if draftFile != state.current { geometryDraft = nil }
             cropDraft = rectangle
+            draftFile = state.current
             state.view.navigate(to: "picture")
             state.transport.playing = false
         case .styleClick(let click):
@@ -183,7 +192,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             committedStyle = try edits.style(click.style, clicks: click.clicks, in: state)
         case .resetEdits:
             previewLook = nil
-            cropDraft = nil
+            discardCropDraft()
             try edits.reset(in: state)
         case .deleteOverlay(let index):
             try edits.deleteOverlay(index: index, in: state)
@@ -288,15 +297,34 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
                 state.setMark(mark, files: [current])
             }
-        case .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame:
+        case .autoFrame:
+            // As in the app, the suggestion goes into the crop draft: Return applies it and Escape discards it.
+            if let file = state.current {
+                let grade = try state.decision(file).grade(library: state.styleURLs)
+                state.view.navigate(to: "picture")
+                state.transport.playing = false
+                guard let proposal = try await GradeEngine().suggestFrame(for: URL(fileURLWithPath: file), grade: grade) else { return }
+                cropDraft = proposal.rectangle
+                geometryDraft = proposal.geometry.normalized
+                draftFile = file
+            }
+        case .commitCrop:
+            if let file = state.current, file == draftFile, let rectangle = cropDraft {
+                var decision = state.decision(file)
+                var grade = try decision.grade(library: state.styleURLs)
+                if let geometryDraft { grade.geometry = geometryDraft }
+                grade.cropRectangle = rectangle
+                store(grade, in: &decision)
+                state.decisions[file] = decision
+            }
+            discardCropDraft()
+        case .cancelCrop:
+            discardCropDraft()
+        case .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
             if let file = state.current {
                 var decision = state.decision(file)
                 var grade = try decision.grade(library: state.styleURLs)
                 switch matched {
-                case .autoFrame:
-                    guard let proposal = try await GradeEngine().suggestFrame(for: URL(fileURLWithPath: file), grade: grade) else { return }
-                    grade.geometry = proposal.geometry
-                    grade.cropRectangle = proposal.rectangle
                 case .rotateLeft, .rotateRight:
                     let source = try await Render().frame(file, at: nil, grade: grade)
                     grade.turnPicture(clockwise: matched == .rotateRight, sourceSize: source.image.extent.size)
@@ -307,13 +335,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                     grade.cropRectangle = nil
                 default: break
                 }
-                decision.geometry = grade.geometry.isIdentity ? nil : grade.geometry.normalized
-                decision.customCropRatio = grade.customCropRatio
-                decision.crop = grade.crop == .original && grade.cropRectangle != nil ? "free" : grade.crop.rawValue
-                decision.rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
-                // Turns and flips carry the saved crops with the picture.
-                decision.cropVariants = grade.cropVariants.isEmpty ? nil
-                    : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
+                store(grade, in: &decision)
                 state.decisions[file] = decision
             }
         case .undo: try edits.apply(.undo, scope: nil, through: nil)
@@ -326,6 +348,22 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
     private var compareKey: String?
     private var comparePhysicalCode: UInt16?
+
+    private mutating func discardCropDraft() {
+        cropDraft = nil
+        geometryDraft = nil
+        draftFile = nil
+    }
+
+    /// Writes a picture's framing into its decision. Turns and flips carry the saved crops with the picture.
+    private func store(_ grade: Grade, in decision: inout Decision) {
+        decision.geometry = grade.geometry.isIdentity ? nil : grade.geometry.normalized
+        decision.customCropRatio = grade.customCropRatio
+        decision.crop = grade.crop == .original && grade.cropRectangle != nil ? "free" : grade.crop.rawValue
+        decision.rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
+        decision.cropVariants = grade.cropVariants.isEmpty ? nil
+            : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
+    }
 
     private let shortcutPages: [ShortcutAction: String] = [
         .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .audioTab: "audio", .textTab: "text",

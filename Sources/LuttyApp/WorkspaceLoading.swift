@@ -427,10 +427,12 @@ extension Workspace {
         if isVideo { loadVideo(url) } else { loadStill(url) }
     }
 
-    func loadStill(_ url: URL) {
+    /// Decodes a still. `lensCorrection` overrides the saved RAW lens setting, so the Picture draft can show it.
+    func loadStill(_ url: URL, lensCorrection requested: Bool? = nil) {
         let profile = LuttyProfiler.active
         let trace = profile?.begin("media.decode.start", page: page.automationName, outcome: "still")
-        let lensCorrection = grade.geometry.rawLensCorrection
+        let lensCorrection = requested ?? grade.geometry.rawLensCorrection
+        stillLensCorrection = lensCorrection
         loadTask = Task {
             var outcome = "cancelled"
             defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }

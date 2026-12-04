@@ -10,6 +10,7 @@ final class AutomationWorkspace: ObservableObject {
         let title: String
         let mergeKey: String?
         let resetCuts: Bool
+        var autoFrameMode: AutoFrameMode? = nil
     }
 
     @Published private(set) var saved: [AutomationWorkflow] = []
@@ -108,13 +109,17 @@ final class AutomationWorkspace: ObservableObject {
         flushPending()
     }
 
-    func capture(asset: URL, before: Grade, after: Grade, title: String, mergeKey: String?, resetCuts: Bool = false) {
+    /// Queues a recorded edit. With `autoFrameMode`, the step reruns Auto Frame on each target instead of
+    /// copying this asset's crop and geometry.
+    func capture(asset: URL, before: Grade, after: Grade, title: String, mergeKey: String?, resetCuts: Bool = false,
+                 autoFrameMode: AutoFrameMode? = nil) {
         guard recordingAsset == asset else { return }
-        if let mergeKey, pending?.mergeKey == mergeKey {
+        if autoFrameMode == nil, let mergeKey, pending?.mergeKey == mergeKey {
             pending?.after = after
         } else {
             flushPending()
-            pending = Capture(before: before, after: after, title: title, mergeKey: mergeKey, resetCuts: resetCuts)
+            pending = Capture(before: before, after: after, title: title, mergeKey: autoFrameMode == nil ? mergeKey : nil,
+                              resetCuts: resetCuts, autoFrameMode: autoFrameMode)
         }
         if mergeKey == nil {
             flushPending()
@@ -154,9 +159,15 @@ final class AutomationWorkspace: ObservableObject {
                     guard self.draft.steps.count < AutomationWorkflow.stepLimit else {
                         throw LuttyError.message("This workflow has reached its step limit.")
                     }
-                    let step = try await Task.detached(priority: .utility) {
-                        try AutomationStep.capture(before: capture.before, after: capture.after, title: capture.title,
-                                                   availableStyles: capture.after.layerStyles, resetCuts: capture.resetCuts)
+                    let step = try await Task.detached(priority: .utility) { () throws -> AutomationStep? in
+                        if let mode = capture.autoFrameMode {
+                            let aspect = capture.after.crop
+                            return try AutomationStep.autoFrameStep(
+                                title: capture.title, aspect: aspect,
+                                customRatio: aspect == .custom ? capture.after.effectiveCropRatio : nil, mode: mode.rawValue)
+                        }
+                        return try AutomationStep.capture(before: capture.before, after: capture.after, title: capture.title,
+                                                          availableStyles: capture.after.layerStyles, resetCuts: capture.resetCuts)
                     }.value
                     if let step {
                         self.draft.steps.insert(step, at: self.insertAt)

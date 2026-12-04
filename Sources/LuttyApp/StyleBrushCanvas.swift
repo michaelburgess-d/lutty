@@ -27,15 +27,16 @@ struct StyleBrushCanvas: View {
                 let points = interaction.points.map {
                     CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height)
                 }
-                if let first = points.first {
-                    let radius = footprint(at: interaction.cursor ?? points.last ?? first, scale: 1, settings: settings, in: size).radius
-                    if points.count == 1 {
-                        canvas.fill(footprint(at: first, scale: 1, settings: settings, in: size).path, with: .color(color.opacity(0.28)))
-                    } else {
-                        var path = Path()
-                        path.addLines(points)
-                        canvas.stroke(path, with: .color(color.opacity(0.28)),
-                                      style: StrokeStyle(lineWidth: radius * 2, lineCap: .round, lineJoin: .round))
+                if !points.isEmpty {
+                    // Show the paint as it will be stored: only on the picture, and with each dab's own shape
+                    // and size, which perspective and stretch vary along the stroke.
+                    var trail = canvas
+                    trail.opacity = 0.28
+                    if let outline = pictureOutline(in: size) { trail.clip(to: outline) }
+                    trail.drawLayer { layer in
+                        for dab in trailFootprints(points, settings: settings, in: size) {
+                            layer.fill(dab, with: .color(color))
+                        }
                     }
                 }
                 if let cursor = interaction.cursor {
@@ -72,18 +73,20 @@ struct StyleBrushCanvas: View {
                     let canvasPoints = interaction.points
                     interaction.clearStroke()
                     guard !canvasPoints.isEmpty else { return }
-                    let sourcePoints: [StyleMaskPoint]
+                    // Clamping a point over the empty canvas onto the source would paint along the picture's
+                    // edge, so a drag is cut where it leaves the picture and dabs beside it are dropped.
+                    let strokes: [[StyleMaskPoint]]
                     if let framing {
-                        sourcePoints = canvasPoints.map { pt in
-                            let src = framing.normalizedSourcePoint(for: CGPoint(x: pt.x, y: pt.y))
-                            return StyleMaskPoint(x: max(0, min(1, src.x)), y: max(0, min(1, src.y)))
-                        }
+                        strokes = framing.sourceStrokes(forCanvas: canvasPoints.map { CGPoint(x: $0.x, y: $0.y) })
+                            .map { run in run.map { StyleMaskPoint(x: $0.x, y: $0.y) } }
                     } else {
-                        sourcePoints = canvasPoints
+                        strokes = [canvasPoints]
                     }
-                    onStroke(StyleBrushStroke(points: sourcePoints, radius: settings.radius,
-                                              hardness: settings.hardness, erases: settings.erases,
-                                              feather: settings.feather > 0 ? settings.feather : nil))
+                    for points in strokes where !points.isEmpty {
+                        onStroke(StyleBrushStroke(points: points, radius: settings.radius,
+                                                  hardness: settings.hardness, erases: settings.erases,
+                                                  feather: settings.feather > 0 ? settings.feather : nil))
+                    }
                 })
             .onDisappear { interaction.clear() }
             .frame(width: pictureFrame.width, height: pictureFrame.height)
@@ -128,6 +131,59 @@ struct StyleBrushCanvas: View {
         path.addLines(outline)
         path.closeSubpath()
         return (path, total / Double(outline.count))
+    }
+
+    /// The picture's outline on screen. Lens correction bends its sides, so each side is sampled along its length.
+    private func pictureOutline(in size: CGSize) -> Path? {
+        guard let framing, framing.canvas.width > 0, framing.canvas.height > 0, size.width > 0, size.height > 0 else { return nil }
+        let source = framing.source, canvas = framing.canvas
+        var outline: [CGPoint] = []
+        let sides: [(CGPoint, CGPoint)] = [
+            (CGPoint(x: source.minX, y: source.minY), CGPoint(x: source.maxX, y: source.minY)),
+            (CGPoint(x: source.maxX, y: source.minY), CGPoint(x: source.maxX, y: source.maxY)),
+            (CGPoint(x: source.maxX, y: source.maxY), CGPoint(x: source.minX, y: source.maxY)),
+            (CGPoint(x: source.minX, y: source.maxY), CGPoint(x: source.minX, y: source.minY)),
+        ]
+        for (start, end) in sides {
+            for step in 0..<16 {
+                let along = Double(step) / 16
+                let drawn = framing.point(CGPoint(x: start.x + (end.x - start.x) * along, y: start.y + (end.y - start.y) * along))
+                let onScreen = CGPoint(x: (drawn.x - canvas.minX) / canvas.width * size.width,
+                                       y: (1 - (drawn.y - canvas.minY) / canvas.height) * size.height)
+                guard onScreen.x.isFinite, onScreen.y.isFinite else { return nil }
+                outline.append(onScreen)
+            }
+        }
+        var path = Path()
+        path.addLines(outline)
+        path.closeSubpath()
+        return path
+    }
+
+    /// Dab outlines along the live trail, close enough that they overlap into a solid stroke. Each dab is the
+    /// footprint at its own position, so the trail widens and narrows the way the stored stroke will.
+    private func trailFootprints(_ points: [CGPoint], settings: StyleBrushSettings, in size: CGSize) -> [Path] {
+        guard let first = points.first else { return [] }
+        var last = footprint(at: first, scale: 1, settings: settings, in: size)
+        var centre = first
+        var dabs = [last.path]
+        for (offset, point) in points.dropFirst().enumerated() {
+            let spacing = max(1, last.radius * 0.5)
+            let distance = hypot(point.x - centre.x, point.y - centre.y)
+            // Dense pointer samples closer than the spacing add nothing but work, except the latest one.
+            guard distance >= spacing || offset == points.count - 2 else { continue }
+            let steps = min(64, max(1, Int((distance / spacing).rounded(.up))))
+            for step in 1...steps {
+                let along = Double(step) / Double(steps)
+                last = footprint(at: CGPoint(x: centre.x + (point.x - centre.x) * along, y: centre.y + (point.y - centre.y) * along),
+                                 scale: 1, settings: settings, in: size)
+                dabs.append(last.path)
+            }
+            centre = point
+            // Bound the work per redraw however long the drag.
+            if dabs.count >= 2_000 { break }
+        }
+        return dabs
     }
 
     private func addPoint(_ location: CGPoint) {

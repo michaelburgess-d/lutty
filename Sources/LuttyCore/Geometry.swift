@@ -5,6 +5,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import ImageIO
+import os
 import simd
 
 /// Rotation, mirroring, perspective, stretch and lens corrections applied before the crop.
@@ -303,6 +304,62 @@ public struct PictureFraming: Sendable {
         return CGPoint(x: (pixel.x - canvas.minX) / canvas.width, y: (pixel.y - canvas.minY) / canvas.height)
     }
 
+    /// Normalized source position of a normalized canvas position, or nil where the canvas shows no picture:
+    /// outside the picture's outline, behind the virtual camera, or past the fold of a strong barrel correction.
+    public func visibleSourcePoint(for point: CGPoint) -> CGPoint? {
+        guard point.x.isFinite, point.y.isFinite, source.width > 0, source.height > 0 else { return nil }
+        let pixel = CGPoint(x: canvas.minX + point.x * canvas.width, y: canvas.minY + point.y * canvas.height)
+        let value = inverse * SIMD3(Double(pixel.x), Double(pixel.y), 1)
+        guard value.z > 1e-4 else { return nil }
+        let flat = SIMD2(value.x / value.z - source.midX, value.y / value.z - source.midY)
+        let bend = distortionK * simd_length_squared(flat) / (sourceRadius * sourceRadius)
+        guard 3 * bend < 0.999 else { return nil }
+        let mapped = flat * (1 - bend)
+        let x = (mapped.x + source.midX - source.minX) / source.width, y = (mapped.y + source.midY - source.minY) / source.height
+        let slack = 1e-9
+        guard x >= -slack, x <= 1 + slack, y >= -slack, y <= 1 + slack else { return nil }
+        return CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+    }
+
+    /// Splits a brush drag drawn on the canvas, in normalized canvas points, into strokes on the source picture.
+    /// Points over empty canvas are dropped, and a stroke that leaves the picture ends where it crosses the
+    /// picture's edge, so painting beside the picture never lays paint along its edge.
+    public func sourceStrokes(forCanvas points: [CGPoint]) -> [[CGPoint]] {
+        var strokes: [[CGPoint]] = []
+        var current: [CGPoint] = []
+        var previous: (canvas: CGPoint, source: CGPoint?)?
+        /// The last visible point on the segment from a visible canvas point toward one that is not.
+        func edge(from inside: CGPoint, toward outside: CGPoint) -> CGPoint? {
+            var low = 0.0, high = 1.0
+            for _ in 0..<20 {
+                let middle = (low + high) / 2
+                let point = CGPoint(x: inside.x + (outside.x - inside.x) * middle, y: inside.y + (outside.y - inside.y) * middle)
+                if visibleSourcePoint(for: point) != nil { low = middle } else { high = middle }
+            }
+            return visibleSourcePoint(for: CGPoint(x: inside.x + (outside.x - inside.x) * low,
+                                                   y: inside.y + (outside.y - inside.y) * low))
+        }
+        for point in points {
+            let mapped = visibleSourcePoint(for: point)
+            switch (previous?.source, mapped) {
+            case (.some, .some(let here)):
+                current.append(here)
+            case (.some, .none):
+                if let previous, let crossing = edge(from: previous.canvas, toward: point) { current.append(crossing) }
+                if !current.isEmpty { strokes.append(current) }
+                current = []
+            case (.none, .some(let here)):
+                if let previous, let crossing = edge(from: point, toward: previous.canvas), crossing != here { current.append(crossing) }
+                current.append(here)
+            case (.none, .none):
+                break
+            }
+            previous = (point, mapped)
+        }
+        if !current.isEmpty { strokes.append(current) }
+        return strokes
+    }
+
     /// Normalized source position of a normalized canvas position.
     public func normalizedSourcePoint(for point: CGPoint) -> CGPoint {
         let pixel = sourcePoint(CGPoint(x: canvas.minX + point.x * canvas.width, y: canvas.minY + point.y * canvas.height))
@@ -347,31 +404,76 @@ public struct PictureFraming: Sendable {
     /// Turns and flips copy pixels exactly. Everything else is resampled once, with a bicubic filter.
     public func apply(to image: CIImage) -> CIImage {
         if matrix == matrix_identity_double3x3 && distortionK == 0 { return image }
-        var input = image
-        if prescale < 1 {
-            // Narrowing by interpolation alone would alias fine detail, so filter that step first.
-            let size = CGSize(width: (source.width * prescale).rounded(), height: source.height)
-            input = PreviewMedia.downscale(image, scaleX: prescale, scaleY: 1, targetSize: size)
-                .transformed(by: CGAffineTransform(translationX: source.minX, y: source.minY))
-        }
-        guard warps, let kernel = Self.resampleKernel else {
-            let unscale = Self.rows(1 / prescale, 0, source.minX * (1 - 1 / prescale), 0, 1, 0)
-            let affine = matrix * unscale
-            return input.transformed(by: CGAffineTransform(
-                a: affine.columns.0.x, b: affine.columns.0.y, c: affine.columns.1.x, d: affine.columns.1.y,
-                tx: affine.columns.2.x, ty: affine.columns.2.y))
-        }
+        let input = narrowed(image)
+        guard warps else { return affine(input) }
+        guard let kernel = Self.resampleKernel else { return fallbackWarp(input) }
         // Work relative to the two centres so 32-bit shader arithmetic keeps sub-pixel precision on large frames.
         let centred = Self.translation(-source.midX, -source.midY) * inverse * Self.translation(canvas.midX, canvas.midY)
         let c0 = centred.columns.0, c1 = centred.columns.1, c2 = centred.columns.2
-        return kernel.apply(extent: canvas, roiCallback: { _, rect in resampleRegion(for: rect) }, arguments: [
+        let warped = kernel.apply(extent: canvas, roiCallback: { _, rect in resampleRegion(for: rect) }, arguments: [
             input.clampedToExtent(),
             CIVector(x: c0.x, y: c1.x, z: c2.x), CIVector(x: c0.y, y: c1.y, z: c2.y), CIVector(x: c0.z, y: c1.z, z: c2.z),
             CIVector(x: canvas.midX, y: canvas.midY, z: source.midX, w: source.midY),
             CIVector(x: sourceRadius, y: distortionK),
             CIVector(x: source.minX, y: source.minY, z: source.maxX, w: source.maxY),
             CIVector(x: prescale, y: source.minX * (1 - prescale)),
-        ]) ?? image
+        ])
+        // Returning the unwarped picture here would misregister it against crops and masks, which use the full model.
+        return warped ?? fallbackWarp(input)
+    }
+
+    /// True when the single-pass resampling kernel compiled. Without it, warps fall back to `fallbackWarp`.
+    public static var resamplesWithKernel: Bool { resampleKernel != nil }
+
+    /// The source narrowed by a filtered horizontal scale when Stretch makes it narrower; otherwise the source.
+    private func narrowed(_ image: CIImage) -> CIImage {
+        guard prescale < 1 else { return image }
+        // Narrowing by interpolation alone would alias fine detail, so filter that step first.
+        let size = CGSize(width: (source.width * prescale).rounded(), height: source.height)
+        return PreviewMedia.downscale(image, scaleX: prescale, scaleY: 1, targetSize: size)
+            .transformed(by: CGAffineTransform(translationX: source.minX, y: source.minY))
+    }
+
+    /// Turns, flips and stretch: an exact affine copy of the (possibly narrowed) input.
+    private func affine(_ input: CIImage) -> CIImage {
+        let unscale = Self.rows(1 / prescale, 0, source.minX * (1 - 1 / prescale), 0, 1, 0)
+        let affine = matrix * unscale
+        return input.transformed(by: CGAffineTransform(
+            a: affine.columns.0.x, b: affine.columns.0.y, c: affine.columns.1.x, d: affine.columns.1.y,
+            tx: affine.columns.2.x, ty: affine.columns.2.y))
+    }
+
+    /// The warp drawn with Core Image's built-in perspective filter, for when the resampling kernel is unavailable
+    /// or fails. Straighten and perspective are one homography, which the filter reproduces exactly from the
+    /// picture's corners, so the picture stays registered with crops and brush masks. The filter cannot bend
+    /// lines, so a lens distortion correction is left out and reported once.
+    func fallbackWarp(_ input: CIImage) -> CIImage {
+        if distortionK != 0 { Self.reportDroppedDistortion() }
+        let extent = CGRect(x: source.minX, y: source.minY, width: source.width * prescale, height: source.height)
+        guard let filter = CIFilter(name: "CIPerspectiveTransformWithExtent") else {
+            return CIImage(color: .clear).cropped(to: canvas)
+        }
+        filter.setValue(input.cropped(to: extent), forKey: kCIInputImageKey)
+        filter.setValue(CIVector(cgRect: extent), forKey: kCIInputExtentKey)
+        // `quad` holds the images of the source's bottom-left, bottom-right, top-right and top-left corners.
+        filter.setValue(CIVector(cgPoint: quad[3]), forKey: "inputTopLeft")
+        filter.setValue(CIVector(cgPoint: quad[2]), forKey: "inputTopRight")
+        filter.setValue(CIVector(cgPoint: quad[1]), forKey: "inputBottomRight")
+        filter.setValue(CIVector(cgPoint: quad[0]), forKey: "inputBottomLeft")
+        let warped = filter.outputImage ?? CIImage(color: .clear)
+        return warped.composited(over: CIImage(color: .clear)).cropped(to: canvas)
+    }
+
+    private static let droppedDistortion = OSAllocatedUnfairLock(initialState: false)
+
+    private static func reportDroppedDistortion() {
+        let first = droppedDistortion.withLock { reported in
+            defer { reported = true }
+            return !reported
+        }
+        if first {
+            FileHandle.standardError.write(Data("Lutty: the picture resampling kernel is unavailable, so lens distortion correction is not drawn.\n".utf8))
+        }
     }
 
     /// Where the resampling kernel reads for a canvas point, in the coordinates of its (possibly narrowed) input.

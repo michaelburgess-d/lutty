@@ -541,6 +541,7 @@ final class Workspace: ObservableObject {
             if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
             if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
             if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
+               stillLensCorrection != grade.geometry.rawLensCorrection,
                !switchingMedia, !isVideo, let selection, selection.pathExtension.lowercased() == "arw" {
                 loadStill(selection)
             }
@@ -560,7 +561,8 @@ final class Workspace: ObservableObject {
                                           label: intent.label, scope: intent.scope, coalescingKey: merge) {
                         automation.capture(asset: selection, before: oldValue, after: grade,
                                            title: intent.label, mergeKey: merge,
-                                           resetCuts: editIntent?.resetCuts ?? false)
+                                           resetCuts: editIntent?.resetCuts ?? false,
+                                           autoFrameMode: editIntent == nil ? nil : recordedAutoFrameMode)
                     }
                 }
                 updateSavedDecision()
@@ -691,6 +693,13 @@ final class Workspace: ObservableObject {
     var autoFrameRequest = 0
     /// The draft from before the last applied suggestion, so Undo can step back without discarding the whole crop.
     var autoFrameUndo: Grade?
+    /// The mode and resulting draft of the last suggestion placed in the crop draft, so Apply can record it as a
+    /// step that analyses each target again, unless the crop was adjusted by hand afterwards.
+    var autoFrameResult: (mode: AutoFrameMode, draft: Grade)?
+    /// Set while Apply commits an unchanged Auto Frame suggestion, so a recording stores the mode and not the numbers.
+    var recordedAutoFrameMode: AutoFrameMode?
+    /// The RAW lens profile setting the shown still was developed with, or nil before one is requested.
+    var stillLensCorrection: Bool?
     @Published var autoFraming = false
 
     private func labelEdit(from original: Grade) -> (label: String, scope: EditScope) {
