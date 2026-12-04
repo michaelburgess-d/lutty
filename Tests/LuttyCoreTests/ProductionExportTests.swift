@@ -79,7 +79,7 @@ import UniformTypeIdentifiers
     let hevc = directory.appending(path: "hevc.mov")
     let proRes = directory.appending(path: "master.mov")
     let cases: [(URL, String, [String: String], FourCharCode)] = [
-        (h264, "youtube-1080p", [:], kCMVideoCodecType_H264),
+        (h264, "youtube-1080p", ["codec": "h264"], kCMVideoCodecType_H264),
         (hevc, "high-def-video", ["codec": "hevc-10bit"], kCMVideoCodecType_HEVC),
         (proRes, "high-def-video", [:], kCMVideoCodecType_AppleProRes422),
     ]

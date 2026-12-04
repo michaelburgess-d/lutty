@@ -14,8 +14,8 @@ from test_cli import CHART, COOL, PHOTO, WARM, digest, probe, setup
 PRESETS = {
     "instagram-feed": ("mp4", "h264", (1080, 1350)),
     "instagram-story": ("mp4", "h264", (1080, 1920)),
-    "youtube-1080p": ("mp4", "h264", (1920, 1080)),
-    "youtube-4k": ("mp4", "h264", (3840, 2160)),
+    "youtube-1080p": ("mp4", "hevc", (1920, 1080)),
+    "youtube-4k": ("mp4", "hevc", (3840, 2160)),
     "whatsapp": ("mp4", "h264", (1280, 720)),
     "high-def-video": ("mov", "prores", (640, 360)),
     "custom": ("mp4", "hevc", (480, 270)),
