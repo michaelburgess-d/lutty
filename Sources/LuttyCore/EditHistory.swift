@@ -120,23 +120,27 @@ public struct EditHistory: Sendable {
 
     public var entries: [EditHistoryEntry] { transactions.map(\.entry) }
 
+    /// Records a committed change. Changes with the same `coalescingKey` merge into one entry: within 650 ms of
+    /// each other, or, when `gesture` is given, for as long as they belong to the same gesture, such as one slider
+    /// drag from mouse-down to mouse-up. A new gesture always starts a new entry, however soon it follows.
     @discardableResult
     public mutating func record(
         _ changes: [EditHistoryChange], label: String, scope: EditScope, coalescingKey: String? = nil,
-        at time: ContinuousClock.Instant = .now
+        gesture: UInt64? = nil, at time: ContinuousClock.Instant = .now
     ) -> Bool {
         let patches = changes.compactMap(MediaPatch.init)
         guard !patches.isEmpty, Set(patches.map(\.media)).count == patches.count else { return false }
 
         if transactions.allSatisfy({ $0.entry.isApplied }), let key = coalescingKey, let last = transactions.last,
            last.key == key, last.entry.scope == scope, last.patches.count == patches.count,
-           last.time <= time, last.time.duration(to: time) <= .milliseconds(650),
+           last.gesture == gesture,
+           gesture != nil || (last.time <= time && last.time.duration(to: time) <= .milliseconds(650)),
            let merged = merge(last.patches, with: patches) {
             transactions.removeLast()
             if !merged.isEmpty {
                 var entry = last.entry
                 entry.media = merged.map(\.media)
-                transactions.append(Transaction(entry: entry, patches: merged, key: key, time: time))
+                transactions.append(Transaction(entry: entry, patches: merged, key: key, gesture: gesture, time: time))
             }
             return true
         }
@@ -145,7 +149,7 @@ public struct EditHistory: Sendable {
         nextSequence += 1
         let entry = EditHistoryEntry(id: UUID(), sequence: nextSequence, scope: scope, label: label,
                                      media: patches.map(\.media), isApplied: true)
-        transactions.append(Transaction(entry: entry, patches: patches, key: coalescingKey, time: time))
+        transactions.append(Transaction(entry: entry, patches: patches, key: coalescingKey, gesture: gesture, time: time))
         if transactions.count > limit { transactions.removeFirst(transactions.count - limit) }
         return true
     }
@@ -255,14 +259,17 @@ private struct Transaction: Sendable {
     let patches: [MediaPatch]
     private let byMedia: [URL: MediaPatch]
     var key: String?
+    /// The pointer gesture that made this entry, if any. Only changes from the same gesture merge into it.
+    let gesture: UInt64?
     let time: ContinuousClock.Instant
     var undoOrder: UInt64?
 
-    init(entry: EditHistoryEntry, patches: [MediaPatch], key: String?, time: ContinuousClock.Instant) {
+    init(entry: EditHistoryEntry, patches: [MediaPatch], key: String?, gesture: UInt64?, time: ContinuousClock.Instant) {
         self.entry = entry
         self.patches = patches
         byMedia = Dictionary(uniqueKeysWithValues: patches.map { ($0.media, $0) })
         self.key = key
+        self.gesture = gesture
         self.time = time
     }
 

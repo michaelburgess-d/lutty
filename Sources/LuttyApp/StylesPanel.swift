@@ -24,9 +24,10 @@ struct StylesPanel: View {
             get: { showLayers || workspace.styleBrush.enabled },
             set: { showLayers = $0 }
         )) {
-            StyleLayerControls(layers: $workspace.grade.styleLayers, selectedID: $workspace.selectedStyleLayer,
+            // The displayed list includes a legacy or dropped look as its bottom row; see `displayedStyleLayers`.
+            StyleLayerControls(layers: workspace.displayedStyleLayers, selectedID: $workspace.selectedStyleLayer,
                                brush: $workspace.styleBrush, choices: workspace.styleLayerChoices,
-                               onEditingChanged: workspace.automation.sliderEditing,
+                               onEditingChanged: workspace.sliderEditing,
                                onBrushIn: { workspace.brushInStyle(key: $0.id, title: $0.title) },
                                rowMenu: { AnyView(StyleLayerMenu(workspace: workspace, layer: $0)) })
                 .disabled(workspace.selection == nil)
@@ -87,7 +88,7 @@ struct StylesPanel: View {
             autoRow
             autoNotes
             PictureAdjustmentControls(adjustments: $workspace.grade.picture,
-                                      onEditingChanged: workspace.automation.sliderEditing,
+                                      onEditingChanged: workspace.sliderEditing,
                                       onAuto: { workspace.runAutoStyleControls([$0]) },
                                       autoNotes: currentAutoNotes)
                 .disabled(workspace.selection == nil)

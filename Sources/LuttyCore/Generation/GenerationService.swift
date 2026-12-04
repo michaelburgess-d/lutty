@@ -45,12 +45,14 @@ public actor GenerationService {
         try await catalog(kind, force: refresh, staleAllowed: !refresh).map { $0.display(kind: kind) }
     }
 
-    public func details(for model: GenerationModel) async throws -> GenerationModel {
+    /// The model's options and limits. `refresh` also reads its provider endpoints again, after an explicit
+    /// Refresh Models, so a model that keeps its ID but changes capabilities shows the new ones.
+    public func details(for model: GenerationModel, refresh: Bool = false) async throws -> GenerationModel {
         guard let match = try await catalog(model.kind).first(where: { $0.id == model.id }) else { throw unavailableModel }
         if model.kind == .video {
-            return try await match.display(kind: .video, videoProvider: videoProvider(match, force: false))
+            return try await match.display(kind: .video, videoProvider: videoProvider(match, force: refresh))
         }
-        let endpoints = try await imageEndpoints(match, force: false)
+        let endpoints = try await imageEndpoints(match, force: refresh)
         return match.display(kind: model.kind, imageEndpoints: endpoints)
     }
 

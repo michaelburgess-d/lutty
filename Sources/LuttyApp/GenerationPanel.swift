@@ -12,10 +12,12 @@ struct GenerationPanel: View {
 
     @MainActor private final class Presentation: ObservableObject {
         @Published var sheet: SettingsSheet?
-        @Published var revealCleanup = 0
+        /// The section the page scrolls to when `reveal` changes: Clean Up, or the composer's Model Options.
+        @Published var scrollTarget = GenerationPanel.cleanupSection
+        @Published var reveal = 0
     }
 
-    private static let cleanupSection = "lutty.generation.cleanup"
+    fileprivate static let cleanupSection = "lutty.generation.cleanup"
 
     private enum SettingsSheet: String, Identifiable {
         case key, budget
@@ -27,13 +29,14 @@ struct GenerationPanel: View {
             // The page scrolls; its action bar stays pinned directly above the shared tray, so Review Cost, the
             // reason it is unavailable and the references stay in view at every window height.
             VStack(spacing: 0) {
-                LuttyWorkspacePage(title: "AI Generation", scrollTarget: Self.cleanupSection,
-                                   scrollRevision: presentation.revealCleanup) {
+                LuttyWorkspacePage(title: "AI Generation", scrollTarget: presentation.scrollTarget,
+                                   scrollRevision: presentation.reveal) {
                     // One status banner sits tight above the prompt, so a service error while disconnected costs no
                     // more height than the connect banner alone and all three output rows stay above the pinned bar.
                     VStack(alignment: .leading, spacing: 10) {
                         statusBanner
-                        GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode))
+                        GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode),
+                                           showOptions: { revealOptions(model.draft(model.mode)) })
                     }
                     Divider()
                     InspectorSection(title: "Clean Up", symbol: "wand.and.stars", expanded: $cleanupOpen) {
@@ -53,8 +56,13 @@ struct GenerationPanel: View {
         .onChange(of: model.cleanupRequest, initial: true) {
             if model.consumeCleanupOpen() {
                 cleanupOpen = true
-                presentation.revealCleanup += 1
+                revealCleanup()
             }
+        }
+        .onChange(of: cleanupOpen, initial: true) {
+            // Review Generation Cost and the other shortcuts act on the active draft. A collapsed Clean Up is not
+            // on screen, so the visible composer takes over rather than quoting a hidden cleanup prompt.
+            if !cleanupOpen, model.activeDraft.cleanup { model.activate(model.draft(model.mode)) }
         }
         .onChange(of: model.message) { _, message in
             // The banner may truncate a long message; VoiceOver hears all of it as it arrives.
@@ -63,7 +71,7 @@ struct GenerationPanel: View {
         .onChange(of: model.focusRequest) {
             if model.activeDraft.cleanup {
                 cleanupOpen = true
-                presentation.revealCleanup += 1
+                revealCleanup()
             }
         }
         .sheet(item: $presentation.sheet) { active in
@@ -73,8 +81,32 @@ struct GenerationPanel: View {
             }
         }
         .sheet(isPresented: Binding(get: { model.quote != nil }, set: { if !$0 { model.quote = nil } })) {
-            if let quote = model.quote { GenerationReviewSheet(quote: quote, budget: model.budget, submit: model.submit) }
+            if let quote = model.quote {
+                GenerationReviewSheet(quote: quote, modelName: modelName(quote.request.modelID), budget: model.budget,
+                                      submit: model.submit)
+            }
         }
+    }
+
+    private func revealCleanup() {
+        presentation.scrollTarget = Self.cleanupSection
+        presentation.reveal += 1
+    }
+
+    private func revealOptions(_ draft: GenerationDraft) {
+        draft.optionsExpanded = true
+        presentation.scrollTarget = GenerationComposer.optionsSection
+        presentation.reveal += 1
+    }
+
+    /// The name the model's tile shows, for the review sheet, which also keeps the ID.
+    private func modelName(_ id: String) -> String? {
+        let drafts = GenerationWorkspace.modes.map(model.draft) + [model.cleanupDraft]
+        for draft in drafts {
+            if let details = draft.details, details.id == id { return details.name }
+            if let entry = draft.catalog.first(where: { $0.id == id }) { return entry.name }
+        }
+        return nil
     }
 
     /// Connection and spending controls sit above the job list so the main column starts with the prompt.
@@ -101,13 +133,12 @@ struct GenerationPanel: View {
         }
     }
 
-    /// The page's one status line: a notice when connected; when disconnected, the connect banner, which also
-    /// carries any error or notice so the page never stacks two banners above the prompt.
+    /// The page's one status line when disconnected: the connect banner, which also carries any error or notice.
+    /// While connected, notices appear beside Review Cost in the pinned bar (`GenerationActionBar`), so they never
+    /// push the SVG row under the bar.
     @ViewBuilder private var statusBanner: some View {
         if !model.hasCredential {
             connectBanner(message: model.message)
-        } else if let message = model.message {
-            notice(message)
         }
     }
 
@@ -357,18 +388,6 @@ struct GenerationPanel: View {
         }
     }
 
-    private func notice(_ message: String) -> some View {
-        HStack {
-            Label(message, systemImage: "info.circle").font(LuttyTheme.bodyFont)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .accessibilityIdentifier("lutty.generation.notice")
-            Spacer()
-            LuttyIconButton(title: "Dismiss Notice", systemImage: "xmark") { model.message = nil }
-        }
-        .padding(8)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
-    }
 }
 
 extension GenerationKind {

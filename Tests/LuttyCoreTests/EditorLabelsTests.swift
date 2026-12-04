@@ -60,4 +60,31 @@ struct EditorLabelsTests {
         #expect(GenerationReviewBlocker.noModel.message(output: "Video", cleanup: true) == "Choose an editing model.")
         #expect(GenerationReviewBlocker.disconnected.message(output: "Image", cleanup: false).contains("OpenRouter"))
     }
+
+    @Test func reviewSheetDestinationKeepsTheFolderNameReadable() {
+        let home = URL(filePath: "/Users/someone", directoryHint: .isDirectory)
+        let deep = URL(filePath: "/Users/someone/Pictures/Client Work/2026/December Shoot/generated",
+                       directoryHint: .isDirectory)
+        let destination = EditorLabels.outputDestination(deep, home: home)
+        #expect(destination.folder == "generated")
+        #expect(destination.location == "in ~/Pictures/Client Work/2026/December Shoot")
+        let volume = EditorLabels.outputDestination(URL(filePath: "/Volumes/Card/out", directoryHint: .isDirectory),
+                                                    home: home)
+        #expect(volume.folder == "out" && volume.location == "in /Volumes/Card")
+        #expect(EditorLabels.outputDestination(URL(filePath: "/Users/someone/out"), home: home).location == "in ~")
+    }
+
+    @Test func useSelectedMediaSaysWhyItIsUnavailable() {
+        func reason(_ name: String?, still: Bool, count: Int = 0, limit: Int = 2) -> String? {
+            EditorLabels.selectedReferenceBlocker(selection: name, isStill: still, count: count, limit: limit,
+                                                  output: "Video")
+        }
+        #expect(reason("bright.png", still: true) == nil)
+        #expect(reason("clip.mp4", still: false) == "clip.mp4 is a video. Video references are photos; select one to add it.")
+        #expect(reason(nil, still: false) == "Select a photo in the tray to add it.")
+        // A full strip wins over the selection, since adding any file would exceed the limit.
+        #expect(reason("clip.mp4", still: false, count: 2) == "This model takes up to 2 reference files.")
+        #expect(reason("bright.png", still: true, count: 1, limit: 1) == "This model takes up to 1 reference file.")
+        #expect(reason("bright.png", still: true, limit: 0) == "This model takes no reference files.")
+    }
 }

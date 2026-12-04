@@ -24,8 +24,12 @@ final class GenerationDraft: ObservableObject {
     @Published private(set) var catalog: [GenerationModel] = []
     @Published private(set) var details: GenerationModel?
     @Published private(set) var loading = false
+    /// Counts successful catalog loads, so a refresh reloads the selected model's details.
+    @Published private(set) var catalogRevision = 0
 
     private var catalogRequest = UUID()
+    /// Set by an explicit refresh that kept the selected model, so its details are read again from the service.
+    private var detailsNeedRefresh = false
 
     init(_ kind: GenerationKind, cleanup: Bool = false) {
         self.kind = kind
@@ -55,8 +59,14 @@ final class GenerationDraft: ObservableObject {
             let first = $0.shelfPriority, second = $1.shelfPriority
             return first == second ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : first < second
         }
+        catalogRevision += 1
         if !models.contains(where: { $0.id == selectedModelID }) {
             selectModel(cleanup ? catalog.first?.id : nil)
+        } else if refresh {
+            // The same ID can come back with other limits or options. Drop the old details, so no request is built
+            // from them, and load them again; the stale quote is dropped with the request.
+            details = nil
+            detailsNeedRefresh = true
         }
     }
 
@@ -76,10 +86,25 @@ final class GenerationDraft: ObservableObject {
     func loadDetails(using service: GenerationService) async throws {
         guard let model = catalog.first(where: { $0.id == selectedModelID }), details?.id != model.id else { return }
         let catalogVersion = catalogRequest
-        let resolved = try await service.details(for: model)
+        let refresh = detailsNeedRefresh
+        let resolved = try await service.details(for: model, refresh: refresh)
         guard !Task.isCancelled, selectedModelID == resolved.id, catalogVersion == catalogRequest else { return }
+        if refresh { detailsNeedRefresh = false }
         details = resolved
+        reconcileOptions(with: resolved)
         if !cleanup { updateReferenceRoles(resolved.referenceRoles) }
+    }
+
+    /// Clears chosen options the model no longer offers, back to Automatic. References over a new limit stay, so
+    /// the strip shows them with the limit and their remove buttons, and Review Cost says to remove them.
+    private func reconcileOptions(with model: GenerationModel) {
+        if !provider.isEmpty, !model.providers.contains(provider) { provider = "" }
+        if !resolution.isEmpty, !model.resolutions.contains(resolution) { resolution = "" }
+        if !aspectRatio.isEmpty, !model.aspectRatios.contains(aspectRatio) { aspectRatio = "" }
+        if !quality.isEmpty, !model.qualities.contains(quality) { quality = "" }
+        if !outputFormat.isEmpty, !model.outputFormats.contains(outputFormat) { outputFormat = "" }
+        if duration != 0, !model.durations.contains(duration) { duration = 0 }
+        if audio != nil, !model.supportsAudio { audio = nil }
     }
 
     func addReferences(_ files: [URL]) -> String? {

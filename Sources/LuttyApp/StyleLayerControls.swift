@@ -90,8 +90,8 @@ struct StyleLayerControls: View {
     }
 
     /// One layer: visibility, name with its strength or hidden state and mask, and delete. Hidden layers are dimmed
-    /// and say "Hidden"; brush layers show a filled brush once painted. Right-click opens the same adjustments as
-    /// the style's library tile.
+    /// and say "Hidden"; brush layers show a filled brush once painted. Right-click or Control-click on the name
+    /// opens the same adjustments as the style's library tile (`rowMenu`, the shared `StyleLayerMenu`).
     private func row(_ layer: StyleLayerDecision) -> some View {
         let selected = layer.id == selectedID
         let summary = StyleStackEditing.summary(layer)
@@ -105,32 +105,49 @@ struct StyleLayerControls: View {
             .optionTooltip(layer.enabled ? "Hide Layer" : "Show Layer",
                            detail: "Toggle the effect of \(layer.name). A hidden layer keeps its strength, mask and place.")
 
-            Button { select(layer.id) } label: {
-                HStack(spacing: 6) {
-                    Text(layer.name).lineLimit(1)
-                        .foregroundStyle(selected ? Color.accentColor : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                        .italic(!layer.enabled)
-                    Spacer(minLength: 4)
-                    if layer.mask.usesBrush {
-                        let painted = layer.mask == .inverseBrush || !layer.strokes.isEmpty
-                        Image(systemName: painted ? "paintbrush.pointed.fill" : "paintbrush.pointed")
-                            .foregroundStyle(painted && layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
-                    }
-                    Text(layer.enabled ? StyleStackEditing.percent(layer.strength) : "Hidden")
-                        .monospacedDigit()
-                        .foregroundStyle(LuttyTheme.secondary)
+            // The name area is not a SwiftUI Button. A plain Button under the pointer kept a secondary click from
+            // reaching a menu on the row around it, so this area takes its primary click through the same AppKit
+            // surface as a style tile, which passes secondary and Control-clicks on to the menu attached here.
+            // Keyboard focus, Return and Space, and the VoiceOver button and actions are kept.
+            HStack(spacing: 6) {
+                Text(layer.name).lineLimit(1)
+                    .foregroundStyle(selected ? Color.accentColor : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                    .italic(!layer.enabled)
+                Spacer(minLength: 4)
+                if layer.mask.usesBrush {
+                    let painted = layer.mask == .inverseBrush || !layer.strokes.isEmpty
+                    Image(systemName: painted ? "paintbrush.pointed.fill" : "paintbrush.pointed")
+                        .foregroundStyle(painted && layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
                 }
-                .font(LuttyTheme.secondaryFont)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 6).padding(.vertical, 4)
-                .background(selected ? Color.accentColor.opacity(0.15) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 4))
-                .contentShape(Rectangle())
+                Text(layer.enabled ? StyleStackEditing.percent(layer.strength) : "Hidden")
+                    .monospacedDigit()
+                    .foregroundStyle(LuttyTheme.secondary)
             }
-            .buttonStyle(.plain)
+            .font(LuttyTheme.secondaryFont)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(selected ? Color.accentColor.opacity(0.15) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+            .overlay {
+                StyleTilePointer(single: { _ in select(layer.id) }, double: nil)
+                    .accessibilityHidden(true)
+            }
+            .contextMenu {
+                if let rowMenu { rowMenu(layer) }
+            }
+            .focusable()
+            .onKeyPress(keys: [.return, .space]) { press in
+                guard press.phase == .down else { return .ignored }
+                select(layer.id)
+                return .handled
+            }
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(layer.name)
             .accessibilityValue([summary, StyleStackEditing.position(of: layer.id, in: layers)]
                 .compactMap { $0 }.joined(separator: ", "))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { select(layer.id) }
             .accessibilityAddTraits(selected ? .isSelected : [])
             .optionTooltip(layer.name, detail: summary + ". Click for its settings, right-click for layer actions.")
 
@@ -138,10 +155,6 @@ struct StyleLayerControls: View {
                             detail: "Remove this layer and its mask. Undo can restore it.", role: .destructive) {
                 remove(layer.id)
             }
-        }
-        .contentShape(Rectangle())
-        .contextMenu {
-            if let rowMenu { rowMenu(layer) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.styleLayers.row.\(layer.id.uuidString)")

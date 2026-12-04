@@ -33,6 +33,44 @@ extension Workspace {
 
     // MARK: Style stack
 
+    /// A single legacy or dropped look (`grade.look`), shown as the bottom layer under `originalStyleID`, where
+    /// `promoteLegacyStyle` puts it.
+    var legacyStyleLayer: StyleLayerDecision? {
+        guard let look = grade.look, let key = styleToken(look) else { return nil }
+        return StyleLayerDecision(id: originalStyleID, name: look.title, styleKey: key, strength: grade.strength)
+    }
+
+    /// The layers Style Layers shows and edits. A legacy look appears as its bottom row, so Show Layer Settings
+    /// from its tile finds it. The first change to the list promotes the look to a real layer with a new ID, in
+    /// the same grade edit, so its strength and position carry over and one Undo restores the look.
+    var displayedStyleLayers: Binding<[StyleLayerDecision]> {
+        Binding(get: { [self] in
+            legacyStyleLayer.map { [$0] + grade.styleLayers } ?? grade.styleLayers
+        }, set: { [self] layers in
+            setDisplayedStyleLayers(layers)
+        })
+    }
+
+    func setDisplayedStyleLayers(_ layers: [StyleLayerDecision]) {
+        guard let legacy = legacyStyleLayer else {
+            if grade.styleLayers != layers { grade.styleLayers = layers }
+            return
+        }
+        guard layers != [legacy] + grade.styleLayers else { return }
+        let promoted = UUID()
+        var settings = grade
+        settings.look = nil
+        settings.styleLayers = layers.map { layer in
+            var layer = layer
+            if layer.id == originalStyleID { layer.id = promoted }
+            return layer
+        }
+        if selectedStyleLayer == originalStyleID {
+            selectedStyleLayer = settings.styleLayers.contains { $0.id == promoted } ? promoted : nil
+        }
+        grade = settings
+    }
+
     /// Applies a change to one layer. `originalStyleID` stands for a single legacy look, which is promoted to a
     /// layer first. Returns the identifier the layer has afterwards.
     @discardableResult
@@ -44,6 +82,8 @@ extension Workspace {
         guard let target, let index = settings.styleLayers.firstIndex(where: { $0.id == target }) else { return nil }
         change(&settings.styleLayers[index])
         guard settings.styleLayers != grade.styleLayers || legacy else { return target }
+        // The legacy row may be the one open in Style Layers; keep it open under its new ID.
+        if legacy, selectedStyleLayer == originalStyleID { selectedStyleLayer = target }
         edit(label, scope: .styles, grade: settings)
         repairStyleSelection()
         return target
@@ -66,10 +106,14 @@ extension Workspace {
     }
 
     func moveStyleLayer(_ id: UUID, by offset: Int) {
-        guard let index = grade.styleLayers.firstIndex(where: { $0.id == id }),
-              grade.styleLayers.indices.contains(index + offset) else { return }
         var settings = grade
+        let legacy = id == originalStyleID && styleToken(settings.look) != nil
+        promoteLegacyStyle(in: &settings)
+        let target = legacy ? settings.styleLayers.first?.id : id
+        guard let index = settings.styleLayers.firstIndex(where: { $0.id == target }),
+              settings.styleLayers.indices.contains(index + offset) else { return }
         settings.styleLayers.swapAt(index, index + offset)
+        if legacy, selectedStyleLayer == originalStyleID { selectedStyleLayer = target }
         edit(offset > 0 ? "Move Layer Up" : "Move Layer Down", scope: .styles, grade: settings)
     }
 
@@ -134,7 +178,8 @@ extension Workspace {
 
     private func repairStyleSelection() {
         guard let selectedStyleLayer else { return }
-        if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }) {
+        if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer })
+            ?? legacyStyleLayer.flatMap({ $0.id == selectedStyleLayer ? $0 : nil }) {
             if styleBrush.enabled, !layer.mask.usesBrush || !layer.enabled || layer.styleKey == nil {
                 styleBrush.enabled = false
             }

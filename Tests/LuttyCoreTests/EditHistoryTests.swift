@@ -112,6 +112,49 @@ struct EditHistoryTests {
         #expect(history.entries.map(\.label) == ["Crop", "Title"])
     }
 
+    @Test func sliderGesturesBoundUndoEntriesWhateverTheirTiming() throws {
+        var history = EditHistory()
+        var grade = Grade()
+        let start = ContinuousClock.now
+        func drag(to value: Double, gesture: UInt64?, after milliseconds: Int) {
+            var next = grade
+            next.picture.exposure = value
+            history.record([.init(media: asset, before: grade, after: next)], label: "Adjust Style Controls",
+                           scope: .styles, coalescingKey: "picture.exposure", gesture: gesture,
+                           at: start.advanced(by: .milliseconds(milliseconds)))
+            grade = next
+        }
+        // Two completed drags 100 ms apart are two entries, though the time rule alone would merge them.
+        drag(to: 0.1, gesture: 1, after: 0)
+        drag(to: 0.2, gesture: 1, after: 50)
+        drag(to: 0.4, gesture: 2, after: 150)
+        // One held drag that pauses 700 ms between values stays one entry.
+        drag(to: 0.5, gesture: 3, after: 300)
+        drag(to: 0.9, gesture: 3, after: 1000)
+        #expect(history.entries.count == 3)
+
+        var restored: [Double] = []
+        var current = grade
+        for _ in 0..<3 {
+            let undo = try #require(history.perform(.undo) { _ in current })
+            current = try #require(undo.grades[asset])
+            restored.append(current.picture.exposure)
+        }
+        #expect(restored == [0.4, 0.2, 0])
+
+        // Without a gesture, keys and other inputs keep the 650 ms rule.
+        var keys = EditHistory()
+        var keyed = Grade()
+        for (index, milliseconds) in [0, 200, 1000].enumerated() {
+            var next = keyed
+            next.picture.exposure = Double(index + 1) / 10
+            keys.record([.init(media: asset, before: keyed, after: next)], label: "Adjust Style Controls",
+                        scope: .styles, coalescingKey: "picture.exposure", at: start.advanced(by: .milliseconds(milliseconds)))
+            keyed = next
+        }
+        #expect(keys.entries.count == 2)
+    }
+
     @Test func replayPreservesRuntimeStylesAndRipplePreference() throws {
         var history = EditHistory()
         let base = Grade()

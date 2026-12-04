@@ -265,6 +265,21 @@ final class Workspace: ObservableObject {
     private var pendingStylePreviewID: UUID?
     private var styleHoverTask: Task<Void, Never>?
     @Published var selectedStyleLayer: UUID?
+    /// The Styles slider drag in progress, from its mouse-down to its mouse-up. While it is set, a continuous
+    /// change is one Undo entry and one Automation step for the whole drag, however long it pauses, and the next
+    /// drag starts new ones however soon it follows. Keys and scrolling keep the 650 ms rule.
+    private(set) var sliderGesture: UInt64?
+    private var lastSliderGesture: UInt64 = 0
+
+    func sliderEditing(_ editing: Bool) {
+        if editing {
+            lastSliderGesture += 1
+            sliderGesture = lastSliderGesture
+        } else {
+            sliderGesture = nil
+        }
+        automation.sliderEditing(editing)
+    }
     @Published var selectedTextOverlay: UUID?
     @Published var styleBrush = StyleBrushSettings()
     /// True while Auto Style Controls measures the picture.
@@ -321,9 +336,14 @@ final class Workspace: ObservableObject {
                       width: fitted.width, height: fitted.height)
     }
 
-    func addStroke(_ stroke: StyleBrushStroke) {
-        guard brushEditing, let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }) else { return }
-        grade.styleLayers[index].strokes.append(stroke)
+    /// Adds the strokes of one brush gesture to the selected layer in a single grade change, so a drag split where
+    /// it leaves the picture is still one Undo and one Automation step.
+    func addStroke(_ strokes: [StyleBrushStroke]) {
+        guard !strokes.isEmpty, brushEditing,
+              let index = grade.styleLayers.firstIndex(where: { $0.id == selectedStyleLayer }) else { return }
+        var layers = grade.styleLayers
+        layers[index].strokes.append(contentsOf: strokes)
+        grade.styleLayers = layers
     }
     @Published var copyStyleInput = false
     @Published var styleNotice: String?
@@ -363,8 +383,8 @@ final class Workspace: ObservableObject {
     func tileStyle(_ look: Cube) -> StyleLayerDecision? {
         guard let key = styleToken(look) else { return nil }
         if let layer = grade.styleLayers.first(where: { $0.styleKey == key && $0.mask == .whole }) { return layer }
-        guard styleToken(grade.look) == key else { return nil }
-        return StyleLayerDecision(id: originalStyleID, name: look.title, styleKey: key, strength: grade.strength)
+        guard let legacy = legacyStyleLayer, legacy.styleKey == key else { return nil }
+        return StyleLayerDecision(id: originalStyleID, name: look.title, styleKey: key, strength: legacy.strength)
     }
 
     func promoteLegacyStyle(in settings: inout Grade) {
@@ -621,10 +641,14 @@ final class Workspace: ObservableObject {
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
                     let merge = editIntent == nil ? continuousEditKey(from: oldValue) : nil
+                    let gesture = merge == nil ? nil : sliderGesture
                     if editHistory.record([EditHistoryChange(media: selection, before: oldValue, after: grade)],
-                                          label: intent.label, scope: intent.scope, coalescingKey: merge) {
+                                          label: intent.label, scope: intent.scope, coalescingKey: merge,
+                                          gesture: gesture) {
                         automation.capture(asset: selection, before: oldValue, after: grade,
-                                           title: intent.label, mergeKey: merge,
+                                           title: intent.label,
+                                           mergeKey: merge.map { key in gesture.map { "\(key)#\($0)" } ?? key },
+                                           holdsOpen: gesture != nil,
                                            resetCuts: editIntent?.resetCuts ?? false,
                                            autoFrameMode: editIntent == nil ? nil : recordedAutoFrameMode,
                                            styleAuto: editIntent == nil ? nil : recordedStyleAuto)

@@ -25,6 +25,11 @@ struct StyleTile: View {
         let id = UUID()
     }
 
+    private struct ClickTarget: Hashable {
+        let selection: URL?
+        let media: Set<URL>
+    }
+
     private struct ThumbnailKey: Equatable {
         let generation: Int
         let revision: Int?
@@ -51,7 +56,9 @@ struct StyleTile: View {
                     single: { activate(modifiers: $0) },
                     double: look.map { style in
                         { workspace.activateStyleTile(style, mode: .toggle) }
-                    }
+                    },
+                    // The click edits the selected asset, and Option-click the media selection too.
+                    target: ClickTarget(selection: workspace.selection, media: workspace.mediaSelection)
                 )
                 .accessibilityHidden(true)
             }

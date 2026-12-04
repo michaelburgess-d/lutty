@@ -9,12 +9,18 @@ import SwiftUI
 /// Height budget: at 1280x820 with a clip selected, the page above the pinned bar is about 480 pt tall. The prompt,
 /// the Output header and all three mode rows fit in it with the combined connection and service notice, and with a connected model
 /// whose references show in the bar, because the prompt box is 60 pt (it scrolls for longer text) and each row is
-/// 64 pt. Smaller windows scroll the page; the bar stays put.
+/// 64 pt. That leaves about 7 pt, so a notice while connected goes in the pinned bar beside Review Cost, not above
+/// the prompt. Smaller windows scroll the page; the bar stays put.
 struct GenerationComposer: View {
     static let promptHeight: CGFloat = 60
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
+    /// Opens Model Options and scrolls the page to them. They sit below the three rows, under the pinned bar in a
+    /// short window, so the header keeps a way to reach them.
+    var showOptions: (() -> Void)?
+
+    static let optionsSection = "lutty.generation.modelOptions"
 
     private var hasModels: Bool {
         GenerationWorkspace.modes.contains { !model.draft($0).catalog.isEmpty }
@@ -43,6 +49,13 @@ struct GenerationComposer: View {
                         }
                     }
                     .disabled(GenerationWorkspace.modes.contains { model.draft($0).loading })
+                    if let showOptions, GenerationModelOptions.available(for: draft) {
+                        LuttyIconButton(title: "Model Options", systemImage: "slider.horizontal.3",
+                                        detail: "Duration, resolution and other settings for "
+                                            + (draft.details?.name ?? "the chosen model")
+                                            + ". They are below the model rows.",
+                                        showsTitle: true, action: showOptions)
+                    }
                 }
                 ForEach(GenerationWorkspace.modes) { kind in
                     GenerationModeRow(workspace: workspace, model: model, draft: model.draft(kind),
@@ -51,7 +64,7 @@ struct GenerationComposer: View {
                     }
                 }
             }
-            GenerationModelOptions(draft: draft)
+            GenerationModelOptions(draft: draft, scrollID: Self.optionsSection)
                 .id(ObjectIdentifier(draft))
         }
         .generationDraftTasks(workspace: workspace, model: model, draft: draft)
@@ -70,7 +83,12 @@ struct GenerationActionBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             GenerationReferences(workspace: workspace, model: model, draft: draft)
-            GenerationReviewButton(workspace: workspace, model: model, draft: draft)
+            HStack(spacing: 10) {
+                // While connected, a service notice shares the Review Cost row. At two lines it is no taller than
+                // the button, so it costs the page no height. Disconnected, the connect banner carries it instead.
+                if model.hasCredential, let message = model.message { notice(message) }
+                GenerationReviewButton(workspace: workspace, model: model, draft: draft)
+            }
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 10)
@@ -82,6 +100,23 @@ struct GenerationActionBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(draft.kind.title) references and cost review")
         .accessibilityIdentifier("lutty.generation.actions")
+    }
+
+    private func notice(_ message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "info.circle").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
+            Text(message)
+                .font(LuttyTheme.secondaryFont)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .help(message)
+                .accessibilityLabel(message)
+                .accessibilityIdentifier("lutty.generation.notice")
+            LuttyIconButton(title: "Dismiss Notice", systemImage: "xmark") { model.message = nil }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

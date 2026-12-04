@@ -180,7 +180,10 @@ final class AutomationWorkspace: ObservableObject {
 
     /// Queues a recorded edit. With `autoFrameMode`, the step reruns Auto Frame on each target instead of
     /// copying this asset's crop and geometry.
-    func capture(asset: URL, before: Grade, after: Grade, title: String, mergeKey: String?, resetCuts: Bool = false,
+    /// With `holdsOpen`, the change belongs to a gesture still in progress: it merges with the pending step and no
+    /// inactivity timer runs, so the step is written when the gesture ends (`sliderEditing(false)`).
+    func capture(asset: URL, before: Grade, after: Grade, title: String, mergeKey: String?, holdsOpen: Bool = false,
+                 resetCuts: Bool = false,
                  autoFrameMode: AutoFrameMode? = nil,
                  styleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)? = nil) {
         guard recordingAsset == asset else { return }
@@ -195,6 +198,9 @@ final class AutomationWorkspace: ObservableObject {
         }
         if mergeKey == nil {
             flushPending()
+        } else if holdsOpen {
+            pendingTimer?.cancel()
+            pendingTimer = nil
         } else {
             pendingTimer?.cancel()
             pendingTimer = Task { [weak self] in

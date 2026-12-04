@@ -35,7 +35,8 @@ private struct GenerationDraftTasks: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .task(id: DraftModel(draft: ObjectIdentifier(draft), model: draft.selectedModelID)) {
+            .task(id: DraftModel(draft: ObjectIdentifier(draft), model: draft.selectedModelID,
+                                 catalog: draft.catalogRevision)) {
                 await model.loadDetails(for: draft)
             }
             .onChange(of: draft.request(outputDirectory: workspace.currentFolder)) {
@@ -46,6 +47,8 @@ private struct GenerationDraftTasks: ViewModifier {
     private struct DraftModel: Hashable {
         let draft: ObjectIdentifier
         let model: String?
+        /// A refreshed catalog reloads the selected model's details, whose limits and options may have changed.
+        let catalog: Int
     }
 }
 
@@ -148,17 +151,23 @@ struct GenerationModelTiles: View {
 
 struct GenerationModelOptions: View {
     @ObservedObject var draft: GenerationDraft
+    /// Identifies the section for `ScrollViewReader`, so the composer's Model Options button can reveal it.
+    var scrollID: String?
 
     var body: some View {
-        if let details = draft.details, draft.kind != .video || !draft.cleanup, hasOptions(details) {
-            InspectorSection(title: "Model Options", symbol: "slider.horizontal.3", expanded: $draft.optionsExpanded) {
+        if let details = draft.details, Self.available(for: draft) {
+            let section = InspectorSection(title: "Model Options", symbol: "slider.horizontal.3",
+                                           expanded: $draft.optionsExpanded) {
                 options(details)
             }
+            if let scrollID { section.id(scrollID) } else { section }
         }
     }
 
-    private func hasOptions(_ model: GenerationModel) -> Bool {
-        model.providers.count > 1 || !model.resolutions.isEmpty || !model.aspectRatios.isEmpty ||
+    /// Whether the draft's chosen model has options to show.
+    @MainActor static func available(for draft: GenerationDraft) -> Bool {
+        guard let model = draft.details, draft.kind != .video || !draft.cleanup else { return false }
+        return model.providers.count > 1 || !model.resolutions.isEmpty || !model.aspectRatios.isEmpty ||
             !model.qualities.isEmpty || (!model.outputFormats.isEmpty && draft.kind == .image) ||
             !model.durations.isEmpty || model.supportsAudio
     }
@@ -275,6 +284,10 @@ struct GenerationReferences: View {
 
     @ViewBuilder private var content: some View {
         if let details = draft.details, details.maximumReferences > 0 || !draft.references.isEmpty {
+            let selected = workspace.selection
+            let useSelectedBlocker = EditorLabels.selectedReferenceBlocker(
+                selection: selected?.lastPathComponent, isStill: selected.map(GradeEngine.isStill) == true,
+                count: draft.references.count, limit: details.maximumReferences, output: draft.kind.title)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     // Each mode keeps its own references; the title says which mode these belong to.
@@ -293,11 +306,20 @@ struct GenerationReferences: View {
                         }
                         .disabled(draft.references.count >= details.maximumReferences)
                         LuttyIconButton(title: "Use Selected Media", systemImage: "photo.badge.plus",
+                                        detail: useSelectedBlocker ?? "Add the selected photo as a reference.",
                                         shortcut: .addGenerationReference) {
                             if let selected = workspace.selection { model.addReferences([selected], to: draft) }
                         }
-                        .disabled(workspace.selection.map(GradeEngine.isStill) != true ||
-                                  draft.references.count >= details.maximumReferences)
+                        .disabled(useSelectedBlocker != nil)
+                        .accessibilityHint(useSelectedBlocker ?? "")
+                        // The count already shows a full strip; a selected clip or no selection says why here.
+                        if let useSelectedBlocker, draft.references.count < details.maximumReferences {
+                            Text(useSelectedBlocker)
+                                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                                .lineLimit(1).truncationMode(.tail)
+                                .help(useSelectedBlocker)
+                                .accessibilityHidden(true)
+                        }
                     }
                     Spacer(minLength: 0)
                     if !draft.references.isEmpty, details.maximumReferences > 0 {

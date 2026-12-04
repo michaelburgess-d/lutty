@@ -110,26 +110,41 @@ struct TextPanel: View {
             workspace.selectedTextOverlay = overlay.id
             presets.adjusting = overlay.id
         }
+        let choose = { workspace.selectedTextOverlay = overlay.id }
         return HStack(spacing: 6) {
-            Button {
-                workspace.selectedTextOverlay = overlay.id
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: overlay.enabled ? overlay.kind.layerSymbol : "eye.slash")
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 16)
-                    Text(name).lineLimit(1)
-                    Spacer(minLength: 4)
-                }
-                .padding(.horizontal, 6)
-                .frame(minHeight: 30)
-                .background { LuttyTheme.optionSurface(selected: selected) }
-                .contentShape(Rectangle())
+            // Not a SwiftUI Button: a plain Button under the pointer kept a secondary click from reaching the row
+            // menu. The primary click goes through the style tile's AppKit surface, which passes secondary and
+            // Control-clicks on to the menu attached here. Keyboard focus, Return and Space, and the VoiceOver
+            // button and actions are kept.
+            HStack(spacing: 6) {
+                Image(systemName: overlay.enabled ? overlay.kind.layerSymbol : "eye.slash")
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(width: 16)
+                Text(name).lineLimit(1)
+                Spacer(minLength: 4)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
+            .frame(minHeight: 30)
+            .background { LuttyTheme.optionSurface(selected: selected) }
+            .contentShape(Rectangle())
+            .overlay {
+                StyleTilePointer(single: { _ in choose() }, double: nil)
+                    .accessibilityHidden(true)
+            }
+            .contextMenu {
+                TextOverlayMenuContent(entries: menu.entries)
+            }
+            .focusable()
+            .onKeyPress(keys: [.return, .space]) { press in
+                guard press.phase == .down else { return .ignored }
+                choose()
+                return .handled
+            }
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(name)
             .accessibilityValue(overlay.enabled ? overlay.kind.title : overlay.kind.title + ", hidden")
-            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { choose() }
             .accessibilityAction(named: "Adjust Text") { menu.adjust() }
             .accessibilityAction(named: "Delete Text") { workspace.deleteTextOverlay(overlay.id) }
 
@@ -137,9 +152,6 @@ struct TextPanel: View {
                           detail: "The same actions appear when you right-click this layer or its text in the preview.") {
                 TextOverlayMenuContent(entries: menu.entries)
             }
-        }
-        .contextMenu {
-            TextOverlayMenuContent(entries: menu.entries)
         }
         .popover(isPresented: Binding(get: { presets.adjusting == overlay.id }, set: { if !$0 { presets.adjusting = nil } }),
                  arrowEdge: .leading) {

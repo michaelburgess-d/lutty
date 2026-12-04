@@ -6,12 +6,13 @@ struct StyleBrushCanvas: View {
     let framing: PictureFraming?
     let brush: StyleBrushSettings
     let mask: StyleMaskMode
-    let onStroke: (StyleBrushStroke) -> Void
+    /// Every run of one drag, delivered together on mouse-up so the gesture is one edit.
+    let onStroke: ([StyleBrushStroke]) -> Void
 
     @StateObject private var interaction = Interaction()
 
     init(pictureFrame: CGRect, framing: PictureFraming? = nil, brush: StyleBrushSettings, mask: StyleMaskMode,
-         onStroke: @escaping (StyleBrushStroke) -> Void) {
+         onStroke: @escaping ([StyleBrushStroke]) -> Void) {
         self.pictureFrame = pictureFrame
         self.framing = framing
         self.brush = brush
@@ -82,11 +83,13 @@ struct StyleBrushCanvas: View {
                     } else {
                         strokes = [canvasPoints]
                     }
-                    for points in strokes where !points.isEmpty {
-                        onStroke(StyleBrushStroke(points: points, radius: settings.radius,
-                                                  hardness: settings.hardness, erases: settings.erases,
-                                                  feather: settings.feather > 0 ? settings.feather : nil))
+                    // The runs stay separate strokes so no paint joins them across the empty canvas, but they are
+                    // one gesture: one grade edit, one Undo and one recorded Automation step.
+                    let runs = strokes.filter { !$0.isEmpty }.map { points in
+                        StyleBrushStroke(points: points, radius: settings.radius, hardness: settings.hardness,
+                                         erases: settings.erases, feather: settings.feather > 0 ? settings.feather : nil)
                     }
+                    if !runs.isEmpty { onStroke(runs) }
                 })
             .onDisappear { interaction.clear() }
             .frame(width: pictureFrame.width, height: pictureFrame.height)

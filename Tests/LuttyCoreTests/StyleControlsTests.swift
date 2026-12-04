@@ -65,6 +65,21 @@ import simd
         #expect(exposure.nudged(0.1, by: 10, step: 0.1) == 1.1)
         #expect(StyleControlScale.amount.nudged(0, by: -1, step: 0.01) == 0)
     }
+
+    /// What a short native drag should save, so a zero after a delivered drag is a fault, not rounding. Track
+    /// lengths cover the 321 pt slider at 1280x820 less up to a knob width.
+    @Test func shortExposureDragsNearNeutralSaveVisibleIncrements() {
+        let exposure = StyleControlScale.exposure
+        let span = exposure.range.upperBound - exposure.range.lowerBound
+        for track in [280.0, 301.0, 321.0] {
+            func drag(_ points: Double) -> Double {
+                exposure.snapped(exposure.value(forPosition: points / track * span), step: 0.05)
+            }
+            #expect(drag(6) == 0.05)
+            #expect([0.1, 0.15].contains(drag(13)))
+            #expect(drag(-6) == -0.05)
+        }
+    }
 }
 
 // MARK: - Style stack

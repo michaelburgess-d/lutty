@@ -24,17 +24,37 @@ public enum EditorLabels {
     public static func mediaOrigin(_ url: URL, isExample: Bool, home: URL? = nil) -> String {
         let name = url.lastPathComponent
         if isExample { return "\(name) · Lutty example" }
-        let folder = url.deletingLastPathComponent().standardizedFileURL.path
+        return "\(name) · \(shortened(url.deletingLastPathComponent(), home: home))"
+    }
+
+    /// A folder's path with the home folder shortened to `~`.
+    static func shortened(_ folder: URL, home: URL? = nil) -> String {
+        let path = folder.standardizedFileURL.path
         let homePath = (home ?? FileManager.default.homeDirectoryForCurrentUser).standardizedFileURL.path
-        let shown: String
-        if folder == homePath {
-            shown = "~"
-        } else if folder.hasPrefix(homePath + "/") {
-            shown = "~" + folder.dropFirst(homePath.count)
-        } else {
-            shown = folder
-        }
-        return "\(name) · \(shown)"
+        if path == homePath { return "~" }
+        if path.hasPrefix(homePath + "/") { return "~" + path.dropFirst(homePath.count) }
+        return path
+    }
+
+    /// Where generated files are saved, for the cost review: the folder's name, then the folder that holds it with
+    /// the home folder shortened, so the name stays readable when a long path is truncated.
+    public static func outputDestination(_ directory: URL, home: URL? = nil) -> (folder: String, location: String) {
+        let standardized = directory.standardizedFileURL
+        let name = standardized.lastPathComponent
+        let parent = standardized.deletingLastPathComponent()
+        if name.isEmpty || name == "/" { return (standardized.path, "") }
+        return (name, "in " + shortened(parent, home: home))
+    }
+
+    /// Why Use Selected Media cannot add the selection as a generation reference, or nil when it can.
+    /// `selection` is the selected file's name and `output` names the mode, such as "Video".
+    public static func selectedReferenceBlocker(selection: String?, isStill: Bool, count: Int, limit: Int,
+                                                output: String) -> String? {
+        if limit <= 0 { return "This model takes no reference files." }
+        if count >= limit { return "This model takes up to \(limit) reference \(limit == 1 ? "file" : "files")." }
+        guard let selection else { return "Select a photo in the tray to add it." }
+        if !isStill { return "\(selection) is a video. \(output) references are photos; select one to add it." }
+        return nil
     }
 
     /// Titles shown more than once in a list, compared without case, so the duplicates can carry a qualifier.

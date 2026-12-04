@@ -8,6 +8,8 @@ func generationMoney(_ amount: Decimal) -> String {
 
 struct GenerationReviewSheet: View {
     let quote: GenerationQuote
+    /// The name the model's tile shows. The model ID stays below it for the record.
+    var modelName: String?
     let budget: GenerationBudget
     let submit: (GenerationQuote) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -20,14 +22,36 @@ struct GenerationReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review Generation Cost").font(.title3.weight(.semibold))
-            LabeledContent("Model", value: quote.request.modelID)
+            LabeledContent("Model") {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(modelName ?? quote.request.modelID)
+                    if modelName != nil {
+                        Text(quote.request.modelID).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+            }
             LabeledContent("Provider", value: quote.provider ?? "Unavailable")
             if let estimate = quote.estimatedUSD {
                 LabeledContent("Estimated cost", value: generationMoney(estimate))
             }
             LabeledContent("Maximum approved cost", value: quote.upperBoundUSD.map(generationMoney) ?? "Unavailable")
             if let directory = quote.request.outputDirectory {
-                LabeledContent("Save to", value: directory.path).lineLimit(2)
+                // The folder name first, then where it is with the home folder shortened, in full in the tooltip.
+                let destination = EditorLabels.outputDestination(directory)
+                LabeledContent("Save to") {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(destination.folder)
+                        Text(destination.location).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(2).truncationMode(.middle)
+                    }
+                    .multilineTextAlignment(.trailing)
+                    .textSelection(.enabled)
+                    .help(directory.path)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(directory.path)
             }
             if let references = quote.request.references, !references.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
