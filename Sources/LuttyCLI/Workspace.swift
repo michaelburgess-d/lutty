@@ -141,8 +141,8 @@ struct WorkspaceState: Codable {
         var zoomMode: String?
         var pan = [0.0, 0.0]
 
-        static let editorPages = ["media", "looks", "picture", "audio", "text", "export"]
-        static let pages = editorPages + ["unify", "batch", "generation", "automation", "workflows", "settings", "help"]
+        static let editorPages = WorkspaceSurface.stagePages
+        static let pages = WorkspaceSurface.allPages
 
         mutating func navigate(to destination: String) {
             if page != destination { previewMode = nil }

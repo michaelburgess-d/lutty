@@ -111,20 +111,12 @@ final class Workspace: ObservableObject {
 
     var hasPhotoStyles: Bool { page == .media && selection != nil && !isVideo && !previewFullscreen }
 
+    /// The shared stage layout. It depends on the media and gallery, not the tab, apart from the Media tab's
+    /// style shelf for stills, so the selector and transport stay put when switching tabs.
     func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
-        let displaySize: CGSize
-        if page == .export, let plan = exportPreviewPlan {
-            displaySize = CGSize(width: plan.width, height: plan.height)
-        } else if cropEditing {
-            displaySize = activeFraming.canvas.size
-        } else if brushEditing {
-            displaySize = currentFraming.canvas.size
-        } else {
-            displaySize = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
-        }
-        return LuttyCore.PreviewLayout(in: size, video: isVideo, displaySize: displaySize, mode: previewMode,
-                                       hasFilmstrip: !visibleMedia.isEmpty, hasPhotoStyles: hasPhotoStyles,
-                                       mediaGallery: page == .media ? previewGallery : nil)
+        LuttyCore.PreviewLayout(in: size, video: isVideo, mode: previewMode,
+                                hasFilmstrip: !visibleMedia.isEmpty, hasPhotoStyles: hasPhotoStyles,
+                                mediaGallery: previewGallery)
     }
 
     func doubleClickPreview() {
@@ -528,7 +520,7 @@ final class Workspace: ObservableObject {
             if oldValue == .picture, cropEditing { finishCrop() }
             if oldValue == .looks || oldValue == .media { cancelStylePreview() }
             if page == .picture { beginCrop() }
-            if [.unify, .batch, .generation, .automation, .workflows, .settings, .help].contains(page), playing {
+            if !page.surface.keepsPlayback, playing {
                 stopTransport()
                 invalidateNavigation()
             }

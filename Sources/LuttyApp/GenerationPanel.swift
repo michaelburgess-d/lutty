@@ -8,14 +8,14 @@ struct GenerationPanel: View {
     @ObservedObject var model: GenerationWorkspace
     let paneWidth: CGFloat
     @StateObject private var presentation = Presentation()
-    @AppStorage("LuttyGenerationExpandImage") private var imageOpen = true
-    @AppStorage("LuttyGenerationExpandVideo") private var videoOpen = false
-    @AppStorage("LuttyGenerationExpandSVG") private var svgOpen = false
     @AppStorage("LuttyGenerationExpandCleanup") private var cleanupOpen = false
 
     @MainActor private final class Presentation: ObservableObject {
         @Published var sheet: SettingsSheet?
+        @Published var revealCleanup = 0
     }
+
+    private static let cleanupSection = "lutty.generation.cleanup"
 
     private enum SettingsSheet: String, Identifiable {
         case key, budget
@@ -23,43 +23,36 @@ struct GenerationPanel: View {
     }
 
     var body: some View {
-        LuttyWorkspaceSplit(width: paneWidth, page: .generation, inspectorTitle: "Jobs") {
-            LuttyWorkspacePage(title: "AI Generation") {
+        LuttyWorkspaceSplit(width: paneWidth, page: .generation, inspectorTitle: "Account and Jobs") {
+            LuttyWorkspacePage(title: "AI Generation", scrollTarget: Self.cleanupSection,
+                               scrollRevision: presentation.revealCleanup) {
                 if let message = model.message { notice(message) }
-                HStack(spacing: 10) {
-                    LuttyIconButton(title: model.hasCredential ? "OpenRouter Key" : "Connect OpenRouter",
-                                    systemImage: "key", showsTitle: true) { presentation.sheet = .key }
-                    LuttyIconButton(title: "Budget", systemImage: "gauge.medium", showsTitle: true) {
-                        presentation.sheet = .budget
-                    }
-                    if let cap = model.budget.perJobUSD {
-                        Text("\(generationMoney(cap)) per job")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                    }
-                    if model.working { ProgressView().controlSize(.small) }
-                }
+                if !model.hasCredential { connectBanner }
+                GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode))
+                Divider()
                 InspectorSection(title: "Clean Up", symbol: "wand.and.stars", expanded: $cleanupOpen) {
                     cleanupControls
                 }
-                ForEach(GenerationKind.allCases) { kind in
-                    Divider()
-                    InspectorSection(title: kind.title, symbol: kind.symbol, expanded: expansion(for: kind)) {
-                        GenerationDraftEditor(workspace: workspace, model: model, draft: model.draft(kind))
-                    }
-                }
+                .id(Self.cleanupSection)
             }
         } inspector: {
+            accountControls
+            Divider()
             jobsPanel
         }
         .foregroundStyle(LuttyTheme.primary)
         .task { if !workspace.isCaptureSession { await model.open() } }
         .onChange(of: model.cleanupRequest, initial: true) {
-            if model.consumeCleanupOpen() { cleanupOpen = true }
+            if model.consumeCleanupOpen() {
+                cleanupOpen = true
+                presentation.revealCleanup += 1
+            }
         }
         .onChange(of: model.focusRequest) {
-            if model.activeDraft.cleanup { cleanupOpen = true }
-            else { expansion(for: model.activeDraft.kind).wrappedValue = true }
+            if model.activeDraft.cleanup {
+                cleanupOpen = true
+                presentation.revealCleanup += 1
+            }
         }
         .sheet(item: $presentation.sheet) { active in
             switch active {
@@ -72,12 +65,36 @@ struct GenerationPanel: View {
         }
     }
 
-    private func expansion(for kind: GenerationKind) -> Binding<Bool> {
-        switch kind {
-        case .image: $imageOpen
-        case .video: $videoOpen
-        case .svg: $svgOpen
+    /// Connection and spending controls sit above the job list so the main column starts with the prompt.
+    private var accountControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                LuttyIconButton(title: model.hasCredential ? "OpenRouter Key" : "Connect OpenRouter",
+                                systemImage: "key", showsTitle: true) { presentation.sheet = .key }
+                LuttyIconButton(title: "Budget", systemImage: "gauge.medium", showsTitle: true) {
+                    presentation.sheet = .budget
+                }
+                if model.working { ProgressView().controlSize(.small) }
+            }
+            if let cap = model.budget.perJobUSD {
+                Text("\(generationMoney(cap)) per job")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
         }
+    }
+
+    private var connectBanner: some View {
+        HStack(spacing: 10) {
+            Label("Connect an OpenRouter key to load models and review costs.", systemImage: "key")
+                .font(LuttyTheme.bodyFont)
+            Spacer(minLength: 8)
+            LuttyIconButton(title: "Connect OpenRouter", systemImage: "key", prominent: true, showsTitle: true) {
+                presentation.sheet = .key
+            }
+        }
+        .padding(8)
+        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
     }
 
     @ViewBuilder private var cleanupControls: some View {
@@ -274,7 +291,7 @@ extension GenerationKind {
         }
     }
 
-    fileprivate var symbol: String {
+    var symbol: String {
         switch self {
         case .image: "photo"
         case .video: "film"

@@ -34,16 +34,15 @@ struct TextPanel: View {
     @ObservedObject var workspace: Workspace
     @StateObject private var presets = Presets()
     @AppStorage("LuttyTextShowPresets") private var showPresets = true
-    @AppStorage("LuttyTextShowAdjustments") private var showAdjustments = true
+    // The Text Layers section keeps the key of the Text Adjustments section it replaces.
+    @AppStorage("LuttyTextShowAdjustments") private var showLayers = true
 
     @MainActor private final class Presets: ObservableObject {
+        @Published var adjusting: UUID?
         lazy var fontFamilies = Array(Set(NSFontManager.shared.availableFontFamilies)).sorted()
     }
 
-    private let commonFonts = [
-        ("Helvetica", "Helvetica Neue"), ("Avenir", "AvenirNext-Medium"), ("Georgia", "Georgia"),
-        ("Didot", "Didot"), ("Menlo", "Menlo-Regular"), ("Snell", "SnellRoundhand"),
-    ]
+    private let commonFonts = TextOverlayMenu.commonFonts
 
     var body: some View {
         let selected = workspace.grade.textOverlays.first { $0.id == workspace.selectedTextOverlay }
@@ -67,40 +66,72 @@ struct TextPanel: View {
             }
             .disabled(workspace.selection == nil)
         }
-        InspectorSection(title: "Text Adjustments", symbol: "slider.horizontal.3", expanded: $showAdjustments) {
-            overlayRows
-            if let selected {
-                editor(selected)
+        InspectorSection(title: "Text Layers", symbol: "square.3.layers.3d", expanded: $showLayers) {
+            if workspace.grade.textOverlays.isEmpty {
+                Text("Add a preset to create a text layer.")
+                    .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             } else {
-                Text("Select an overlay or add a preset.").font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+                overlayRows
+                Text("Right-click a layer, or its text in the preview, to adjust it. Drag text to move it, double-click to delete it, or drag a corner to resize. Hold Shift to scale each axis independently.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .onChange(of: workspace.selection) { presets.adjusting = nil }
     }
 
+    /// Topmost layer first, matching what a click in the preview reaches.
     private var overlayRows: some View {
-        ForEach(workspace.grade.textOverlays) { overlay in
-            let name = overlay.content.isEmpty ? overlay.kind.title : overlay.content
-            HStack(spacing: 8) {
-                Button {
-                    workspace.selectedTextOverlay = overlay.id
-                } label: {
-                    HStack {
-                        Text(name).lineLimit(1)
-                        Spacer()
-                        if workspace.selectedTextOverlay == overlay.id {
-                            Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(workspace.selectedTextOverlay == overlay.id ? .isSelected : [])
-
-                LuttyIconButton(title: "Delete \(name)", systemImage: "trash",
-                                detail: "Remove this overlay. You can restore it with Undo.", role: .destructive) {
-                    workspace.deleteTextOverlay(overlay.id)
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(workspace.grade.textOverlays.reversed()) { overlay in
+                overlayRow(overlay)
             }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Text Layers")
+    }
+
+    private func overlayRow(_ overlay: TextOverlay) -> some View {
+        let name = overlay.content.isEmpty ? overlay.kind.title : overlay.content
+        let selected = workspace.selectedTextOverlay == overlay.id
+        let menu = TextOverlayMenu(workspace: workspace, overlayID: overlay.id) {
+            workspace.selectedTextOverlay = overlay.id
+            presets.adjusting = overlay.id
+        }
+        return HStack(spacing: 6) {
+            Button {
+                workspace.selectedTextOverlay = overlay.id
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: overlay.enabled ? overlay.kind.layerSymbol : "eye.slash")
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .frame(width: 16)
+                    Text(name).lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 6)
+                .frame(minHeight: 30)
+                .background { LuttyTheme.optionSurface(selected: selected) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(name)
+            .accessibilityValue(overlay.enabled ? overlay.kind.title : overlay.kind.title + ", hidden")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityAction(named: "Adjust Text") { menu.adjust() }
+
+            LuttyIconMenu(title: "Text Actions for \(name)", systemImage: "ellipsis.circle",
+                          detail: "The same actions appear when you right-click this layer or its text in the preview.") {
+                TextOverlayMenuContent(entries: menu.entries)
+            }
+        }
+        .contextMenu {
+            TextOverlayMenuContent(entries: menu.entries)
+        }
+        .popover(isPresented: Binding(get: { presets.adjusting == overlay.id }, set: { if !$0 { presets.adjusting = nil } }),
+                 arrowEdge: .leading) {
+            TextOverlayEditor(workspace: workspace, overlayID: overlay.id)
         }
     }
 
@@ -191,78 +222,6 @@ struct TextPanel: View {
         }
     }
 
-    private func editor(_ overlay: TextOverlay) -> some View {
-        let defaults = overlay.presetID.flatMap(TextPreset.init(rawValue:))?.overlay() ?? TextOverlay(kind: overlay.kind)
-        return VStack(alignment: .leading, spacing: 8) {
-            TextEditor(text: setting(overlay, \.content))
-                .frame(height: 62)
-                .scrollContentBackground(.hidden)
-                .padding(4)
-                .luttyInputSurface()
-                .accessibilityLabel("Overlay text")
-            editSlider("Size", value: setting(overlay, \.fontScale), in: 0.015...0.25, defaultValue: defaults.fontScale)
-            editSlider("Opacity", value: setting(overlay, \.opacity), in: 0...1, defaultValue: defaults.opacity)
-            ColorPicker("Text color", selection: colorBinding(overlay, \.color), supportsOpacity: false)
-            editSlider("Horizontal", value: position(overlay, axis: \.x), in: 0...1, defaultValue: defaults.position.x)
-            editSlider("Vertical", value: position(overlay, axis: \.y), in: 0...1, defaultValue: defaults.position.y)
-            Text("Drag text to move it, double-click to delete it, or drag a corner to resize. Hold Shift to scale each axis independently.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.secondary)
-            DisclosureGroup("Canvas Scale") {
-                editSlider("Width", value: axisScale(overlay, key: \.scaleX), in: TextOverlay.canvasScaleRange,
-                           defaultValue: 1)
-                editSlider("Height", value: axisScale(overlay, key: \.scaleY), in: TextOverlay.canvasScaleRange,
-                           defaultValue: 1)
-            }
-            if overlay.kind == .title {
-                Toggle("Solid background", isOn: Binding(get: { overlay.background != nil }, set: { enabled in
-                    update(overlay.id) { $0.background = enabled ? .black : nil }
-                }))
-                if overlay.background != nil {
-                    ColorPicker("Background color", selection: Binding(get: {
-                        Color(cgColor: (overlay.background ?? .black).cgColorForApp)
-                    }, set: { color in update(overlay.id) { $0.background = Self.components(color) } }))
-                }
-            }
-            if workspace.isVideo, workspace.duration > 0 {
-                videoTiming(overlay)
-            }
-            Toggle("Visible", isOn: setting(overlay, \.enabled))
-        }
-    }
-
-    private func videoTiming(_ overlay: TextOverlay) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Limit to a time range", isOn: Binding(get: { overlay.start != nil }, set: { enabled in
-                let start = min(workspace.playhead, max(0, workspace.duration - 0.05))
-                update(overlay.id) {
-                    $0.start = enabled ? start : nil
-                    $0.end = enabled ? min(workspace.duration, start + 3) : nil
-                }
-            }))
-            if let start = overlay.start {
-                let duration = workspace.duration
-                let end = min(duration, max(start, overlay.end ?? duration))
-                editSlider("Start \(min(start, end).formatted(.number.precision(.fractionLength(2)))) s",
-                           value: Binding(get: { min(start, end) }, set: { value in
-                    update(overlay.id) { $0.start = min(value, max(0, end - 0.01)) }
-                }), in: 0...max(0.01, end), defaultValue: 0, resetTitle: "Start")
-                editSlider("End \(end.formatted(.number.precision(.fractionLength(2)))) s",
-                           value: Binding(get: { end }, set: { value in
-                    update(overlay.id) { $0.end = min(duration, max(start + 0.01, value)) }
-                }), in: min(start, duration - 0.001)...duration, defaultValue: duration, resetTitle: "End")
-            }
-        }
-    }
-
-    private func editSlider<Value: BinaryFloatingPoint>(_ title: String, value: Binding<Value>,
-                                                        in range: ClosedRange<Value>, defaultValue: Value,
-                                                        resetTitle: String? = nil) -> some View
-        where Value.Stride: BinaryFloatingPoint {
-        Slider(value: value, in: range, label: { Text(title) }, onEditingChanged: workspace.automation.sliderEditing)
-            .sliderReset(resetTitle ?? title, value: value, to: defaultValue, onReset: workspace.automation.finishGesture)
-    }
-
     private func alignmentTitle(_ alignment: TextOverlay.Alignment) -> String {
         "Align " + alignment.rawValue.capitalized
     }
@@ -291,41 +250,9 @@ struct TextPanel: View {
         .optionTooltip(title, detail: "")
     }
 
-    private func axisScale(_ overlay: TextOverlay, key: WritableKeyPath<TextOverlay, Double?>) -> Binding<Double> {
-        let scale = setting(overlay, key)
-        return Binding(get: { scale.wrappedValue ?? 1 }, set: {
-            scale.wrappedValue = $0 == 1 ? nil : $0
-        })
-    }
-
     private func fonts(_ current: String) -> [String] {
         let fonts = presets.fontFamilies
         return fonts.contains(current) ? fonts : ([current] + fonts)
-    }
-
-    private func setting<Value>(_ overlay: TextOverlay, _ key: WritableKeyPath<TextOverlay, Value>) -> Binding<Value> {
-        Binding(get: {
-            (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay)[keyPath: key]
-        }, set: { value in
-            update(overlay.id) { $0[keyPath: key] = value }
-        })
-    }
-
-    private func position(_ overlay: TextOverlay, axis: WritableKeyPath<CGPoint, CGFloat>) -> Binding<CGFloat> {
-        let point = setting(overlay, \.position)
-        return Binding(get: { point.wrappedValue[keyPath: axis] }, set: { value in
-            point.wrappedValue[keyPath: axis] = value
-        })
-    }
-
-    private func colorBinding(_ overlay: TextOverlay, _ key: WritableKeyPath<TextOverlay, OverlayColor>) -> Binding<Color> {
-        let color = setting(overlay, key)
-        return Binding(get: { Color(cgColor: color.wrappedValue.cgColorForApp) }, set: { color.wrappedValue = Self.components($0) })
-    }
-
-    private static func components(_ color: Color) -> OverlayColor {
-        guard let value = NSColor(color).usingColorSpace(.sRGB) else { return .white }
-        return OverlayColor(red: value.redComponent, green: value.greenComponent, blue: value.blueComponent, alpha: value.alphaComponent)
     }
 
     private func update(_ id: UUID, _ modify: (inout TextOverlay) -> Void) {
@@ -334,6 +261,12 @@ struct TextPanel: View {
     }
 }
 
-private extension OverlayColor {
-    var cgColorForApp: CGColor { CGColor(red: red, green: green, blue: blue, alpha: alpha) }
+private extension TextOverlay.Kind {
+    var layerSymbol: String {
+        switch self {
+        case .title: "rectangle.inset.filled"
+        case .text: "textformat"
+        case .watermark: "seal"
+        }
+    }
 }

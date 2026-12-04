@@ -11,11 +11,7 @@ final class TextCanvasInteraction {
         let transform: CGAffineTransform
     }
 
-    private struct Item {
-        let overlay: TextOverlay
-        let layout: TextOverlayLayout
-        let bounds: CGRect
-    }
+    private typealias Item = TextOverlayHitTarget
 
     private struct Drag {
         let asset: URL
@@ -39,15 +35,7 @@ final class TextCanvasInteraction {
         let next = LayoutKey(asset: asset, overlays: overlays, canvas: canvas, transform: transform)
         if next != key {
             key = next
-            items.removeAll(keepingCapacity: true)
-            for overlay in overlays {
-                if overlay.kind == .title, let background = overlay.background, background.alpha >= 1 {
-                    items.removeAll(keepingCapacity: true)
-                }
-                if let layout = overlay.layout(in: canvas) {
-                    items.append(Item(overlay: overlay, layout: layout, bounds: layout.rect.applying(transform)))
-                }
-            }
+            items = TextOverlayHitTest.targets(for: overlays, canvas: canvas, transform: transform)
         }
         decoration.outline = items.first { $0.overlay.id == selected }?.bounds
     }
@@ -71,7 +59,7 @@ final class TextCanvasInteraction {
         let corner = selected.flatMap {
             TextOverlayLayout.Corner.nearest(to: point, in: $0.bounds, tolerance: Self.handleTolerance)
         }
-        let hit = items.last { $0.bounds.contains(point) }
+        let hit = TextOverlayHitTest.topmost(at: point, in: items)
         let item = corner == nil ? hit : selected
         guard let item else {
             workspace.selectedTextOverlay = nil
@@ -86,6 +74,17 @@ final class TextCanvasInteraction {
                     removeOnClick: clickCount == 2 ? hit?.overlay : nil,
                     last: point, preview: item.overlay)
         return true
+    }
+
+    /// Selects the topmost overlay under a right-click and returns it with its frame in view coordinates.
+    /// A click on empty canvas, or during a drag, returns nil so the preview shows no text menu.
+    func contextTarget(at point: CGPoint, workspace: Workspace) -> (id: UUID, bounds: CGRect)? {
+        guard drag == nil, let key, workspace.page == .text, workspace.selection == key.asset,
+              let hit = TextOverlayHitTest.topmost(at: point, in: items),
+              workspace.grade.textOverlays.contains(where: { $0.id == hit.overlay.id }) else { return nil }
+        workspace.beginTextPreviewEdit(hit.overlay.id)
+        decoration.outline = hit.bounds
+        return (hit.overlay.id, hit.bounds)
     }
 
     func move(to point: CGPoint, shift: Bool) -> Bool {

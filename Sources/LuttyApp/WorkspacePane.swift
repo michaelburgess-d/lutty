@@ -55,17 +55,26 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
 
 struct LuttyWorkspacePage<Content: View>: View {
     let title: String
+    /// Scrolls the view with this id to the top whenever `scrollRevision` changes.
+    var scrollTarget: String?
+    var scrollRevision = 0
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text(title).font(LuttyTheme.titleFont).accessibilityAddTraits(.isHeader)
-                content()
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(title).font(LuttyTheme.titleFont).accessibilityAddTraits(.isHeader)
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(22)
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(22)
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: scrollRevision) {
+                guard let scrollTarget else { return }
+                withAnimation { proxy.scrollTo(scrollTarget, anchor: .top) }
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
     }
 }

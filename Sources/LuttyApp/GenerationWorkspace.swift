@@ -4,12 +4,15 @@ import SwiftUI
 
 @MainActor
 final class GenerationWorkspace: ObservableObject {
+    @Published var catalogSearch = ""
     @Published private(set) var focusRequest = 0
     @Published private(set) var cleanupRequest = 0
     @Published private(set) var cleanupSource: CleanupSource?
     @Published private(set) var catalogRevision = 0
     @Published private(set) var cleanupTarget: CleanupTarget = .image
     @Published private(set) var activeDraft: GenerationDraft
+    /// The output mode shown by the composer. Clean Up drafts do not change it.
+    @Published private(set) var mode: GenerationKind
     @Published private(set) var jobs: [GenerationJob] = []
     @Published private(set) var hasCredential = false
     @Published private(set) var credentialSource: CredentialSource
@@ -28,6 +31,10 @@ final class GenerationWorkspace: ObservableObject {
     private var reviewTask: Task<Void, Never>?
     private var submission: Task<Void, Never>?
     private var pending: [UUID: Task<Void, Never>] = [:]
+
+    /// Composer row order.
+    static let modes: [GenerationKind] = [.video, .image, .svg]
+    static let modePreference = "LuttyGenerationMode"
 
     enum CredentialSource: String {
         case disconnected, keychain, gopass
@@ -68,9 +75,13 @@ final class GenerationWorkspace: ObservableObject {
         self.defaults = defaults
         credentialSource = defaults.string(forKey: CredentialSource.preference)
             .flatMap(CredentialSource.init(rawValue:)) ?? .disconnected
-        let image = GenerationDraft(.image)
-        drafts = [.image: image, .video: GenerationDraft(.video), .svg: GenerationDraft(.svg)]
-        activeDraft = image
+        let drafts: [GenerationKind: GenerationDraft] = [
+            .image: GenerationDraft(.image), .video: GenerationDraft(.video), .svg: GenerationDraft(.svg),
+        ]
+        let mode = defaults.string(forKey: Self.modePreference).flatMap(GenerationKind.init(rawValue:)) ?? .image
+        self.drafts = drafts
+        self.mode = mode
+        activeDraft = drafts[mode]!
     }
 
     func draft(_ kind: GenerationKind) -> GenerationDraft { drafts[kind]! }
@@ -88,6 +99,17 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func focusPrompt() { focusRequest += 1 }
+
+    /// Switches the composer to another output. The prompt text moves with the switch so the single prompt box
+    /// keeps showing what was typed; model, options and references stay with each mode.
+    func selectMode(_ kind: GenerationKind, persist: Bool = true) {
+        let previous = draft(mode)
+        let next = draft(kind)
+        if next !== previous, next.prompt != previous.prompt { next.prompt = previous.prompt }
+        if mode != kind { mode = kind }
+        if persist { defaults.set(kind.rawValue, forKey: Self.modePreference) }
+        activate(next)
+    }
 
     func consumePromptFocus(for draft: GenerationDraft) -> Bool {
         guard activeDraft === draft, focusedRequest != focusRequest else { return false }

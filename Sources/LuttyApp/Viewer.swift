@@ -40,6 +40,7 @@ struct Viewer: NSViewRepresentable {
 
     static func dismantleNSView(_ view: CanvasView, coordinator: Renderer) {
         view.cancelPreviewClick()
+        view.closeTextAdjustments()
     }
 }
 
@@ -100,6 +101,41 @@ final class CanvasView: MTKView {
     func cancelPreviewClick() {
         pendingPreviewClick?.cancel()
         pendingPreviewClick = nil
+    }
+
+    /// Right-click or Control-click on text in the Text tab opens the same menu as its Text Layers row.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let workspace = renderer?.workspace,
+              let target = textInteraction.contextTarget(at: textPoint(for: event), workspace: workspace) else {
+            return super.menu(for: event)
+        }
+        redrawText()
+        let anchor = target.bounds
+        return TextOverlayMenu(workspace: workspace, overlayID: target.id) { [weak self] in
+            self?.showTextAdjustments(for: target.id, at: anchor)
+        }.nsMenu()
+    }
+
+    private var textAdjustmentPopover: NSPopover?
+
+    func showTextAdjustments(for id: UUID, at bounds: CGRect) {
+        guard let workspace = renderer?.workspace else { return }
+        textAdjustmentPopover?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: TextOverlayEditor(workspace: workspace, overlayID: id))
+        // Text frames use a bottom-left origin; convert if this view is ever flipped.
+        let frame = isFlipped ? CGRect(x: bounds.minX, y: self.bounds.height - bounds.maxY,
+                                       width: bounds.width, height: bounds.height) : bounds
+        let anchor = frame.intersection(self.bounds)
+        popover.show(relativeTo: anchor.isNull || anchor.isEmpty ? CGRect(x: self.bounds.midX, y: self.bounds.midY, width: 1, height: 1) : anchor,
+                     of: self, preferredEdge: .maxX)
+        textAdjustmentPopover = popover
+    }
+
+    func closeTextAdjustments() {
+        textAdjustmentPopover?.close()
+        textAdjustmentPopover = nil
     }
 
     override func flagsChanged(with event: NSEvent) {

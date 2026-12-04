@@ -58,6 +58,9 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Whether this tab shows the shared preview stage, its own working surface or a full page.
+    var surface: WorkspaceSurface { WorkspaceSurface(page: automationName) ?? .page }
+
     var automationName: String {
         switch self {
         case .looks: "looks"

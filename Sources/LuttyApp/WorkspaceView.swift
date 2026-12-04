@@ -10,7 +10,6 @@ import UniformTypeIdentifiers
 @MainActor
 struct WorkspaceView: View {
     @ObservedObject var workspace: Workspace
-    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var navigation = Navigation()
 
     @MainActor private final class Navigation: ObservableObject {
@@ -69,29 +68,37 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func workspaceContent(inspectorWidth: CGFloat) -> some View {
-        switch workspace.page {
-        case .settings:
-            fullPage(LuttySettingsPanel(section: $navigation.settingsSection, paneWidth: inspectorWidth))
-        case .generation:
-            fullPage(GenerationPanel(workspace: workspace, model: workspace.generation, paneWidth: inspectorWidth))
-        case .automation:
-            fullPage(AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth))
-        case .workflows:
-            fullPage(WorkflowsPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth))
-        case .help:
-            fullPage(TutorialPanel(workspace: workspace, paneWidth: inspectorWidth))
-        default:
+        switch workspace.page.surface {
+        case .page:
+            fullPage(fullPageContent(inspectorWidth: inspectorWidth))
+        case .stage, .workingSurface:
             LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, showsInspector: !workspace.previewFullscreen) {
-                if workspace.page == .batch {
-                    BatchBrowser(workspace: workspace)
-                } else if workspace.page == .unify {
-                    UnifyBrowser(workspace: workspace, unify: workspace.unify)
-                } else {
-                    editor
+                switch workspace.page {
+                case .batch: BatchBrowser(workspace: workspace)
+                case .unify: UnifyBrowser(workspace: workspace, unify: workspace.unify)
+                default: WorkspaceStage(workspace: workspace)
                 }
             } inspector: {
                 editorControls
             }
+        }
+    }
+
+    @ViewBuilder
+    private func fullPageContent(inspectorWidth: CGFloat) -> some View {
+        switch workspace.page {
+        case .settings:
+            LuttySettingsPanel(section: $navigation.settingsSection, paneWidth: inspectorWidth)
+        case .generation:
+            GenerationPanel(workspace: workspace, model: workspace.generation, paneWidth: inspectorWidth)
+        case .automation:
+            AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
+        case .workflows:
+            WorkflowsPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
+        case .help:
+            TutorialPanel(workspace: workspace, paneWidth: inspectorWidth)
+        default:
+            EmptyView()
         }
     }
 
@@ -103,93 +110,6 @@ struct WorkspaceView: View {
                 if workspace.awaitingCapture { SettingsCaptureProbe(workspace: workspace) }
             }
     }
-
-    private var editor: some View {
-        GeometryReader { geometry in
-            let layout = workspace.previewLayout(in: geometry.size)
-            VStack(spacing: 0) {
-                previewCanvas
-                    .frame(height: layout.canvasHeight)
-                if workspace.isVideo {
-                    HStack(spacing: 4) {
-                        TransportView(workspace: workspace)
-                        VideoFrameActions(workspace: workspace).padding(.trailing, 8)
-                    }
-                    .background(LuttyTheme.rail)
-                    VStack(spacing: 0) {
-                        TimelineEditor(workspace: workspace)
-                        AudioTimeline(workspace: workspace)
-                    }
-                    .background(LuttyTheme.rail)
-                }
-                if layout.styleCarouselHeight > 0 {
-                    PhotoStyleCarousel(workspace: workspace)
-                        .frame(height: layout.styleCarouselHeight)
-                }
-                if layout.filmstripHeight > 0 {
-                    Filmstrip(workspace: workspace)
-                        .frame(height: layout.filmstripHeight)
-                        .background(LuttyTheme.rail)
-                }
-            }
-        }
-    }
-
-    private var previewCanvas: some View {
-        ZStack {
-            Color.black
-            if let snapshot = workspace.captureImage {
-                Image(nsImage: snapshot)
-                    .resizable()
-                    .accessibilityHidden(true)
-            } else if workspace.selection != nil {
-                Viewer(workspace: workspace)
-            } else {
-                GeometryReader { geometry in
-                    if settings.showArt, let artwork = Self.backdrop {
-                        Image(nsImage: artwork)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geometry.size.width, height: geometry.size.height)
-                            .clipped()
-                            .accessibilityHidden(true)
-                    }
-                }
-                VStack(spacing: 14) {
-                    Image(systemName: "photo.on.rectangle.angled").font(.system(size: 34))
-                    Text("Drop photos, videos, folders, or style files")
-                        .foregroundStyle(.secondary)
-                    LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab) {
-                        workspace.page = .media
-                    }
-                }
-            }
-            if workspace.cropEditing { CropOverlay(workspace: workspace) }
-            if let mask = workspace.activeBrushMask {
-                GeometryReader { proxy in
-                    StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size),
-                                     framing: workspace.currentFraming,
-                                     brush: workspace.styleBrush, mask: mask, onStroke: workspace.addStroke)
-                }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if workspace.selection != nil {
-                HStack(spacing: 6) {
-                    if !workspace.previewFullscreen {
-                        LuttyIconButton(title: "Clean Up", systemImage: "wand.and.stars",
-                                        detail: "Open AI cleanup for the selected media.",
-                                        action: workspace.openCleanup)
-                    }
-                    PreviewFullscreenButton(workspace: workspace)
-                }
-                .padding(9)
-            }
-        }
-    }
-
-    private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")
-        .flatMap(NSImage.init(contentsOf:))
 
     private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .export]
     private static let utilityTabs: [Page] = [.unify, .batch, .generation]

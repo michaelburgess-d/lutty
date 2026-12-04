@@ -8,7 +8,8 @@ struct Filmstrip: View {
     var body: some View {
         let media = workspace.visibleMedia
         let index = workspace.selection.flatMap { media.firstIndex(of: $0) }
-        let mode = workspace.page == .media ? workspace.previewGallery : nil
+        // The gallery choice applies on every stage tab so the selector looks the same wherever it appears.
+        let mode: PreviewGallery? = workspace.previewGallery
         GeometryReader { geometry in
             let compact = mode == .grid
             let rowCount = mode?.rowCount ?? (geometry.size.height >= 220 && media.count >= 4 ? 2 : 1)
@@ -34,7 +35,7 @@ struct Filmstrip: View {
     private func gallery(_ media: [URL], index: Int?, rows: [GridItem], height: CGFloat,
                          thumbnail: CGSize, compact: Bool) -> some View {
         HStack(spacing: 5) {
-            if workspace.page == .media { galleryToggle }
+            galleryToggle
             if media.count > 1 {
                 arrow("Previous media", icon: "chevron.left", enabled: (index ?? 0) > 0) {
                     if let index, index > 0 { workspace.chooseMedia(media[index - 1], modifiers: []) }
@@ -69,7 +70,8 @@ struct Filmstrip: View {
     private var galleryToggle: some View {
         let grid = workspace.previewGallery == .grid
         let title = grid ? "Show One Row" : "Show Two Rows"
-        return LuttyIconButton(title: title, systemImage: grid ? "film" : "square.grid.2x2") {
+        return LuttyIconButton(title: title, systemImage: grid ? "film" : "square.grid.2x2",
+                               detail: "Choose one row of thumbnails or a compact two-row grid. Applies on every editing tab.") {
             workspace.previewGallery = grid ? .filmstrip : .grid
         }
     }

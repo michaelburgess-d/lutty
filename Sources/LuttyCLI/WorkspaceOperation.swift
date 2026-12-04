@@ -636,24 +636,16 @@ struct WorkspaceOperation {
         let source = state.current.map { URL(fileURLWithPath: $0) }
         let video = editor && (source.map(GradeEngine.isVideo) ?? false)
         let photoStyles = state.view.page == "media" && (source.map(GradeEngine.isStill) ?? false)
-        var displaySize = CGSize.zero
-        if (video || photoStyles), let source {
-            let probe = try await MediaFormats.probe(source)
-            if let width = probe.width, let height = probe.height {
-                let input = CGRect(x: 0, y: 0, width: width, height: height)
-                let grade = try state.decision(source.path).grade(library: state.styleURLs)
-                displaySize = state.view.page == "picture"
-                    ? grade.framing(in: input).canvas.size
-                    : grade.cropBounds(in: input).size
-            }
-        }
         let filmstrip = editor && !state.filtered().isEmpty
-        let gallery = state.view.page == "media" ? state.view.previewGallery ?? .filmstrip : nil
+        // The stage layout is shared by every editing tab; only the Media tab adds the style shelf for stills.
+        let gallery = editor ? state.view.previewGallery ?? .filmstrip : nil
         let preview = PreviewLayout(in: CGSize(width: width, height: height), video: video,
-                                    displaySize: displaySize, mode: mode, hasFilmstrip: filmstrip,
+                                    mode: mode, hasFilmstrip: filmstrip,
                                     hasPhotoStyles: photoStyles, mediaGallery: gallery)
+        let surface = WorkspaceSurface(page: state.view.page) ?? .page
         var layout: [String: Any] = [
-            "page": state.view.page, "previewMode": mode.rawValue, "showsInspector": mode.showsEditorChrome,
+            "page": state.view.page, "surface": surface.rawValue, "previewMode": mode.rawValue,
+            "showsInspector": mode.showsEditorChrome,
             "showsRail": mode.showsEditorChrome, "showsFilmstrip": preview.filmstripHeight > 0,
             "showsTransport": video, "showsStyleCarousel": preview.styleCarouselHeight > 0,
         ]
@@ -664,6 +656,7 @@ struct WorkspaceOperation {
             if let gallery {
                 layout["previewGallery"] = gallery.rawValue
                 if preview.filmstripHeight > 0 {
+                    layout["mediaSelectorTop"] = preview.mediaSelectorTop
                     layout["galleryRows"] = gallery.rowCount
                     layout["galleryThumbnailScale"] = gallery.thumbnailScale
                 }

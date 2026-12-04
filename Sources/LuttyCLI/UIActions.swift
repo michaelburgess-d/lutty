@@ -215,7 +215,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 state.transport.playing.toggle()
             }
         case .toggleMediaGrid:
-            if state.view.page == "media" {
+            if WorkspaceState.ViewState.editorPages.contains(state.view.page) {
                 state.view.previewGallery = state.view.previewGallery == .grid ? .filmstrip : .grid
             }
         case .openCleanup:

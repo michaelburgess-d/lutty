@@ -8,6 +8,8 @@ final class GenerationDraft: ObservableObject {
     let cleanup: Bool
 
     @Published var prompt = ""
+    @Published var optionsExpanded = false
+    @Published var choosingReferences = false
     @Published var search = ""
     @Published var provider = ""
     @Published var resolution = ""

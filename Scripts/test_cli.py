@@ -429,6 +429,26 @@ def media_preview_layout(cli, root):
     video_grid = cli.call("view", "layout", "--width", 840, "--height", 700)
     assert video_grid["filmstripHeight"] == video["filmstripHeight"]
     assert video_grid["timelineTop"] == video["timelineTop"] and video_grid["galleryRows"] == 2
+    # Every editing tab shares one stage: the transport and media selector keep their place across tabs.
+    assert video_grid["surface"] == "stage" and video_grid["mediaSelectorTop"] == 700 - video_grid["filmstripHeight"]
+    for page in ("looks", "picture", "audio", "text", "export"):
+        cli.call("view", "page", page)
+        tab = cli.call("view", "layout", "--width", 840, "--height", 700)
+        assert tab["surface"] == "stage" and tab["previewGallery"] == "grid"
+        for key in ("canvasHeight", "transportTop", "timelineTop", "filmstripHeight", "mediaSelectorTop"):
+            assert tab[key] == video_grid[key], (page, key)
+    assert cli.call("ui", "action", "toggle-media-grid")["state"]["previewGallery"] == "filmstrip"
+    cli.call("view", "gallery", "grid")
+    cli.call("media", "select", photo)
+    still_export = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert not still_export["showsStyleCarousel"] and still_export["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
+    assert still_export["canvasHeight"] == layout["canvasHeight"] + layout["styleCarouselHeight"]
+    assert cli.call("view", "page", "unify")["page"] == "unify"
+    unify = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert unify["surface"] == "workingSurface" and "canvasHeight" not in unify
+    assert cli.call("view", "page", "generation")["page"] == "generation"
+    assert cli.call("view", "layout")["surface"] == "page"
+    cli.call("view", "page", "media")
     cli.call("media", "select", photo)
     cli.call("view", "fullscreen", "on")
     focused = cli.call("view", "layout", "--height", 700)

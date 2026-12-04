@@ -20,12 +20,28 @@ enum Screenshot {
         if (fullscreen || cleanup) && command["file"] == nil {
             throw CLIError.usage("Provide --file to capture focused preview or cleanup.")
         }
-        let requestedPage = if tutorial != nil { "help" } else if cleanup { "generation" }
+        let generationMode = try command["generation-mode"].map { mode in
+            try command.choice(mode, from: GenerationKind.allCases.map(\.rawValue), label: "generation mode")
+        }
+        let textPreset = try command["text-preset"].map { preset in
+            try command.choice(preset, from: TextPreset.allCases.map(\.rawValue), label: "text preset")
+        }
+        if (generationMode != nil || textPreset != nil) && (tutorial != nil || fullscreen) {
+            throw CLIError.usage("Choose one screenshot mode.")
+        }
+        if textPreset != nil && command["file"] == nil {
+            throw CLIError.usage("Provide --file to capture a text layer.")
+        }
+        let requestedPage = if tutorial != nil { "help" } else if cleanup || generationMode != nil { "generation" }
+            else if textPreset != nil { command["page"] ?? "text" }
             else { command["page"] ?? (fullscreen ? "media" : "looks") }
         let page = try command.choice(requestedPage == "styles" ? "looks" : requestedPage,
                                       from: WorkspaceState.ViewState.pages, label: "page")
         if fullscreen && !WorkspaceState.ViewState.editorPages.contains(page) {
             throw CLIError.usage("Full-screen preview requires an editor page.")
+        }
+        if textPreset != nil && !WorkspaceState.ViewState.editorPages.contains(page) {
+            throw CLIError.usage("Text layer capture requires an editor page.")
         }
         let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
         if let file = command["file"] {
@@ -63,6 +79,8 @@ enum Screenshot {
         if fullscreen { application.arguments?.append("--capture-preview-fullscreen") }
         if cleanup { application.arguments?.append("--capture-cleanup") }
         if let tutorial { application.arguments?.append(contentsOf: ["--capture-tutorial", tutorial]) }
+        if let generationMode { application.arguments?.append(contentsOf: ["--capture-generation-mode", generationMode]) }
+        if let textPreset { application.arguments?.append(contentsOf: ["--capture-text-preset", textPreset]) }
         if backend == "content" { application.arguments?.append(contentsOf: ["--capture-content", capture.path]) }
         application.standardOutput = FileHandle.nullDevice
         application.standardError = FileHandle.nullDevice
@@ -101,6 +119,8 @@ enum Screenshot {
         var result: [String: Any] = ["output": output.path, "page": page, "window": window, "backend": backend,
                                     "previewMode": fullscreen ? "fullscreen" : "editor", "cleanup": cleanup]
         if let tutorial { result["tutorial"] = tutorial }
+        if let generationMode { result["generationMode"] = generationMode }
+        if let textPreset { result["textPreset"] = textPreset }
         return result
     }
 }

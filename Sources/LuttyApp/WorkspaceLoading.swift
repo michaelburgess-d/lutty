@@ -72,6 +72,13 @@ extension Workspace {
         if isCaptureSession && selection != nil {
             if arguments.contains("--capture-preview-fullscreen") { previewMode = .fullscreen }
             if arguments.contains("--capture-cleanup") { openCleanup(at: captureTargetTime ?? 0) }
+            if let preset = value("--capture-text-preset").flatMap(TextPreset.init(rawValue:)) {
+                addTextOverlay(preset)
+            }
+        }
+        if isCaptureSession, let mode = value("--capture-generation-mode").flatMap(GenerationKind.init(rawValue:)) {
+            // Capture shows the mode without changing the saved preference.
+            generation.selectMode(mode, persist: false)
         }
         if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
             page = .help
