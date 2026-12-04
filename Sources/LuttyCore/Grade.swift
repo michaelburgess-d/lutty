@@ -287,6 +287,14 @@ public struct GradeEngine: Sendable {
     /// with Core Image's default extended range, so highlights above display white survive for the scene curve.
     public func openStill(_ url: URL, preview: Bool = false, lensCorrection: Bool = true,
                           input: InputProfile = .display) throws -> CIImage {
+        try openStill(url, developingLongEdge: preview ? Self.rawPreviewLongEdge : nil,
+                      lensCorrection: lensCorrection, input: input)
+    }
+
+    /// Develops a RAW with its long edge reduced to at most `developingLongEdge`, or at full resolution when nil.
+    /// Other stills decode at their own size.
+    func openStill(_ url: URL, developingLongEdge: CGFloat?, lensCorrection: Bool = true,
+                   input: InputProfile = .display) throws -> CIImage {
         if url.pathExtension.lowercased() == "arw" {
             guard let filter = CIRAWFilter(imageURL: url) else {
                 throw LuttyError.message("macOS could not open this Sony RAW file.")
@@ -299,11 +307,11 @@ public struct GradeEngine: Sendable {
                 filter.extendedDynamicRangeAmount = 1
                 if filter.isLocalToneMapSupported { filter.localToneMapAmount = 0 }
             }
-            if preview {
+            if let limit = developingLongEdge, limit > 0 {
                 let size = filter.nativeSize
                 let longEdge = max(size.width, size.height)
-                if longEdge > Self.rawPreviewLongEdge {
-                    filter.scaleFactor = Float(Self.rawPreviewLongEdge / longEdge)
+                if longEdge > limit {
+                    filter.scaleFactor = Float(limit / longEdge)
                 }
             }
             guard let image = filter.outputImage else {

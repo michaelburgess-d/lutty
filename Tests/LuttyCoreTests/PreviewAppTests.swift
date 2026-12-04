@@ -92,8 +92,14 @@ struct PreviewAppTests {
         let cached = try cache.openStill(raw, using: engine)
         #expect(try cache.openStill(raw, using: engine) === cached)
 
-        let direct = try engine.openStill(raw, preview: true)
+        // The cache stores the oversampled development reduced to preview size; it keeps the long edge of the
+        // direct preview-scale development, so the viewer's switch to full resolution is unchanged.
+        let direct = try PreviewMedia.RawPreviewCache.developPreview(raw, using: engine, lensCorrection: true,
+                                                                     input: .display)
         #expect(cached.extent == direct.extent)
+        let reduced = try engine.openStill(raw, preview: true).extent
+        #expect(abs(direct.extent.width - reduced.width) <= 1 && abs(direct.extent.height - reduced.height) <= 1)
+        #expect(PreviewMedia.RawPreviewCache.isReducedPreview(cached, for: raw))
         // Develop the same full frame in both paths. A small ROI can make CIRAWFilter
         // produce different pixels than a full-frame development.
         let rect = direct.extent

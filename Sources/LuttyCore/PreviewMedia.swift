@@ -46,15 +46,15 @@ public enum PreviewMedia {
             // keeps light above display white, which the half-float extended-linear store preserves.
             let scene = input == .cameraRaw
             let variant = (scene ? "developed-raw-scene" : "developed-raw")
-                + (lensCorrection ? "-v1" : "-unprofiled-v1")
+                + (lensCorrection ? "-v2" : "-unprofiled-v2")
             let key = try? PreviewCache.Key(source: url, variant: variant, longEdge: Int(GradeEngine.rawPreviewLongEdge))
             let (cached, revision) = lock.withLock {
                 (key.flatMap(cachedImage(for:)), generation)
             }
             if let cached { return cached }
 
-            let developed = try engine.openStill(url, preview: true, lensCorrection: lensCorrection,
-                                                 input: scene ? .cameraRaw : .display)
+            let developed = try Self.developPreview(url, using: engine, lensCorrection: lensCorrection,
+                                                    input: scene ? .cameraRaw : .display)
             try Task.checkCancellation()
             let image = Self.materializeHalfFloat(developed, using: engine)
             guard let key else { return image }
@@ -65,6 +65,38 @@ public enum PreviewMedia {
                 if entries.count > 2 { entries.removeFirst() }
                 return image
             }
+        }
+
+        /// How far above preview size a RAW is developed before the Lanczos reduction to preview size.
+        ///
+        /// Export reduces the full-resolution development with Lanczos. Core Image's reduced-scale RAW development
+        /// is softer than that and lifts the dark gaps in fine detail: on the Sony a7 IV foliage fixture the mean
+        /// preview/export difference was 0.0229 (0.0080 after a 2-pixel blur). Developing at twice preview size
+        /// and reducing it like export brings that to 0.0088 (0.0026 blurred), close to the 0.0016 blurred floor
+        /// between two different downsamplers of the same full development. It adds 30 to 60 ms to the first
+        /// open of a 33-megapixel file and nothing to cache hits. Scripts/raw-preview-parity.swift measures this.
+        static let developmentOversampling: CGFloat = 2
+
+        /// Develops a RAW for the viewer at preview size, uncached. The long edge matches the direct
+        /// preview-scale development, so `isReducedPreview` and the switch to full resolution are unchanged.
+        static func developPreview(_ url: URL, using engine: GradeEngine, lensCorrection: Bool,
+                                   input: InputProfile) throws -> CIImage {
+            let target = GradeEngine.rawPreviewLongEdge
+            let developed = try engine.openStill(url, developingLongEdge: target * developmentOversampling,
+                                                 lensCorrection: lensCorrection, input: input)
+            let extent = developed.extent
+            let longEdge = max(extent.width, extent.height)
+            guard !extent.isInfinite, !extent.isEmpty, longEdge > target + 0.5 else { return developed }
+            let scale = target / longEdge
+            let size = CGSize(width: max(1, (extent.width * scale).rounded()),
+                              height: max(1, (extent.height * scale).rounded()))
+            let scaleX = size.width / extent.width
+            let scaleY = size.height / extent.height
+            // Same resampler and edge clamp as the export's cover placement. Keep the scaled origin, as
+            // Core Image's own reduced development does.
+            return PreviewMedia.downscale(developed, scaleX: scaleX, scaleY: scaleY, targetSize: size)
+                .transformed(by: CGAffineTransform(translationX: (extent.minX * scaleX).rounded(),
+                                                   y: (extent.minY * scaleY).rounded()))
         }
 
         private func cachedImage(for key: PreviewCache.Key) -> CIImage? {

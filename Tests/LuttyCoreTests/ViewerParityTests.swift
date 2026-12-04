@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import CoreMedia
+import CryptoKit
 import CoreVideo
 import Foundation
 import Testing
@@ -345,22 +346,40 @@ struct ViewerParityTests {
 
     // MARK: Real-camera references (opt-in)
 
-    /// Set `LUTTY_REFERENCE_FIXTURES` to a folder holding `manifest.json`:
-    /// `{"fixtures": [{"file": "a7iv-tv-range.mp4", "licence": "…", "source": "…", "time": 0.5}]}`.
-    /// Entries without a licence are refused, so only source-cleared camera originals are used.
+    /// Set `LUTTY_REFERENCE_FIXTURES` to a manifest file, or to a folder holding `manifest.json`. The repo's
+    /// manifest is `Samples/reference-fixtures.json`; run `Scripts/fetch-samples.sh` first for the a7 IV RAW.
+    /// `{"fixtures": [{"file": "Media/a.ARW", "licence": "…", "source": "…", "origin": "camera-original",
+    ///   "sha256": "…", "time": 0.5}]}`. Files resolve relative to the manifest. Entries without a licence are
+    /// refused, and a listed SHA-256 must match, so a substituted or damaged file fails instead of measuring.
+    ///
+    /// RAW stills compare the viewer's cached preview with the full-resolution export at preview size. The plain
+    /// mean bounds fine detail, where two valid downsamplers of one full development already differ by about
+    /// 0.020 on the a7 IV foliage, so both sides here use Lanczos. The mean after a 2-pixel blur bounds tone and
+    /// colour drift; its floor between those downsamplers is 0.0016. `Scripts/raw-preview-parity.swift` measures both.
     @Test(.tags(.media), .mediaTest,
           .enabled(if: ProcessInfo.processInfo.environment["LUTTY_REFERENCE_FIXTURES"] != nil))
     func referenceFixturesMatchViewerAndExport() async throws {
-        let folder = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["LUTTY_REFERENCE_FIXTURES"]))
-        let manifest = try JSONDecoder().decode(ReferenceManifest.self,
-                                                from: Data(contentsOf: folder.appending(path: "manifest.json")))
+        let location = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["LUTTY_REFERENCE_FIXTURES"]))
+        let manifestURL = location.pathExtension.lowercased() == "json" ? location : location.appending(path: "manifest.json")
+        let folder = manifestURL.deletingLastPathComponent()
+        let manifest = try JSONDecoder().decode(ReferenceManifest.self, from: Data(contentsOf: manifestURL))
         #expect(!manifest.fixtures.isEmpty)
         let engine = GradeEngine()
         for fixture in manifest.fixtures {
             let licence = fixture.licence?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             #expect(!licence.isEmpty, "\(fixture.file) has no licence and is not used")
             guard !licence.isEmpty else { continue }
-            let url = folder.appending(path: fixture.file)
+            let url = folder.appending(path: fixture.file).standardizedFileURL
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                Issue.record("\(fixture.file) is missing. \(fixture.fetch ?? "")")
+                continue
+            }
+            if let expected = fixture.sha256?.lowercased() {
+                let actual = SHA256.hash(data: try Data(contentsOf: url, options: .mappedIfSafe))
+                    .map { String(format: "%02x", $0) }.joined()
+                #expect(actual == expected, "\(fixture.file) is not the documented file")
+                guard actual == expected else { continue }
+            }
             var grade = Grade()
             grade.input = PreviewMedia.defaultInput(for: url, inherited: nil)
             grade.picture.contrast = 0.2
@@ -392,10 +411,13 @@ struct ViewerParityTests {
                 let plan = Self.plan(width: Int(preview.extent.width), height: Int(preview.extent.height),
                                      normalizedCrop: CropGeometry.full)
                 let export = ProductionExport.render(full, plan: plan, grade: grade, engine: engine, opaque: true)
-                let mean = Self.meanDifference(viewer, export, in: CGRect(origin: .zero, size: preview.extent.size),
-                                               engine: engine)
-                print("viewer-parity \(fixture.file) mean=\(mean)")
+                let bounds = CGRect(origin: .zero, size: preview.extent.size)
+                let mean = Self.meanDifference(viewer, export, in: bounds, engine: engine)
+                let toneMean = Self.meanDifference(Self.blurred(viewer, radius: 2, in: bounds),
+                                                   Self.blurred(export, radius: 2, in: bounds), in: bounds, engine: engine)
+                print("viewer-parity \(fixture.file) origin=\(fixture.origin ?? "unstated") mean=\(mean) blurred-mean=\(toneMean)")
                 #expect(mean <= 0.02, "\(fixture.file): preview and export differ by \(mean) on average")
+                #expect(toneMean <= 0.005, "\(fixture.file): preview tone and colour differ by \(toneMean) on average")
                 continue
             }
             let canvas = CGRect(origin: .zero, size: source.extent.size)
@@ -405,7 +427,7 @@ struct ViewerParityTests {
             let export = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true,
                                                  time: fixture.time)
             let difference = Self.maximumDifference(viewer, export, in: canvas, engine: engine)
-            print("viewer-parity \(fixture.file) max=\(difference)")
+            print("viewer-parity \(fixture.file) origin=\(fixture.origin ?? "unstated") max=\(difference)")
             #expect(difference <= 0.002, "\(fixture.file): viewer and export differ by \(difference)")
         }
     }
@@ -415,9 +437,18 @@ struct ViewerParityTests {
             let file: String
             let licence: String?
             let source: String?
+            /// "camera-original", "derivative" or "generated". Only camera originals stand for camera behaviour.
+            let origin: String?
+            let sha256: String?
+            /// How to obtain a file that is not checked in.
+            let fetch: String?
             let time: Double?
         }
         let fixtures: [Fixture]
+    }
+
+    static func blurred(_ image: CIImage, radius: Double, in rect: CGRect) -> CIImage {
+        image.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: ["inputRadius": radius]).cropped(to: rect)
     }
 
     // MARK: Fixtures

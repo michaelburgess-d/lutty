@@ -1,0 +1,32 @@
+{
+  "about": "Real-media references for ViewerParityTests.referenceFixturesMatchViewerAndExport. Run with LUTTY_REFERENCE_FIXTURES=Samples/reference-fixtures.json. Paths are relative to this file. No camera-original Sony video or colour-chart fixture with a cleared licence has been found; see OPEN_ISSUES.md.",
+  "fixtures": [
+    {
+      "file": "Media/Sony-a7IV.ARW",
+      "licence": "CC0 1.0",
+      "source": "raw.pixls.us file 6932, Sony ILCE-7M4, 14-bit compressed, FE 50mm F2.5 G, ISO 250, 1/50 s, f/5.6. Foliage and wall; no colour chart.",
+      "origin": "camera-original",
+      "sha256": "73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c",
+      "fetch": "Not checked in. Run Scripts/fetch-samples.sh, which verifies the archive's SHA-256.",
+      "time": 0.5
+    },
+    {
+      "file": "Extra/Sony-RX100V-Flower.ARW",
+      "licence": "CC0 1.0",
+      "source": "raw.pixls.us file 1324, Sony DSC-RX100M5, ISO 125, 1/320 s, f/1.8, by Rolf Meyerhoff. See Samples/Extra/README.md.",
+      "origin": "camera-original",
+      "sha256": "82a4c49ca797eb67732021be9fb2ed19b4dc1f6d90286167b1fc80f688f21bce",
+      "fetch": "Checked in; Scripts/fetch-extra-samples.sh restores it.",
+      "time": 0.5
+    },
+    {
+      "file": "Extra/Pacific-Arena-Cove-Stereo.mp4",
+      "licence": "CC BY 4.0",
+      "source": "Sarah Stierch, Pacific Ocean at Arena Cove, April 2023. HLG WebM tone mapped to SDR, H.264 tv-range BT.709, 960x540. See Samples/Extra/README.md.",
+      "origin": "derivative",
+      "sha256": "d9d43cb6c628fe3c5611192fd3f9a7213d9976626776d2fc258a2f5e1a00f1e7",
+      "fetch": "Checked in.",
+      "time": 0.5
+    }
+  ]
+}
