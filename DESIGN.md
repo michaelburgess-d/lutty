@@ -309,7 +309,7 @@ Frame step uses the asset's nominal frame rate. If the track reports nothing usa
 
 The Audio panel applies denoising, voice processing, EQ, gain and true-peak limiting. Where available, denoising uses RNNoise and Voice uses Apple's Sound Isolation unit. The panel reports the engines that the playback session prepared. Ripple joins use 20 ms equal-power crossfades. The preview tap reads ahead by the chain latency on start and seek. The current player can reach end of stream one latency early, approximately 2 ms with limiting alone and up to about 0.1 s with both cleanup engines. Export drains the tail.
 
-Normalization measures the delivered sample rate and channel layout for each track. Automatic chooses −14 LUFS for social destinations and −16 LUFS elsewhere. Existing normalized edits retain their previous target. Users can also select −23 LUFS for broadcast. Eligible unchanged bitstreams pass through. Neutral PCM masters keep the decoded levels when their layout and timeline are unchanged. AAC transcodes run through the limiter, with 0.1 dB internal headroom. Calibration encodes and decodes the track to account for codec overshoot, and the writer checks the completed file before publication. The delivery ceiling is −1 dBTP or −2 dBTP at up to 48 kbps per channel.
+Normalization measures the delivered sample rate and channel layout for each track. Downmixing uses speaker labels to retain left and right placement and excludes LFE. On mono tracks the inspector’s Left EQ controls the single delivered channel. Automatic chooses −14 LUFS for social destinations and −16 LUFS elsewhere. Existing normalized edits retain their previous target. Users can also select −23 LUFS for broadcast. Eligible unchanged bitstreams pass through. Neutral PCM masters keep the decoded levels when their layout and timeline are unchanged. AAC transcodes run through the limiter, with 0.1 dB internal headroom. Calibration encodes and decodes the track to account for codec overshoot, and the writer checks the completed file before publication. The delivery ceiling is −1 dBTP or −2 dBTP at up to 48 kbps per channel.
 
 ### Look file support
 
@@ -328,7 +328,7 @@ Parsers never execute file contents. They read text or pixels up to a size cap (
 
 ### Data model
 
-Originals stay where they are. Lutty stores decisions in SQLite at `~/Library/Application Support/Lutty/library.sqlite`.
+Originals stay where they are. Lutty stores decisions in SQLite at `~/Library/Application Support/Lutty/library.sqlite`. If the snapshot is unreadable, Lutty preserves it and explains that session edits are temporary. Normal quit flushes pending edits. A save failure keeps the editor open. Relink preserves both records if the destination has conflicting decisions or marks.
 
 ```swift
 struct ItemDecision: Codable {
@@ -565,7 +565,7 @@ The Rec.709 working and display space matches the CoreMedia709 profile used by A
 
 Posters use the shared preview decode path. Paused playback renders on demand, and the resident developed-RAW preview can be reused for subsequent grade changes. Prepared MOV files for MKV playback share a 10 GiB cache budget. Shared file locks protect active prepared movies. Once released, an oversized movie is the first candidate for eviction.
 
-The video export watchdog reports the stalled phase when progress stops. The delivery path applies triangular dither immediately before 8-bit quantization, with a repeatable still seed and a changing video frame seed. Higher-bit-depth output bypasses this 8-bit dither.
+The video export watchdog reports the stalled phase when progress stops. AAC candidate writing and decoded readback also have inactivity deadlines. A cancelled worker retains its scratch files while any blocked framework call unwinds. The delivery path applies triangular dither immediately before 8-bit quantization, with a repeatable still seed and a changing video frame seed. Higher-bit-depth output bypasses this 8-bit dither.
 
 ### Scene rendering, LUTs and delivery colour
 
@@ -575,7 +575,7 @@ Style Controls use Oklab chroma for Saturation and Vibrance. Positive Vibrance r
 
 The table parser caches results by file contents, extension and parser version. Disk entries have an integrity digest and a 512 MB budget. Set `LUTTY_LUT_CACHE` to a directory to use a separate cache, or to `off` to bypass it. Imported preset reports distinguish applied, approximated and skipped operations. RawTherapee Contrast uses a fixed pivot, and Lightroom absolute RAW white balance requires development data that a preset alone cannot supply.
 
-Apple Log detection is keyed by file revision. Batch, Automation, Unify and the CLI use the same input default as the viewer, including for clips the user has never opened. Explicit saved and folder inputs take priority. HLG and PQ input use BT.2020 primaries. The SDR curve maps 203 cd/m² reference white to 0.8 linear and reaches white at 1000 cd/m². On a capable display the viewer presents HDR in extended linear light and scales highlights to the available headroom. View → SDR Viewing sets the `LuttyViewingTransform` preference for standard or BT.1886 SDR viewing. A still-export preview uses the delivery plan’s transform. Supported video presets can write HLG through a 10-bit HEVC or ProRes path. YouTube presets default to HEVC 10-bit. Stills can use Display P3, 16-bit PNG or BT.1886 viewing. A matte reserves its border even when the image already fits. PNG and TIFF preserve picture transparency inside the matte.
+Apple Log detection is keyed by file revision. Batch, Automation, Unify and the CLI use the same input default as the viewer, including for clips the user has never opened. Explicit saved and folder inputs take priority. HLG and PQ input use the tagged primaries, including P3-D65, DCI-P3, Rec.709, EBU and SMPTE C. Unspecified primaries default to BT.2020. The SDR curve maps 203 cd/m² reference white to 0.8 linear and reaches white at 1000 cd/m². On a capable display the viewer presents HDR in extended linear light and scales highlights to the available headroom. View → SDR Viewing sets the `LuttyViewingTransform` preference for standard or BT.1886 SDR viewing. A still-export preview uses the delivery plan’s transform. Supported video presets can write HLG through a 10-bit HEVC or ProRes path. YouTube presets default to HEVC 10-bit. Stills can use Display P3, 16-bit PNG or BT.1886 viewing. A matte reserves its border even when the image already fits. PNG and TIFF preserve picture transparency inside the matte.
 
 ## Timeline, layers, text, and delivery
 

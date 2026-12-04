@@ -415,6 +415,12 @@ On the optimized build the four decoded AAC cases met their peak ceilings and la
 
 The full Swift run at that revision exercised 556 tests. One test still required the former error type for an occupied destination. The actual error carried errno EEXIST and the attempted URL. All 113 CLI scenarios passed. At `1e392ad`, the updated Swift regression passed in 0.546 s after the package built. It checks the collision type, path, errno and original movie bytes and identity. See `integrated-candidate-5153047-iPxgQc/` and `unify-collision-contract/media.log`.
 
+The next full checkpoint at `f4ca4b6` passed all 556 Swift tests in 395.034 seconds and all 113 CLI scenarios. See `post-collision-suites-9Je3PZ/`. These runs precede the quality-sweep repairs.
+
+A follow-up manual review inspected all 7,315 lines of the eight preset and LUT files at the pinned review baseline. Its 14 additional findings include a PP3 diagnostic that can terminate import and omitted highlight compression at zero exposure. The 63 coverage intervals and individual acceptance checks are in `manual-preset-detail/` under the review inventory. Repair and verification remain in progress.
+
+The integrated package built with the delivery, publication, editor, persistence, Unify, audio and recipe fixes through `38697c1`. The first 21 recipe, legacy style and editor policy tests passed. Offline installer and build-wrapper checks exercised lock contention, interrupted upgrades, executable selection and packaging without the optional 33 MP RAW. See `quality-recipe-audio-build-R9tJNY/` and `quality-shared-build-pDQuzH/installer-check.log`.
+
 1. Independent Codex `gpt-6.2-astra` reviewers at high reasoning effort review all tracked code, including the app, core, CLI, vendored integration, tests, build scripts, installer and release tooling. Record the reviewed commit and coverage by path.
 2. Run an architecture sweep for duplicated responsibilities, unnecessary complexity, unsuitable implementation choices and inconsistent contracts across modules. Run a detailed sweep for local duplication, correctness, error and cancellation handling, resource lifetime, performance and gaps in verification.
 3. Record each finding with its location, impact and verification criterion. Implement every confirmed finding. Assign changes with UX or UI implications, including visual and audio behavior, to `claudeAgent` `claude-opus-5-5`. Assign all other implementation to Codex `gpt-6.2-sol` at high reasoning effort. Split mixed findings by responsibility.
