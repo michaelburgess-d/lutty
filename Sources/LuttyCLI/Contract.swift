@@ -1,4 +1,5 @@
 import Foundation
+import LuttyCore
 
 struct Command {
     let id: String
@@ -15,6 +16,8 @@ struct Command {
         self.usage = usage
         self.status = status
     }
+
+    private static let unifyValues = ["files-from", "scope", "style", "options", "options-file"]
 
     static let all: [Command] = [
         .init("workspace init"),
@@ -106,7 +109,7 @@ struct Command {
         .init("picture swap-orientation [--scope SCOPE]", values: ["scope"]),
         .init("picture variant save|select|delete|list [ASPECT]", 1...2),
         .init("picture geometry [show|reset] [--file PATH] [--scope SCOPE]", 0...1, values: ["file", "scope"]),
-        .init("view page media|looks|picture|audio|text|export|batch|generation|automation|workflows|settings|help", 1...1),
+        .init("view page media|looks|picture|audio|text|export|unify|batch|generation|automation|workflows|settings|help", 1...1),
         .init("view fullscreen on|off|toggle", 1...1),
         .init("view gallery filmstrip|grid", 1...1),
         .init("view layout [--width POINTS] [--height POINTS]", values: ["width", "height"]),
@@ -124,6 +127,13 @@ struct Command {
         .init("tutorial list"),
         .init("tutorial show GUIDE", 1...1),
         .init("tutorial verify GUIDE EVENTS.json", 2...2),
+        .init("unify styles"),
+        .init("unify plan [PATH...] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH]",
+              0...5_000, values: unifyValues),
+        .init("unify frame OUTPUT [PATH...] [--time SECONDS] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH]",
+              1...5_001, values: unifyValues + ["time"]),
+        .init("unify run OUTPUT.mp4 [PATH...] [--files-from PATH | --scope SCOPE] [--style \(UnifyCommands.styleChoices)] [--options JSON | --options-file PATH]",
+              1...5_001, values: unifyValues),
         .init("export formats"),
         .init("export presets"),
         .init("export preset ID", 1...1),

@@ -1,0 +1,304 @@
+@preconcurrency import AVFoundation
+import CoreImage
+import Darwin
+import Foundation
+import LuttyCore
+
+/// `unify styles|plan|frame|run`: package ordered photos and videos into one finished movie.
+/// Plan, frame and run share one input path so their segment indices always refer to the same sources.
+enum UnifyCommands {
+    static let styleChoices = UnifyStyle.allCases.map(\.rawValue).joined(separator: "|")
+
+    static func run(_ command: Invocation, workspace: String?) async throws -> Any {
+        if command.command.id == "unify styles" { return try styles() }
+        let input = try Input(command, workspace: workspace)
+        switch command.command.id {
+        case "unify plan":
+            let project = try await prepare(input)
+            return try describe(input, project: project)
+        case "unify frame":
+            return try await frame(command, input: input)
+        case "unify run":
+            return try await render(command, input: input)
+        default:
+            throw CLIError.usage("Unsupported Unify command.")
+        }
+    }
+
+    // MARK: Inventory
+
+    static func styles() throws -> [String: Any] {
+        let styles: [[String: Any]] = UnifyStyle.allCases.map { style in
+            let recipe = style.recipe
+            var defaults: [String: Any] = [
+                "photoSeconds": recipe.photoSeconds, "maxClipSeconds": recipe.maxClipSeconds,
+                "transition": recipe.transition.rawValue, "transitionSeconds": recipe.transitionSeconds,
+                "motion": recipe.motion.rawValue, "edgeFadeSeconds": recipe.edgeFadeSeconds,
+                "clipAudio": recipe.keepsClipAudio ? "keep" : "mute", "bassDB": recipe.bassDB, "trebleDB": recipe.trebleDB,
+                "noiseReduction": recipe.noiseReduction, "letterbox": recipe.letterbox,
+                "beforeAfter": recipe.beforeAfter, "beatSync": recipe.beatSync,
+                "titleFont": recipe.titleFont, "subtitleFont": recipe.subtitleFont,
+            ]
+            defaults["targetSeconds"] = recipe.targetSeconds ?? NSNull()
+            return ["id": style.rawValue, "title": style.title, "icon": style.icon, "detail": style.detail,
+                    "recipe": defaults]
+        }
+        return [
+            "styles": styles,
+            "canvases": UnifyOptions.Canvas.allCases.map {
+                ["id": $0.rawValue, "title": $0.title, "width": Int($0.size.width), "height": Int($0.size.height)]
+            },
+            "transitions": UnifyTransition.allCases.map { ["id": $0.rawValue, "title": $0.title] },
+            "motions": UnifyMotion.allCases.map { ["id": $0.rawValue, "title": $0.title] },
+            "framings": UnifyOptions.Framing.allCases.map(\.rawValue),
+            "orders": UnifyOptions.Order.allCases.map(\.rawValue),
+            "stylings": UnifyOptions.Styling.allCases.map(\.rawValue),
+            "captions": UnifyOptions.Captions.allCases.map(\.rawValue),
+            "codecs": UnifyOptions.Codec.allCases.map(\.rawValue),
+            "frameRates": UnifyOptions.frameRates,
+            "defaults": try json(UnifyOptions()),
+        ]
+    }
+
+    // MARK: Input
+
+    struct Input {
+        /// Ordered sources. Plan segment `item` indices refer to this array.
+        let sources: [UnifySource]
+        let options: UnifyOptions
+
+        init(_ command: Invocation, workspace: String?) throws {
+            let id = command.command.id
+            let paths = id == "unify plan" ? command.arguments : Array(command.arguments.dropFirst())
+            let manifest = command["files-from"]
+            let scope = command["scope"]
+            let chosen = [!paths.isEmpty, manifest != nil, scope != nil].filter { $0 }.count
+            guard chosen == 1 else {
+                throw CLIError.usage("Give media paths, --files-from, or --scope (exactly one).")
+            }
+            if scope != nil, workspace == nil {
+                throw CLIError.usage("--scope needs --workspace FILE before the command.")
+            }
+            // Read a streamed manifest before touching the workspace (its producer may need the workspace).
+            var files = try manifest.map(BatchInput.paths(from:)) ?? UnifyCommands.ordered(paths)
+            options = try UnifyCommands.options(command)
+            // Hold the workspace lock only while reading the snapshot, never while rendering.
+            let state = try workspace.map { try WorkspaceLock(WorkspaceState.path($0)).load() }
+            if let scope, let state { files = try state.scope(scope) }
+            guard !files.isEmpty else { throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.") }
+            for file in files { try UnifyCommands.checkSource(file) }
+            sources = try files.map { file in
+                let decision = state?.decision(file) ?? Decision(file: file)
+                do {
+                    return UnifySource(url: URL(fileURLWithPath: file), grade: try decision.grade(library: state?.styleURLs ?? []))
+                } catch {
+                    throw CLIError.failed("E_LOOK", "Could not load the saved grade for \(file). \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// Absolute paths in the given order, without repeats (the manifest convention).
+    static func ordered(_ paths: [String]) -> [String] {
+        var seen: Set<String> = []
+        return paths.map(WorkspaceState.path).filter { seen.insert($0).inserted }
+    }
+
+    static func checkSource(_ file: String) throws {
+        var info = stat()
+        guard stat(file, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, FileManager.default.isReadableFile(atPath: file) else {
+            throw CLIError.failed("E_MEDIA", "Unify source is missing or unreadable: \(file).")
+        }
+        guard MediaFiles.isMedia(URL(fileURLWithPath: file)) else {
+            throw CLIError.failed("E_MEDIA", "Unify source is not a supported photo or video: \(file).")
+        }
+    }
+
+    /// Decode partial options with the core decoder, apply `--style`, and validate ranges.
+    /// A relative soundtrack path in an options file resolves against that file's folder.
+    static func options(_ command: Invocation) throws -> UnifyOptions {
+        var options = UnifyOptions()
+        if let text = try BatchInput.jsonOption(command, name: "options") {
+            let base = command["options-file"].map {
+                URL(fileURLWithPath: WorkspaceState.path($0)).deletingLastPathComponent()
+            } ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            options = try decodeOptions(Data(text.utf8), base: base)
+        }
+        if let style = command["style"] {
+            guard let value = UnifyStyle(rawValue: style) else {
+                throw CLIError.usage("Unify style must be one of \(UnifyStyle.allCases.map(\.rawValue).joined(separator: ", ")).")
+            }
+            options.style = value
+        }
+        do { try options.validate() } catch { throw CLIError.usage(error.localizedDescription) }
+        if let soundtrack = options.audio.soundtrack {
+            var info = stat()
+            guard stat(soundtrack.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+                throw CLIError.failed("E_MEDIA", "Soundtrack file is missing: \(soundtrack.path).")
+            }
+        }
+        return options
+    }
+
+    static func decodeOptions(_ data: Data, base: URL) throws -> UnifyOptions {
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw CLIError.usage("Unify options must be a JSON object.")
+        }
+        if var audio = object["audio"] as? [String: Any], let path = audio["soundtrack"] as? String, !path.isEmpty {
+            let expanded = (path as NSString).expandingTildeInPath
+            audio["soundtrack"] = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded).standardizedFileURL.path
+                : URL(fileURLWithPath: expanded, relativeTo: base).standardizedFileURL.path
+            object["audio"] = audio
+        }
+        do {
+            return try JSONDecoder().decode(UnifyOptions.self, from: JSONSerialization.data(withJSONObject: object))
+        } catch let error as LuttyError {
+            throw CLIError.usage(error.localizedDescription)
+        } catch {
+            throw CLIError.usage("Unify options could not be read. \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: Commands
+
+    static func prepare(_ input: Input) async throws -> UnifyProject {
+        do {
+            return try await Unify.prepare(input.sources, options: input.options)
+        } catch is CancellationError {
+            throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
+        } catch {
+            throw CLIError.failed("E_UNIFY", error.localizedDescription)
+        }
+    }
+
+    static func describe(_ input: Input, project: UnifyProject) throws -> [String: Any] {
+        let plan = project.plan
+        var result: [String: Any] = [
+            "inputs": input.sources.map(\.url.path),
+            "options": try json(input.options),
+            "plan": try json(plan),
+            "items": try items(project.items),
+            "summary": summary(plan),
+        ]
+        result["soundtrack"] = try project.soundtrack.map { try json($0) } ?? NSNull()
+        return result
+    }
+
+    static func summary(_ plan: UnifyPlan) -> [String: Any] {
+        var summary: [String: Any] = [
+            "style": plan.style.rawValue, "width": plan.width, "height": plan.height, "fps": plan.fps,
+            "duration": plan.duration, "frameCount": plan.frameCount, "segments": plan.segments.count,
+            "hasAudio": plan.hasAudio, "beatSynced": plan.beatSynced, "warnings": plan.warnings,
+        ]
+        summary["tempo"] = plan.tempo ?? NSNull()
+        return summary
+    }
+
+    /// Items with ISO 8601 dates and without the raw audio activity envelope, which can be long.
+    static func items(_ items: [UnifyItem]) throws -> Any {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let objects = try JSONSerialization.jsonObject(with: encoder.encode(items)) as? [[String: Any]] ?? []
+        return objects.map { item in
+            var item = item
+            item.removeValue(forKey: "activity")
+            return item
+        }
+    }
+
+    static func frame(_ command: Invocation, input: Input) async throws -> [String: Any] {
+        let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
+        guard ["jpg", "jpeg", "png"].contains(output.pathExtension.lowercased()) else {
+            throw CLIError.usage("Use a .jpg, .jpeg, or .png output path.")
+        }
+        try Render.requireNewFile(output)
+        let requested = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
+        let project = try await prepare(input)
+        let plan = project.plan
+        // Without --time, show the middle of the first segment, past the opening fade.
+        let time = requested ?? plan.segments.first.map { $0.start + $0.duration / 2 } ?? 0
+        guard time <= plan.duration else {
+            throw CLIError.usage("time must be between 0 and \(plan.duration) seconds for this plan.")
+        }
+        let render = Render()
+        let image: CIImage
+        do {
+            image = try await Unify.frame(sources: input.sources, plan: plan, options: input.options, at: time,
+                                          engine: render.engine)
+        } catch {
+            throw CLIError.failed("E_UNIFY", error.localizedDescription)
+        }
+        try render.write(image, to: output.path)
+        var result = render.stillResult(image, file: output.path, time: time)
+        result["segments"] = plan.activeSegments(at: time).map(\.index)
+        result["summary"] = summary(plan)
+        return result
+    }
+
+    static func render(_ command: Invocation, input: Input) async throws -> [String: Any] {
+        let output = URL(fileURLWithPath: WorkspaceState.path(command.arguments[0]))
+        guard output.pathExtension.lowercased() == "mp4" else {
+            throw CLIError.usage("Unify videos are written as .mp4 files.")
+        }
+        try Render.requireNewFile(output)
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: output.deletingLastPathComponent().path, isDirectory: &isFolder),
+              isFolder.boolValue else {
+            throw CLIError.usage("The output folder does not exist: \(output.deletingLastPathComponent().path).")
+        }
+        let project = try await prepare(input)
+        let plan = project.plan
+        let (sources, options) = (input.sources, input.options)
+        let job = Task { try await Unify.render(sources: sources, plan: plan, options: options, to: output) }
+        // Interrupting the command cancels the render, which removes its staging file.
+        let interrupts = [SIGINT, SIGTERM].map { number -> DispatchSourceSignal in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler { job.cancel() }
+            source.resume()
+            return source
+        }
+        defer {
+            for (number, source) in zip([SIGINT, SIGTERM], interrupts) {
+                source.cancel()
+                signal(number, SIG_DFL)
+            }
+        }
+        do {
+            _ = try await job.value
+        } catch is CancellationError {
+            throw CLIError.failed("E_CANCELLED", "The Unify render was cancelled.")
+        } catch {
+            let posix = (error as NSError).domain == NSPOSIXErrorDomain && (error as NSError).code == Int(EEXIST)
+            if posix || error.localizedDescription.hasPrefix("Output already exists") {
+                throw CLIError.failed("E_EXISTS", "Output already exists at \(output.path).")
+            }
+            throw CLIError.failed("E_UNIFY", error.localizedDescription)
+        }
+        var result = try await inspect(output)
+        result["inputs"] = sources.map(\.url.path)
+        result["options"] = try json(options)
+        result["summary"] = summary(plan)
+        result["plan"] = try json(plan)
+        return result
+    }
+
+    /// What was actually written, read back from the movie rather than taken from the plan.
+    static func inspect(_ movie: URL) async throws -> [String: Any] {
+        let asset = AVURLAsset(url: movie)
+        let duration = try await asset.load(.duration).seconds
+        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CLIError.failed("E_UNIFY", "The Unify movie has no video track.")
+        }
+        let (size, transform, rate, frames) = try await video.load(.naturalSize, .preferredTransform,
+                                                                  .nominalFrameRate, .timeRange)
+        let oriented = CGRect(origin: .zero, size: size).applying(transform).size
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        let bytes = (try? movie.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return [
+            "output": movie.path, "width": Int(abs(oriented.width).rounded()), "height": Int(abs(oriented.height).rounded()),
+            "duration": duration, "fps": Double(rate), "frameCount": Int((frames.duration.seconds * Double(rate)).rounded()),
+            "hasAudio": !audio.isEmpty, "fileSize": bytes,
+        ]
+    }
+}

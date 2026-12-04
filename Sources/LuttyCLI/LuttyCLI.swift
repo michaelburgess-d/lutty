@@ -39,7 +39,8 @@ struct LuttyCLI {
             if args == ["capabilities"] {
                 try emit(["ok": true, "result": ["commands": Command.all.map {
                     ["command": $0.id, "status": $0.status, "usage": $0.usage]
-                }, "presets": try json(Preset.all)]])
+                }, "presets": try json(Preset.all),
+                    "unifyStyles": UnifyStyle.allCases.map { ["id": $0.rawValue, "title": $0.title, "icon": $0.icon] }]])
                 return
             }
             let key = args.first == "style" ? (["look"] + args.dropFirst().prefix(1)).joined(separator: " ")
@@ -130,6 +131,9 @@ struct LuttyCLI {
     static func run(_ command: Invocation, workspace: String?) async throws -> Any {
         if command.command.id.hasPrefix("generate ") {
             return try await GenerationCommands.run(command, workspace: workspace)
+        }
+        if command.command.id.hasPrefix("unify ") {
+            return try await UnifyCommands.run(command, workspace: workspace)
         }
         switch command.command.id {
         case "text presets":

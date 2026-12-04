@@ -32,7 +32,7 @@ Pass global options before the command. Each structured command writes one JSON 
 | Exit | Meaning |
 |---|---|
 | 0 | Command ran. A batch can include individual failed jobs. Check `result.failures` and each job's `status`. |
-| 1 | Operational failure. Error codes include `E_MEDIA`, `E_LOOK`, `E_EXISTS`, `E_WORKSPACE`, `E_PLAYBACK`, `E_SCREENSHOT`, and `E_OPERATION`. |
+| 1 | Operational failure. Error codes include `E_MEDIA`, `E_LOOK`, `E_EXISTS`, `E_WORKSPACE`, `E_PLAYBACK`, `E_SCREENSHOT`, `E_UNIFY`, `E_CANCELLED`, and `E_OPERATION`. |
 | 2 | Invalid command, argument, or option. `error.code` is `E_USAGE`. |
 | 3 | A recognized operation or option is pending. `error.code` is `E_NOT_IMPLEMENTED`, and `error.message` is the feature ID. |
 
@@ -53,8 +53,9 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 | Auto Frame | `picture auto-frame --dry-run` returns a proposed decision and its reason. Omit the flag to save the edit. Use `--mode level`, `frame` or `compose` to select a heuristic. Video analysis samples retained footage and requires agreement across samples. |
 | Recipes | `recipe save NAME OUTPUT` captures portable edit groups. Add `--groups crop --auto-frame` to analyze each target when applying the recipe. `edit recipe` applies either the portable file or a legacy JSON edit object. `edit reset` clears edits while preserving the capture's default input interpretation and leaving Auto off. |
 | Timeline | `timeline list/split/delete/reset` uses edited seconds. Delete a section by ID. Add `--keep-gap` to retain black video and silence. |
-| Viewer | `view page/status/zoom/pan/render`. Use `styles` or the compatible `looks` identifier for Styles, `workflows` for saved workflows, or `help` for tutorials. `view fullscreen on|off|toggle` changes the preview presentation. `view layout --width POINTS --height POINTS` reports the canvas and transport positions for the supplied preview area. Zoom accepts fit, actual, toggle, or a factor from 1 to 8. Pan is in viewport pixels, with positive Y up. |
+| Viewer | `view page/status/zoom/pan/render`. Use `unify` for the Unify tab, `styles` or the compatible `looks` identifier for Styles, `workflows` for saved workflows, or `help` for tutorials. `view fullscreen on|off|toggle` changes the preview presentation. `view layout --width POINTS --height POINTS` reports the canvas and transport positions for the supplied preview area. Zoom accepts fit, actual, toggle, or a factor from 1 to 8. Pan is in viewport pixels, with positive Y up. |
 | Transport | `transport status/seek/scrub/step/speed/play/pause`. Seek and scrub report the decoded timestamp and scrub can write an image. Step uses track sample timestamps. Playback returns observed times for a bounded interval. Positive rates include 0.1× and 0.33×. Reverse and 4×/8× use stepped playback when the player cannot deliver frames directly. |
+| Unify | `unify styles/plan/frame/run` packages ordered photos and videos into one MP4 with a style ("vibe"), pacing, transitions, cards, captions and an audio mix. See [Unify videos](#unify-videos). |
 | Export | `export presets/preset/plan/run/batch/frame/preview/queue/wait/cancel/retry`. Named presets support full-length output and retain audio when present. Use `--enqueue` to start an asynchronous queue. The legacy `prototype` preset writes a full-size JPEG or the first three seconds of silent H.264 video. |
 | Diagnostics | `cache stats/clear/benchmark` and `debug info` inspect the preview cache, measure latency, and write diagnostics without local file paths. |
 | UI automation | `ui action ACTION --value JSON` checks typed interactions against an isolated workspace model without launching the app. `fullscreen` takes a JSON string of `on`, `off`, or `toggle`. `open-cleanup` reports the selected file and the source-frame time when the playhead is over video. `ui screenshot` opens a native test window. Add `--preview-fullscreen` or `--cleanup` with `--file`, or use `--tutorial video` to capture the first guided step. |
@@ -184,6 +185,73 @@ List and inspect workflows saved in Lutty, or export one to a portable JSON file
 
 `automation run` uses the Batch export queue and keeps workflow edits on the export snapshots. It defaults to the workspace selection and can also render files from outside the workspace via a manifest or `--file`. The command waits for exports by default. Use `--dry-run` for output plans and per-file errors or `--enqueue` to return job IDs immediately. Batch commands still support `--workflow-file PATH` and can use `--workflow NAME_OR_ID` for saved workflows. Choose one transformation per Batch request.
 
+### Unify videos
+
+```sh
+"$cli" unify styles
+"$cli" [--workspace "$session"] unify plan [PATH...] [--files-from PATH | --scope SCOPE] [--style STYLE] [--options JSON | --options-file PATH]
+"$cli" [--workspace "$session"] unify frame OUTPUT.png [PATH...] [--time SECONDS] [same input and option flags]
+"$cli" [--workspace "$session"] unify run OUTPUT.mp4 [PATH...] [same input and option flags]
+```
+
+`unify styles` lists the eleven styles with their IDs, titles, SF Symbol icons, descriptions and recipe defaults. The list also includes canvases, transitions, motions, other option values and the default options. The IDs are `slideshow`, `screensaver`, `day-vibe`, `night-vibe`, `party-vibe`, `cinematic`, `memories`, `noir`, `highlights`, `before-after` and `beat-sync`. `capabilities` reports the same IDs under `unifyStyles`. The app's style grid uses the same definitions.
+
+Choose the media in one of three ways. List paths in the order they should play, pass a manifest with `--files-from`, or use `--scope current|selection|filtered|picked|all` with a workspace. Manifests follow the batch conventions. They accept a JSON array, lines or NUL-separated paths, relative entries resolve beside the manifest, and `-` reads stdin. Repeated paths are kept once in both cases. Every input must exist and be a supported photo or video. If any input is missing or unsupported, the command fails with `E_MEDIA` without dropping it, because plan segments refer to inputs by position. The `inputs` array in each result gives that order, and `segment.item` indexes it.
+
+With `--workspace`, each file uses its saved decision, including imported looks and LUTs, input profile, Auto, crop, picture, text, timeline and audio edits. Files without a saved decision use the workspace defaults. Without a workspace, each file uses the default interpretation for its type. Unify commands only read the workspace. They never change it.
+
+Options are a partial JSON object. Omitted fields take the defaults, and fields left `null` or omitted use the style's recipe. Unknown keys, wrong types and values out of range fail with `E_USAGE` and a specific message. `--style` overrides the `style` field. A relative `audio.soundtrack` in an `--options-file` resolves beside that file. Inline options resolve it from the current directory. Fields:
+
+| Field | Values (default) |
+|---|---|
+| `style` | A style ID (`slideshow`). |
+| `canvas` | `landscape-1080` (default), `landscape-4k`, `portrait-1080`, `square-1080`, `portrait-4x5`. |
+| `fps`, `framing`, `codec`, `draft` | `24`, `25`, `30` (default) or `60`. `blur-fill` (default), `fill` or `fit`. `h264` (default) or `hevc`. `draft: true` renders at half size and a lower bitrate. |
+| `photoSeconds`, `maxClipSeconds`, `fullClips` | Seconds per photo (0.5–60), clip cap (1–600), or `fullClips: true` to never cap. |
+| `trim` | `{"mode":"none|fixed|audio","startSeconds":0,"endSeconds":0}`. `fixed` removes seconds from each clip's start and end. `audio` removes leading and trailing silence. |
+| `transition`, `transitionSeconds`, `motion` | `cut`, `dissolve`, `fade-black`, `slide`, `flash`. Use 0–5 seconds. `none`, `gentle`, `drift`, `push`, `punch`. |
+| `order`, `seed` | `given` (default), `date` or `shuffle`. A shuffle is repeatable for the same `seed`. |
+| `styling`, `vibeStrength` | `vibe` (default) replaces each item's look with the style's look over its crop and picture edits. `keep-edits` uses each saved grade as it is. Strength ranges from 0 to 1. |
+| `beforeAfter`, `beatSync` | Turn on the Before / After wipe or beat-synchronized cuts for any style. |
+| `title`, `endCard` | `{"title":"…","subtitle":"…","seconds":3,"background":"black|picture"}`. |
+| `captions` | `none` (default), `date`, `name`. |
+| `targetSeconds` | Fit the total length (2–7200). Highlights defaults to 30. |
+| `audio` | `{"clipAudio":"style|keep|mute","normalize":true,"noiseReduction":0.25,"soundtrack":"music.m4a","soundtrackVolume":0.8,"duck":true,"fadeOutSeconds":2}`. |
+
+`unify plan` analyzes the media and returns `inputs`, the resolved `options`, the `plan`, per-file `items` and the analyzed `soundtrack`. The plan includes its size, fps, duration, frame count, audio, tempo, whether Beat Sync was applied and warnings. Its segments include timing, transitions, source ranges, looks, motion, comparison timing and beat counts. `items` report each file's size after cropping, duration, audio, brightness, capture date, whether it has edits, and its first and last audible times. `summary` repeats the key plan fields. Plan warnings never fail the command. For example, Beat Sync without a soundtrack, or a soundtrack with no steady beat, uses regular pacing and reports why.
+
+`unify frame` writes the composed canvas at a timeline time to a new JPG or PNG. Without `--time`, it uses the middle of the first segment. `unify run` renders the plan to a new `.mp4`. It waits until the movie is finished, then reads back the actual width, height, duration, fps, frame count, audio and file size. The result also includes the plan it rendered. Both commands fail with `E_EXISTS` if the output path exists, including a dangling symlink. They check before analysis and again when publishing. The movie is staged beside the destination as `.lutty-*.mp4` and published exclusively. Interrupting `unify run` with Ctrl-C or SIGTERM cancels the render, removes the staged file and fails with `E_CANCELLED`. Analysis and rendering failures use `E_UNIFY`.
+
+A mixed example with saved edits, a partial options file and a soundtrack:
+
+```sh
+cat > "$scratch/unify.json" <<'JSON'
+{"style":"night-vibe","draft":true,"fps":24,"photoSeconds":2.5,"maxClipSeconds":2.5,
+ "title":{"title":"Unify parity","seconds":1.5},
+ "audio":{"soundtrack":"click-120.wav","clipAudio":"keep"}}
+JSON
+cp Samples/Media/SLog3-Cine-MovingChart.mp4 "$scratch/chart.mp4"
+python3 -c 'import sys; sys.path.insert(0, "Scripts"); import cli_unify, pathlib; cli_unify.click_track(pathlib.Path(sys.argv[1]))' "$scratch/click-120.wav"
+"$cli" --workspace "$session" media add "$scratch/chart.mp4"
+"$cli" --workspace "$session" media select "$scratch/chart.mp4"
+"$cli" --workspace "$session" grade input slog3-cine
+"$cli" --workspace "$session" unify plan Samples/Media/Sony-a7IV.ARW "$scratch/chart.mp4" --options-file "$scratch/unify.json"
+"$cli" --workspace "$session" unify frame "$scratch/unify.png" Samples/Media/Sony-a7IV.ARW "$scratch/chart.mp4" --options-file "$scratch/unify.json" --time 3
+"$cli" --workspace "$session" unify run "$scratch/unify.mp4" Samples/Media/Sony-a7IV.ARW "$scratch/chart.mp4" --options-file "$scratch/unify.json"
+```
+
+#### Parity fixture
+
+`Scripts/cli_unify.py fixture DIRECTORY` creates a small, reusable mixed selection with FFmpeg and runs the exact parity commands. The fixture includes `bright.png` with a saved 1:1 crop, `clip.mp4` with a 3-second 440 Hz stereo tone, `dark.jpg` with the saved Warm look, and `click-120.wav` at 120 BPM. It also writes `order.txt` and partial options files for Night Vibe, Before / After and Beat Sync, then saves the grades in `workspace.json`. The script records the exact commands in `commands.sh` and each JSON result in `results/`. It checks every rendered MP4 against its plan. Use the same ordered files, saved grades and options in the app, then compare its plan with `results/plan-*.json`.
+
+```sh
+python3 Scripts/cli_unify.py fixture "$scratch/unify-fixture" --cli "$cli"
+fixture="$scratch/unify-fixture"
+"$cli" --json --workspace "$fixture/workspace.json" unify plan --files-from "$fixture/order.txt" --options-file "$fixture/options-night-vibe.json"
+"$cli" --json --workspace "$fixture/workspace.json" unify frame "$fixture/out/night-vibe.png" --files-from "$fixture/order.txt" --options-file "$fixture/options-night-vibe.json" --time 2
+"$cli" --json --workspace "$fixture/workspace.json" unify run "$fixture/out/night-vibe.mp4" --files-from "$fixture/order.txt" --options-file "$fixture/options-night-vibe.json"
+```
+
 ## Guided tutorials
 
 ```sh
@@ -205,6 +273,7 @@ Requires the bundled video and LUTs, the checksum-verified Sony RAW fixture, and
 swift test
 python3 Scripts/test_cli.py --suite prototype
 python3 Scripts/test_cli.py --suite full
+python3 Scripts/test_cli.py --suite full --match unify
 ```
 
 The prototype suite checks the basic workflow and output collisions. The full suite checks the design, including complete exports, queue control, style formats, and headless interactions. Any pending or failed case makes the full suite exit nonzero.
