@@ -783,3 +783,89 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
         _ = try StyleCLF.parse(Data(badHalfDomain.utf8))
     }
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func clfConstantAxisKeepsAFiniteTrailingDomain() throws {
+    let xml = """
+    <ProcessList id="constant-axis" compCLFversion="3.0">
+      <Matrix inBitDepth="32f" outBitDepth="32f">
+        <Array dim="3 4">
+          0 0 0 33554432
+          0 1 0 0
+          0 0 1 0
+        </Array>
+      </Matrix>
+      <Exponent inBitDepth="32f" outBitDepth="32f" style="basicPassThruFwd">
+        <ExponentParams exponent="1" channel="R"/>
+        <ExponentParams exponent="2" channel="G"/>
+        <ExponentParams exponent="1" channel="B"/>
+      </Exponent>
+    </ProcessList>
+    """
+    let file = try writeTempFile(name: "constant-axis.clf", contents: xml)
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let parsed = try StyleCLF.parse(Data(xml.utf8))
+    let tables = try StyleCLF.bake(parsed, cubeSize: 2)
+    #expect(tables.count == 2)
+    for table in tables {
+        let span = table.high - table.low
+        #expect((0..<3).allSatisfy { span[$0].isFinite && span[$0] > 0 })
+    }
+    let window = try Cube(file: file, cache: nil)
+    let patches: [SIMD3<Float>] = [SIMD3(0.1, 0.25, 0.75), SIMD3(0.8, 0.5, 0.25)]
+    let rendered = renderPatches(patches, with: cube)
+    for (patch, pixel) in zip(patches, rendered) {
+        let expected = SIMD3<Float>(parsed.evaluate(SIMD3<Double>(patch)))
+        let sampled = StyleTable.evaluate(tables, patch)
+        #expect(expected.x == 33_554_432)
+        for output in [sampled, pixel] {
+            #expect((0..<3).allSatisfy { output[$0].isFinite })
+            #expect(abs(output.x - expected.x) <= 4)
+            #expect(abs(output.y - expected.y) < 0.0001)
+            #expect(abs(output.z - expected.z) < 0.0001)
+        }
+    }
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func clfExplicitDescriptorsKeepTheirDirection() throws {
+    let xml = """
+    <ProcessList id="reverse" name="S-Log3 to Rec709" compCLFversion="3.0">
+      <InputDescriptor>Rec709</InputDescriptor>
+      <OutputDescriptor>S-Log3</OutputDescriptor>
+      <Matrix inBitDepth="32f" outBitDepth="32f">
+        <Array dim="3 3">1 0 0 0 1 0 0 0 1</Array>
+      </Matrix>
+    </ProcessList>
+    """
+    let file = try writeTempFile(name: "reverse.clf", contents: xml)
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let cache = LUTParseCache(directory: file.deletingLastPathComponent())
+    for _ in 0..<2 {
+        let cube = try Cube(file: file, cache: cache)
+        #expect(cube.metadata?.inputEncoding == .displayRec709)
+        #expect(cube.metadata?.outputEncoding == .sLog3)
+        #expect(cube.analysis?.character == .nearIdentity)
+        cache.clearMemory()
+    }
+    #expect(cache.diskHits == 1)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func clfRejectsAnUnrepresentableDerivedBakeSpan() throws {
+    let xml = """
+    <ProcessList id="large-shaper-output" compCLFversion="3.0">
+      <Range inBitDepth="32f" outBitDepth="32f">
+        <minInValue>0</minInValue><maxInValue>1</maxInValue>
+        <minOutValue>-2e38</minOutValue><maxOutValue>2e38</maxOutValue>
+      </Range>
+      <Matrix inBitDepth="32f" outBitDepth="32f">
+        <Array dim="3 3">1 0 0 0 1 0 0 0 1</Array>
+      </Matrix>
+    </ProcessList>
+    """
+    let parsed = try StyleCLF.parse(Data(xml.utf8))
+    do {
+        _ = try StyleCLF.bake(parsed, cubeSize: 2)
+        Issue.record("A derived input span outside the renderer's numeric range was baked.")
+    } catch let error as LuttyError {
+        #expect(error.localizedDescription.contains("CLF bake input domain must have finite, positive spans"))
+    }
+}

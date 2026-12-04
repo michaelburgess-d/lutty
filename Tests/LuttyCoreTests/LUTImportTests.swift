@@ -558,6 +558,111 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         }
     }
 
+    @Test(arguments: ["1e20", "1.5"])
+    func pp3ReportsUnsupportedCurveTags(tag: String) throws {
+        let folder = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "curve.pp3")
+        let contents = "[Exposure]\nCurve=\(tag);0;0;1;1;\n"
+        let diagnostic = "Exposure.Curve (unsupported curve type \(tag))"
+
+        try contents.write(to: file, atomically: true, encoding: .utf8)
+        do {
+            _ = try Cube(file: file)
+            Issue.record("An unsupported curve without a usable adjustment imported.")
+        } catch let error as LuttyError {
+            #expect(error.localizedDescription.contains(diagnostic))
+        }
+
+        try (contents + "Compensation=1\n").write(to: file, atomically: true, encoding: .utf8)
+        let partial = try Cube(file: file)
+        #expect(partial.applied == ["Exposure.Compensation"])
+        #expect(partial.skipped.contains(diagnostic))
+    }
+
+    @Test func pp3MixerRequiresThreeFieldsAndRendersSignedWeightsInPreviewAndExport() throws {
+        let folder = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "mixer.pp3")
+        let exposure = "[Exposure]\nCompensation=1\n"
+        let baseline = try StylePresets.pp3(exposure, name: "Exposure")
+        func loadMixer(red: String) throws -> Cube {
+            let mixer = """
+            [Channel Mixer]
+            Enabled=true
+            Red=\(red)
+            Green=0;1000;0
+            Blue=0;0;1000;
+            """
+            try (exposure + mixer).write(to: file, atomically: true, encoding: .utf8)
+            return try Cube(file: file)
+        }
+
+        let engine = GradeEngine()
+        let pixel = makeRow([SIMD3(0.25, 0.5, 0.4)])
+        let expected = renderRow(baseline.apply(to: pixel), engine: engine)[0]
+        for red in ["1000;bad;-200;0;", "1000;;-200;0;"] {
+            let partial = try loadMixer(red: red)
+            #expect(partial.applied == ["Exposure.Compensation"])
+            #expect(partial.skipped.contains("Channel Mixer (invalid rows)"))
+            let rendered = renderRow(partial.apply(to: pixel), engine: engine)[0]
+            #expect(simd_reduce_max(simd_abs(rendered - expected)) < 0.001)
+        }
+
+        let valid = try loadMixer(red: "1000;-200;0;")
+        #expect(valid.applied == ["Channel Mixer", "Exposure.Compensation"])
+        #expect(valid.skipped.isEmpty)
+        let bounds = CGRect(x: 0, y: 0, width: 64, height: 36)
+        let source = pixel.clampedToExtent().cropped(to: bounds)
+        let plan = ProductionExport.Plan(
+            width: 64, height: 36, crop: bounds, normalizedCrop: CropGeometry.full, codec: "h264", container: "mp4",
+            backend: "avfoundation", preservesAlpha: false, jpegBackground: nil, framesPerSecond: 24, frameRate: nil,
+            regridsFrameRate: false, duration: nil, videoBitrate: nil, audioBitrate: nil, audioMode: .none,
+            jpegQuality: nil, estimatedBytes: nil, targetBytes: nil, compressionRatio: nil, qualityLoss: nil, warnings: []
+        )
+        var grade = Grade()
+        grade.autoMode = .off
+        grade.look = valid
+        let preview = ProductionExport.renderPreview(source, plan: plan, grade: grade, engine: engine)
+        let export = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true)
+        grade.look = baseline
+        let unmixed = ProductionExport.render(source, plan: plan, grade: grade, engine: engine, opaque: true)
+        let sample = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let previewPixel = renderRow(preview.cropped(to: sample), engine: engine)[0]
+        let exportPixel = renderRow(export.cropped(to: sample), engine: engine)[0]
+        let unmixedPixel = renderRow(unmixed.cropped(to: sample), engine: engine)[0]
+        #expect(simd_reduce_max(simd_abs(previewPixel - exportPixel)) < 0.001)
+        #expect(exportPixel.x < unmixedPixel.x - 0.02)
+    }
+
+    @Test func cubeRejectsFiniteRowsOutsideRendererRange() throws {
+        let folder = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "curve.cube")
+        let endpoint = "3e38"
+        let magnitude = try #require(Float(endpoint))
+        #expect(magnitude.isFinite)
+        for size in ["LUT_1D_SIZE 2", "LUT_3D_SIZE 2"] {
+            let low = "-\(endpoint) -\(endpoint) -\(endpoint)"
+            let high = "\(endpoint) \(endpoint) \(endpoint)"
+            let rows = Array(repeating: [low, high], count: size.hasPrefix("LUT_1D") ? 1 : 4).flatMap { $0 }
+            try ([size] + rows).joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+            do {
+                _ = try Cube(file: file, cache: nil)
+                Issue.record("A table whose finite rows exceed the supported numeric range imported.")
+            } catch let error as LuttyError {
+                #expect(error.localizedDescription.contains("RGB values exceed the LUT renderer's supported numeric range"))
+            }
+        }
+
+        try "LUT_1D_SIZE 2\n0.25 0.25 0.25\n0.75 0.75 0.75\n".write(to: file, atomically: true, encoding: .utf8)
+        let curve = try Cube(file: file, cache: nil)
+        let samples = renderRow(curve.apply(to: makeRow([.zero, SIMD3(repeating: 0.5), .one])))
+        for (output, expected) in zip(samples, [Float(0.25), 0.5, 0.75]) {
+            #expect(simd_reduce_max(simd_abs(output - SIMD3(repeating: expected))) < 0.001)
+        }
+    }
+
     // MARK: - Finding #8: Natural cubic spline, per-channel R/G/B, and PP3 control cage
 
     @Test func toneCurvesUseNaturalCubicSplinesAndSupportPerChannelRGB() throws {
@@ -639,14 +744,16 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         // exposure v6: mode=0, black=0, exposure=+1.0
         let expV6 = dtLE(0) + dtLE(Float(0).bitPattern) + dtLE(Float(1).bitPattern)
             + dtLE(Float(50).bitPattern) + dtLE(Float(-4).bitPattern) + dtLE(0)
-        // lut3d: filepath[512] + colorspace=2 (gamma Rec.709) + interpolation=0 + ...
+        // lut3d v3 with an external LUT, so the keypoint and name fields are empty.
         var lut709 = Data("invert.cube".utf8)
         lut709.append(Data(count: 512 - lut709.count))
         lut709.append(dtLE(2) + dtLE(0) + dtLE(0))
+        lut709.append(Data(count: 12_288 + 128))
         // colorspace=0 (sRGB): the table is indexed with sRGB-encoded values.
         var lutSRGB = Data("invert.cube".utf8)
         lutSRGB.append(Data(count: 512 - lutSRGB.count))
         lutSRGB.append(dtLE(0) + dtLE(0) + dtLE(0))
+        lutSRGB.append(Data(count: 12_288 + 128))
 
         // 1. Pipeline order: history [exposure, lut3d] == history [lut3d, exposure].
         let styleA = try StylePresets.darktable(
@@ -752,6 +859,7 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         var lutLin2020 = Data("invert.cube".utf8)
         lutLin2020.append(Data(count: 512 - lutLin2020.count))
         lutLin2020.append(dtLE(4) + dtLE(0) + dtLE(0))
+        lutLin2020.append(Data(count: 12_288 + 128))
         #expect(throws: LuttyError.self) {
             _ = try StylePresets.darktable(
                 dtStyle([dtPlugin(num: 0, op: "lut3d", version: 3, params: lutLin2020)]),
@@ -766,6 +874,7 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         var lut3dl = Data("inv.3dl".utf8)
         lut3dl.append(Data(count: 512 - lut3dl.count))
         lut3dl.append(dtLE(2) + dtLE(0) + dtLE(0))
+        lut3dl.append(Data(count: 12_288 + 128))
         let style3dl = try StylePresets.darktable(
             dtStyle([dtPlugin(num: 0, op: "lut3d", version: 3, params: lut3dl)]),
             name: "LUT3DL", library: [threeDLURL]
@@ -792,6 +901,57 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
         let outputV2 = renderRow(styleV2.apply(to: pixel))[0]
         #expect(simd_reduce_max(simd_abs(outputV1 - outputV2)) < 0.001)
         #expect(outputV1.z - outputV1.x > 0.27)
+    }
+
+    @Test func darktableSkipsIncompatibleParameterRecordsAndRetainsValidModules() throws {
+        let folder = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "partial.dtstyle")
+        let exposure = dtLE(0) + dtLE(Float(1).bitPattern) + dtLE(0)
+        let valid = dtPlugin(num: 0, op: "exposure", version: 2, params: exposure)
+        var v1 = Data(count: 96)
+        v1.replaceSubrange(76..<80, with: dtLE(Float(25).bitPattern))
+        var v4 = v1 + Data(count: 32)
+        v4.replaceSubrange(76..<80, with: dtLE(Float(0.25).bitPattern))
+        let toning = [Float(0.7), 0.5, 0.2, 0.3, 0.5, 33].reduce(into: Data()) {
+            $0.append(dtLE($1.bitPattern))
+        }
+        let lut = Data(count: 512) + dtLE(2) + dtLE(0)
+        let incompletePlugins = [
+            dtPlugin(num: 1, op: "colorbalancergb", version: 4, params: v1),
+            dtPlugin(num: 2, op: "splittoning", version: 99, params: toning),
+            dtPlugin(num: 3, op: "lut3d", version: 3, params: lut),
+        ]
+        let truncatedColor = "colorbalancergb (truncated v4 parameters: expected at least 128 bytes, found 96)"
+        let unknownToning = "splittoning (unsupported parameter version 99)"
+        let truncatedLUT = "lut3d (truncated v3 parameters: expected at least 12940 bytes, found 520)"
+        try dtStyle(incompletePlugins).write(to: file)
+        do {
+            _ = try Cube(file: file)
+            Issue.record("A style with only incompatible parameter records imported.")
+        } catch let error as LuttyError {
+            for reason in [truncatedColor, unknownToning, truncatedLUT] {
+                #expect(error.localizedDescription.contains(reason))
+            }
+        }
+
+        try dtStyle([valid] + incompletePlugins).write(to: file)
+        let partial = try Cube(file: file)
+        #expect(partial.applied == ["exposure"])
+        #expect(partial.skipped == [truncatedColor, truncatedLUT, unknownToning])
+
+        try dtStyle([dtPlugin(num: 0, op: "colorbalancergb", version: 4, params: v4)]).write(to: file)
+        let complete = try Cube(file: file)
+        #expect(complete.applied == ["colorbalancergb (global sliders)"])
+        for word in [24, 29, 31] {
+            var nonFiniteV4 = v4
+            nonFiniteV4.replaceSubrange((word * 4)..<(word * 4 + 4), with: dtLE(Float.nan.bitPattern))
+            let color = dtPlugin(num: 1, op: "colorbalancergb", version: 4, params: nonFiniteV4)
+            try dtStyle([valid, color]).write(to: file)
+            let partial = try Cube(file: file)
+            #expect(partial.applied == ["exposure"])
+            #expect(partial.skipped == ["colorbalancergb (non-finite global parameters)"])
+        }
     }
 
     // MARK: - Finding #10: Hald level 12 & PP3 Film Simulation

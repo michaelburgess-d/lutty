@@ -524,9 +524,13 @@ enum StylePresets {
         var mixer: simd_float3x3?
         if let fields = sections["Channel Mixer"], isEnabled(fields) {
             let rows = ["Red", "Green", "Blue"].map { key -> SIMD3<Float>? in
-                let parts = (fields[key] ?? "").split(separator: ";").compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
-                guard parts.count == 3, parts.allSatisfy(\.isFinite) else { return nil }
-                return SIMD3(parts[0], parts[1], parts[2]) / 1000
+                guard let row = fields[key] else { return nil }
+                var tokens = row.split(separator: ";", omittingEmptySubsequences: false)
+                if tokens.last == "" { tokens.removeLast() }
+                guard tokens.count == 3 else { return nil }
+                let weights = tokens.compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
+                guard weights.count == 3, weights.allSatisfy(\.isFinite) else { return nil }
+                return SIMD3(weights[0], weights[1], weights[2]) / 1000
             }
             if let red = rows[0], let green = rows[1], let blue = rows[2] {
                 let matrix = simd_float3x3(rows: [red, green, blue])
@@ -862,7 +866,7 @@ enum StylePresets {
             }
             return PresetMath.isIdentity1D(samples) ? .identity : .samples(samples, note: note)
         default:
-            return .unsupported("curve type \(Int(type))")
+            return .unsupported("unsupported curve type \(tokens[0])")
         }
     }
 
@@ -930,6 +934,27 @@ enum StylePresets {
             let module = entry.module
             let version = Int(plugin.child("module")?.value ?? plugin.child("modversion")?.value ?? "")
             let params = darktableParams(plugin.child("op_params")?.value ?? "")
+
+            func parameterRecord(minimumSizes: [Int: Int]) -> (version: Int, params: Data)? {
+                guard let version else {
+                    skipped.append("\(module) (missing or invalid parameter version)")
+                    return nil
+                }
+                guard let minimumSize = minimumSizes[version] else {
+                    skipped.append("\(module) (unsupported parameter version \(version))")
+                    return nil
+                }
+                guard let params else {
+                    skipped.append("\(module) (missing or invalid parameter encoding)")
+                    return nil
+                }
+                guard params.count >= minimumSize else {
+                    skipped.append("\(module) (truncated v\(version) parameters: expected at least \(minimumSize) bytes, found \(params.count))")
+                    return nil
+                }
+                return (version, params)
+            }
+
             switch module {
             case "exposure":
                 if let version, let params, let values = darktableExposure(params, version: version) {
@@ -944,7 +969,9 @@ enum StylePresets {
                     skipped.append("exposure (unsupported parameters or auto exposure)")
                 }
             case "colorbalancergb":
-                if let version, let params, let colorOps = darktableColor(params, version: version) {
+                // Each version extends the preceding layout. v5 ends with the saturation formula.
+                guard let record = parameterRecord(minimumSizes: [1: 96, 2: 112, 3: 116, 4: 128, 5: 132]) else { break }
+                if let colorOps = darktableColor(record.params, version: record.version) {
                     if !colorOps.isEmpty {
                         operations.append(contentsOf: colorOps)
                         applied.append("colorbalancergb (global sliders)")
@@ -952,10 +979,11 @@ enum StylePresets {
                         skipped.append("colorbalancergb (tonal ranges and reference points)")
                     }
                 } else {
-                    skipped.append("colorbalancergb (unsupported parameters)")
+                    skipped.append("colorbalancergb (non-finite global parameters)")
                 }
             case "splittoning":
-                if let params, params.count >= 24, let shadowHue = float(params, 0), let shadowSat = float(params, 1),
+                guard let (_, params) = parameterRecord(minimumSizes: [1: 24]) else { break }
+                if let shadowHue = float(params, 0), let shadowSat = float(params, 1),
                    let highlightHue = float(params, 2), let highlightSat = float(params, 3),
                    let balance = float(params, 4), let compress = float(params, 5) {
                     let toning = PresetMath.SplitToning(
@@ -971,21 +999,29 @@ enum StylePresets {
                         approximated.append("splittoning (linear Rec.709 rather than darktable's working space)")
                     }
                 } else {
-                    skipped.append("splittoning (unsupported parameters)")
+                    skipped.append("splittoning (non-finite parameters)")
                 }
-            default:
-                let bytes = params?.prefix(512).prefix { $0 != 0 }
-                let path = bytes.flatMap { String(bytes: $0, encoding: .utf8) }
-                let colorspace = params.flatMap { word($0, 128) }
+            case "lut3d":
+                // v1 ends after interpolation. v2 adds the embedded LUT fields and G'MIC version.
+                // v3 keeps the embedded LUT fields and drops the final G'MIC version word.
+                guard let (_, params) = parameterRecord(minimumSizes: [1: 520, 2: 12_944, 3: 12_940]) else { break }
+                let bytes = params.prefix(512).prefix { $0 != 0 }
+                guard let path = String(bytes: bytes, encoding: .utf8), !path.isEmpty else {
+                    skipped.append("lut3d (missing or invalid LUT path)")
+                    break
+                }
+                let colorspace = word(params, 128)
                 if colorspace != 0 && colorspace != 2 {
                     skipped.append("lut3d (requires sRGB or gamma Rec.709)")
-                } else if let path, let look = referencedLUT(path, in: library, dependencies: &lutDependencies) {
+                } else if let look = referencedLUT(path, in: library, dependencies: &lutDependencies) {
                     // Colourspace 0 is sRGB: darktable indexes the table with sRGB-encoded values.
                     operations.append(contentsOf: colorspace == 0 ? inSRGB(look.lutOperations) : look.lutOperations)
                     applied.append("lut3d")
                 } else {
                     skipped.append("lut3d (referenced LUT unavailable)")
                 }
+            default:
+                break
             }
             if let blend = plugin.child("blendop_params")?.value, !blend.isEmpty, darktableHasActiveBlend(blend) {
                 skipped.append(module + " (blending and masks)")
@@ -1077,7 +1113,7 @@ enum StylePresets {
     }
 
     private static func darktableColor(_ params: Data, version: Int) -> [Cube.Operation]? {
-        guard (1...5).contains(version), let luminance = float(params, 9),
+        guard let luminance = float(params, 9),
               let chroma = float(params, 10), let hue = float(params, 11),
               let globalChroma = float(params, 17), let saturation = float(params, 19),
               let hueShift = float(params, 23) else { return nil }
@@ -1085,10 +1121,14 @@ enum StylePresets {
         let globalSaturation = version == 1 ? saturation / 100 : saturation
         values.saturation = bounded(globalChroma + globalSaturation, -1, 1)
         values.hueShift = bounded(hueShift, -180, 180) * .pi / 180
-        if version >= 2 { values.brightness += bounded(float(params, 24) ?? 0, -1, 1) * 0.2 }
+        if version >= 2 {
+            guard let brilliance = float(params, 24) else { return nil }
+            values.brightness = bounded(brilliance, -1, 1) * 0.2
+        }
         if version >= 4 {
-            values.vibrance = bounded(float(params, 29) ?? 0, -1, 1)
-            values.contrast = bounded(float(params, 31) ?? 0, -1, 1)
+            guard let vibrance = float(params, 29), let contrast = float(params, 31) else { return nil }
+            values.vibrance = bounded(vibrance, -1, 1)
+            values.contrast = bounded(contrast, -1, 1)
         }
         var ops: [Cube.Operation] = []
         if !values.isIdentity {

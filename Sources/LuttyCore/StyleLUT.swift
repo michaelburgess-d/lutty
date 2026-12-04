@@ -434,6 +434,16 @@ extension Cube.Encoding {
         let output: Self? = has(["709", "srgb", "to display", "gamma 24", "gamma24"]) ? .displayRec709 : nil
         return (input, output)
     }
+
+    static func descriptor(_ text: String?) -> Self? {
+        guard let text else { return nil }
+        let hints = declared(in: [text])
+        switch text.lowercased() {
+        case "linear": return .linear
+        case "log": return .log
+        default: return hints.input ?? hints.output
+        }
+    }
 }
 
 struct ParsedLUT: Sendable {
@@ -455,10 +465,17 @@ struct LUTContent: Sendable {
     func resolved(name: String) -> ParsedLUT {
         let title = fileTitle ?? name
         var metadata = self.metadata
-        let declared = Cube.Encoding.declared(in: [title, name] + metadata.comments)
+        let comments = kind == .clf ? metadata.comments.filter {
+            !$0.hasPrefix("InputDescriptor: ") && !$0.hasPrefix("OutputDescriptor: ")
+        } : metadata.comments
+        let declared = Cube.Encoding.declared(in: [title, name] + comments)
         let log = metadata.analysis?.character == .logToDisplay
-        metadata.inputEncoding = declared.input ?? (log ? .log : .unknown)
-        metadata.outputEncoding = declared.output ?? (log ? .displayRec709 : .unknown)
+        if metadata.inputEncoding == .unknown {
+            metadata.inputEncoding = declared.input ?? (log ? .log : .unknown)
+        }
+        if metadata.outputEncoding == .unknown {
+            metadata.outputEncoding = declared.output ?? (log ? .displayRec709 : .unknown)
+        }
         return ParsedLUT(title: title, kind: kind, tables: tables, metadata: metadata)
     }
 }
@@ -946,6 +963,19 @@ extension StyleTable {
             }
         }
 
+        // Bound both CPU and kernel arithmetic before ramp analysis or rendering. A table's
+        // edge slope may scale a difference by (dimension - 1) and extend it up to 15 spans.
+        func valuesFitRenderer(_ entries: ArraySlice<Float>, dimension: Int) -> Bool {
+            let limit = Float.greatestFiniteMagnitude / (64 * Float(dimension - 1))
+            return entries.allSatisfy { abs($0) <= limit }
+        }
+
+        let split = size1D * 4
+        guard (size1D == 0 || valuesFitRenderer(values[..<split], dimension: size1D)),
+              (size3D == 0 || valuesFitRenderer(values[split...], dimension: size3D)) else {
+            throw LuttyError.message("The .cube RGB values exceed the LUT renderer's supported numeric range.")
+        }
+
         let firstRange = size1D > 0 ? range1D : range3D
         let reportedLow = firstRange?.0 ?? domainMin ?? .zero
         let reportedHigh = firstRange?.1 ?? domainMax ?? .one
@@ -961,7 +991,6 @@ extension StyleTable {
             guard validSpan(cubeLow, cubeHigh) else {
                 throw LuttyError.message("The .cube has an invalid 3D input range.")
             }
-            let split = size1D * 4
             tables.append(StyleTable(dimension: size1D, isCurve: true, values: Array(values[..<split]),
                                      low: inputLow, high: inputHigh))
             tables.append(StyleTable(dimension: size3D, isCurve: false, values: Array(values[split...]),

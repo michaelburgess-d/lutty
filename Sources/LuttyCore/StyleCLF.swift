@@ -331,7 +331,9 @@ public enum StyleCLF {
             domainMin: SIMD3(repeating: Float(domain.low)),
             domainMax: SIMD3(repeating: Float(domain.high)),
             shaperSize: shaperDim,
-            cubeSize: cubeDim
+            cubeSize: cubeDim,
+            inputEncoding: Cube.Encoding.descriptor(processList.inputDescriptor) ?? .unknown,
+            outputEncoding: Cube.Encoding.descriptor(processList.outputDescriptor) ?? .unknown
         )
         return Cube(title: title, kind: .clf, operations: tables.map { .table($0) }, metadata: metadata)
     }
@@ -342,9 +344,6 @@ public enum StyleCLF {
         let clampedCubeSize = min(max(cubeSize, 2), 128)
         let domain = processList.inputDomain
         let nodes = processList.nodes
-        guard (Float(domain.high) - Float(domain.low)).isFinite else {
-            throw LuttyError.message("CLF Range input domain exceeds the LUT renderer's numeric range.")
-        }
 
         if nodes.isEmpty {
             let identity: [Float] = [0, 0, 0, 1, 1, 1, 1, 1]
@@ -354,7 +353,7 @@ public enum StyleCLF {
         guard let first3D = nodes.firstIndex(where: { !$0.isSeparable1D }),
               let last3D = nodes.lastIndex(where: { !$0.isSeparable1D }) else {
             // Purely 1D process chain: bake directly into a 1D curve StyleTable.
-            let table = bake1D(
+            let table = try bake1D(
                 nodes[...],
                 low: SIMD3(repeating: Float(domain.low)),
                 high: SIMD3(repeating: Float(domain.high))
@@ -374,7 +373,7 @@ public enum StyleCLF {
         if !leading1D.isEmpty {
             let shaperLow = SIMD3<Float>(repeating: Float(domain.low))
             let shaperHigh = SIMD3<Float>(repeating: Float(domain.high))
-            let (shaperTable, outMin, outMax) = bake1DWithBounds(leading1D, low: shaperLow, high: shaperHigh)
+            let (shaperTable, outMin, outMax) = try bake1DWithBounds(leading1D, low: shaperLow, high: shaperHigh)
 
             if outMax.x > outMin.x && outMax.y > outMin.y && outMax.z > outMin.z {
                 result.append(shaperTable)
@@ -397,7 +396,7 @@ public enum StyleCLF {
         }
 
         // Bake middle 3D core.
-        let (cubeTable, midOutMin, midOutMax) = bake3DWithBounds(
+        let (cubeTable, midOutMin, midOutMax) = try bake3DWithBounds(
             middleSlice,
             low: midLow,
             high: midHigh,
@@ -428,29 +427,42 @@ public enum StyleCLF {
                 }
             }
 
-            // Guarantee strictly positive span per channel for shader normalization.
+            // Place a constant channel at an endpoint and use the next representable
+            // value when a half-unit step would round back to the constant.
             for c in 0..<3 where !(tailHigh[c] > tailLow[c]) {
-                let center = tailLow[c].isFinite ? tailLow[c] : 0
-                tailLow[c] = center - 0.5
-                tailHigh[c] = center + 0.5
+                let center = tailLow[c]
+                let upper = max(center + 0.5, center.nextUp)
+                if upper.isFinite {
+                    tailHigh[c] = upper
+                } else {
+                    tailLow[c] = center.nextDown
+                }
             }
 
-            let tailTable = bake1D(trailing1D, low: tailLow, high: tailHigh)
+            let tailTable = try bake1D(trailing1D, low: tailLow, high: tailHigh)
             result.append(tailTable)
         }
 
         return result
     }
 
-    private static func bake1D(_ nodes: ArraySlice<ProcessNode>, low: SIMD3<Float>, high: SIMD3<Float>) -> StyleTable {
-        bake1DWithBounds(nodes, low: low, high: high).table
+    private static func validateBakeDomain(low: SIMD3<Float>, high: SIMD3<Float>) throws {
+        let span = high - low
+        guard (0..<3).allSatisfy({ span[$0].isFinite && span[$0] > 0 }) else {
+            throw LuttyError.message("CLF bake input domain must have finite, positive spans in the LUT renderer.")
+        }
+    }
+
+    private static func bake1D(_ nodes: ArraySlice<ProcessNode>, low: SIMD3<Float>, high: SIMD3<Float>) throws -> StyleTable {
+        try bake1DWithBounds(nodes, low: low, high: high).table
     }
 
     private static func bake1DWithBounds(
         _ nodes: ArraySlice<ProcessNode>,
         low: SIMD3<Float>,
         high: SIMD3<Float>
-    ) -> (table: StyleTable, outMin: SIMD3<Float>, outMax: SIMD3<Float>) {
+    ) throws -> (table: StyleTable, outMin: SIMD3<Float>, outMax: SIMD3<Float>) {
+        try validateBakeDomain(low: low, high: high)
         // Exact copy when the slice is a single linear standard LUT1D over [0, 1].
         if nodes.count == 1,
            case .lut1D(let lut) = nodes.first!,
@@ -524,7 +536,8 @@ public enum StyleCLF {
         low: SIMD3<Float>,
         high: SIMD3<Float>,
         defaultCubeSize: Int
-    ) -> (table: StyleTable, outMin: SIMD3<Float>, outMax: SIMD3<Float>) {
+    ) throws -> (table: StyleTable, outMin: SIMD3<Float>, outMax: SIMD3<Float>) {
+        try validateBakeDomain(low: low, high: high)
         // The renderer uses tetrahedral interpolation, so only a tetrahedral LUT can be copied exactly.
         if nodes.count == 1,
            case .lut3D(let lut) = nodes.first!,

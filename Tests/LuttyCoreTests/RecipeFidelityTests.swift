@@ -69,6 +69,7 @@ private func lut3d(_ file: String) -> (operation: String, version: Int, params: 
     var params = Data(file.utf8)
     params.append(Data(count: 512 - params.count))
     params.append(littleEndian([2, 0, 0]))
+    params.append(Data(count: 12_288 + 128))
     return ("lut3d", 3, params)
 }
 
