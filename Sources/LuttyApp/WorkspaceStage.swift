@@ -75,7 +75,9 @@ struct WorkspaceStage: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            if workspace.selection != nil {
+            // Hidden while cropping: the crop's corner handles reach the picture's corners, where these buttons
+            // sit. Apply or Cancel in the inspector, Return or Escape end the crop and bring them back.
+            if workspace.selection != nil, !workspace.cropEditing {
                 HStack(spacing: 6) {
                     if !workspace.previewFullscreen {
                         LuttyIconButton(title: "Clean Up", systemImage: "wand.and.stars",

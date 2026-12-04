@@ -69,7 +69,7 @@ struct GenerationModelCatalog: View {
             if draft.loading && available.isEmpty {
                 ProgressView("Loading models").controlSize(.small)
             } else if available.isEmpty {
-                Text(GenerationModelTiles.emptyMessage(for: draft))
+                Text(GenerationModelTiles.emptyMessage(for: draft, connected: model.hasCredential))
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             } else {
                 GenerationModelTiles(model: model, draft: draft, models: available, active: true)
@@ -100,8 +100,11 @@ struct GenerationModelTiles: View {
         .frame(height: compact ? 60 : 78)
     }
 
-    static func emptyMessage(for draft: GenerationDraft) -> String {
+    static func emptyMessage(for draft: GenerationDraft, connected: Bool) -> String {
         if !draft.search.isEmpty { return "No matching models." }
+        // One reason, not three copies of "unavailable": the banner above holds the connect action.
+        if !connected { return draft.cleanup ? "Connect OpenRouter to list editing models."
+            : "Connect OpenRouter to list \(draft.kind.title) models." }
         if draft.cleanup { return "No compatible editing model is currently available." }
         return "No models are currently available for this output."
     }
@@ -206,6 +209,17 @@ struct GenerationPromptField: View {
                 .font(LuttyTheme.bodyFont)
                 .scrollContentBackground(.hidden)
                 .padding(5)
+                .overlay(alignment: .topLeading) {
+                    if draft.prompt.isEmpty {
+                        Text(placeholder)
+                            .font(LuttyTheme.bodyFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .frame(height: height)
                 .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
                 .overlay {
@@ -214,6 +228,7 @@ struct GenerationPromptField: View {
                 }
                 .focused($focused)
                 .accessibilityLabel(draft.cleanup ? "Cleanup instructions" : "\(draft.kind.title) prompt")
+                .accessibilityHint(placeholder)
                 .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupPrompt" : "lutty.generation.prompt")
         }
         .onChange(of: model.focusRequest, initial: true) {
@@ -225,6 +240,18 @@ struct GenerationPromptField: View {
         }
         .onChange(of: focused) {
             if focused { model.activate(draft) }
+        }
+    }
+}
+
+extension GenerationPromptField {
+    /// An example of what to write for the active output, shown until something is typed.
+    var placeholder: String {
+        if draft.cleanup { return "Describe the changes, such as removing a sign or brightening the sky." }
+        return switch draft.kind {
+        case .video: "Describe the video: subject, setting, camera movement and mood."
+        case .image: "Describe the image: subject, setting, lighting and style."
+        case .svg: "Describe the artwork: shapes, colours and style."
         }
     }
 }
@@ -248,7 +275,8 @@ struct GenerationReferences: View {
         if let details = draft.details, details.maximumReferences > 0 || !draft.references.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Text("References").font(LuttyTheme.sectionFont)
+                    // Each mode keeps its own references; the title says which mode these belong to.
+                    Text(draft.cleanup ? "References" : "\(draft.kind.title) References").font(LuttyTheme.sectionFont)
                     if details.maximumReferences > 0 {
                         LuttyIconButton(title: "Choose Reference Files", systemImage: "paperclip") {
                             model.activate(draft)
@@ -302,16 +330,34 @@ struct GenerationReviewButton: View {
     @ObservedObject var draft: GenerationDraft
 
     var body: some View {
-        HStack {
+        let enabled = model.canReview(draft)
+        let reason = enabled ? nil : blocker?.message(output: draft.kind.title, cleanup: draft.cleanup)
+        HStack(spacing: 10) {
             Spacer(minLength: 6)
+            // A disabled button says what is missing, beside it and in its tooltip and VoiceOver hint.
+            if let reason {
+                Text(reason)
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+            }
             LuttyIconButton(title: "Review Cost", systemImage: "checklist",
-                            detail: "Inspect the model, price limit, and attached files before sending a paid job.",
+                            detail: reason ?? "Inspect the model, price limit, and attached files before sending a paid job.",
                             prominent: true, showsTitle: true) {
                 model.review(folder: workspace.currentFolder, draft: draft)
             }
-            .disabled(!model.canReview(draft))
+            .disabled(!enabled)
+            .accessibilityHint(reason ?? "")
             .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupReview" : "lutty.generation.review")
         }
+    }
+
+    private var blocker: GenerationReviewBlocker? {
+        GenerationReviewBlocker.first(hasCredential: model.hasCredential, working: model.working,
+                                      hasModel: draft.details != nil, prompt: draft.prompt,
+                                      referenceCount: draft.references.count,
+                                      referenceLimit: draft.details?.maximumReferences, cleanup: draft.cleanup)
     }
 }
 

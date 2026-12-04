@@ -69,8 +69,13 @@ struct GenerationPanel: View {
     private var accountControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                LuttyIconButton(title: model.hasCredential ? "OpenRouter Key" : "Connect OpenRouter",
-                                systemImage: "key", showsTitle: true) { presentation.sheet = .key }
+                // While disconnected, the banner at the top of the page is the one place to connect.
+                if model.hasCredential {
+                    LuttyIconButton(title: "OpenRouter Key", systemImage: "key",
+                                    detail: "Change or disconnect the OpenRouter key.", showsTitle: true) {
+                        presentation.sheet = .key
+                    }
+                }
                 LuttyIconButton(title: "Budget", systemImage: "gauge.medium", showsTitle: true) {
                     presentation.sheet = .budget
                 }
@@ -86,8 +91,17 @@ struct GenerationPanel: View {
 
     private var connectBanner: some View {
         HStack(spacing: 10) {
-            Label("Connect an OpenRouter key to load models and review costs.", systemImage: "key")
-                .font(LuttyTheme.bodyFont)
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("OpenRouter is not connected").font(LuttyTheme.bodyFont.weight(.semibold))
+                    Text("Connect a key to list models and review costs. Nothing is sent until you approve a cost.")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } icon: {
+                Image(systemName: "key")
+            }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             LuttyIconButton(title: "Connect OpenRouter", systemImage: "key", prominent: true, showsTitle: true) {
                 presentation.sheet = .key

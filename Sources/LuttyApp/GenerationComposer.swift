@@ -9,6 +9,10 @@ struct GenerationComposer: View {
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
 
+    private var hasModels: Bool {
+        GenerationWorkspace.modes.contains { !model.draft($0).catalog.isEmpty }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             GenerationPromptField(workspace: workspace, model: model, draft: draft,
@@ -17,10 +21,13 @@ struct GenerationComposer: View {
                 HStack(spacing: 8) {
                     Text("Output").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
-                    TextField("Search models", text: $model.catalogSearch)
-                        .font(LuttyTheme.bodyFont)
-                        .frame(maxWidth: 240)
-                        .accessibilityIdentifier("lutty.generation.search")
+                    // Searching only helps once there are models to filter. A search in progress stays visible.
+                    if hasModels || !model.catalogSearch.isEmpty {
+                        TextField("Search models", text: $model.catalogSearch)
+                            .font(LuttyTheme.bodyFont)
+                            .frame(maxWidth: 240)
+                            .accessibilityIdentifier("lutty.generation.search")
+                    }
                     LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise") {
                         Task {
                             for kind in GenerationWorkspace.modes {
@@ -79,7 +86,8 @@ private struct GenerationModeRow: View {
                 if draft.loading && available.isEmpty {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
                 } else if available.isEmpty {
-                    Text(search.isEmpty ? GenerationModelTiles.emptyMessage(for: draft) : "No matching models.")
+                    Text(search.isEmpty ? GenerationModelTiles.emptyMessage(for: draft, connected: model.hasCredential)
+                         : "No matching models.")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {

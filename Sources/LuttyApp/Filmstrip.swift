@@ -28,7 +28,8 @@ struct Filmstrip: View {
             let rowCount = mode?.rowCount ?? (geometry.size.height >= 220 && media.count >= 4 ? 2 : 1)
             let rowSpacing: CGFloat = compact ? 4 : 7
             let gaps = CGFloat(rowCount - 1) * rowSpacing
-            let innerHeight = max(1, geometry.size.height - 14)
+            // Room under the tiles for the overlay scroller, so it never covers the file names.
+            let innerHeight = max(1, geometry.size.height - 14 - Self.scrollerAllowance)
             let rowHeight = max(1, min(164, (innerHeight - gaps) / CGFloat(rowCount)))
             let baselineHeight = compact ? min(164, innerHeight) : rowHeight
             let thumbnailHeight = max(1, baselineHeight - 26)
@@ -45,6 +46,9 @@ struct Filmstrip: View {
         }
         .onChange(of: role, initial: true) { unifyChanges.track(unify) }
     }
+
+    /// Height kept clear below the tiles for the horizontal scroller.
+    static let scrollerAllowance: CGFloat = 10
 
     private func gallery(_ media: [URL], role: TraySelectorRole, index: Int?, rows: [GridItem], height: CGFloat,
                          thumbnail: CGSize, compact: Bool) -> some View {
@@ -68,13 +72,14 @@ struct Filmstrip: View {
                             tile(url, role: role, visible: media, size: thumbnail, compact: compact).id(url)
                         }
                     }
+                    .padding(.bottom, Self.scrollerAllowance)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .onChange(of: workspace.selection, initial: true) { _, selection in
                     if let selection { proxy.scrollTo(selection, anchor: .center) }
                 }
             }
-            .frame(height: height)
+            .frame(height: height + Self.scrollerAllowance)
             if media.count > 1 && role != .storyboardMembership {
                 arrow("Next media", icon: "chevron.right", enabled: (index ?? -1) + 1 < media.count) {
                     let next = (index ?? -1) + 1
@@ -90,7 +95,8 @@ struct Filmstrip: View {
     private var galleryToggle: some View {
         let grid = workspace.previewGallery == .grid
         let title = grid ? "Show One Row" : "Show Two Rows"
-        return LuttyIconButton(title: title, systemImage: grid ? "film" : "square.grid.2x2",
+        // Not the grid or film glyphs: those mean All and Video in the media kind filter.
+        return LuttyIconButton(title: title, systemImage: grid ? "rectangle.split.3x1" : "rectangle.grid.1x2",
                                detail: "Choose one row of thumbnails or a compact two-row grid. Applies on every tab.") {
             workspace.previewGallery = grid ? .filmstrip : .grid
         }
@@ -155,6 +161,7 @@ struct Filmstrip: View {
 
     private func tile(_ url: URL, role: TraySelectorRole, visible: [URL], size: CGSize, compact: Bool) -> some View {
         let title = workspace.mediaTitle(url)
+        let origin = EditorLabels.mediaOrigin(url, isExample: workspace.examples.contains(url))
         let selected = isSelected(url, role: role)
         // On Batch and Unify the highlight shows membership; an outline marks the file in the preview.
         let current = role != .choose && workspace.selection == url
@@ -172,7 +179,7 @@ struct Filmstrip: View {
                 .clipped()
                 .overlay(alignment: .bottom) {
                     if compact {
-                        Text(title).font(.system(size: 10)).lineLimit(1)
+                        Text(title).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
                             .padding(.horizontal, 2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(.black.opacity(0.82))
@@ -189,7 +196,8 @@ struct Filmstrip: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 if !compact {
-                    Text(title).font(LuttyTheme.secondaryFont).lineLimit(1)
+                    // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
+                    Text(title).font(LuttyTheme.secondaryFont).lineLimit(1).truncationMode(.middle)
                         .frame(width: size.width, alignment: .leading)
                 }
             }
@@ -209,10 +217,10 @@ struct Filmstrip: View {
             }
         }
         .accessibilityLabel(title)
-        .accessibilityValue(accessibilityValue(url, role: role))
+        .accessibilityValue([accessibilityValue(url, role: role), origin].filter { !$0.isEmpty }.joined(separator: ", "))
         .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .optionTooltip(title, detail: tooltip(url, role: role, selected: selected))
+        .optionTooltip(title, detail: tooltip(url, origin: origin, role: role, selected: selected))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
     }
 
@@ -272,17 +280,17 @@ struct Filmstrip: View {
         }
     }
 
-    private func tooltip(_ url: URL, role: TraySelectorRole, selected: Bool) -> String {
+    private func tooltip(_ url: URL, origin: String, role: TraySelectorRole, selected: Bool) -> String {
         switch role {
         case .choose:
-            return url.lastPathComponent
+            return origin
         case .batchSelection:
-            return url.lastPathComponent + "\nClick to preview. Command-click or the check adds or removes it from Batch; shift-click adds a range."
+            return origin + "\nClick to preview. Command-click or the check adds or removes it from Batch; shift-click adds a range."
         case .storyboardMembership:
             let count = unify?.selection.count ?? 0
             let action = unify?.position(of: url).map { "Source \($0) of \(count). Click to remove it from the video." }
                 ?? "Click to add it to the end of the video."
-            return [url.lastPathComponent, action, unify?.issues[url]].compactMap { $0 }.joined(separator: "\n")
+            return [origin, action, unify?.issues[url]].compactMap { $0 }.joined(separator: "\n")
         }
     }
 }

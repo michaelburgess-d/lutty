@@ -48,7 +48,11 @@ struct StylesPanel: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: StyleTile.libraryWidth, maximum: StyleTile.libraryWidth),
                                         spacing: 7)], alignment: .leading, spacing: 7) {
                 StyleTile(title: "Original", look: nil, workspace: workspace)
-                ForEach(styles) { StyleTile(title: $0.title, look: $0, workspace: workspace) }
+                let repeated = EditorLabels.repeatedTitles(styles.map(\.title))
+                ForEach(styles) { look in
+                    StyleTile(title: look.title, look: look, workspace: workspace,
+                              qualifier: workspace.styleQualifier(look, repeated: repeated))
+                }
                 ForEach(workspace.unsupportedStyles.keys.sorted { $0.path < $1.path }, id: \.self) { url in
                     Image(systemName: "exclamationmark.triangle")
                         .foregroundStyle(.orange)

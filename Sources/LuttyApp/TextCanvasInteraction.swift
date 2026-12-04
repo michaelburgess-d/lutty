@@ -19,7 +19,8 @@ final class TextCanvasInteraction {
         let origin: CGPoint
         let inverse: CGAffineTransform
         let corner: TextOverlayLayout.Corner?
-        let removeOnClick: TextOverlay?
+        /// Set by a double-click on text: releasing without moving opens its adjustments instead of committing.
+        let editOnRelease: Item?
         var last: CGPoint
         var touched = false
         var preview: TextOverlay
@@ -29,6 +30,8 @@ final class TextCanvasInteraction {
     private var items: [Item] = []
     private var drag: Drag?
     let decoration = TextSelectionDecoration(frame: .zero)
+    /// Opens the adjustment popover for an overlay, anchored to its frame in view coordinates.
+    var requestEdit: ((UUID, CGRect) -> Void)?
 
     func update(asset: URL, overlays: [TextOverlay], canvas: CGRect, transform: CGAffineTransform, selected: UUID?) {
         if let drag, drag.asset != asset { self.drag = nil }
@@ -71,7 +74,7 @@ final class TextCanvasInteraction {
         workspace.beginTextPreviewEdit(item.overlay.id)
         let inverse = key.transform.inverted()
         drag = Drag(asset: key.asset, item: item, origin: point, inverse: inverse, corner: corner,
-                    removeOnClick: clickCount == 2 ? hit?.overlay : nil,
+                    editOnRelease: clickCount == 2 && corner == nil ? hit : nil,
                     last: point, preview: item.overlay)
         return true
     }
@@ -115,10 +118,12 @@ final class TextCanvasInteraction {
     func end(at point: CGPoint, shift: Bool, workspace: Workspace) -> Bool {
         guard move(to: point, shift: shift), let drag else { return false }
         self.drag = nil
-        if let overlay = drag.removeOnClick, !drag.touched,
+        if let target = drag.editOnRelease, !drag.touched,
            workspace.page == .text, workspace.selection == drag.asset,
-           workspace.grade.textOverlays.contains(overlay) {
-            workspace.deleteTextOverlay(overlay.id)
+           workspace.grade.textOverlays.contains(target.overlay) {
+            // Double-click edits; deleting stays an explicit, undoable command (Delete key or the text menu).
+            workspace.selectedTextOverlay = target.overlay.id
+            requestEdit?(target.overlay.id, target.bounds)
         } else {
             workspace.commitTextPreviewEdit(drag.preview, replacing: drag.item.overlay,
                                             on: drag.asset, resized: drag.corner != nil)
@@ -145,19 +150,29 @@ final class TextSelectionDecoration: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    /// The selected text's frame and its four resize handles. A dark outline under the accent line keeps both
+    /// visible on bright and busy footage.
     override func draw(_ dirtyRect: NSRect) {
         guard let outline else { return }
+        let frame = outline.insetBy(dx: -0.5, dy: -0.5)
+        let halo = NSBezierPath(rect: frame)
+        halo.lineWidth = 3
+        NSColor.black.withAlphaComponent(0.55).setStroke()
+        halo.stroke()
+        let border = NSBezierPath(rect: frame)
+        border.lineWidth = 1.5
         NSColor.controlAccentColor.setStroke()
-        let border = NSBezierPath(rect: outline)
-        border.lineWidth = 1
         border.stroke()
+        let size: CGFloat = 9
         for corner in TextOverlayLayout.Corner.allCases {
             let point = corner.point(in: outline)
-            let square = NSBezierPath(roundedRect: CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7),
-                                      xRadius: 1, yRadius: 1)
+            let square = NSBezierPath(roundedRect: CGRect(x: point.x - size / 2, y: point.y - size / 2,
+                                                          width: size, height: size),
+                                      xRadius: 1.5, yRadius: 1.5)
             NSColor.white.setFill()
             square.fill()
-            NSColor.controlAccentColor.setStroke()
+            square.lineWidth = 1.5
+            NSColor.black.withAlphaComponent(0.6).setStroke()
             square.stroke()
         }
     }

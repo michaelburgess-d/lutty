@@ -117,11 +117,17 @@ struct CropOverlay: View {
                         .accessibilityAction(named: "Apply Crop") { workspace.finishCrop() }
                         .accessibilityAction(named: "Cancel Crop") { workspace.cancelCrop() }
                     ForEach(Handle.allCases, id: \.self) { handle in
+                        // The marker stays on the crop's corner or edge; only its pointer target moves inward.
                         handle.marker
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
+                            .frame(width: Self.handleSize, height: Self.handleSize)
                             .position(x: screen.minX + screen.width * handle.point.x,
                                       y: screen.minY + screen.height * handle.point.y)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        Color.clear
+                            .frame(width: Self.handleSize, height: Self.handleSize)
+                            .contentShape(Rectangle())
+                            .position(handlePosition(handle, screen: screen, bounds: geometry.size))
                             .gesture(drag(handle.edges, in: frame, framing: framing))
                             .accessibilityElement()
                             .accessibilityLabel(handle.rawValue)
@@ -155,6 +161,19 @@ struct CropOverlay: View {
                 .coordinateSpace(name: "cropEditor")
             }
         }
+    }
+
+    /// The pointer target around each handle.
+    static let handleSize: CGFloat = 32
+
+    /// The centre of a handle's pointer target, moved inward where the crop meets the edge of the view so the whole
+    /// target stays on the canvas. Otherwise half of it lies under the inspector or the tray when the picture fills the view.
+    private func handlePosition(_ handle: Handle, screen: CGRect, bounds: CGSize) -> CGPoint {
+        let inset = Self.handleSize / 2
+        let x = screen.minX + screen.width * handle.point.x
+        let y = screen.minY + screen.height * handle.point.y
+        return CGPoint(x: min(max(x, inset), max(inset, bounds.width - inset)),
+                       y: min(max(y, inset), max(inset, bounds.height - inset)))
     }
 
     private func screenRect(for normalized: CGRect, in frame: CGRect) -> CGRect {
@@ -361,23 +380,26 @@ struct CropOverlay: View {
                     y: edges.contains(.top) ? 0 : edges.contains(.bottom) ? 1 : 0.5)
         }
 
+        /// An L at each corner and a bar at each edge, drawn over a dark outline so it reads on bright footage.
         var marker: some View {
-            Path { path in
-                let center = CGPoint(x: 14, y: 14)
+            let path = Path { path in
+                let center = CGPoint(x: CropOverlay.handleSize / 2, y: CropOverlay.handleSize / 2)
                 if point.x != 0.5 && point.y != 0.5 {
-                    path.move(to: CGPoint(x: center.x + (point.x == 0 ? 11 : -11), y: center.y))
+                    path.move(to: CGPoint(x: center.x + (point.x == 0 ? 13 : -13), y: center.y))
                     path.addLine(to: center)
-                    path.addLine(to: CGPoint(x: center.x, y: center.y + (point.y == 0 ? 11 : -11)))
+                    path.addLine(to: CGPoint(x: center.x, y: center.y + (point.y == 0 ? 13 : -13)))
                 } else if point.x == 0.5 {
-                    path.move(to: CGPoint(x: 7, y: 14))
-                    path.addLine(to: CGPoint(x: 21, y: 14))
+                    path.move(to: CGPoint(x: center.x - 9, y: center.y))
+                    path.addLine(to: CGPoint(x: center.x + 9, y: center.y))
                 } else {
-                    path.move(to: CGPoint(x: 14, y: 7))
-                    path.addLine(to: CGPoint(x: 14, y: 21))
+                    path.move(to: CGPoint(x: center.x, y: center.y - 9))
+                    path.addLine(to: CGPoint(x: center.x, y: center.y + 9))
                 }
             }
-            .stroke(.white, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
-            .shadow(color: .black.opacity(0.6), radius: 1)
+            return ZStack {
+                path.stroke(.black.opacity(0.7), style: StrokeStyle(lineWidth: 5.5, lineCap: .round, lineJoin: .round))
+                path.stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            }
         }
     }
 }

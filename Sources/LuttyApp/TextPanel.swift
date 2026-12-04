@@ -72,7 +72,7 @@ struct TextPanel: View {
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             } else {
                 overlayRows
-                Text("Right-click a layer, or its text in the preview, to adjust it. Drag text to move it, double-click to delete it, or drag a corner to resize. Hold Shift to scale each axis independently.")
+                Text("Double-click text in the preview, or right-click it or its layer, to adjust it. Drag text to move it, or drag a corner to resize. Hold Shift to scale each axis independently. Press Delete or use the menu to remove the selected layer.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -83,17 +83,28 @@ struct TextPanel: View {
 
     /// Topmost layer first, matching what a click in the preview reaches.
     private var overlayRows: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let names = Self.layerNames(workspace.grade.textOverlays)
+        return VStack(alignment: .leading, spacing: 4) {
             ForEach(workspace.grade.textOverlays.reversed()) { overlay in
-                overlayRow(overlay)
+                overlayRow(overlay, name: names[overlay.id] ?? overlay.kind.title)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Text Layers")
     }
 
-    private func overlayRow(_ overlay: TextOverlay) -> some View {
-        let name = overlay.content.isEmpty ? overlay.kind.title : overlay.content
+    /// Row names by overlay. Layers with the same text are numbered from the bottom of the stack, so two "Name"
+    /// layers read "Name 1" and "Name 2" in the list, the menus and VoiceOver.
+    static func layerNames(_ overlays: [TextOverlay]) -> [UUID: String] {
+        let base = overlays.map { overlay in
+            let text = overlay.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            return text.isEmpty ? overlay.kind.title : text
+        }
+        return Dictionary(zip(overlays.map(\.id), EditorLabels.numbered(base)), uniquingKeysWith: { first, _ in first })
+    }
+
+    private func overlayRow(_ overlay: TextOverlay, name: String) -> some View {
         let selected = workspace.selectedTextOverlay == overlay.id
         let menu = TextOverlayMenu(workspace: workspace, overlayID: overlay.id) {
             workspace.selectedTextOverlay = overlay.id
@@ -120,6 +131,7 @@ struct TextPanel: View {
             .accessibilityValue(overlay.enabled ? overlay.kind.title : overlay.kind.title + ", hidden")
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityAction(named: "Adjust Text") { menu.adjust() }
+            .accessibilityAction(named: "Delete Text") { workspace.deleteTextOverlay(overlay.id) }
 
             LuttyIconMenu(title: "Text Actions for \(name)", systemImage: "ellipsis.circle",
                           detail: "The same actions appear when you right-click this layer or its text in the preview.") {

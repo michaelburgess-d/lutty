@@ -28,7 +28,13 @@ struct Viewer: NSViewRepresentable {
             guard let view else { return }
             view.window?.invalidateCursorRects(for: view)
         }
+        // Its own layer, above the Metal layer, so the selection draws on top of the rendered frame.
+        decoration.wantsLayer = true
+        decoration.layer?.zPosition = 1
         view.addSubview(decoration)
+        view.textInteraction.requestEdit = { [weak view] id, bounds in
+            view?.showTextAdjustments(for: id, at: bounds)
+        }
         return view
     }
 

@@ -154,7 +154,8 @@ private struct UnifyPreview: View {
             ZStack {
                 Color.black
                 if unify.showsDraft, unify.draftIsCurrent {
-                    VideoPlayer(player: unify.player)
+                    UnifyDraftPlayer(player: unify.player)
+                        .accessibilityElement()
                         .accessibilityLabel("Draft playback")
                 } else if let still = unify.still, !unify.selection.isEmpty {
                     Image(decorative: still, scale: 1).resizable().scaledToFit()
@@ -217,6 +218,30 @@ private struct UnifyPreview: View {
                 }
             }
         }
+    }
+}
+
+/// Shows the draft without AVKit's own controls. Play, pause and scrubbing live in the tray's `UnifyTransport`,
+/// so the Unify tab has one transport, like every other tab.
+private struct UnifyDraftPlayer: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .none
+        view.showsFullScreenToggleButton = false
+        view.allowsPictureInPicturePlayback = false
+        view.videoGravity = .resizeAspect
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player = nil
     }
 }
 

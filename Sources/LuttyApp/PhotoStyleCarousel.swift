@@ -25,8 +25,11 @@ struct PhotoStyleCarousel: View {
                 LazyHStack(spacing: 8) {
                     StyleTile(title: "Original", look: nil, workspace: workspace, photo: photo)
                         .frame(width: StyleTile.carouselWidth)
-                    ForEach(workspace.stockStyles + workspace.looks) { look in
-                        StyleTile(title: look.title, look: look, workspace: workspace, photo: photo)
+                    let styles = workspace.stockStyles + workspace.looks
+                    let repeated = EditorLabels.repeatedTitles(styles.map(\.title))
+                    ForEach(styles) { look in
+                        StyleTile(title: look.title, look: look, workspace: workspace, photo: photo,
+                                  qualifier: workspace.styleQualifier(look, repeated: repeated))
                             .frame(width: StyleTile.carouselWidth)
                     }
                 }

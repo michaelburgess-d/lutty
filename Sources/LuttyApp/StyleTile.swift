@@ -11,6 +11,11 @@ struct StyleTile: View {
     let look: Cube?
     @ObservedObject var workspace: Workspace
     var photo: StyleThumbnailRenderer.Photo?
+    /// Set when another tile has the same title, such as an imported "Cool" LUT beside the built-in Cool.
+    var qualifier: String?
+
+    /// The name read by VoiceOver and shown in the tooltip, which tells same-named tiles apart.
+    private var fullTitle: String { qualifier.map { "\(title) (\($0))" } ?? title }
     @StateObject private var state = TileState()
 
     private final class TileState: ObservableObject {
@@ -54,7 +59,7 @@ struct StyleTile: View {
                 StyleTileScroll(active: state.pointerInside) { workspace.scrollStyleStrength(look, by: $0) }
             }
         }
-        .optionTooltip(title, detail: tooltip)
+        .optionTooltip(fullTitle, detail: tooltip)
         .onHover { inside in
             state.pointerInside = inside
             if inside { workspace.scheduleStylePreview(look) }
@@ -73,7 +78,7 @@ struct StyleTile: View {
             return .handled
         }
         .accessibilityRepresentation {
-            Button(title) { activate(modifiers: []) }
+            Button(fullTitle) { activate(modifiers: []) }
                 .disabled(workspace.selection == nil)
                 .accessibilityValue(label(for: layer))
                 .accessibilityAddTraits(enabled ? .isSelected : [])
@@ -124,17 +129,26 @@ struct StyleTile: View {
 
     private func tile(enabled: Bool, strength: Double?) -> some View {
         VStack(spacing: 0) {
-            Text(title.uppercased())
-                .font(.system(size: 14 * Self.scale, weight: .semibold))
-                .tracking(0.3 * Self.scale)
-                .lineLimit(2)
-                .minimumScaleFactor(0.85)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 5 * Self.scale)
-                .frame(maxWidth: .infinity)
-                .frame(height: 40 * Self.scale)
-                .background(Color(white: 0.065))
+            VStack(spacing: 1 * Self.scale) {
+                Text(title.uppercased())
+                    .font(.system(size: 14 * Self.scale, weight: .semibold))
+                    .tracking(0.3 * Self.scale)
+                    .lineLimit(qualifier == nil ? 2 : 1)
+                    .minimumScaleFactor(0.85)
+                if let qualifier {
+                    Text(qualifier)
+                        .font(.system(size: 10.5 * Self.scale, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5 * Self.scale)
+            .frame(maxWidth: .infinity)
+            .frame(height: 40 * Self.scale)
+            .background(Color(white: 0.065))
 
             GeometryReader { bounds in
                 if let preview = state.preview {
@@ -182,5 +196,16 @@ struct StyleTile: View {
         .padding(.horizontal, 4 * Self.scale)
         .frame(height: 20 * Self.scale)
         .background(.black.opacity(0.83), in: .rect(cornerRadius: 4 * Self.scale))
+    }
+}
+
+@MainActor
+extension Workspace {
+    /// A second line for a style tile whose title another tile shares: "Built-in" for Lutty's own styles and the
+    /// file name for imported ones. Nil when the title is unique.
+    func styleQualifier(_ look: Cube, repeated: Set<String>) -> String? {
+        guard repeated.contains(look.title.lowercased()) else { return nil }
+        if look.stockLook != nil { return "Built-in" }
+        return styleFiles[look.id]?.lastPathComponent ?? "Imported"
     }
 }
