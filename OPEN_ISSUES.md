@@ -1,12 +1,37 @@
 # Open issues
 
-This file lists known work that is not done yet, as of 4 December 2026. Covered: the review fixes merged to `main` in `ae24def` and `2776392`, the expert pass on branch `worktree-expert-pass`, and the feature plans in `Plans/`. The Unify generator is tracked separately in `UNIFY-RESUME.md`.
+This file lists known work that is not done yet, as of 4 December 2026. Covered: the review fixes merged to `main` in `ae24def` and `2776392`, the expert pass merged in `d0c77a9`, and the feature plans in `Plans/`. The Unify generator is tracked separately in `UNIFY-RESUME.md`.
 
-## 1. Testing approach
+## 1. Build and test speed (top priority)
 
-The test suite now regularly runs far longer than it should, and agents have stalled on it. Fix this before more feature work.
+Slow builds and slow, hanging test runs have been the biggest drag on this project. Several agents stalled for 10 minutes or more and the machine was overloaded. Fix both before more feature work, and measure before and after each change.
 
-### What goes wrong
+### 1a. Build and compilation
+
+#### What we know
+
+- **Builds cost minutes.** Full debug builds took 3–8 minutes depending on load: 178 s for one agent alone, and about 510 s while several agents built at once. A universal release build took 103 s. Incremental builds after small edits took 15–45 s.
+- **Scratch folders defeat incremental reuse.** Each agent used its own `--scratch-path`, so every agent paid for a full build, and with several running, load reached about 300 on 8 cores.
+- **One very large app file.** `LuttyApp.swift` has 3,683 lines. Any edit to it recompiles a large part of the app target, and long SwiftUI bodies are slow to type-check. Other large files are `StyleCLF.swift` (1,922), `VideoExport.swift` (1,359), `StyleLUT.swift`, `StylePresets.swift`, `ProductionExport.swift` and `WorkspaceOperation.swift` (each about 1,000).
+- **A 15 MB C file.** `Sources/CRNNoise/src/rnnoise_data.c` holds the RNNoise model weights and is compiled in every fresh build folder.
+- **Tests build the app.** The test target depends on `LuttyCore`, but `swift test` also builds the `LuttyApp` and `LuttyCLI` executables.
+- **Toolchain gaps.** The build runs on Command Line Tools without Xcode: Swift Testing macros need the plugin-path workaround, and the linker warns that `/Library/Developer/CommandLineTools/Developer/Library/Frameworks` is missing.
+
+#### Investigation and fixes
+
+1. **Measure first.** Record clean and incremental build times per target. Find slow type-checking with `-Xfrontend -debug-time-function-bodies` and `-Xfrontend -warn-long-function-bodies=200`, and per-file times with `-driver-time-compilation`. Commit the numbers and the script that produces them.
+2. **Split `LuttyApp.swift`.** Move the workspace model, media loading, playback and audio tap, and each page's view code into separate files. Break long SwiftUI `body` expressions and give explicit types where the checker is slow.
+3. **Isolate RNNoise weights.** Ship the weights as a compressed resource loaded at runtime instead of a 15 MB C array. This also shrinks the universal binary. Alternatively keep `CRNNoise` in its own pre-built product so it is rarely recompiled.
+4. **Build only what is needed.** Add a test-only path that skips the app and CLI executables, for example `swift build --target LuttyCoreTests`, or by splitting the package. Consider splitting `LuttyCore` into smaller modules (colour/LUT, media/export, audio, generation) so an edit rebuilds one module, not all 48 files.
+5. **One shared build folder per worktree.** Never use per-agent scratch folders. Serialise builds with a lock in the wrapper script, and cap `--jobs` to leave cores free.
+6. **Toolchain.** Decide whether to require full Xcode, which fixes the Testing macro plugin and the framework search path, or to keep Command Line Tools and bake the workarounds into the scripts. Pin the version (this is also decision 1 in section 5).
+7. **Release builds.** Check whether `release.sh` builds each architecture from scratch; cache where possible.
+
+### 1b. Testing approach
+
+The test suite regularly runs far longer than it should, and agents have stalled on it.
+
+#### What goes wrong
 
 - **Parallel runs hang.** Media tests wait forever on AVFoundation sample-buffer reads when the suite runs in parallel. The same 114 tests passed in 17.7 s with `swift test --no-parallel` (see `UNIFY-RESUME.md`). The likely cause is async tests making blocking AVFoundation calls on the Swift concurrency cooperative pool, which starves the pool until it deadlocks. This is not yet confirmed.
 - **No time limits.** A hung test runs until whoever started it gives up. One Auto Frame run went past 10 minutes on a single core.
@@ -15,7 +40,7 @@ The test suite now regularly runs far longer than it should, and agents have sta
 - **One full build per agent.** Each agent compiled the whole package in its own scratch folder, so several agents meant several full builds competing for 8 cores. Load reached about 300.
 - **Merged main has never had a full run.** The full test suite and `Scripts/test_cli.py` have not completed on `main` since the merge. The last full run stopped after 116 tests had passed, none had failed, and the rest had not finished.
 
-### Plan
+#### Plan
 
 1. **One entry point.** Add `Scripts/test.sh` with `fast`, `media` and `all` modes. It passes the plugin path, runs serially by default and caps `--jobs`. Agents, CI and people all use it.
 2. **Time limits.** Give every suite a `.timeLimit` trait: a few seconds for unit suites and about one minute for media suites. A hang then fails quickly and names the test.
@@ -29,7 +54,7 @@ The test suite now regularly runs far longer than it should, and agents have sta
 
 ## 2. Expert pass on Auto Frame, geometry and Picture controls
 
-This pass runs on branch `worktree-expert-pass` in `.claude/worktrees/expert-pass`. Nothing in it has been committed or merged yet.
+This pass ran on branch `worktree-expert-pass` and is merged into `main` in `d0c77a9`.
 
 - **Picture controls and export fill:** done (55 tests pass). Open items from that pass:
   - **Owner decision:** a matte now always draws its border on opaque exports, not only when the crop and preset frame differ. This differs from `GEOMETRY-PLANS.md`. Confirm or revert.
