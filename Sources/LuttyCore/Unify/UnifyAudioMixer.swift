@@ -225,7 +225,7 @@ final class UnifyAudioMixer {
 
 /// Clip audio for one segment's source range, processed with its edits, positioned by presentation time.
 private final class ClipStream {
-    private let reader: UnifyPCMReader
+    private let reader: UnifyPCMStream
     /// nil for a neutral measuring pass, which needs the decoded samples only.
     private var processor: AudioProcessor?
     /// Output frames still owed to the limiter's look-ahead before the first source frame emerges.
@@ -251,7 +251,7 @@ private final class ClipStream {
         }
         let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
                                 duration: CMTime(seconds: length + 0.05, preferredTimescale: 48_000))
-        reader = try UnifyPCMReader(asset: clip.asset, tracks: clip.audio, rate: UnifyAudioMixer.rate, channels: 2,
+        reader = try UnifyPCMStream(asset: clip.asset, tracks: clip.audio, rate: UnifyAudioMixer.rate, channels: 2,
                                     timeRange: range)
         processor = edits.isNeutral && normalizedGain == 1 && !limits ? nil
             : AudioProcessor(edits: edits, rate: UnifyAudioMixer.rate, channels: 2,
@@ -338,12 +338,13 @@ private final class ClipStream {
 private final class LoopingStream {
     private let asset: AVAsset
     private let tracks: [AVAssetTrack]
-    private var reader: UnifyPCMReader
+    private var reader: UnifyPCMStream
     private var pending: [Float] = []
     private var offset = 0
     /// Short equal-power ramps at each loop join so the restart never clicks.
     private static let seam = 0.01
     private let length: Double
+    private let range: CMTimeRange
     private var pass = 0
     private var pendingStart = 0.0
 
@@ -361,9 +362,12 @@ private final class LoopingStream {
         }
         self.asset = asset
         self.tracks = tracks
-        let duration = try await asset.load(.duration).seconds
-        length = duration.isFinite && duration > 0 ? duration : .infinity
-        reader = try UnifyPCMReader(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2)
+        let duration = try await asset.load(.duration)
+        let knownDuration = duration.isNumeric && duration > .zero
+        length = knownDuration ? duration.seconds : .infinity
+        range = try await UnifyPCMStream.fullRange(tracks: tracks, fallback: knownDuration ? duration : .positiveInfinity)
+        reader = try UnifyPCMStream(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2,
+                                    timeRange: range)
     }
 
     func read(_ count: Int) throws -> [Float] {
@@ -381,7 +385,8 @@ private final class LoopingStream {
                 restarts += 1
                 // A track that yields nothing twice in a row is silent; stop rather than spin.
                 guard restarts <= 2 else { break }
-                reader = try UnifyPCMReader(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2)
+                reader = try UnifyPCMStream(asset: asset, tracks: tracks, rate: UnifyAudioMixer.rate, channels: 2,
+                                            timeRange: range)
                 pass += 1
                 continue
             }

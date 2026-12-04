@@ -152,7 +152,8 @@ public extension Unify {
         let count = max(1, Int((clip.duration / binSeconds).rounded(.up)))
         var energy = [Double](repeating: 0, count: count)
         var samples = [Int](repeating: 0, count: count)
-        let reader = try UnifyPCMReader(asset: clip.asset, tracks: clip.audio, rate: rate, channels: 1)
+        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: clip.duration, preferredTimescale: 1_000_000_000))
+        let reader = try UnifyPCMStream(asset: clip.asset, tracks: clip.audio, rate: rate, channels: 1, timeRange: range)
         while let chunk = try autoreleasepool(invoking: { try reader.next() }) {
             try Task.checkCancellation()
             let first = Int((chunk.start * rate).rounded())

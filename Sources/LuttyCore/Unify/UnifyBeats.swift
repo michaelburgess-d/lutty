@@ -8,33 +8,32 @@ public extension Unify {
     static func analyzeSoundtrack(_ url: URL) async throws -> UnifySoundtrack {
         try Task.checkCancellation()
         let asset = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
-        let duration: Double
+        let duration: CMTime
         let tracks: [AVAssetTrack]
-        let sourceRate: Double
         do {
-            duration = try await asset.load(.duration).seconds
+            duration = try await asset.load(.duration)
             tracks = try await asset.loadTracks(withMediaType: .audio)
-            sourceRate = try await UnifyBeatTracker.sourceRate(of: tracks)
         } catch {
             try Task.checkCancellation()
             throw LuttyError.message("Could not read the soundtrack \(url.lastPathComponent).")
         }
-        guard duration.isFinite, duration > 0 else {
+        guard duration.isNumeric, duration > .zero else {
             throw LuttyError.message("Could not read the soundtrack \(url.lastPathComponent).")
         }
         try Task.checkCancellation()
-        guard !tracks.isEmpty else { return UnifySoundtrack(duration: duration) }
-        let onset = try await UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks, sourceRate: sourceRate,
+        guard !tracks.isEmpty else { return UnifySoundtrack(duration: duration.seconds) }
+        let audioRange = try await UnifyPCMStream.fullRange(tracks: tracks, fallback: duration)
+        let onset = try await UnifyBeatTracker.onsetEnvelope(asset: asset, tracks: tracks, duration: audioRange.duration,
                                                              on: MediaReaderQueue("unify.beats"))
         guard let (period, beats) = try UnifyBeatTracker.track(onset) else {
-            return UnifySoundtrack(duration: duration)
+            return UnifySoundtrack(duration: duration.seconds)
         }
-        var times = beats.map { UnifyBeatTracker.time(ofFrame: $0) }.filter { $0 < duration }
+        var times = beats.map { UnifyBeatTracker.time(ofFrame: $0) }.filter { $0 < duration.seconds }
         // Long tracks are analyzed up to a limit; continue the grid at the found tempo.
         let step = period * UnifyBeatTracker.hopSeconds
-        while let last = times.last, last + step < duration, times.count < 100_000 { times.append(last + step) }
+        while let last = times.last, last + step < duration.seconds, times.count < 100_000 { times.append(last + step) }
         try Task.checkCancellation()
-        return UnifySoundtrack(duration: duration, tempo: 60 / step, beats: times)
+        return UnifySoundtrack(duration: duration.seconds, tempo: 60 / step, beats: times)
     }
 }
 
@@ -84,74 +83,6 @@ final class UnifySpectrum {
     }
 }
 
-/// Streams mono float PCM through one AVAudioConverter, every sample in order with nothing dropped or repeated, so
-/// the output depends on the samples alone, never on how the decoder happened to split them into chunks.
-final class UnifyResampler {
-    private let converter: AVAudioConverter?
-    private let input: AVAudioFormat
-
-    init(from source: Double, to target: Double) throws {
-        guard let input = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: source, channels: 1, interleaved: false),
-              let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: target, channels: 1, interleaved: false)
-        else { throw LuttyError.message("Could not set up audio resampling.") }
-        self.input = input
-        if source == target {
-            converter = nil
-        } else {
-            guard let converter = AVAudioConverter(from: input, to: output) else {
-                throw LuttyError.message("Could not set up audio resampling.")
-            }
-            self.converter = converter
-        }
-    }
-
-    func convert(_ samples: [Float]) throws -> [Float] {
-        guard let converter else { return samples }
-        guard !samples.isEmpty else { return [] }
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: AVAudioFrameCount(samples.count)),
-              let channel = buffer.floatChannelData?[0] else {
-            throw LuttyError.message("Could not resample the soundtrack.")
-        }
-        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        var pending: AVAudioPCMBuffer? = buffer
-        return try drain(converter) { status in
-            defer { pending = nil }
-            status.pointee = pending == nil ? .noDataNow : .haveData
-            return pending
-        }
-    }
-
-    /// Flushes the converter's filter tail once the input has ended.
-    func finish() throws -> [Float] {
-        guard let converter else { return [] }
-        return try drain(converter) { status in
-            status.pointee = .endOfStream
-            return nil
-        }
-    }
-
-    private func drain(_ converter: AVAudioConverter,
-                       input: @escaping (UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer?) throws -> [Float] {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 4_096),
-              let channel = buffer.floatChannelData?[0] else {
-            throw LuttyError.message("Could not resample the soundtrack.")
-        }
-        var result: [Float] = []
-        while true {
-            var error: NSError?
-            let status = converter.convert(to: buffer, error: &error) { _, status in input(status) }
-            result.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
-            switch status {
-            case .haveData: continue
-            case .inputRanDry, .endOfStream: return result
-            case .error: throw error ?? LuttyError.message("Could not resample the soundtrack.")
-            @unknown default: throw LuttyError.message("Could not resample the soundtrack.")
-            }
-        }
-    }
-}
-
 enum UnifyBeatTracker {
     static let rate = 11_025.0
     static let hop = 110
@@ -163,27 +94,12 @@ enum UnifyBeatTracker {
         (frame * Double(hop) + Double(window) / 2) / rate
     }
 
-    /// The highest native sample rate among the tracks, or the analysis rate when none is declared.
-    static func sourceRate(of tracks: [AVAssetTrack]) async throws -> Double {
-        var highest = 0.0
-        for track in tracks {
-            for description in try await track.load(.formatDescriptions) {
-                guard let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
-                      format.mSampleRate.isFinite else { continue }
-                highest = max(highest, format.mSampleRate)
-            }
-        }
-        return highest > 0 ? highest : rate
-    }
-
-    /// Log-magnitude spectral flux at ~10 ms hops, streamed so memory stays bounded. The soundtrack is decoded at
-    /// `sourceRate` and resampled here: AVAssetReader's own rate conversion glitches at its buffer boundaries, which
-    /// move from run to run, so the same file could otherwise give a different tempo each time it is analyzed.
-    static func onsetEnvelope(asset: AVAsset, tracks: [AVAssetTrack], sourceRate: Double,
+    /// Log-magnitude spectral flux at ~10 ms hops, streamed so memory stays bounded.
+    static func onsetEnvelope(asset: AVAsset, tracks: [AVAssetTrack], duration: CMTime,
                               on queue: isolated MediaReaderQueue) throws -> [Float] {
-        let limit = CMTimeRange(start: .zero, duration: CMTime(seconds: analysisLimit, preferredTimescale: 600))
-        let reader = try UnifyPCMReader(asset: asset, tracks: tracks, rate: sourceRate, channels: 1, timeRange: limit)
-        let resampler = try UnifyResampler(from: sourceRate, to: rate)
+        let limit = min(duration, CMTime(seconds: analysisLimit, preferredTimescale: 600))
+        let range = CMTimeRange(start: .zero, duration: limit)
+        let reader = try UnifyPCMStream(asset: asset, tracks: tracks, rate: rate, channels: 1, timeRange: range)
         guard let spectrum = UnifySpectrum(size: window) else { return [] }
         let half = window / 2
         var hann = [Float](repeating: 0, count: window)
@@ -195,19 +111,9 @@ enum UnifyBeatTracker {
         var power = [Float](repeating: 0, count: half)
         var envelope: [Float] = []
         var first = true
-        var finished = false
-        while !finished {
+        while let chunk = try reader.next() {
             try Task.checkCancellation()
-            let converted = try autoreleasepool { () throws -> [Float]? in
-                guard let chunk = try reader.next() else { return nil }
-                return try resampler.convert(chunk.samples)
-            }
-            if let converted {
-                pending.append(contentsOf: converted)
-            } else {
-                pending.append(contentsOf: try resampler.finish())
-                finished = true
-            }
+            pending.append(contentsOf: chunk.samples)
             while pending.count - offset >= window {
                 pending.withUnsafeBufferPointer { samples in
                     vDSP_vmul(samples.baseAddress! + offset, 1, hann, 1, &frame, 1, vDSP_Length(window))

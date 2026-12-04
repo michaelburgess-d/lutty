@@ -35,21 +35,92 @@ public struct UnifyActivity: Codable, Equatable, Sendable {
     /// The start of the `length`-second window inside `range` with the most audio energy.
     func loudestWindow(length: Double, in range: ClosedRange<Double>) -> Double {
         guard binSeconds > 0, length < range.upperBound - range.lowerBound, !levels.isEmpty else { return range.lowerBound }
-        let step = binSeconds
+        let powers = levels.map { Double($0 * $0) }
+        var prefix = [0.0]
+        prefix.reserveCapacity(powers.count + 1)
+        var quantum = Double.infinity
+        for power in powers {
+            prefix.append(prefix[prefix.count - 1] + power)
+            if power > 0 { quantum = min(quantum, Double(Float(power).ulp)) }
+        }
+
+        // Float squares share a binary quantum. When the whole prefix fits in Double at that
+        // precision, both the old left-to-right sum and prefix subtraction are exact.
+        let total = prefix[prefix.count - 1]
+        let exact = total.isFinite && total.ulp <= quantum
+        let roundoff = 2 * Double.ulpOfOne
+
+        func sum(_ first: Int, _ last: Int) -> Double {
+            guard first < last else { return 0 }
+            var energy = 0.0
+            for index in first..<last { energy += powers[index] }
+            return energy
+        }
+
+        // A long flat region can have exact ties even if the rest of the envelope uses many
+        // different exponents. Cache the end of its run and sum identical Float powers directly.
+        var runStart = -1
+        var runEnd = 0
+        func exactSum(_ first: Int, _ last: Int) -> Double {
+            guard first < last, last - first <= 1 << 29, powers[first].isFinite else { return sum(first, last) }
+            if first < runStart || first >= runEnd {
+                runStart = first
+                runEnd = first + 1
+                while runEnd < powers.count, powers[runEnd] == powers[first] { runEnd += 1 }
+            }
+            if last <= runEnd { return powers[first] * Double(last - first) }
+            return sum(first, last)
+        }
+
         var best = range.lowerBound
-        var bestEnergy = -1.0
+        var bestBounds = (lower: -1.0, upper: -1.0)
+        var bestIndices = (first: 0, last: 0)
+        var exactBest: Double? = -1
         var start = range.lowerBound
         while start + length <= range.upperBound + 1e-9 {
             let first = max(0, Int((start / binSeconds).rounded()))
             let last = min(levels.count, Int(((start + length) / binSeconds).rounded()))
-            var energy = 0.0
-            if first < last { for index in first..<last { energy += Double(levels[index] * levels[index]) } }
-            // Prefer the earlier window on ties so the choice is stable.
-            if energy > bestEnergy + 1e-12 {
-                bestEnergy = energy
-                best = start
+            var energy: Double?
+            var bounds = (lower: 0.0, upper: 0.0)
+            if first >= last {
+                energy = 0
+            } else if !total.isFinite {
+                energy = sum(first, last)
+            } else {
+                let estimate = prefix[last] - prefix[first]
+                if exact {
+                    energy = estimate
+                } else {
+                    // Bound both prefix errors, the subtraction and the original sequential sum.
+                    // Only overlap at the comparison threshold needs the original summation order.
+                    let prefixError = (prefix[first] * Double(first) + prefix[last] * Double(last)) * roundoff
+                    let differenceError = prefixError + max(estimate, prefixError) * roundoff
+                    let sumError = (estimate + differenceError) * (Double(last - first) * roundoff)
+                    let error = differenceError + sumError
+                    bounds = (max(0, (estimate - error).nextDown), (estimate + error).nextUp)
+                }
             }
-            start += step
+            if let energy { bounds = (energy, energy) }
+            if !(bounds.upper <= bestBounds.lower + 1e-12) {
+                if !(bounds.lower > bestBounds.upper + 1e-12) {
+                    let candidate = energy ?? exactSum(first, last)
+                    let incumbent = exactBest ?? exactSum(bestIndices.first, bestIndices.last)
+                    exactBest = incumbent
+                    bestBounds = (incumbent, incumbent)
+                    energy = candidate
+                    bounds = (candidate, candidate)
+                }
+                // Prefer the earlier window on ties so the choice is stable.
+                if bounds.lower > bestBounds.upper + 1e-12 {
+                    best = start
+                    bestBounds = bounds
+                    exactBest = energy
+                    bestIndices = (first, last)
+                }
+            }
+            let next = start + binSeconds
+            if next == start { break }
+            start = next
         }
         return min(best, range.upperBound - length)
     }
