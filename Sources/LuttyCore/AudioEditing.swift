@@ -236,7 +236,7 @@ public enum AudioEditing {
 
     /// Render the ramps at sample resolution. AVAudioMix ramps can interpolate across a
     /// butt join in one render slice and miss the zero-volume point between adjacent ramps.
-    fileprivate static func applyBoundaryFades(_ fades: [BoundaryFade], to buffers: UnsafeMutableAudioBufferListPointer,
+    static func applyBoundaryFades(_ fades: [BoundaryFade], to buffers: UnsafeMutableAudioBufferListPointer,
                                                frames: Int, start: CMTime, rate: Double) {
         guard !fades.isEmpty, frames > 0, start.isNumeric, rate > 0 else { return }
         let end = start.seconds + Double(frames) / rate

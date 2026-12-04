@@ -12,6 +12,10 @@ struct UnifyClip {
     let duration: Double
     let fps: Double
     let original: AVURLAsset
+    /// Decode in the source's own signal range, as the production exporter does.
+    let pixelSettings: [String: NSNumber]
+    /// Sample-accurate fades at the edited timeline's cuts and gaps.
+    let audioFades: [AudioEditing.BoundaryFade]
 
     init(_ url: URL, timeline: TimelineEdits) async throws {
         let original = try await AVURLAsset(url: MediaFormats.prepareVideo(url))
@@ -23,6 +27,7 @@ struct UnifyClip {
         let track = timeline.changesPlayback ? try await asset.loadTracks(withMediaType: .video).first : originalTrack
         guard let track else { throw LuttyError.message("The edited timeline has no video track.") }
         let duration = try await asset.load(.duration).seconds
+        pixelSettings = try await GradeEngine.videoPixelSettings(for: originalTrack)
         let bounds = CGRect(origin: .zero, size: size).applying(orientation).integral
         guard duration.isFinite, duration > 0, bounds.width > 0, bounds.height > 0,
               bounds.width.isFinite, bounds.height.isFinite else {
@@ -30,7 +35,8 @@ struct UnifyClip {
         }
         self.asset = asset
         self.track = track
-        self.audio = try await asset.loadTracks(withMediaType: .audio)
+        audio = try await asset.loadTracks(withMediaType: .audio)
+        audioFades = audio.first.map(AudioEditing.boundaryFades(for:)) ?? []
         self.orientation = orientation
         self.bounds = bounds
         self.duration = duration
@@ -44,7 +50,7 @@ struct UnifyClip {
         let range = CMTimeRange(start: begin, duration: duration.map {
             CMTime(seconds: max(0.001, $0), preferredTimescale: 60_000)
         } ?? .positiveInfinity)
-        return try UnifyPictureReader(asset: asset, track: track, settings: GradeEngine.videoPixelSettings, range: range)
+        return try UnifyPictureReader(asset: asset, track: track, settings: pixelSettings, range: range)
     }
 
     /// One decoded picture at or just after `seconds`, oriented and cropped to its clean aperture.
@@ -168,16 +174,17 @@ extension Grade {
         return grade
     }
 
-    /// "Before" for a comparison: keep input, technical LUT, crop and timeline; drop every creative edit.
+    /// "Before" for a comparison: drop the look, style layers, picture adjustments, Auto and text. Input,
+    /// log rendering, technical LUT, geometry, lens corrections, crop and timeline stay so both sides align.
     var unifyBefore: Grade {
-        var grade = Grade()
-        grade.input = input
-        grade.technicalLook = technicalLook
-        grade.crop = crop
-        grade.cropRectangle = cropRectangle
-        grade.timeline = timeline
-        grade.audio = audio
+        var grade = self
         grade.autoMode = .off
+        grade.autoAdjustment = nil
+        grade.look = nil
+        grade.strength = 1
+        grade.picture = PictureAdjustments()
+        grade.styleLayers = []
+        grade.textOverlays = []
         return grade
     }
 

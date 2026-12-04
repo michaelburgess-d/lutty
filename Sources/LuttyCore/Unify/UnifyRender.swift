@@ -144,7 +144,9 @@ private struct UnifyWriter {
                         CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
                         CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
                         CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
-                        let image = try compositor.image(at: seconds)
+                        // Dither to 8 bits like production export so fades and blurred fills do not band.
+                        let image = ExportDither.apply8Bit(try compositor.image(at: seconds), in: GradeEngine.rec709,
+                                                           seed: frame)
                         compositor.engine.context.render(image, to: buffer, bounds: canvas, colorSpace: GradeEngine.rec709)
                         let time = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(plan.fps))
                         guard picture.append(buffer, withPresentationTime: time) else {

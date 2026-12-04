@@ -166,7 +166,8 @@ final class UnifyCompositor {
         let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: destination.height / window.height,
                                           tx: destination.minX - (centerX - window.width / 2) * scale,
                                           ty: destination.minY - (centerY - window.height / 2) * (destination.height / window.height))
-        return picture.transformed(by: transform).cropped(to: destination)
+        // Clamp first so resampling at the picture's border never blends in transparent pixels.
+        return picture.clampedToExtent().transformed(by: transform).cropped(to: destination)
     }
 
     /// A small, blurred, darkened copy that covers the canvas once scaled by `backdropScale`.
@@ -294,6 +295,11 @@ final class UnifyCompositor {
         ])
     }
 
+    /// Open a still the way the editor and exporter do, honouring the grade's RAW lens correction.
+    func openStill(_ source: UnifySource, preview: Bool = false) throws -> CIImage {
+        try engine.openStill(source.url, preview: preview, lensCorrection: source.grade.geometry.rawLensCorrection)
+    }
+
     /// Render once to a bitmap so per-frame work is only a transform and a composite.
     func rasterize(_ image: CIImage) throws -> CIImage {
         let extent = image.extent.integral
@@ -315,7 +321,11 @@ final class UnifyCompositor {
         let scale = min(1, fit * Self.maximumZoom, longEdge / max(extent.width, extent.height))
         let origin = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
         guard scale < 0.999 else { return origin }
-        return origin.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+        // Lanczos reads past the border; clamp so the edge rows keep full opacity, as production export does.
+        let size = CGRect(x: 0, y: 0, width: (extent.width * scale).rounded(.down), height: (extent.height * scale).rounded(.down))
+        return origin.clampedToExtent()
+            .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+            .cropped(to: size)
     }
 
     func neededLongEdge(for size: CGSize) -> CGFloat {
@@ -342,15 +352,17 @@ private final class PhotoLayer: UnifyLayer {
 
     init(_ segment: UnifyPlan.Segment, compositor: UnifyCompositor) async throws {
         guard let index = segment.item else { throw LuttyError.message("A photo segment has no source.") }
-        let url = compositor.sources[index].url
+        let source = compositor.sources[index]
         let (afterGrade, beforeGrade) = try await compositor.grades(for: segment)
         let engine = compositor.engine
-        let preview = try engine.openStill(url, preview: true)
         let full: CIImage
-        if url.pathExtension.lowercased() == "arw", compositor.neededLongEdge(for: preview.extent.size) >= 2_399 {
-            full = try engine.openStill(url)
+        if source.url.pathExtension.lowercased() == "arw" {
+            // The developed RAW preview is enough unless the canvas needs more than its long edge.
+            let preview = try compositor.openStill(source, preview: true)
+            full = compositor.neededLongEdge(for: preview.extent.size) >= GradeEngine.rawPreviewLongEdge - 1
+                ? try compositor.openStill(source) : preview
         } else {
-            full = url.pathExtension.lowercased() == "arw" ? preview : try engine.openStill(url)
+            full = try compositor.openStill(source)
         }
         func prepare(_ grade: Grade) throws -> (CIImage, CIImage?) {
             try autoreleasepool {
@@ -456,7 +468,7 @@ private final class CardLayer: UnifyLayer {
                 picture = try clip.frame(at: max(0, time), input: grade.input, engine: engine)
                     .map { engine.render($0, with: grade, at: time) }
             } else {
-                picture = engine.render(try engine.openStill(source.url, preview: true), with: grade)
+                picture = engine.render(try compositor.openStill(source, preview: true), with: grade)
             }
             if let picture {
                 background = compositor.backdrop(from: try compositor.rasterize(compositor.backdropSource(picture, dim: 0.42)))

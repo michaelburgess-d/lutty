@@ -287,7 +287,7 @@ private struct NoiseExpander {
 /// Stereo/multi-channel linked look-ahead peak limiter with 4× cubic true-peak detection,
 /// zero-overshoot sliding-window attack, 10 ms hold, 80 ms smooth release, and −1.0 dBFS ceiling.
 /// Transparent (exact 1.0 gain) whenever signal remains below ceiling.
-private struct LookAheadLimiter {
+struct LookAheadLimiter {
     let ceiling: Double
     let delayLength: Int
     private let channels: Int

@@ -55,7 +55,7 @@ public extension Unify {
         let hasEdits = source.grade.unifyHasEdits(for: url)
         if GradeEngine.isStill(url) {
             let grade = try await engine.preparedGrade(for: url, with: source.grade.unifyBase)
-            let (size, proxy) = try stillProxy(url, engine: engine)
+            let (size, proxy) = try stillProxy(url, lensCorrection: grade.geometry.rawLensCorrection, engine: engine)
             let crop = grade.cropBounds(in: CGRect(origin: .zero, size: size))
             let luma = engine.unifyMeanLuma(engine.render(proxy, with: grade, includeText: false)) ?? 0.45
             return UnifyItem(url: url, kind: .photo, width: Int(crop.width), height: Int(crop.height),
@@ -85,10 +85,10 @@ public extension Unify {
     }
 
     /// Oriented full size and a small oriented proxy of a still.
-    private static func stillProxy(_ url: URL, engine: GradeEngine) throws -> (CGSize, CIImage) {
+    private static func stillProxy(_ url: URL, lensCorrection: Bool, engine: GradeEngine) throws -> (CGSize, CIImage) {
         if url.pathExtension.lowercased() == "arw" {
-            let size = try engine.openStill(url).extent.size
-            return (size, try engine.openStill(url, preview: true))
+            let size = try engine.openStill(url, lensCorrection: lensCorrection).extent.size
+            return (size, try engine.openStill(url, preview: true, lensCorrection: lensCorrection))
         }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
