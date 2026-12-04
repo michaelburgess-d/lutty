@@ -185,6 +185,7 @@ private struct UnifyWriter {
         compositor.removeLayers()
         try Task.checkCancellation()
         writer.endSession(atSourceTime: CMTime(value: CMTimeValue(plan.frameCount), timescale: CMTimeScale(plan.fps)))
+        // Let AVFoundation settle before releasing the writer or removing its staging directory.
         await writer.finishWriting()
         try Task.checkCancellation()
         guard writer.status == .completed else {

@@ -133,7 +133,7 @@ private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil
                 allocator: nil, dataBuffer: data, formatDescription: try #require(format), sampleCount: count,
                 presentationTimeStamp: CMTime(value: CMTimeValue(sample), timescale: 48_000), packetDescriptions: nil,
                 sampleBufferOut: &buffer)
-            #expect(sound.append(try #require(buffer)))
+            try #require(sound.append(try #require(buffer)))
             sample += count
             if sample == samples { sound.markAsFinished() }
             progressed = true
