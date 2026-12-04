@@ -246,7 +246,7 @@ struct WorkspaceOperation {
         case "look import":
             let role = try command.choice(command["role"] ?? "creative", from: ["creative", "input"], label: "role")
             let gamut = try command["gamut"].map {
-                try command.choice($0, from: ["slog3-cine", "slog3-gamut3"], label: "gamut")
+                try command.choice($0, from: InputProfile.allCases.filter(\.isLog).map(\.cliName), label: "gamut")
             }
             if role == "input", gamut == nil { throw CLIError.usage("Confirm the input gamut with --gamut.") }
             return (try json(state.importLooks(args, role: role, gamut: gamut)), state)
@@ -300,9 +300,9 @@ struct WorkspaceOperation {
             grade.look = try state.creative(args[0])
             if let strength = command["strength"] { grade.strength = try parseStrength(strength) }
         case "grade input":
-            let profile = try command.choice(args[0], from: ["display", "slog3-cine", "slog3-gamut3"], label: "input")
+            let profile = try command.choice(args[0], from: InputProfile.allCases.map(\.cliName), label: "input")
             if profile != "display", !GradeEngine.isVideo(URL(fileURLWithPath: file)) {
-                throw CLIError.usage("S-Log3 input requires a video.")
+                throw CLIError.usage("Log input requires a video.")
             }
             if let lut = command["lut"] {
                 let selected = try state.look(lut)
@@ -312,10 +312,10 @@ struct WorkspaceOperation {
                 grade.inputLut = selected.path
             } else { grade.inputLut = nil }
             if let rendering = command["rendering"] {
-                guard profile != "display" else { throw CLIError.usage("Rendering applies to S-Log3 input.") }
+                guard profile != "display" else { throw CLIError.usage("Rendering applies to log input.") }
                 grade.rendering = try command.choice(rendering, from: LogRendering.allCases.map(\.rawValue), label: "rendering")
             }
-            grade.input = profile == "display" ? "display" : profile == "slog3-cine" ? "slog3Cine" : "slog3Gamut3"
+            grade.input = InputProfile(cliName: profile)?.rawValue ?? InputProfile.display.rawValue
         case "grade auto":
             let mode = try command.choice(args[0], from: ["off", "default", "auto", "color", "tone"], label: "Auto mode")
             grade.auto = mode

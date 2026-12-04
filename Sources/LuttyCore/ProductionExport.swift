@@ -167,6 +167,16 @@ public enum ProductionExport {
         public let compressionRatio: Double?
         public let qualityLoss: DeliveryBudget.QualityLoss?
         public let warnings: [String]
+        /// SDR Rec.709 or HLG BT.2020 for video.
+        public let dynamicRange: DynamicRange
+        /// The embedded profile of a still.
+        public let stillColorSpace: StillColorSpace
+        /// Bits per channel of a still: 8 for JPEG, 8 or 16 for PNG, 16 for TIFF. Nil for video.
+        public let stillBitDepth: Int?
+        /// How working values are shown in a still.
+        public let viewingTransform: ViewingTransform
+        /// The constant-quality probe's multiplier for a target-size video plan, 1 for typical footage.
+        public let contentComplexity: Double?
 
         var frameStep: CMTime? {
             regridsFrameRate ? frameRate?.frameDuration : nil
@@ -186,6 +196,7 @@ public enum ProductionExport {
             case fill, matteWidth, matteColor
             case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, jpegQuality
             case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings
+            case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform, contentComplexity
         }
 
         public init(from decoder: Decoder) throws {
@@ -215,6 +226,11 @@ public enum ProductionExport {
             compressionRatio = try container.decodeIfPresent(Double.self, forKey: .compressionRatio)
             qualityLoss = try container.decodeIfPresent(DeliveryBudget.QualityLoss.self, forKey: .qualityLoss)
             warnings = try container.decode([String].self, forKey: .warnings)
+            dynamicRange = try container.decodeIfPresent(DynamicRange.self, forKey: .dynamicRange) ?? .sdr
+            stillColorSpace = try container.decodeIfPresent(StillColorSpace.self, forKey: .stillColorSpace) ?? .sRGB
+            stillBitDepth = try container.decodeIfPresent(Int.self, forKey: .stillBitDepth)
+            viewingTransform = try container.decodeIfPresent(ViewingTransform.self, forKey: .viewingTransform) ?? .standard
+            contentComplexity = try container.decodeIfPresent(Double.self, forKey: .contentComplexity)
         }
 
         init(width: Int, height: Int, crop: CGRect, normalizedCrop: CGRect, codec: String, container: String,
@@ -223,7 +239,10 @@ public enum ProductionExport {
              frameRate: FrameRate?, regridsFrameRate: Bool, duration: Double?, videoBitrate: Int?,
              audioBitrate: Int?, audioMode: DeliveryBudget.Audio, jpegQuality: Double?,
              estimatedBytes: Int64?, targetBytes: Int64?, compressionRatio: Double?,
-             qualityLoss: DeliveryBudget.QualityLoss?, warnings: [String]) {
+             qualityLoss: DeliveryBudget.QualityLoss?, warnings: [String],
+             dynamicRange: DynamicRange = .sdr, stillColorSpace: StillColorSpace = .sRGB,
+             stillBitDepth: Int? = nil, viewingTransform: ViewingTransform = .standard,
+             contentComplexity: Double? = nil) {
             self.width = width
             self.height = height
             self.crop = crop
@@ -249,6 +268,11 @@ public enum ProductionExport {
             self.compressionRatio = compressionRatio
             self.qualityLoss = qualityLoss
             self.warnings = warnings
+            self.dynamicRange = dynamicRange
+            self.stillColorSpace = stillColorSpace
+            self.stillBitDepth = stillBitDepth
+            self.viewingTransform = viewingTransform
+            self.contentComplexity = contentComplexity
         }
     }
 
@@ -282,10 +306,12 @@ public enum ProductionExport {
         }
         if configuration.isVideo {
             let video = try await ExportVideoSource(source, timeline: grade.timeline)
+            let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                     duration: video.duration.seconds, fps: video.fps,
                                                     audioTrackCount: grade.audio.removed ? 0 : video.audio.count,
-                                                    sourceWarnings: video.warnings, frameDuration: video.frameDuration)
+                                                    sourceWarnings: video.warnings, frameDuration: video.frameDuration,
+                                                    contentComplexity: complexity)
             try ExportVideoSource.validateWriter(for: result)
             return result
         }
@@ -315,13 +341,15 @@ public enum ProductionExport {
         if configuration.isVideo {
             let video = try await ExportVideoSource(source, timeline: grade.timeline)
             let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
+            let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
             var loudness: AudioEditing.LoudnessAnalysis?
             var planningBytes = configuration.delivery.targetBytes
             for attempt in 0..<3 {
                 let plan = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                      duration: video.duration.seconds, fps: video.fps,
                                                      audioTrackCount: audioTrackCount, planningBytes: planningBytes,
-                                                     sourceWarnings: video.warnings, frameDuration: video.frameDuration)
+                                                     sourceWarnings: video.warnings, frameDuration: video.frameDuration,
+                                                     contentComplexity: complexity)
                 if plan.audioMode != .none {
                     // Low-rate AAC lowers the true-peak ceiling, which changes the normalisation gain.
                     let ceiling = try await video.audioCeilingDB(for: plan)
@@ -568,7 +596,10 @@ public enum ProductionExport {
     static func gradeKeyword(_ grade: Grade) -> String {
         let look = grade.look?.title ?? "Natural"
         let strength = String(format: "%.4g", locale: Locale(identifier: "en_US_POSIX"), grade.strength)
-        return "Lutty | Look=\(look) | Strength=\(strength) | Auto=\(grade.autoMode.title) | Input=\(grade.input.title)"
+        var keyword = "Lutty | Look=\(look) | Strength=\(strength) | Auto=\(grade.autoMode.title) | Input=\(grade.input.title)"
+        // The built-in rendering only shapes log sources without a technical input LUT.
+        if grade.rendersScene { keyword += " | Rendering=\(grade.rendering.title)" }
+        return keyword
     }
 }
 
@@ -591,6 +622,11 @@ extension ProductionExport {
         var matteWidth: Double?
         var matteColor: String?
         var acceptedRates: [FrameRate]?
+        var dynamicRange = DynamicRange.sdr
+        var stillColorSpace = StillColorSpace.sRGB
+        var pngBitDepth = 8
+        var viewingTransform = ViewingTransform.standard
+        var complexityProbe = true
 
         init(source: URL, preset: String, settings: [String: String]) throws {
             self.source = source
@@ -617,6 +653,12 @@ extension ProductionExport {
                 if let rawColor = settings.removeValue(forKey: "matteColor") {
                     matteColor = try Self.hexColor(rawColor, label: "Matte color")
                 }
+                if let probe = settings.removeValue(forKey: "complexityProbe") {
+                    guard ["on", "off"].contains(probe.lowercased()) else {
+                        throw LuttyError.message("Complexity probe must be on or off.")
+                    }
+                    complexityProbe = probe.lowercased() == "on"
+                }
             }
             switch id {
             case "prototype":
@@ -638,12 +680,24 @@ extension ProductionExport {
                 jpegQuality = 0.85
                 acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30]
             case "youtube-1080p", "youtube-4k":
-                try Self.checkKeys(settings, allowed: [])
+                try Self.checkKeys(settings, allowed: ["codec", "dynamicRange"])
                 extensions = isVideo ? ["mp4"] : []
                 let uhd = id == "youtube-4k"
                 fixedSize = uhd ? CGSize(width: 3840, height: 2160) : CGSize(width: 1920, height: 1080)
-                videoCodec = "h264"
-                videoBitrate = uhd ? 45_000_000 : 8_000_000
+                dynamicRange = try DynamicRange(setting: settings["dynamicRange"])
+                // YouTube ingests HEVC Main10, which avoids banding in graded gradients. H.264 remains selectable.
+                let codec = try Self.codec(settings["codec"] ?? MediaFormats.VideoCodec.hevc10.rawValue)
+                guard [.h264, .hevc, .hevc10].contains(codec) else {
+                    throw LuttyError.message("YouTube uses h264, hevc, or hevc-10bit.")
+                }
+                guard dynamicRange == .sdr || codec.isTenBit else {
+                    throw LuttyError.message("HLG export needs hevc-10bit or ProRes.")
+                }
+                videoCodec = codec.rawValue
+                // YouTube's SDR guidance: 45 Mbps at 2160p, 8 Mbps at 1080p; HDR 56 and 10 Mbps.
+                // High frame rates are raised in `resolve` once the output rate is known.
+                videoBitrate = uhd ? (dynamicRange == .hlg ? 56_000_000 : 45_000_000)
+                    : (dynamicRange == .hlg ? 10_000_000 : 8_000_000)
                 audioBitrate = 320_000
                 acceptedRates = uhd
                     ? [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30, .rate50, .ntsc59_94, .rate60]
@@ -659,25 +713,35 @@ extension ProductionExport {
                 jpegQuality = 0.75
                 if compact { acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30] }
             case "high-def-image":
-                try Self.checkKeys(settings, allowed: [])
+                try Self.checkKeys(settings, allowed: ["colorSpace", "viewing"])
                 extensions = isVideo ? [] : ["tiff", "jpg"]
                 jpegQuality = 0.95
+                stillColorSpace = try StillColorSpace(setting: settings["colorSpace"])
+                viewingTransform = try Self.viewing(settings["viewing"])
             case "high-def-video":
-                try Self.checkKeys(settings, allowed: ["codec"])
+                try Self.checkKeys(settings, allowed: ["codec", "dynamicRange"])
                 let codec = try Self.codec(settings["codec"] ?? "prores-422")
                 guard codec == .proRes || codec == .hevc10 else {
                     throw LuttyError.message("High-def video uses prores-422 or hevc-10bit.")
                 }
                 videoCodec = codec.rawValue
+                dynamicRange = try DynamicRange(setting: settings["dynamicRange"])
                 extensions = isVideo ? ["mov"] : []
             case "custom":
                 // Batch settings can name both still and video options for mixed media.
                 try Self.checkKeys(settings, allowed: ["codec", "container", "format", "longEdge", "aspect", "quality",
-                                                        "jpegQuality", "jpegBackground", "bitrate", "bitrateKbps"])
+                                                        "jpegQuality", "jpegBackground", "bitrate", "bitrateKbps",
+                                                        "dynamicRange", "colorSpace", "bitDepth", "viewing"])
                 longEdge = try Self.integer(settings, "longEdge", range: 1...Int(Int32.max))
                 targetAspect = try Self.aspectRatio(settings["aspect"])
                 if isVideo {
-                    let codec = try Self.codec(settings["codec"] ?? (delivery.targetBytes == nil ? "h264" : "hevc"))
+                    dynamicRange = try DynamicRange(setting: settings["dynamicRange"])
+                    let defaultCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue
+                        : (delivery.targetBytes == nil ? "h264" : "hevc")
+                    let codec = try Self.codec(settings["codec"] ?? defaultCodec)
+                    guard dynamicRange == .sdr || codec.isTenBit else {
+                        throw LuttyError.message("HLG export needs hevc-10bit or ProRes.")
+                    }
                     let selectedContainer = settings["container"]?.lowercased() ?? (codec.isProRes ? "mov" : "mp4")
                     guard let container = MediaFormats.VideoContainer(rawValue: selectedContainer) else {
                         throw LuttyError.message("Custom video container must be MP4, MOV, or MKV.")
@@ -726,6 +790,17 @@ extension ProductionExport {
                     }
                     jpegQuality = value
                     jpegBackground = try Self.hexColor(settings["jpegBackground"] ?? "000000", label: "JPEG background")
+                    stillColorSpace = try StillColorSpace(setting: settings["colorSpace"])
+                    viewingTransform = try Self.viewing(settings["viewing"])
+                    if let depth = settings["bitDepth"] {
+                        guard depth == "8" || depth == "16" else {
+                            throw LuttyError.message("Still bit depth must be 8 or 16.")
+                        }
+                        guard depth == "8" || extensions == ["png"] || extensions == ["tiff"] else {
+                            throw LuttyError.message("16-bit output needs PNG or TIFF.")
+                        }
+                        pngBitDepth = Int(depth) ?? 8
+                    }
                 }
             default:
                 throw LuttyError.message("Unknown export preset \(preset).")
@@ -734,8 +809,9 @@ extension ProductionExport {
             if delivery.targetBytes != nil, !extensions.isEmpty, id != "custom" || !isVideo {
                 // Social and messaging formats retain H.264 for compatibility; masters and Custom use HEVC.
                 if isVideo {
-                    videoCodec = ["instagram-feed", "instagram-story", "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p"]
-                        .contains(id) ? "h264" : "hevc"
+                    videoCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue
+                        : ["instagram-feed", "instagram-story", "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p"]
+                            .contains(id) ? "h264" : "hevc"
                     extensions = ["mp4"]
                 } else {
                     extensions = ["jpg"]
@@ -761,10 +837,22 @@ extension ProductionExport {
         private var explicitStillFormat = false
         private var explicitVideoContainer = false
 
+        /// Runs the constant-quality probe for a target-size video, or returns nil.
+        func contentComplexity(source: URL, video: ExportVideoSource, grade: Grade) async -> Double? {
+            guard isVideo, complexityProbe, delivery.targetBytes != nil, id != "prototype" else { return nil }
+            let efficient = videoCodec.flatMap(MediaFormats.VideoCodec.init(rawValue:))?.isHEVC == true
+            guard let measured = await ContentComplexity.multiplier(source: source, timeline: grade.timeline,
+                                                                    asset: video.asset, efficientCodec: efficient) else {
+                return nil
+            }
+            // The probe sees flat log signal; the rendering adds contrast, so never plan log below typical.
+            return grade.input.isLog ? max(1, measured) : measured
+        }
+
         func resolve(bounds: CGRect, grade: Grade, aspect: String, ext: String, duration: Double? = nil,
                      fps: Double? = nil, audioTrackCount: Int = 0, planningBytes: Int64? = nil,
                      imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = [],
-                     frameDuration: CMTime? = nil) throws -> Plan {
+                     frameDuration: CMTime? = nil, contentComplexity: Double? = nil) throws -> Plan {
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
             var crop: CGRect
@@ -842,7 +930,8 @@ extension ProductionExport {
                     let result = try delivery.video(size: size, frameRate: rate, duration: outputDuration,
                                                     audioTrackCount: audioTrackCount, sourceBytes: sourceBytes,
                                                     targetBytes: target, planningBytes: planningBytes ?? target,
-                                                    efficientCodec: videoCodec.flatMap(MediaFormats.VideoCodec.init(rawValue:))?.isHEVC == true)
+                                                    efficientCodec: videoCodec.flatMap(MediaFormats.VideoCodec.init(rawValue:))?.isHEVC == true,
+                                                    complexity: contentComplexity)
                     size = result.size
                     if result.frameRate != rate {
                         outputRate = result.frameRate
@@ -898,6 +987,11 @@ extension ProductionExport {
             guard width > 0, height > 0 else { throw LuttyError.message("Export dimensions are too small.") }
 
             let outputFPS = outputRate?.value
+            if delivery.targetBytes == nil, id == "youtube-4k" || id == "youtube-1080p", let outputFPS, outputFPS > 31 {
+                // YouTube's high-frame-rate guidance: 53–68 Mbps SDR and 66–85 Mbps HDR at 2160p48–60.
+                bitrate = id == "youtube-4k" ? (dynamicRange == .hlg ? 80_000_000 : 60_000_000)
+                    : (dynamicRange == .hlg ? 15_000_000 : 12_000_000)
+            }
             if id == "high-def-video", videoCodec == "hevc-10bit", let outputFPS {
                 let bitsPerSecond = (Double(width) * Double(height) * outputFPS * 0.5).rounded()
                 guard (1...Double(Int32.max)).contains(bitsPerSecond) else {
@@ -943,7 +1037,12 @@ extension ProductionExport {
                         duration: outputDuration, videoBitrate: bitrate,
                         audioBitrate: aac, audioMode: audioMode, jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,
                         estimatedBytes: estimatedBytes, targetBytes: delivery.targetBytes,
-                        compressionRatio: compressionRatio, qualityLoss: qualityLoss, warnings: warnings)
+                        compressionRatio: compressionRatio, qualityLoss: qualityLoss, warnings: warnings,
+                        dynamicRange: isVideo ? dynamicRange : .sdr,
+                        stillColorSpace: stillColorSpace,
+                        stillBitDepth: isVideo ? nil : (stillFormat == .tiff ? 16 : stillFormat == .png ? pngBitDepth : 8),
+                        viewingTransform: isVideo ? .standard : viewingTransform,
+                        contentComplexity: isVideo && delivery.targetBytes != nil ? contentComplexity : nil)
         }
 
         private static func evenDimensions(for size: CGSize, maxWidth: Int?, maxHeight: Int?) -> (width: Int, height: Int) {
@@ -1019,6 +1118,14 @@ extension ProductionExport {
                 throw LuttyError.message("Custom aspect must be original, free, or WIDTH:HEIGHT.")
             }
             return width / height
+        }
+
+        private static func viewing(_ value: String?) throws -> ViewingTransform {
+            guard let value else { return .standard }
+            guard let transform = ViewingTransform(rawValue: value.lowercased()) else {
+                throw LuttyError.message("Viewing transform must be standard or bt1886.")
+            }
+            return transform
         }
 
         private static func codec(_ name: String) throws -> MediaFormats.VideoCodec {

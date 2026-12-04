@@ -483,6 +483,8 @@ final class Workspace: ObservableObject {
     @Published var exportScope = AppExportScope.current
     @Published var exportLocation = false
     @Published var highDefCodec = "prores"
+    @Published var highDefDynamicRange = DynamicRange.sdr
+    @Published var highDefColorSpace = StillColorSpace.sRGB
     @Published var customExport = CustomExportSettings(longEdge: "1920")
     @Published var exportJobs: [AppExportJob] = []
     var exportTasks: [UUID: Task<Void, Never>] = [:]

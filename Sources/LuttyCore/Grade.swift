@@ -17,6 +17,8 @@ public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable 
     case display
     case slog3Cine
     case slog3Gamut3
+    /// Apple Log (iPhone 15 Pro and later) in BT.2020 primaries.
+    case appleLog
 
     public var id: Self { self }
     public var isLog: Bool { self != .display }
@@ -25,6 +27,7 @@ public enum InputProfile: String, CaseIterable, Codable, Identifiable, Sendable 
         case .display: "Display"
         case .slog3Cine: "S-Log3 / S-Gamut3.Cine"
         case .slog3Gamut3: "S-Log3 / S-Gamut3"
+        case .appleLog: "Apple Log / Rec.2020"
         }
     }
 }

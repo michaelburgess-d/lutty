@@ -174,7 +174,8 @@ enum GenerationCommands {
             case "display": input = .display
             case "slog3-cine", "slog3Cine": input = .slog3Cine
             case "slog3-gamut3", "slog3Gamut3": input = .slog3Gamut3
-            default: throw CLIError.usage("Use --input display, slog3-cine, or slog3-gamut3.")
+            case "apple-log", "appleLog": input = .appleLog
+            default: throw CLIError.usage("Use --input display, slog3-cine, slog3-gamut3, or apple-log.")
             }
             let matchesWorkspaceInput = decision.flatMap { InputProfile(rawValue: $0.input) } == input
             let rendering: LogRendering = matchesWorkspaceInput

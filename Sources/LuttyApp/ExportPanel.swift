@@ -165,7 +165,8 @@ struct ExportPanel: View {
                     Text("\(plan.width) × \(plan.height)").monospacedDigit()
                 }
                 .font(LuttyTheme.bodyFont.weight(.medium))
-                LabeledContent("Output format", value: plan.container.uppercased() + (plan.preservesAlpha ? " · Transparency" : ""))
+                LabeledContent("Output format", value: plan.container.uppercased() + (plan.preservesAlpha ? " · Transparency" : "")
+                               + colorDetail(plan))
                     .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 if let bytes = plan.estimatedBytes {
                     LabeledContent("Estimated size", value: bytes.formatted(.byteCount(style: .file)))
@@ -179,6 +180,18 @@ struct ExportPanel: View {
             if workspace.exportTarget == .highDefVideo && !workspace.deliveryBudget.enabled {
                 LuttyPicker("Codec", selection: $workspace.highDefCodec,
                             choices: [.init("prores", "ProRes 422"), .init("hevc-10bit", "HEVC 10-bit")])
+            }
+            if workspace.exportTarget == .highDefVideo {
+                LuttyPicker("Dynamic range", selection: $workspace.highDefDynamicRange,
+                            choices: DynamicRange.allCases.map { .init($0, $0.title) })
+                if workspace.highDefDynamicRange == .hlg {
+                    Text("HLG shows as HDR on HDR screens and as SDR elsewhere. HLG and PQ sources keep their highlights.")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                }
+            }
+            if workspace.exportTarget == .highDefImage {
+                LuttyPicker("Color space", selection: $workspace.highDefColorSpace,
+                            choices: StillColorSpace.allCases.map { .init($0, $0.title) })
             }
             if workspace.exportTarget == .custom {
                 CustomExportControls(settings: $workspace.customExport, showsStill: !workspace.isVideo,
@@ -235,6 +248,16 @@ struct ExportPanel: View {
                 }
             }
         }
+    }
+
+    private func colorDetail(_ plan: ProductionExport.Plan) -> String {
+        var parts: [String] = []
+        if plan.dynamicRange == .hlg { parts.append("HLG") }
+        if plan.codec == MediaFormats.VideoCodec.hevc10.rawValue { parts.append("HEVC 10-bit") }
+        if plan.stillBitDepth == 16 { parts.append("16-bit") }
+        if plan.stillBitDepth != nil, plan.stillColorSpace != .sRGB { parts.append(plan.stillColorSpace.title) }
+        if plan.viewingTransform == .bt1886 { parts.append("BT.1886") }
+        return parts.map { " · " + $0 }.joined()
     }
 
     private var fillDetail: String {

@@ -56,6 +56,8 @@ public enum MediaFormats {
 
         var isProRes: Bool { self == .proRes || self == .proResHQ }
         var isHEVC: Bool { self == .hevc || self == .hevc10 }
+        /// Codecs Lutty writes with 10-bit samples, which HLG delivery requires.
+        var isTenBit: Bool { self == .hevc10 || isProRes }
         var avCodec: AVVideoCodecType {
             switch self {
             case .h264: .h264

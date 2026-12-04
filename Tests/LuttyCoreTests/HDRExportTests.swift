@@ -1,0 +1,523 @@
+import AVFoundation
+import CoreImage
+import CoreMedia
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+import simd
+@testable import LuttyCore
+
+// HDR and wide-gamut delivery: BT.2100 HLG/PQ input and HLG output transforms, Apple Log,
+// still colour spaces and gamut mapping, BT.1886 viewing, preset policy and the complexity probe.
+
+private func signalPatch(_ rgb: SIMD3<Float>, width: CGFloat = 4, height: CGFloat = 4) -> CIImage {
+    let color = CIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), colorSpace: GradeEngine.rec709)!
+    return CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+}
+
+private func workingPixel(_ image: CIImage, engine: GradeEngine, at point: CGPoint = CGPoint(x: 1, y: 1),
+                          colorSpace: CGColorSpace = GradeEngine.rec709) -> SIMD3<Float> {
+    var pixel = [Float](repeating: 0, count: 4)
+    pixel.withUnsafeMutableBytes { buffer in
+        engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: 16,
+                              bounds: CGRect(x: point.x, y: point.y, width: 1, height: 1),
+                              format: .RGBAf, colorSpace: colorSpace)
+    }
+    return SIMD3(pixel[0], pixel[1], pixel[2])
+}
+
+private func close(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tolerance: Float) -> Bool {
+    simd_reduce_max(simd_abs(a - b)) <= tolerance
+}
+
+private func scratchDirectory(_ prefix: String) throws -> URL {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "\(prefix)-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    return directory
+}
+
+/// A Display P3 bitmap. `CIColor` constants are clamped to the working gamut, decoded images are not.
+private func p3Red(width: Int = 4, height: Int = 4) -> CIImage {
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    for pixel in 0..<(width * height) {
+        bytes[pixel * 4] = 255
+        bytes[pixel * 4 + 3] = 255
+    }
+    return CIImage(bitmapData: Data(bytes), bytesPerRow: width * 4, size: CGSize(width: width, height: height),
+                   format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+}
+
+private func imageProperties(_ url: URL) throws -> [String: Any] {
+    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+    return try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
+}
+
+private func sRGBEncode(_ linear: Float) -> Float {
+    linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1 / 2.4) - 0.055
+}
+
+@Suite(.timeLimit(.minutes(1))) struct HDRColorTests {
+    @Test(.fastTest) func bt2100ReferenceAnchors() {
+        // BT.2408: 75% HLG is the 203 cd/m² reference white on a 1000 cd/m² display; 38% HLG is the 26 cd/m² grey.
+        #expect(abs(HDRMath.hlgInverseOETF(0.75) - 0.26496) < 0.0001)
+        #expect(abs(HDRMath.hlgDisplayNits(SIMD3(repeating: 0.75)).x - 203) < 0.5)
+        #expect(abs(HDRMath.hlgDisplayNits(SIMD3(repeating: 0.38)).x - 26.1) < 0.3)
+        #expect(abs(HDRMath.pqSignal(nits: 203) - 0.58069) < 0.0001)
+        #expect(abs(HDRMath.pqNits(HDRMath.pqSignal(nits: 1000)) - 1000) < 0.5)
+        for signal in stride(from: Float(0), through: 1, by: 0.05) {
+            #expect(abs(HDRMath.hlgOETF(HDRMath.hlgInverseOETF(signal)) - signal) < 0.0001)
+            #expect(abs(HDRMath.pqSignal(nits: HDRMath.pqNits(signal)) - signal) < 0.0002)
+        }
+        // HLG OOTF and its inverse agree for neutral and coloured display light.
+        for nits in [SIMD3<Float>(203, 203, 203), SIMD3<Float>(600, 120, 40), SIMD3<Float>(5, 26, 80)] {
+            let round = HDRMath.hlgDisplayNits(HDRMath.hlgSignal(displayNits: nits))
+            #expect(close(round, nits, max(0.5, nits.max() * 0.002)))
+        }
+    }
+
+    @Test(.fastTest) func toneMappingIsAnchoredMonotonicAndInvertible() {
+        let knee = HDRToneMapping.knee
+        #expect(HDRToneMapping.toSDR(knee) == knee)
+        #expect(abs(HDRToneMapping.toSDR(HDRToneMapping.peakNits / HDRToneMapping.referenceWhiteNits) - 1) < 0.00001)
+        var previous: Float = -1
+        for step in 0...500 {
+            let light = Float(step) / 100
+            let sdr = HDRToneMapping.toSDR(light)
+            #expect(sdr >= previous)
+            previous = sdr
+            if light <= HDRToneMapping.peakNits / HDRToneMapping.referenceWhiteNits {
+                #expect(abs(HDRToneMapping.fromSDR(sdr) - light) < 0.0005 * max(1, light))
+            }
+        }
+        // Reference white lands at 80% SDR linear (91% signal), leaving room for highlights.
+        #expect(abs(HDRToneMapping.toSDR(1) - 0.8) < 0.0001)
+    }
+
+    @Test(.fastTest) func hdrInputKernelMatchesReferenceAndPlacesHLGAndPQWhiteTogether() {
+        let engine = GradeEngine()
+        let cases: [(SIMD3<Float>, VideoTransfer)] = [
+            (SIMD3(repeating: 0.75), .hlg), (SIMD3(repeating: 0.38), .hlg), (SIMD3(repeating: 1.0), .hlg),
+            (SIMD3(0.9, 0.35, 0.2), .hlg), (SIMD3(0.2, 0.8, 0.3), .hlg),
+            (SIMD3(repeating: HDRMath.pqSignal(nits: 203)), .pq), (SIMD3(repeating: 0.75), .pq),
+            (SIMD3(0.7, 0.5, 0.4), .pq),
+        ]
+        for (signal, transfer) in cases {
+            let gpu = workingPixel(HDRTransform.working(fromSignal: signalPatch(signal), transfer: transfer), engine: engine)
+            let cpu = HDRToneMapping.workingValue(signal: signal, transfer: transfer)
+            #expect(close(gpu, cpu, 0.003), "\(transfer) \(signal): \(gpu) vs \(cpu)")
+            #expect(gpu.min() >= 0 && gpu.max() <= 1.0001)
+        }
+        let hlgWhite = HDRToneMapping.workingValue(signal: SIMD3(repeating: 0.75), transfer: .hlg)
+        let pqWhite = HDRToneMapping.workingValue(signal: SIMD3(repeating: HDRMath.pqSignal(nits: 203)), transfer: .pq)
+        #expect(close(hlgWhite, pqWhite, 0.003))
+        #expect(abs(hlgWhite.x - pow(0.8, 1 / 2.4)) < 0.002)
+        // BT.2408 grey keeps the SDR grey-card level (26/203 linear under BT.1886).
+        let grey = HDRToneMapping.workingValue(signal: SIMD3(repeating: 0.38), transfer: .hlg)
+        #expect(abs(grey.x - pow(26.1 / 203, 1 / 2.4)) < 0.004)
+    }
+
+    @Test(.fastTest) func hlgOutputMatchesReferenceAndRoundTripsHDRSignal() {
+        let engine = GradeEngine()
+        // SDR white sits at reference white (75% HLG); SDR grey at the 38% HLG grey.
+        let white = workingPixel(HDRTransform.hlgSignal(signalPatch(.one), sourceIsHDR: false), engine: engine)
+        #expect(close(white, SIMD3(repeating: 0.75), 0.002))
+        let greyWorking = SIMD3<Float>(repeating: pow(26.1 / 203, 1 / 2.4))
+        let grey = workingPixel(HDRTransform.hlgSignal(signalPatch(greyWorking), sourceIsHDR: false), engine: engine)
+        #expect(close(grey, SIMD3(repeating: 0.38), 0.003))
+        for working in [SIMD3<Float>(0.2, 0.5, 0.8), SIMD3<Float>(0.95, 0.6, 0.3), SIMD3<Float>(repeating: 1)] {
+            for hdr in [false, true] {
+                let gpu = workingPixel(HDRTransform.hlgSignal(signalPatch(working), sourceIsHDR: hdr), engine: engine)
+                #expect(close(gpu, HDRToneMapping.hlgSignal(working: working, sourceIsHDR: hdr), 0.003))
+            }
+        }
+        // HLG in → working → HLG out restores the source signal for colours inside Rec.709.
+        for signal in [SIMD3<Float>(repeating: 0.75), SIMD3<Float>(repeating: 0.95), SIMD3<Float>(repeating: 0.3),
+                       SIMD3<Float>(0.62, 0.55, 0.5), SIMD3<Float>(0.85, 0.8, 0.78)] {
+            let working = HDRTransform.working(fromSignal: signalPatch(signal), transfer: .hlg)
+            let restored = workingPixel(HDRTransform.hlgSignal(working, sourceIsHDR: true), engine: engine)
+            #expect(close(restored, signal, 0.006), "\(signal) → \(restored)")
+        }
+    }
+
+    @Test(.fastTest) func extendedLinearViewerInterfaceRestoresHeadroom() {
+        let engine = GradeEngine()
+        let sdrWhite = workingPixel(HDRTransform.extendedLinear(signalPatch(.one), sourceIsHDR: false), engine: engine)
+        #expect(close(sdrWhite, .one, 0.001))
+        let hdrPeak = workingPixel(HDRTransform.extendedLinear(signalPatch(.one), sourceIsHDR: true), engine: engine)
+        #expect(close(hdrPeak, SIMD3(repeating: 1000 / 203), 0.02))
+        let mid = SIMD3<Float>(0.5, 0.4, 0.3)
+        let midLight = workingPixel(HDRTransform.extendedLinear(signalPatch(mid), sourceIsHDR: true), engine: engine)
+        #expect(close(midLight, HDRToneMapping.extendedLinear(working: mid, sourceIsHDR: true), 0.002))
+    }
+
+    @Test(.fastTest) func appleLogAdapterMatchesReferenceAndLandsOnSLog3Anchors() {
+        #expect(!InputProfile.appleLog.usesSonyCodeValues && InputProfile.slog3Cine.usesSonyCodeValues)
+        #expect(InputProfile.appleLog.sonyKernelProfile == .slog3Gamut3)
+        #expect(InputProfile.appleLog.isLog && InputProfile.appleLog.rawValue == "appleLog")
+        for profile in InputProfile.allCases {
+            #expect(InputProfile(cliName: profile.cliName) == profile)
+            #expect(InputProfile(cliName: profile.rawValue) == profile)
+        }
+        // Apple Log white paper anchors: scene 0 → 0.1505, 18% grey → 0.4883.
+        #expect(abs(HDRMath.appleLogEncode(0) - 0.15048) < 0.0001)
+        #expect(abs(HDRMath.appleLogEncode(0.18) - 0.48827) < 0.0001)
+        for scene in [Float(-0.05), 0, 0.005, 0.18, 0.9, 6] {
+            #expect(abs(HDRMath.appleLogDecode(HDRMath.appleLogEncode(scene)) - scene) < 0.0001 * max(1, scene))
+        }
+        // Neutral Apple Log reaches the scene kernel as the S-Log3 code for the same scene light.
+        let grey = CameraLog.sonyCode(appleLog: SIMD3(repeating: HDRMath.appleLogEncode(0.18)))
+        #expect(close(grey, SIMD3(repeating: 420.0 / 1023), 0.0005))
+        let black = CameraLog.sonyCode(appleLog: SIMD3(repeating: HDRMath.appleLogEncode(0)))
+        #expect(close(black, SIMD3(repeating: 95.0 / 1023), 0.0005))
+        #expect(abs(SonyColor.decode(grey.x) - 0.18) < 0.001)
+
+        let engine = GradeEngine()
+        for signal in [SIMD3<Float>(repeating: 0.4883), SIMD3<Float>(0.55, 0.45, 0.35), SIMD3<Float>(0.2, 0.6, 0.7), SIMD3<Float>(repeating: 0.9)] {
+            let gpu = workingPixel(CameraLog.sonyCodeImage(signalPatch(signal), input: .appleLog), engine: engine)
+            #expect(close(gpu, CameraLog.sonyCode(appleLog: signal), 0.002))
+        }
+        let untouched = signalPatch(SIMD3(0.3, 0.4, 0.5))
+        #expect(CameraLog.sonyCodeImage(untouched, input: .slog3Cine) === untouched)
+    }
+
+    @Test(.fastTest) func bt1886ViewingTransformUsesPureGamma24() {
+        let engine = GradeEngine()
+        let grey = signalPatch(SIMD3(repeating: 0.5))
+        let standard = workingPixel(ViewingTransform.standard.apply(to: grey), engine: engine, colorSpace: GradeEngine.sRGB)
+        let reference = workingPixel(ViewingTransform.bt1886.apply(to: grey), engine: engine, colorSpace: GradeEngine.sRGB)
+        #expect(close(standard, workingPixel(grey, engine: engine, colorSpace: GradeEngine.sRGB), 0.0005))
+        #expect(abs(reference.x - sRGBEncode(pow(0.5, 2.4))) < 0.01)
+        #expect(reference.x < standard.x - 0.03)
+        // White and black are unchanged.
+        let white = workingPixel(ViewingTransform.bt1886.apply(to: signalPatch(.one)), engine: engine, colorSpace: GradeEngine.sRGB)
+        #expect(close(white, .one, 0.003))
+    }
+
+    @Test(.fastTest) func stillGamutMappingKeepsInGamutColourAndPreservesHue() {
+        for rgb in [SIMD3<Float>(0.3, 0.6, 0.9), SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 0, 0), SIMD3<Float>(1, 1, 1), SIMD3<Float>(0.02, 0.5, 1)] {
+            #expect(StillGamutMapping.map(rgb) == rgb)
+        }
+        // Display P3 red in linear sRGB has negative green and blue.
+        let p3RedLinear = SIMD3<Float>(1.2249402, -0.0420570, -0.0196376)
+        let mapped = StillGamutMapping.map(p3RedLinear)
+        #expect(mapped.min() >= 0 && mapped.max() <= 1)
+        #expect(mapped.x == 1 && mapped.y < 0.001 && mapped.z < 0.05)
+        // Two different out-of-gamut colours stay different (a per-channel clip maps both to pure red).
+        let deeper = StillGamutMapping.map(SIMD3(1.2249402, -0.0420570, -0.0896376))
+        #expect(!close(mapped, deeper, 0.005))
+        // Values above white still clip per channel, as before.
+        #expect(StillGamutMapping.map(SIMD3(1.6, 0.4, 0.2)) == SIMD3(1, 0.4, 0.2))
+
+        // The kernel leaves in-gamut working colour unchanged and agrees with the reference out of gamut.
+        let engine = GradeEngine()
+        let inGamut = signalPatch(SIMD3(0.3, 0.6, 0.9))
+        #expect(close(workingPixel(StillGamutMapping.apply(inGamut, to: .sRGB), engine: engine),
+                      workingPixel(inGamut, engine: engine), 0.001))
+        let red = p3Red()
+        let linearSRGB = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        let srgb = workingPixel(StillGamutMapping.apply(red, to: .sRGB), engine: engine, colorSpace: linearSRGB)
+        #expect(srgb.min() >= -0.002 && srgb.max() <= 1.002 && srgb.x > 0.99)
+        // A Display P3 still keeps P3 red where the working image carries it.
+        let linearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        let p3Out = workingPixel(StillGamutMapping.apply(red, to: .displayP3), engine: engine, colorSpace: linearP3)
+        #expect(close(p3Out, SIMD3(1, 0, 0), 0.01), "Working space clipped P3 red: \(p3Out)")
+    }
+
+    @Test(.fastTest) func gradeKeywordRecordsRenderingForBuiltInLogRendering() {
+        var grade = Grade()
+        #expect(!ProductionExport.gradeKeyword(grade).contains("Rendering="))
+        grade.input = .slog3Cine
+        grade.rendering = .punchy
+        #expect(ProductionExport.gradeKeyword(grade).hasSuffix("Input=S-Log3 / S-Gamut3.Cine | Rendering=Punchy"))
+        grade.input = .appleLog
+        #expect(ProductionExport.gradeKeyword(grade).contains("Input=Apple Log / Rec.2020 | Rendering=Punchy"))
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct DeliveryPolicyTests {
+    private static let video = URL(fileURLWithPath: "/synthetic.mp4")
+    private static let still = URL(fileURLWithPath: "/synthetic.png")
+    private static let hd = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+
+    private func plan(_ preset: String, _ settings: [String: String] = [:], fps: Double = 30,
+                      source: URL = Self.video, ext: String = "mp4") throws -> ProductionExport.Plan {
+        let configuration = try ProductionExport.Configuration(source: source, preset: preset, settings: settings)
+        return try configuration.resolve(bounds: Self.hd, grade: Grade(), aspect: "keep", ext: ext,
+                                         duration: source == Self.video ? 5 : nil,
+                                         fps: source == Self.video ? fps : nil)
+    }
+
+    @Test(.fastTest) func youTubeUsesTenBitHEVCAndHighFrameRateBitrates() throws {
+        let uhd30 = try plan("youtube-4k")
+        #expect(uhd30.codec == "hevc-10bit" && uhd30.dynamicRange == .sdr && uhd30.videoBitrate == 45_000_000)
+        let uhd60 = try plan("youtube-4k", fps: 60)
+        #expect(uhd60.videoBitrate == 60_000_000)
+        let uhd5994 = try plan("youtube-4k", fps: 60_000.0 / 1001)
+        #expect(uhd5994.videoBitrate == 60_000_000)
+        let hlg60 = try plan("youtube-4k", ["dynamicRange": "hlg"], fps: 50)
+        #expect(hlg60.dynamicRange == .hlg && hlg60.videoBitrate == 80_000_000)
+        let hd = try plan("youtube-1080p", ["codec": "h264"])
+        #expect(hd.codec == "h264" && hd.videoBitrate == 8_000_000)
+        #expect(throws: (any Error).self) { try plan("youtube-4k", ["codec": "h264", "dynamicRange": "hlg"]) }
+        #expect(throws: (any Error).self) { try plan("youtube-4k", ["codec": "prores-422"]) }
+        // Fit to Target Size keeps H.264 for SDR social delivery.
+        let budget = try ProductionExport.Configuration(source: Self.video, preset: "youtube-1080p",
+                                                         settings: ["targetBytes": "50000000"])
+        #expect(budget.videoCodec == "h264")
+    }
+
+    @Test(.fastTest) func hlgNeedsATenBitCodecAndIsTaggedInThePlan() throws {
+        let master = try plan("high-def-video", ["dynamicRange": "hlg"], ext: "mov")
+        #expect(master.dynamicRange == .hlg && master.codec == "prores-422")
+        let custom = try plan("custom", ["dynamicRange": "hlg"])
+        #expect(custom.codec == "hevc-10bit" && custom.dynamicRange == .hlg)
+        #expect(throws: (any Error).self) { try plan("custom", ["dynamicRange": "hlg", "codec": "h264"]) }
+        #expect(throws: (any Error).self) { try plan("custom", ["dynamicRange": "pq"]) }
+        let budget = try ProductionExport.Configuration(source: Self.video, preset: "custom",
+                                                         settings: ["dynamicRange": "hlg", "targetBytes": "20000000"])
+        #expect(budget.videoCodec == "hevc-10bit")
+        #expect(try plan("instagram-feed").dynamicRange == .sdr)
+        #expect(throws: (any Error).self) { try plan("instagram-feed", ["dynamicRange": "hlg"]) }
+    }
+
+    @Test(.fastTest) func stillColourSpaceBitDepthAndViewingSettings() throws {
+        let png = try plan("custom", ["format": "png", "colorSpace": "display-p3", "bitDepth": "16", "viewing": "bt1886"],
+                           source: Self.still, ext: "png")
+        #expect(png.stillColorSpace == .displayP3 && png.stillBitDepth == 16 && png.viewingTransform == .bt1886)
+        let jpeg = try plan("custom", ["format": "jpeg"], source: Self.still, ext: "jpg")
+        #expect(jpeg.stillColorSpace == .sRGB && jpeg.stillBitDepth == 8 && jpeg.viewingTransform == .standard)
+        #expect(throws: (any Error).self) {
+            try plan("custom", ["format": "jpeg", "bitDepth": "16"], source: Self.still, ext: "jpg")
+        }
+        let master = try plan("high-def-image", ["colorSpace": "display-p3"], source: Self.still, ext: "tiff")
+        #expect(master.stillColorSpace == .displayP3 && master.stillBitDepth == 16)
+        #expect(throws: (any Error).self) { try plan("high-def-image", ["colorSpace": "adobe-rgb"], source: Self.still, ext: "tiff") }
+        #expect(throws: (any Error).self) { try plan("instagram-feed", ["colorSpace": "display-p3"], source: Self.still, ext: "jpg") }
+    }
+
+    @Test(.fastTest) func planJSONCarriesNewFieldsAndOldJSONDecodes() throws {
+        let original = try plan("custom", ["dynamicRange": "hlg"])
+        let decoded = try JSONDecoder().decode(ProductionExport.Plan.self, from: JSONEncoder().encode(original))
+        #expect(decoded.dynamicRange == .hlg && decoded.viewingTransform == .standard)
+        var legacy = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+        for key in ["dynamicRange", "stillColorSpace", "stillBitDepth", "viewingTransform", "contentComplexity"] {
+            legacy.removeValue(forKey: key)
+        }
+        let old = try JSONDecoder().decode(ProductionExport.Plan.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(old.dynamicRange == .sdr && old.stillColorSpace == .sRGB && old.contentComplexity == nil)
+    }
+
+    @Test(.fastTest) func complexityScalesTheTargetSizeLadder() throws {
+        func budget(_ complexity: Double?) throws -> DeliveryBudget.VideoPlan {
+            var settings = ["targetBytes": "8000000"]
+            let request = try DeliveryBudget.Request(reading: &settings)
+            return try request.video(size: CGSize(width: 1920, height: 1080), frameRate: .rate30, duration: 20,
+                                     audioTrackCount: 0, sourceBytes: 40_000_000, targetBytes: 8_000_000,
+                                     planningBytes: 8_000_000, efficientCodec: false, complexity: complexity)
+        }
+        let typical = try budget(nil)
+        #expect(try budget(1).size == typical.size)
+        let busy = try budget(2)
+        let simple = try budget(0.5)
+        #expect(busy.size.width < typical.size.width)
+        #expect(simple.size.width >= typical.size.width)
+        #expect(simple.frameRate == .rate30)
+        // Out-of-range probe results are clamped to the supported range.
+        let clamped = try budget(100)
+        let ceiling = try budget(ContentComplexity.range.upperBound)
+        #expect(clamped.size == ceiling.size && clamped.frameRate == ceiling.frameRate)
+
+        let bpp = try #require(ContentComplexity.gopBitsPerPixel(keyBytes: [3000], interBytes: [600, 600], pixels: 1000))
+        #expect(abs(bpp - (3000 + 600 * 29) / 30.0 * 8 / 1000) < 1e-9)
+        #expect(ContentComplexity.gopBitsPerPixel(keyBytes: [], interBytes: [1], pixels: 1) == nil)
+    }
+
+    @Test(.fastTest) func videoDownscaleUsesLanczosAndMatchesTheStillPath() throws {
+        // One-pixel stripes: bilinear minification leaves strong moiré; Lanczos averages them out.
+        let stripes = CIFilter(name: "CIStripesGenerator", parameters: [
+            "inputColor0": CIColor(red: 0, green: 0, blue: 0, colorSpace: GradeEngine.rec709)!,
+            "inputColor1": CIColor(red: 1, green: 1, blue: 1, colorSpace: GradeEngine.rec709)!,
+            "inputWidth": 1, "inputSharpness": 1,
+        ])!.outputImage!.cropped(to: CGRect(x: 0, y: 0, width: 256, height: 144))
+        let engine = GradeEngine()
+        let bounds = CGRect(x: 0, y: 0, width: 256, height: 144)
+        let settings = ["longEdge": "60"]
+        let videoPlan = try ProductionExport.Configuration(source: Self.video, preset: "custom", settings: settings)
+            .resolve(bounds: bounds, grade: Grade(), aspect: "keep", ext: "mp4", duration: 1, fps: 30)
+        let stillPlan = try ProductionExport.Configuration(source: Self.still, preset: "custom",
+                                                            settings: settings.merging(["format": "png"]) { $1 })
+            .resolve(bounds: bounds, grade: Grade(), aspect: "keep", ext: "png")
+        #expect(videoPlan.width == stillPlan.width && videoPlan.height == stillPlan.height)
+        let video = ProductionExport.render(stripes, plan: videoPlan, grade: Grade(), engine: engine, opaque: true)
+        let still = ProductionExport.render(stripes, plan: stillPlan, grade: Grade(), engine: engine, opaque: true)
+        let resampled = ProductionExport.resample(stripes, to: CGSize(width: videoPlan.width, height: videoPlan.height))
+        var values: [Float] = []
+        for x in stride(from: 3, to: videoPlan.width - 3, by: 3) {
+            let point = CGPoint(x: x, y: videoPlan.height / 2)
+            let a = workingPixel(video, engine: engine, at: point)
+            #expect(close(a, workingPixel(still, engine: engine, at: point), 0.01))
+            #expect(close(a, workingPixel(resampled, engine: engine, at: point), 0.01))
+            values.append(a.x)
+        }
+        let mean = values.reduce(0, +) / Float(values.count)
+        let deviation = sqrt(values.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(values.count))
+        #expect(deviation < 0.03, "Downscaled stripes deviate by \(deviation)")
+    }
+}
+
+// MARK: - Media tier: encoded HDR vectors
+
+@Suite(.serialized, .timeLimit(.minutes(2))) struct HDRMediaTests {
+    @Test(.tags(.media), .mediaTest) func hlgExportIsTaggedTenBitAndRoundTripsColour() async throws {
+        let directory = try scratchDirectory("LuttyHLG")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appending(path: "sdr.mp4")
+        try await writeTestVideo(to: source, width: 64, height: 36, frameCount: 6) { _ in (200, 100, 50) }
+
+        let hlg = directory.appending(path: "hlg.mp4")
+        var grade = Grade()
+        grade.autoMode = .off
+        try await ProductionExport.run(source: source, grade: grade, destination: hlg, preset: "custom", aspect: "keep",
+                                       includeLocation: false, settings: ["codec": "hevc-10bit", "dynamicRange": "hlg"])
+        let probe = try await MediaFormats.probe(hlg)
+        let tags = try #require(probe.videoTracks.first)
+        #expect(tags.codec == "hevc")
+        #expect(tags.colorPrimaries == (kCVImageBufferColorPrimaries_ITU_R_2020 as String))
+        #expect(tags.colorTransfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String))
+        #expect(tags.colorMatrix == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String))
+        let track = try #require(try await AVURLAsset(url: hlg).loadTracks(withMediaType: .video).first)
+        #expect(try await VideoTransfer.of(track) == .hlg)
+        let formats = try await track.load(.formatDescriptions)
+        if let depth = formats.first.flatMap({ CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent) as? Int }) {
+            #expect(depth == 10)
+        }
+
+        // SDR colour below the shoulder survives SDR → HLG → SDR, which also checks the 2020 YCbCr matrix.
+        let engine = GradeEngine()
+        let sdr = workingPixel(try await engine.firstVideoFrame(from: source, input: .display), engine: engine,
+                               at: CGPoint(x: 32, y: 18))
+        let back = workingPixel(try await engine.firstVideoFrame(from: hlg, input: .display), engine: engine,
+                                at: CGPoint(x: 32, y: 18))
+        #expect(close(sdr, back, 0.02), "SDR \(sdr) → HLG → \(back)")
+
+        // An HLG source re-exported as HLG restores its own signal (highlights included).
+        let again = directory.appending(path: "hlg-again.mov")
+        try await ProductionExport.run(source: hlg, grade: grade, destination: again, preset: "high-def-video",
+                                       aspect: "keep", includeLocation: false, settings: ["dynamicRange": "hlg"])
+        let reDecoded = workingPixel(try await engine.firstVideoFrame(from: again, input: .display), engine: engine,
+                                     at: CGPoint(x: 32, y: 18))
+        #expect(close(reDecoded, back, 0.015))
+        // The same source exported as SDR keeps the SDR rendition the viewer shows.
+        let sdrAgain = directory.appending(path: "sdr-again.mp4")
+        try await ProductionExport.run(source: hlg, grade: grade, destination: sdrAgain, preset: "custom",
+                                       aspect: "keep", includeLocation: false, settings: ["codec": "hevc-10bit"])
+        let sdrTrack = try #require(try await AVURLAsset(url: sdrAgain).loadTracks(withMediaType: .video).first)
+        #expect(try await VideoTransfer.of(sdrTrack) == .sdr)
+        let sdrDecoded = workingPixel(try await engine.firstVideoFrame(from: sdrAgain, input: .display), engine: engine,
+                                      at: CGPoint(x: 32, y: 18))
+        #expect(close(sdrDecoded, back, 0.015))
+    }
+
+    @Test(.tags(.media), .mediaTest, .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
+    func encodedHLGAndPQReferenceWhiteDecodeToTheSameWorkingValue() async throws {
+        let tools = try FFmpegTools()
+        let directory = try scratchDirectory("LuttyHDRVectors")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // 10-bit video-range luma codes: HLG 75% = 721, PQ 203 cd/m² = 573, HLG 38% grey = 397.
+        let width = 96, height = 32
+        let codes: [UInt16] = [721, 573, 397]
+        var luma = Data()
+        for _ in 0..<height {
+            for x in 0..<width {
+                var code = codes[x / 32].littleEndian
+                withUnsafeBytes(of: &code) { luma.append(contentsOf: $0) }
+            }
+        }
+        var neutral = UInt16(512).littleEndian
+        let chromaSample = withUnsafeBytes(of: &neutral) { Data($0) }
+        var chroma = Data()
+        for _ in 0..<(width / 2 * height / 2) { chroma.append(chromaSample) }
+        var raw = Data()
+        for _ in 0..<3 { raw.append(luma); raw.append(chroma); raw.append(chroma) }
+        let yuv = directory.appending(path: "codes.yuv")
+        try raw.write(to: yuv)
+
+        func encode(_ transfer: String, to url: URL) async throws {
+            _ = try await FFmpegCall.run(tools.ffmpeg, arguments: [
+                "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p10le",
+                "-s", "\(width)x\(height)", "-r", "25", "-i", yuv.path,
+                "-vf", "setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=\(transfer)",
+                "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+                "-x265-params", "lossless=1:log-level=error:range=limited:colormatrix=bt2020nc:colorprim=bt2020:transfer=\(transfer)",
+                "-tag:v", "hvc1", url.path,
+            ], title: "encode HDR test vector")
+        }
+        let hlg = directory.appending(path: "hlg.mp4")
+        let pq = directory.appending(path: "pq.mp4")
+        try await encode("arib-std-b67", to: hlg)
+        try await encode("smpte2084", to: pq)
+
+        let engine = GradeEngine()
+        let hlgFrame = try await engine.firstVideoFrame(from: hlg, input: .display)
+        let pqFrame = try await engine.firstVideoFrame(from: pq, input: .display)
+        let referenceWhite = Float(pow(0.8, 1 / 2.4))
+        let hlgWhite = workingPixel(hlgFrame, engine: engine, at: CGPoint(x: 16, y: 16))
+        let pqWhite = workingPixel(pqFrame, engine: engine, at: CGPoint(x: 48, y: 16))
+        #expect(close(hlgWhite, SIMD3(repeating: referenceWhite), 0.01), "HLG white \(hlgWhite)")
+        #expect(close(pqWhite, SIMD3(repeating: referenceWhite), 0.01), "PQ white \(pqWhite)")
+        let hlgGrey = workingPixel(hlgFrame, engine: engine, at: CGPoint(x: 80, y: 16))
+        #expect(abs(hlgGrey.y - Float(pow(26.1 / 203, 1 / 2.4))) < 0.012, "HLG grey \(hlgGrey)")
+    }
+
+    @Test(.tags(.media), .mediaTest) func p3StillExportEmbedsProfileAndSixteenBitPNG() async throws {
+        let directory = try scratchDirectory("LuttyP3")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let source = directory.appending(path: "p3.png")
+        let engine = GradeEngine()
+        try engine.context.writePNGRepresentation(of: p3Red(width: 32, height: 16), to: source, format: .RGBA16, colorSpace: p3)
+
+        var grade = Grade()
+        grade.autoMode = .off
+        let wide = directory.appending(path: "wide.png")
+        try await ProductionExport.run(source: source, grade: grade, destination: wide, preset: "custom", aspect: "keep",
+                                       includeLocation: false,
+                                       settings: ["format": "png", "colorSpace": "display-p3", "bitDepth": "16"])
+        let properties = try imageProperties(wide)
+        #expect(properties[kCGImagePropertyDepth as String] as? Int == 16)
+        #expect((properties[kCGImagePropertyProfileName as String] as? String)?.contains("P3") == true)
+        let wideImage = try engine.openStill(wide)
+        let linearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        #expect(close(workingPixel(wideImage, engine: engine, at: CGPoint(x: 16, y: 8), colorSpace: linearP3),
+                      SIMD3(1, 0, 0), 0.02))
+
+        let narrow = directory.appending(path: "narrow.jpg")
+        try await ProductionExport.run(source: source, grade: grade, destination: narrow, preset: "custom",
+                                       aspect: "keep", includeLocation: false, settings: ["format": "jpeg"])
+        let narrowProperties = try imageProperties(narrow)
+        #expect((narrowProperties[kCGImagePropertyProfileName as String] as? String)?.contains("sRGB") == true)
+        let srgb = workingPixel(try engine.openStill(narrow), engine: engine, at: CGPoint(x: 16, y: 8), colorSpace: GradeEngine.sRGB)
+        #expect(srgb.x > 0.97 && srgb.y < 0.3 && srgb.z < 0.3)
+    }
+
+    @Test(.tags(.media), .mediaTest) func complexityProbeRanksNoiseAboveFlatColour() async throws {
+        let directory = try scratchDirectory("LuttyComplexity")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let flat = directory.appending(path: "flat.mp4")
+        let busy = directory.appending(path: "busy.mp4")
+        try await writeTestVideo(to: flat, width: 160, height: 90, frameCount: 30) { _ in (90, 120, 150) }
+        try await writeTestVideo(to: busy, width: 160, height: 90, frameCount: 30) { frame in
+            (UInt8((frame * 97) % 256), UInt8((frame * 53) % 256), UInt8((frame * 151) % 256))
+        }
+        guard let flatBits = try await ContentComplexity.measure(AVURLAsset(url: flat), efficientCodec: true),
+              let busyBits = try await ContentComplexity.measure(AVURLAsset(url: busy), efficientCodec: true) else {
+            // Constant-quality encoding is unavailable on this Mac; planning falls back to the fixed floors.
+            return
+        }
+        #expect(busyBits > flatBits)
+        let multiplier = await ContentComplexity.multiplier(source: flat, timeline: TimelineEdits(),
+                                                            asset: AVURLAsset(url: flat), efficientCodec: true)
+        #expect(multiplier.map { ContentComplexity.range.contains($0) } ?? true)
+    }
+}

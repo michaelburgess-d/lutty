@@ -64,7 +64,8 @@ struct UnifyClip {
 
     /// Handle orientation and clean aperture the same way as the production exporter.
     func image(_ pixels: CVPixelBuffer, input: InputProfile, engine: GradeEngine) -> CIImage {
-        let unrotated = engine.videoFrame(pixels, orientation: .identity, input: input.isLog ? .slog3Cine : .display)
+        // Pass the profile through: Apple Log must skip the S-Log3 code-value affine.
+        let unrotated = engine.videoFrame(pixels, orientation: .identity, input: input)
         let aperture = CVImageBufferGetCleanRect(pixels).intersection(unrotated.extent)
         let oriented = (aperture.isEmpty ? unrotated : unrotated.cropped(to: aperture)).transformed(by: orientation)
         let extent = oriented.extent

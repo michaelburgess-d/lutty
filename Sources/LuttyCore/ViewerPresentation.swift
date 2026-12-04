@@ -33,11 +33,8 @@ public struct VideoFrameGeometry: Sendable, Equatable {
         guard input != bounds, input.width > 0, input.height > 0, bounds.width > 0, bounds.height > 0 else {
             return oriented
         }
-        let scaleX = bounds.width / input.width
-        let scaleY = bounds.height / input.height
-        return oriented.transformed(by: CGAffineTransform(a: scaleX, b: 0, c: 0, d: scaleY,
-                                                          tx: bounds.minX - input.minX * scaleX,
-                                                          ty: bounds.minY - input.minY * scaleY)).cropped(to: bounds)
+        return ProductionExport.resample(oriented, to: bounds.size)
+            .transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY))
     }
 
     public func present(_ pixels: CVPixelBuffer, using engine: GradeEngine, input: InputProfile) -> CIImage {

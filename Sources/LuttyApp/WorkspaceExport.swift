@@ -191,6 +191,12 @@ extension Workspace {
             }
         }
         if exportTarget == .highDefVideo && highDefCodec != "prores" { settings["codec"] = highDefCodec }
+        if exportTarget == .highDefVideo && video && highDefDynamicRange != .sdr {
+            settings["dynamicRange"] = highDefDynamicRange.rawValue
+        }
+        if exportTarget == .highDefImage && !video && highDefColorSpace != .sRGB {
+            settings["colorSpace"] = highDefColorSpace.rawValue
+        }
         guard exportTarget == .custom else { return settings }
         settings.merge(customExport.settings(video: video, targetSize: deliveryBudget.enabled)) { _, custom in custom }
         return settings

@@ -160,7 +160,9 @@ private actor ExportProgressRecorder {
     let uhdPlan = try uhd.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
                                  duration: 10, fps: 60, audioTrackCount: 1)
     #expect(uhdPlan.width == 3840 && uhdPlan.height == 2160)
-    #expect(uhdPlan.framesPerSecond == 60 && uhdPlan.videoBitrate == 45_000_000 && uhdPlan.audioBitrate == 320_000)
+    // YouTube's 2160p48–60 SDR guidance is 53–68 Mbps; the preset encodes HEVC Main10.
+    #expect(uhdPlan.framesPerSecond == 60 && uhdPlan.videoBitrate == 60_000_000 && uhdPlan.audioBitrate == 320_000)
+    #expect(uhdPlan.codec == "hevc-10bit" && uhdPlan.dynamicRange == .sdr)
 }
 
 private func exportScratch() throws -> URL {

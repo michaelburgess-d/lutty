@@ -48,16 +48,26 @@ public extension GradeEngine {
         var image: CIImage
         if input.isLog {
             // Decode camera log directly into the working numeric space without display
-            // colour matching so S-Log3 kernels and technical LUTs receive raw codes.
+            // colour matching so log kernels and technical LUTs receive raw signal values.
             image = CIImage(cvPixelBuffer: pixels, options: [.colorSpace: Self.rec709])
-            if let range = VideoDecode.videoRangeScaleOffset(for: CVPixelBufferGetPixelFormatType(pixels)) {
+            // S-Log3 is defined on camera code / 1023. Apple Log uses the normalized video signal,
+            // which is what Core Image already delivers for either range.
+            if input.usesSonyCodeValues,
+               let range = VideoDecode.videoRangeScaleOffset(for: CVPixelBufferGetPixelFormatType(pixels)) {
                 image = VideoDecode.applyRangeAffine(image, scale: range.scale, offset: range.offset)
             }
         } else {
             let transfer = CVBufferCopyAttachment(pixels, kCVImageBufferTransferFunctionKey, nil) as? String
             let primaries = CVBufferCopyAttachment(pixels, kCVImageBufferColorPrimariesKey, nil) as? String
-            if let transfer, VideoDecode.colorMatchedTransfers.contains(transfer) {
-                // Only convert HLG, PQ, sRGB and linear transfers through Core Image colour matching.
+            let kind = VideoTransfer(transferFunction: transfer)
+            if kind.isHDR {
+                // Explicit BT.2100 transforms: HLG (1000 cd/m² system gamma 1.2) or PQ to light relative
+                // to the 203 cd/m² reference white, BT.2020 to Rec.709 with gamut compression, then an
+                // invertible highlight shoulder into the SDR-referred working space.
+                image = HDRTransform.working(fromSignal: CIImage(cvPixelBuffer: pixels, options: [.colorSpace: Self.rec709]),
+                                             transfer: kind)
+            } else if let transfer, VideoDecode.colorMatchedTransfers.contains(transfer) {
+                // sRGB and linear transfers go through Core Image colour matching.
                 image = CIImage(cvPixelBuffer: pixels)
             } else {
                 // Treat 709, 601, xvYCC (iec61966-2-4), BT.2020-10/12 and unknown transfers as
@@ -155,6 +165,7 @@ public extension GradeEngine {
             if writer.status == .writing { writer.cancelWriting() }
         }
         var start: CMTime?
+        var frameIndex = 0
         while let sample = output.copyNextSampleBuffer(), let pixels = sample.imageBuffer {
             try Task.checkCancellation()
             let pts = sample.presentationTimeStamp
@@ -173,9 +184,11 @@ public extension GradeEngine {
                   let buffer else { throw LuttyError.message("Could not allocate an export frame.") }
             let image = videoFrame(pixels, orientation: orientation, input: grade.input)
             let result = render(image, with: grade, at: time.seconds)
-            let scaled = result.transformed(by: CGAffineTransform(scaleX: CGFloat(width) / result.extent.width,
-                                                                  y: CGFloat(height) / result.extent.height))
-            context.render(scaled, to: buffer, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            // Same Lanczos minification and 8-bit dither as the production video path.
+            let scaled = ProductionExport.resample(result, to: CGSize(width: width, height: height))
+            let quantized = ExportDither.apply8Bit(scaled, in: Self.rec709, seed: frameIndex)
+            frameIndex += 1
+            context.render(quantized, to: buffer, bounds: CGRect(x: 0, y: 0, width: width, height: height),
                            colorSpace: Self.rec709)
             guard adaptor.append(buffer, withPresentationTime: time) else {
                 throw writer.error ?? LuttyError.message("Could not write a video frame.")
@@ -216,8 +229,6 @@ extension SonyColor {
 
 enum VideoDecode {
     static let colorMatchedTransfers: Set<String> = [
-        kCVImageBufferTransferFunction_ITU_R_2100_HLG as String,
-        kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String,
         kCVImageBufferTransferFunction_sRGB as String,
         kCVImageBufferTransferFunction_Linear as String,
     ]

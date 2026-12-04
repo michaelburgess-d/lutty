@@ -11,8 +11,14 @@ struct CustomExportSettings {
     var videoBitrate = "8"
     var jpegQuality = "0.9"
     var jpegBackground = "000000"
+    var stillColorSpace = StillColorSpace.sRGB
+    var pngSixteenBit = false
+    var viewing = ViewingTransform.standard
+    var videoDynamicRange = DynamicRange.sdr
 
     var usesProRes: Bool { videoCodec == .proRes || videoCodec == .proResHQ }
+    /// HLG needs 10-bit samples. Fit to Target Size picks HEVC 10-bit itself.
+    func offersHLG(targetSize: Bool) -> Bool { targetSize || usesProRes || videoCodec == .hevc10 }
 
     var videoBitsPerSecond: Int? {
         guard let mbps = Double(videoBitrate.trimmingCharacters(in: .whitespaces)),
@@ -33,9 +39,15 @@ struct CustomExportSettings {
                     fields["bitrate"] = videoBitsPerSecond.map(String.init) ?? ""
                 }
             }
+            if videoDynamicRange != .sdr && offersHLG(targetSize: targetSize) {
+                fields["dynamicRange"] = videoDynamicRange.rawValue
+            }
         } else {
             let output: MediaFormats.StillFormat = targetSize && imageFormat == .tiff ? .jpeg : imageFormat
             fields["format"] = output.rawValue
+            if stillColorSpace != .sRGB { fields["colorSpace"] = stillColorSpace.rawValue }
+            if viewing != .standard { fields["viewing"] = viewing.rawValue }
+            if output == .png && pngSixteenBit { fields["bitDepth"] = "16" }
             if output == .jpeg {
                 fields["jpegBackground"] = jpegBackground
                 if !targetSize { fields["quality"] = jpegQuality }
@@ -64,7 +76,13 @@ struct CustomExportControls: View {
                 Text(targetSize ? "PNG uses lossless encoding. Turn off Fit to Target Size to export PNG."
                                 : "Lossless PNG preserves transparency.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                if !targetSize { Toggle("16-bit PNG", isOn: $settings.pngSixteenBit) }
             }
+            LuttyPicker("Color space", selection: $settings.stillColorSpace,
+                        choices: StillColorSpace.allCases.map { .init($0, $0.title) })
+            LuttyPicker("Viewing", selection: $settings.viewing,
+                        choices: ViewingTransform.allCases.map { .init($0, $0.title) })
+                .help("BT.1886 bakes in the darker shadows of a reference monitor.")
             if targetSize && settings.imageFormat == .tiff {
                 Text("Fit to Target Size writes JPEG.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
@@ -74,6 +92,10 @@ struct CustomExportControls: View {
             if !targetSize {
                 LuttyPicker("Video codec", selection: $settings.videoCodec,
                             choices: MediaFormats.VideoCodec.allCases.map { .init($0, codecTitle($0)) })
+            }
+            if settings.offersHLG(targetSize: targetSize) {
+                LuttyPicker("Dynamic range", selection: $settings.videoDynamicRange,
+                            choices: DynamicRange.allCases.map { .init($0, $0.title) })
             }
             if targetSize || !settings.usesProRes {
                 LuttyPicker("Container", selection: $settings.videoContainer,

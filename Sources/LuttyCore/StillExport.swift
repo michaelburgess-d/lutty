@@ -11,10 +11,14 @@ extension ProductionExport {
             throw LuttyError.message("This still format is unavailable.")
         }
         let rendered = renderPreview(image, plan: plan, grade: grade, engine: engine)
-        let quantized = format == .tiff ? rendered : ExportDither.apply8Bit(rendered, seed: 0)
+        let space = plan.stillColorSpace
+        // Viewing transform, then gamut mapping into the output space, then dither for 8-bit output.
+        let mapped = StillGamutMapping.apply(plan.viewingTransform.apply(to: rendered), to: space)
+        let sixteenBit = format == .tiff || (format == .png && plan.stillBitDepth == 16)
+        let quantized = sixteenBit ? mapped : ExportDither.apply8Bit(mapped, in: space.cgColorSpace, seed: 0)
         guard let picture = engine.context.createCGImage(quantized, from: quantized.extent,
-                                                         format: format == .tiff ? .RGBA16 : .RGBA8,
-                                                         colorSpace: GradeEngine.sRGB),
+                                                         format: sixteenBit ? .RGBA16 : .RGBA8,
+                                                         colorSpace: space.cgColorSpace),
               let encoder = CGImageDestinationCreateWithURL(destination as CFURL,
                   format.type.identifier as CFString, 1, nil) else {
             throw LuttyError.message("Could not create the export image.")
@@ -28,7 +32,8 @@ extension ProductionExport {
             exif[kCGImagePropertyExifPixelXDimension as String] = plan.width
             exif[kCGImagePropertyExifPixelYDimension as String] = plan.height
             exif[kCGImagePropertyExifMakerNote as String] = nil
-            exif[kCGImagePropertyExifColorSpace as String] = 1
+            // EXIF 1 is sRGB; 0xFFFF (uncalibrated) defers to the embedded Display P3 profile.
+            exif[kCGImagePropertyExifColorSpace as String] = space == .sRGB ? 1 : 0xFFFF
             metadata[exifKey] = exif
         }
         if includeLocation {

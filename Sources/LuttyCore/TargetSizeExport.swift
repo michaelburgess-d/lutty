@@ -130,7 +130,11 @@ extension DeliveryBudget {
 
         func video(size: CGSize, frameRate: FrameRate, duration: Double, audioTrackCount: Int,
                    sourceBytes: Int64, targetBytes: Int64, planningBytes: Int64,
-                   efficientCodec: Bool) throws -> VideoPlan {
+                   efficientCodec: Bool, complexity: Double? = nil) throws -> VideoPlan {
+            // A constant-quality probe scales the bits each pixel needs: busy footage keeps more,
+            // simple footage keeps resolution and frame rate at a smaller budget.
+            let difficulty = min(ContentComplexity.range.upperBound,
+                                 max(ContentComplexity.range.lowerBound, complexity ?? 1))
             let ratio = Double(sourceBytes) / Double(targetBytes)
             let loss = QualityLoss(compressionRatio: ratio)
             let rateBudget = (Double(planningBytes) * 0.94 - 2048) * 8 / duration
@@ -172,7 +176,7 @@ extension DeliveryBudget {
                 throw LuttyError.message("The selected audio settings leave too little room for video at this target.")
             }
 
-            let minimumBPP = efficientCodec ? 0.045 : 0.070
+            let minimumBPP = (efficientCodec ? 0.045 : 0.070) * difficulty
             let originalShortEdge = min(size.width, size.height)
             let shortEdges = [originalShortEdge] + [2160.0, 1440, 1080, 900, 720, 540, 360, 270, 180, 144, 96, 64]
                 .filter { $0 < originalShortEdge }
@@ -209,7 +213,7 @@ extension DeliveryBudget {
             if chosenSize != size { warnings.append("Frame dimensions were reduced to preserve detail at the available bitrate.") }
             if chosenRate != frameRate { warnings.append("Frame rate was reduced to give each frame more of the bitrate budget.") }
             let qualityCeiling = max(180_000, chosenSize.width * chosenSize.height * chosenRate.value
-                                     * (efficientCodec ? 0.45 : 0.55))
+                                     * (efficientCodec ? 0.45 : 0.55) * difficulty)
             let videoRate = Int(min(available.rounded(.down), qualityCeiling, 180_000_000))
             let estimate = Double(videoRate + (audioRate ?? 0) * audioTrackCount) * duration / 8
                 + 2048 + Double(planningBytes) * 0.03

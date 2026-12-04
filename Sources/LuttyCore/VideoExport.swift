@@ -21,7 +21,10 @@ struct ExportVideoSource {
     let timelineChangesPlayback: Bool
     let gaps: [CMTimeRange]
     let warnings: [String]
-    /// Holds the prepared MKV remux in use until the export source goes away.
+    /// The source's transfer. HDR sources restore their highlights in an HLG delivery.
+    let transfer: VideoTransfer
+
+    /// Keeps the prepared MKV remux in use for this export.
     private let prepared: MediaFormats.PreparedVideo
 
     init(_ url: URL, timeline: TimelineEdits = TimelineEdits()) async throws {
@@ -74,6 +77,7 @@ struct ExportVideoSource {
         self.timelineChangesPlayback = timeline.changesPlayback
         self.gaps = gaps
         self.warnings = prepared.warnings
+        self.transfer = VideoTransfer.of(try await originalTrack.load(.formatDescriptions))
     }
 
     /// The true-peak ceiling for `track` in `plan`: −2 dBTP for low-rate AAC, otherwise −1 dBTP.
@@ -143,7 +147,10 @@ struct ExportVideoSource {
         let sourceTimeScale = try await track.load(.naturalTimeScale)
         let frameStep = plan.frameStep
         pictureInput.mediaTimeScale = plan.outputTimeScale(sourceTimeScale: sourceTimeScale, hasGaps: !gaps.isEmpty)
-        let isEightBit = !isProRes && plan.codec != "hevc-10bit"
+        let isEightBit = !isProRes && plan.codec != MediaFormats.VideoCodec.hevc10.rawValue
+        guard plan.dynamicRange == .sdr || !isEightBit else {
+            throw LuttyError.message("HLG export needs HEVC 10-bit or ProRes.")
+        }
         let pixelFormat = isProRes ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
             : (plan.codec == "hevc-10bit" ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA)
         let picture = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: pictureInput, sourcePixelBufferAttributes: [
@@ -295,21 +302,26 @@ struct ExportVideoSource {
         guard let pool = picture.pixelBufferPool,
               CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
               let buffer else { throw LuttyError.message("Could not allocate an export frame.") }
-        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
-        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
-        CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        plan.dynamicRange.tag(buffer)
 
         let image: CIImage
         if let pixels {
             // The viewer places frames through the same geometry, so both show the clean aperture at natural size.
             image = VideoFrameGeometry(orientation: orientation, bounds: bounds)
-                .present(pixels, using: engine, input: grade.input.isLog ? .slog3Cine : .display)
+                .present(pixels, using: engine, input: grade.input)
         } else {
             image = CIImage(color: .black).cropped(to: bounds)
         }
         let rendered = ProductionExport.render(image, plan: plan, grade: grade, engine: engine, opaque: true,
                                                time: time.seconds, pictureUnavailable: pixels == nil)
-        let quantized = isEightBit ? ExportDither.apply8Bit(rendered, in: GradeEngine.rec709, seed: frameIndex) : rendered
+        let quantized: CIImage
+        switch plan.dynamicRange {
+        case .hlg:
+            // The kernel writes BT.2020 HLG signal values; rendering with the working space adds no matching.
+            quantized = HDRTransform.hlgSignal(rendered, sourceIsHDR: transfer.isHDR)
+        case .sdr:
+            quantized = isEightBit ? ExportDither.apply8Bit(rendered, in: GradeEngine.rec709, seed: frameIndex) : rendered
+        }
         engine.context.render(quantized, to: buffer, bounds: quantized.extent, colorSpace: GradeEngine.rec709)
         guard picture.append(buffer, withPresentationTime: time) else {
             throw writer.error ?? LuttyError.message("Could not write a video frame.")
@@ -333,11 +345,7 @@ struct ExportVideoSource {
         }
         var settings: [String: Any] = [
             AVVideoCodecKey: codec.avCodec, AVVideoWidthKey: plan.width, AVVideoHeightKey: plan.height,
-            AVVideoColorPropertiesKey: [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-            ],
+            AVVideoColorPropertiesKey: plan.dynamicRange.videoColorProperties,
         ]
         if !compression.isEmpty { settings[AVVideoCompressionPropertiesKey] = compression }
         return settings

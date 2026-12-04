@@ -54,9 +54,8 @@ enum AdditionalCommands {
         let key = state.folder ?? ""
         var defaults = state.folderDefaults?[key] ?? Defaults()
         if let input = command["input"] {
-            let profiles = ["display": "display", "slog3-cine": "slog3Cine", "slog3-gamut3": "slog3Gamut3"]
-            let profile = try command.choice(input, from: ["display", "slog3-cine", "slog3-gamut3"], label: "input")
-            defaults.input = profiles[profile]
+            let profile = try command.choice(input, from: InputProfile.allCases.map(\.cliName), label: "input")
+            defaults.input = InputProfile(cliName: profile)?.rawValue
         }
         if let mode = command["auto"] {
             defaults.auto = try command.choice(mode, from: ["off", "default", "auto", "color", "tone"], label: "Auto mode")

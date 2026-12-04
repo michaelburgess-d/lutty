@@ -13,7 +13,8 @@ enum SonyColor {
 
     // D65 matrices derived from the Sony Technical Summary and BT.709 primaries.
     static func rows(_ input: InputProfile) -> (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) {
-        if input == .slog3Gamut3 {
+        // Apple Log reaches the kernel re-encoded as S-Log3 / S-Gamut3 (`CameraLog.sonyCodeImage`).
+        if input.sonyKernelProfile == .slog3Gamut3 {
             return (SIMD3(1.8779151, -0.7941688, -0.0837464),
                     SIMD3(-0.1768070, 1.3509996, -0.1741926),
                     SIMD3(-0.0262011, -0.1484223, 1.1746234))
@@ -165,7 +166,7 @@ extension GradeEngine {
                              vibrance: Float) -> CIImage {
         let (red, green, blue) = SonyColor.rows(input)
         let gamut = GamutCompression(input).scale
-        return StyleKernels.apply(StyleKernels.sony, to: image, arguments: [
+        return StyleKernels.apply(StyleKernels.sony, to: CameraLog.sonyCodeImage(image, input: input), arguments: [
             StyleKernels.vector(red), StyleKernels.vector(green), StyleKernels.vector(blue),
             StyleKernels.vector(autoGains), StyleKernels.vector(pictureGains),
             CIVector(x: CGFloat(tone.x), y: CGFloat(tone.y), z: CGFloat(tone.z), w: CGFloat(tone.w)),
