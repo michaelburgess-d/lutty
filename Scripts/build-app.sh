@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source Scripts/build-common.sh
 if ! command -v rsvg-convert >/dev/null; then
     printf '%s\n' 'Install librsvg (rsvg-convert) to render the bundled SVG artwork.' >&2
     exit 1
@@ -19,9 +20,38 @@ fi
 output_dir=${LUTTY_OUTPUT_DIR:-"$PWD/dist"}
 bundle="$output_dir/Lutty.app"
 
-swift build "${build_args[@]}" --product Lutty
-swift build "${build_args[@]}" --product lutty-cli
-binaries=$(swift build "${build_args[@]}" --show-bin-path)
+lutty_pin_release_toolchain
+lutty_lock_build
+binaries=$(lutty_swift build "${build_args[@]}" --show-bin-path)
+
+release_cache_entry() {
+    local commit=${LUTTY_RELEASE_COMMIT:-}
+    local changes
+    [[ ${LUTTY_UNIVERSAL:-0} == 1 ]] || return 1
+    [[ -n $commit && $commit == "$(git rev-parse HEAD)" ]] || return 1
+    # The package builds from its manifest and Sources, with no external
+    # dependencies. Any local input makes SwiftPM responsible for reuse.
+    changes=$(git --no-optional-locks status --porcelain --ignored --untracked-files=all \
+        -- 'Package*.swift' Package.resolved Sources) || return 1
+    [[ -z $changes && -x $binaries/Lutty && -x $binaries/lutty-cli ]] || return 1
+    printf '%s\n' "$commit" "$lutty_release_compiler" "$lutty_release_sdk_build" \
+        "${build_args[@]}" "${lutty_swift_flags[@]}"
+    /usr/bin/shasum -a 256 "$binaries/Lutty" "$binaries/lutty-cli"
+}
+
+# Swift Build 27.0 may invalidate unchanged objects when its CLT toolchain
+# identifier changes. A release from the same commit can reuse verified
+# products directly. Keep the record in .build so SwiftPM clean removes it.
+cache_record=.build/lutty-release-products
+cache_entry=$(release_cache_entry) || cache_entry=
+if [[ -n $cache_entry && -f $cache_record && $cache_entry == "$(<"$cache_record")" ]]; then
+    printf '%s\n' 'Reusing Lutty and lutty-cli release binaries.' >&2
+else
+    lutty_swift build "${build_args[@]}"
+    if cache_entry=$(release_cache_entry); then
+        printf '%s\n' "$cache_entry" >"$cache_record"
+    fi
+fi
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m 755 "$binaries/Lutty" "$bundle/Contents/MacOS/Lutty"
 install -m 755 "$binaries/lutty-cli" "$output_dir/lutty-cli"

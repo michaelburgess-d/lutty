@@ -27,7 +27,7 @@ trap 'rm -rf "$scratch"' EXIT
 umask 022
 ./Scripts/fetch-samples.sh
 LUTTY_UNIVERSAL=1 LUTTY_VERSION="${tag#v}" LUTTY_BUILD_NUMBER="$(git rev-list --count "$commit")" \
-    LUTTY_OUTPUT_DIR="$scratch" ./Scripts/build-app.sh
+    LUTTY_RELEASE_COMMIT="$commit" LUTTY_OUTPUT_DIR="$scratch" ./Scripts/build-app.sh
 
 bundle="$scratch/Lutty.app"
 for architecture in arm64 x86_64; do
