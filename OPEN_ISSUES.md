@@ -1,10 +1,22 @@
 # Open issues
 
-This file lists known work that is not done yet, as of 4 December 2026. Covered: the review fixes merged to `main` in `ae24def` and `2776392`, the expert pass merged in `d0c77a9`, and the feature plans in `Plans/`. The Unify generator is tracked separately in `UNIFY-RESUME.md`.
+This file tracks the v0.3.0 backlog and its verification. The numbered sections preserve the original requests and acceptance criteria. The execution record identifies measured results and outstanding release checks.
 
 ## v0.3.0 execution record
 
 The release worktree starts at fetched `origin/main` revision `2f27d598`. Use the signed universal app, checksum and installer produced from the verified main commit for v0.3.0.
+
+| Area | Latest verified result | Outstanding |
+| --- | --- | --- |
+| Build and packaging | Stable debug no-ops measured under 1.25 s. The universal installer rehearsal passed on Apple silicon. Both binary slices and the packaged RNNoise resource passed inspection. | Final signed package and published download. This host cannot execute the Intel slice. |
+| Geometry and colour | The 81-case level sweep completed. Decoded crop, brush and text registration passed. Original Sony RAWs, the photographed ColorChecker and limited-range Sony video passed preview/export comparisons. | Native display and optical checks, including the extreme near-blue ramp. |
+| Audio | The decoded AAC baseline reproduces a three-LU shortfall on mono delivery. Two audio cases failed in the 515-test Swift run. | Verify corrected timing, loudness and true peaks on decoded exports, then rerun both test tiers. |
+| Export and Unify | APFS and ExFAT file-preservation checks passed, including an actual disk-full queue interruption. Repeated CLI runs reproduced plans and decoded frames for three styles. | Packaged SMB and cancellation rechecks, soundtrack loop timing and native interactions. |
+| Editor | Signed content captures cover every tab. Native events exercised stacking, brushing, hover and undo. Exported pixels passed the mask check. | Actual viewer pixels, same-window state, contextual menus and Generation cost review. |
+| Release | The full CLI checkpoint passed 113 scenarios. | Final whole-codebase reviews, repairs, integrated suites and GitHub release. |
+
+<details>
+<summary>Earlier checkpoints and measurements, in execution order</summary>
 
 | Item | Evidence so far | Verification still required |
 | --- | --- | --- |
@@ -60,6 +72,8 @@ The universal checkpoint at `c4b2d00` passed strict signing checks, contained bo
 The opt-in five-file comparison passed in 16.938 s. The limited-range Sony a7S camera-original clip matched exactly and the Sony a7R IV photograph of a physical ColorChecker had mean preview/export error 0.001351. Both are fetched into the ignored build folder. The FFmpeg sample is for local testing and its redistribution rights remain unverified. See `recovery-and-camera-integrated.log`.
 
 The full Swift checkpoint built at `9ee1da2` ran 515 tests in 252.676 s. Two audio cases failed with five assertions, including one timeout. A separate decoded AAC check reproduced a three-LU mono delivery shortfall with two targets. See `current-suites-o5bYLe/swift.log` and `decoded-audio-delivery/before-audio-repair-47r4l1w9/summary.json`.
+
+</details>
 
 ## 1. Build and test speed (top priority)
 
@@ -147,16 +161,16 @@ This pass ran on branch `worktree-expert-pass` and is merged into `main` in `d0c
   - Video colour fill is always black, with no colour choice.
   - Saturation still uses an encoded-RGB luma mix. Moving it to Oklab would match Vibrance.
   - Vibrance has no skin-tone protection.
-  - **Verified on the integrated build.** Generation Tint, all four Unify tone controls, matching-aspect padding, transparent TIFF/PNG matte borders and selectable colour fill have passing regressions. The matte always reserves its border, including on matching frames. The Oklab Saturation and Vibrance changes pass neutral and skin-protection tests. Their colour-ramp luminance regression remains open.
+  - **Verified on the integrated build.** Generation Tint, all four Unify tone controls, matching-aspect padding, transparent TIFF/PNG matte borders and selectable colour fill have passing regressions. The matte always reserves its border, including on matching frames. The Oklab Saturation and Vibrance changes pass neutral and skin-protection tests. The corrected luminance-order test passed on the integrated Oklab kernel. The near-blue gamut transition remains under investigation.
 
 - **Geometry and lens: stopped before it reported.** Its edits are merged because the package builds, but nobody has reviewed them and its tests have not been run since. Changed: `Geometry.swift`, `GeometryTests.swift` (+604), `StyleBrushCanvas.swift`, `CropOverlay.swift`, the geometry section of `PicturePanel.swift`, `Viewer.swift`, and geometry CLI commands in `WorkspaceOperation.swift` and `UIActions.swift`. To do:
   - Review the diff against `2e04959`.
-  - Run `GeometryTests`.
+  - Run `GeometryTests`. The integrated serial run exercised the embedded lens profile on the Sony RX100 V Flower RAW. It verified a measurable pixel difference on toggling correction and separate cached developments (0.661 s).
   - Confirm brush masks, text and style layers stay registered after rotate, straighten and perspective.
   - Check resampling edges and lens maths.
   - Check preview/export parity.
   - Check undo, automation replay and CLI parity.
-- **Auto Frame checkpoint (217d102).** The nine-scene level sweep completed all 81 cases. The 63 reference-scene analyses yielded 45 detections (44 within ±0.3°, worst 0.4°) and 18 abstentions. There were zero false corrections on directionless or upright scenes. Results are in `level-wave2/summary.json` under the v030 issue verification backup. The asymmetric panel, single-boundary crop and nonempty head-protection fixture still fail. Per-target replay, cancellation, back-facing head protection and cross-sample head protection passed focused tests.
+- **Auto Frame checkpoint (217d102).** The nine-scene level sweep completed all 81 cases. The 63 reference-scene analyses yielded 45 detections (44 within ±0.3°, worst 0.4°) and 18 abstentions. There were zero false corrections on directionless or upright scenes. Results are in `level-wave2/summary.json` under the v030 issue verification backup. The asymmetric panel, single-boundary crop and nonempty head fixture failed at that checkpoint and subsequently passed at `ec2eee2`. Per-target replay, cancellation, back-facing head protection and cross-sample head protection passed focused tests.
 - **Auto Frame at the original handoff.** Its edits are merged because the package builds, but nobody has reviewed them. `AutoFrame.swift` grew by about 1,000 lines. To do:
   - Review the rewrite.
   - Run the Auto Frame tests with a time limit.
@@ -198,7 +212,7 @@ These were planned after the first fixes and deferred when the work was wrapped 
   - Adobe's Highlights, Shadows, Clarity and Dehaze are undocumented local operators.
   - CLF/CTF is baked to a sampled 3D LUT bounded by its input domain.
 
-**Verified on the integrated build.** The LUT model, neutral-ramp diagnostics, technical 3DL and Hald imports, and binary parse cache passed the focused LUT suite. The Lightroom, RawTherapee and darktable fidelity suites passed, including TV-4, TV-5 and TV-6 cases for the supported operators. Type 3 RawTherapee curves are now supported. Approximated and skipped preset operations are reported separately. A changed LUT already open in the app still needs the live-reload check.
+**Verified on the integrated build.** The LUT model, neutral-ramp diagnostics, technical 3DL and Hald imports, and binary parse cache passed the focused LUT suite. The Lightroom, RawTherapee and darktable fidelity suites passed, including TV-4, TV-5 and TV-6 cases for the supported operators. Type 3 RawTherapee curves are now supported. Approximated and skipped preset operations are reported separately. The integrated hot-reload tests also covered replacement and deletion of a LUT used by an open grade. The native viewer refresh remains a separate check.
 
 ### Audio
 
@@ -314,7 +328,7 @@ The first playback/recovery implementation builds in the whole package (19.07 s)
 - Isolate draft directories across running app instances. Review undo/redo on the Unify tab so changes to a hidden editor grade cannot leave its storyboard stale.
 - Present a nominal integer fps in CLI output when AVFoundation reports a value such as 29.999998 for 30 fps, while preserving genuine fractional rates.
 - Check exclusive movie publication on removable and network volumes with different rename semantics. Exercise RAW lens correction with a supporting camera fixture and listen across cuts inside an edited clip.
-- Evaluate long-reel storage estimates if a hard duration or source-count policy is needed. The current planner warns above 30 minutes.
+- **Long-reel storage evaluated.** At the writer’s configured H.264 rate and stereo AAC rate, a 30-minute 1080p reel targets approximately 2.29 GB and 4K targets 9.04 GB, before container overhead. A local staging file and a destination copy may coexist during publication. Actual usage varies with the encoder and the filesystem. Keep the existing 30-minute warning and the two-hour target-length range. No additional source-count cap is needed for this release.
 
 ### Test concurrency
 
