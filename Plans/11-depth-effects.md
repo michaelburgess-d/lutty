@@ -355,3 +355,7 @@ Example `depth analyze` JSON result:
 - **Foreground haloing around hair and glass**: Monocular depth models sometimes blur thin strands of hair or misplace reflections in windows/glasses. Guided-filter upsampling + `Edge Protect` handle most hair edges, and users can dial `Edge Protect` or use a `Subject` mask layer (Plan 10) if a glass reflection needs manual override.
 - **Coordination with `QUEUE.md` B3/B4**: `QUEUE.md` B3/B4 expands Lutty's scene-linear spine (`CIRAWFilter` linear output and scene-light glow before `SceneRendering`). Stage 2 should hook directly into that linear pass (running Atmospheric Haze → Lens Blur → Scene Glow → `SceneRendering`) rather than duplicating linearize/re-encode passes.
 - Keep the shared one-row Mask picker at 378 pt. The menu lists Whole, Subject, Person, Click, Depth and Brush.
+
+## Related additions (4 December 2026)
+
+- [Plan 94](94-macos-platform-apis.md) uses the depth map carried inside iPhone photos, and the recorded depth and focus of Cinematic-mode video, in place of estimated depth when a file has them.

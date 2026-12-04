@@ -574,8 +574,19 @@ Resolved for v0.3.0, with reversible decisions for the future feature plans:
 
 No SCNet, HTDemucs, TransNetV2 or OpenCLIP checkpoint is declared in the baseline package. These choices settle the release decisions listed here. The numbered feature plans describe future implementations.
 
+7. **Place names (plan 53): default state.** Decided on 4 December: Lutty looks up place names from clip coordinates, behind a setting. Still to decide whether the setting starts on or off; the plan starts it off.
+8. **Folder-to-film plans and the Unify thread.** Plans 70, 71 and parts of 22 change Unify. Agree their scope and order with the Unify thread before any of it is built.
+9. **Composite render route (plan 80).** After the stage 0 spike, choose between several synced players and one composition with a custom compositor. Decide whether Composite shares an export core extracted from Unify.
+10. **New default shortcuts.** Plans added on 4 December propose new keys, listed in `Plans/README.md` under Shared UI. Confirm them together, with plan 51's single-key Media shortcuts.
+11. **App signing (plan 82).** Lutty is signed ad hoc. macOS ties camera, microphone and screen-recording permission to the signature, so each update is expected to prompt again. Decide whether to sign with a stable Developer ID before Record ships. Live output no longer forces this: the owner chose a virtual display over a virtual camera on 4 December, and the camera is deferred. Signing would also unlock the items deferred in plan 94 (App Intents, Finder Quick Actions, a Photos editing extension) and the virtual camera.
+12. **Virtual display (plan 83): decided.** Stream uses the undocumented system interface that virtual-display tools rely on, with real-display and window fallbacks. Still to do: the stage 0 spike on each supported macOS.
+13. **Large object removal (plan 13 stage 4).** On-device model, the cloud AI Generation route, or neither.
+14. **Supported Macs: decided on 4 December 2026.** Intel support is removed; Lutty is Apple silicon only. The owner's working set is M1 Pro, M2 Pro, M3, M4 and later, and is open to a higher floor if a good reason appears. None has been found: nothing planned needs hardware newer than M1. Memory matters more than chip generation, so the recommendation is to state the floor as 16 GB and treat 8 GB Macs as "works, with limits". Plan 99 measures on the development Mac (M3, 16 GB) and an M1 Pro.
+15. **When to split `LuttyApp.swift`.** Before the UI polish pass (plan 97), which makes that pass cheaper, or in the final pass (plan 99).
+
 ## 6. Housekeeping
 
+- **Apple silicon planning references.** Release packaging now builds arm64 only. Update remaining Intel fallbacks and benchmarks in Plans 00, 10, 11, 40, 50, 51 and 52 as each plan is implemented.
 - Backups of the pre-merge work are in `/Users/michael/repo/lutty-backups/`. Keep them until `main` has passed a full test run.
 - The merged `geometry-plans` worktree was backed up, compared and removed. Its branch was retained. See `merged-geometry-worktree-FNChYL/`. Two running CLI processes still use the merged `log-rendering` tree. It remains in place until those processes exit. The main checkout’s untracked `.claude/` is preserved.
 - The recovery worktree `~/Library/Caches/lutty-unify-recovery-20261203` (branch `recovery/unify-core-20261203`) is merged into `main` through `c07c9f1`. The Unify thread owns its clean-up.
@@ -602,6 +613,8 @@ The first playback/recovery implementation builds in the whole package (19.07 s)
 - Present a nominal integer fps in CLI output when AVFoundation reports a value such as 29.999998 for 30 fps, while preserving genuine fractional rates.
 - Check exclusive movie publication on removable and network volumes with different rename semantics. Exercise RAW lens correction with a supporting camera fixture and listen across cuts inside an edited clip.
 - **Long-reel storage evaluated.** At the writer’s configured H.264 rate and stereo AAC rate, a 30-minute 1080p reel targets approximately 2.29 GB and 4K targets 9.04 GB, before container overhead. A local staging file and a destination copy may coexist during publication. Actual usage varies with the encoder and the filesystem. Keep the existing 30-minute warning and the two-hour target-length range. No additional source-count cap is needed for this release.
+- Check clips with more than one audio track. `UnifyPCMReader` mixes every audio track through `AVAssetReaderAudioMixOutput` (`UnifyMedia.swift` ~126), and recent iPhone clips carry a stereo track plus a 4-channel spatial track. Found by reading the code on 4 December; the audible effect is untested. `Plans/22-match-audio.md` proposes a primary-track rule.
+- Check how HLG phone clips render through Unify. 55 of 59 clips in the reference folder for `Plans/70-unify-auto-edit-and-parts.md` are HLG, and their rendering in Unify still needs a dedicated check.
 
 ### Test concurrency
 

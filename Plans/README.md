@@ -1,6 +1,14 @@
 # Lutty feature plans
 
-This index covers the foundation and the feature plans available in this worktree. Sizes describe implementation scope. **S** is a narrow change, **M** is a few coordinated PRs, and **L** is a multi-stage change with persistence, pipeline or platform work. A dependency listed as optional adds integration after both plans land.
+The roadmap groups related features and the five closing passes:
+
+- Plans 22, 53, 54 and 70 turn a folder of clips into finished films. See [Folder to film](#folder-to-film).
+- Plans 13, 71 and 90–93 make everyday editing faster. See [Workflow speed](#workflow-speed).
+- Plans 80–83 add one Record tab with Capture, Composite and Stream subtabs, for recording, multi-source videos, meeting recordings and presenting live into calls. See [The Record tab](#the-record-tab).
+- Plan 94 lists macOS system features to adopt, where each goes, and what is deferred until Lutty is properly signed.
+- Plans 95–99 are closing passes run after the features: CLI parity, settings, UI polish, help and tutorials, and a final robustness, performance and code quality pass. See [Closing passes](#closing-passes).
+
+Sizes describe implementation scope. **S** is a narrow change, **M** is a few coordinated PRs, and **L** is a multi-stage change with persistence, pipeline or platform work. A dependency listed as optional adds integration after both plans land.
 
 | Plan | User value | Primary UI | Models or APIs | Plan dependencies | In-flight prerequisites | Size |
 |---|---|---|---|---|---|---|
@@ -11,6 +19,7 @@ This index covers the foundation and the feature plans available in this worktre
 | [13 · Spot Removal](13-spot-removal.md) | Click a blemish, dust spot or small distraction to remove it. | Picture › Retouch, viewer heal brush | Core Image patch healing; optional inpainting model later | 00 only for the later model; 91 for copying dust spots; 10/12 for tracked spots | B3 neutral input, B11 parity | M |
 | [20 · Captions and Transcript Editing](20-captions-and-transcript-editing.md) | Edit captions and cut video by selecting spoken words. | Text › Captions/Transcript, timeline menu | WhisperKit Turbo and Small, Apple Speech, existing FFmpeg | 00; 32/42/61 integration | Rational time and frame policy; B7/B10/B11 audio, mux and delivery parity | L |
 | [21 · Music Ducking and Stem Separation](21-music-ducking-and-stem-separation.md) | Reduce music under speech or audition separated stems. | Audio › Stems, envelope on waveform | Apple Sound Isolation/Sound Analysis; conditional SCNet Base | 00; 20/32/42/61 shared edit and audio mapping | B7/B12 isolation, denoise and true-peak/loudness; B11 parity | L |
+| [22 · Match Audio](22-match-audio.md) | Give a set of clips one consistent level and tone. | Batch › Audio, Unify › Audio, Audio › Match to… | Accelerate, existing loudness meter; SoundAnalysis via 54 | 54 optional for speech detection; 21 shared loudness measurement; 70 uses it | B7 audio chain parity for the new high-pass field | M |
 | [30 · Shot Detection and Per-Shot Grading](30-shot-detection-and-per-shot-grading.md) | Find cuts and grade each shot independently. | Video strip and Picture/Styles Clip/Shot selector | Classical histogram/luma; conditional TransNetV2 | 00; 32/42/61 integration | Rational cuts and frame policy; B3 and B11 | L |
 | [31 · Shot Matching](31-shot-matching.md) | Match a shot’s colour and exposure to a reference with editable controls. | Styles beside Auto, viewer reference comparison | Oklab/MKL, Accelerate, Vision faces | 00; 30 for per-shot attachment; 60 optional | B3 Oklab and scene spine, B5 input LUT classification, B8/B11 | M |
 | [32 · Transitions](32-transitions.md) | Add crossfades and dips at committed cuts. | Video strip joins, audio fade indications | AVFoundation composition, Core Image, audio DSP | 30 optional for cut suggestions; share retime and keyframe mapping with 42/61 | Rational cuts and frame policy; B3/B7/B11 blend and audio parity | L |
@@ -22,17 +31,29 @@ This index covers the foundation and the feature plans available in this worktre
 | [51 · Batch Culling](51-batch-culling.md) | Review bursts, find weak frames and mark picks. | Media › Cull, viewer loupe, Batch marks filter | Vision, Core Image, Accelerate | 00; 50 optional shared prints and search | B3/B8 neutral previews, B9 viewer/loupe | M |
 | [52 · Still Image Upscaling](52-image-upscaling.md) | Enlarge a cropped still and compare the result at delivery size. | Still Export › Enhance Resolution, Picture shortcut, viewer curtain | VideoToolbox 26 and Lanczos | 00; 40 shared VideoToolbox wrapper | B4 texture order, B8 colour formats, B10 scaler, B11 parity | M |
 | [53 · Capture Metadata, Grouping and Clip Versions](53-capture-metadata-and-clip-organisation.md) | Sort and group by capture date, named place, length and camera; stack duplicate and trimmed copies; flag junk clips. | Media Sort/Group/filters, grid headers and stacks, Batch and Unify browsers, Settings › Tools | AVFoundation and ImageIO metadata, Core Location reverse geocoding | 00 optional for caching; 51 for undoable marks and the accidental flag | — | M |
-| [54 · Moments](54-moments.md) | Mark and find useful stretches of source clips. | Timeline moments lane and Media | Native audio and visual analysis in later stages | 00 and 53 for suggestions | Source-time mapping and timeline history | L |
+| [54 · Moments](54-moments.md) | Flag the interesting parts of a clip by hand or automatically, then scrub, cut and sort by them. | Timeline moments lane, transport menu, Media sort/filter/tiles/inspector | SoundAnalysis, Vision, Accelerate | 00 for the signal cache; 53 for trim evidence; 30 shares the timeline; 70 consumes it | Neutral render tap for HLG and log frames | L |
+| [55 · Selection, Batch and Workflows](55-selection-batch-and-workflows.md) | Apply committed edits and export a shared selection. | Media selector, Batch and Workflows | Shared selection and existing workflows | — | Selection and preview stay independent | L |
+| [56 · One Preview Area and a Custom Layout](56-one-preview-area-and-custom-layout.md) | Shrink, hide or grow the media selector, compare selected files side by side and keep the layout you arrange. | Preview Single/Multi, tray selector, Settings inspector | Existing GradeEngine and AVFoundation | 55 | Preview and export parity for Multi cells | L |
 | [60 · Scopes](60-scopes.md) | Inspect luminance, colour and clipping during a grade. | Picture/Styles inspector dock and viewer overlay menu | Metal/Core Image and AppKit EDR | 31 optional for reference traces | B3 scene spine, B8 HDR/P3, B9 rgba16Float/EDR, B11 parity | M |
 | [61 · Keyframes](61-keyframes.md) | Animate adjustments in the inspector and edit their timing. | Slider diamonds and optional Keyframe Lane | Core Media, Metal/Core Image, audio tap | 30/32/42 for composed timing; 11/21 optional integration | Rational timeline/frame policy; B7 audio and B9/B11 presentation parity | L |
+| [70 · Unify Auto Edit and Parts](70-unify-auto-edit-and-parts.md) | Start a Unify film automatically: several excerpts per long clip, split into parts of a chosen length, with chapter cards. | Unify browser Auto, inspector Pacing/Output/Cards/Audio, storyboard | Existing Unify engine | 54 for excerpts; 53 for groups and exclusions; 22 for audio | Owned by the Unify thread; qualify HLG reels | L |
+| [71 · Unify Storyboard Tweaks](71-unify-storyboard-tweaks.md) | Adjust an automatic cut: slip, trim, swap, lock or remove one segment, and keep the project between launches. | Unify inspector › Segment, storyboard | Existing Unify engine | 70 for excerpts; 54 for swap | Owned by the Unify thread; Unify undo review | M |
+| [80 · Composite](80-composite.md) | Build one video from a camera, a screen recording, slides, a background and audio, using layout templates and switching. | Record › Composite: sources bin, canvas, scenes lane, layouts | AVFoundation, Core Image, Vision faces | 53 sync fallback; 54 shared signals; 22/21 audio; 10 background removal; 32 transitions | Real-time multi-source preview spike; shared render core with Unify; HLG input | L |
+| [81 · Composite from a Single Recording](81-composite-single-recording.md) | Treat regions of one meeting or screen recording as separate sources, then re-lay it out and clean it up. | Composite › Regions editor, clean-up presets | Vision faces, edge-profile layout detection | 80 stage 1; 12 for hiding others; 40 for enlargement | — | M |
+| [82 · Record](82-record.md) | Record webcam, microphone and screen as separate synced files in one press, ready for Composite. | New Record tab and its Capture subtab: device pickers, live layout preview, floating control strip, review | ScreenCaptureKit, AVFoundation capture | 80 stage 1 for review and hand-over; 54 for marks; 22 for the primary-track rule | Camera, microphone and screen permissions; ad hoc signing; frame-rate policy for irregular screen frames | L |
+| [83 · Stream](83-stream.md) | Show the live composition on a virtual display of a chosen size, to share into Zoom, Teams, Slack, Meet and others. | Record › Stream: programme view, display size, On Air, Connect to… help | An undocumented virtual-display interface; real-display and window fallbacks | 82 stages 1 and 3; 80 layouts | A spike on each supported macOS first | L |
+| [90 · One-Press Enhance](90-one-press-enhance.md) | Run every suitable automatic correction with one key, then toggle or tweak each from a chip. | Enhance bar atop Media, Styles, Picture and Audio; Batch | Existing Auto, Auto Frame and loudness | 92 optional; 41/54/20 add steps later | — | M |
+| [91 · Copy and Paste Edits](91-copy-paste-edits.md) | Copy edits between items, or apply the previous item's edits with one key. | Edit menu, tile menus, Batch toolbar | Existing recipes | — | — | S |
+| [92 · Personal Auto](92-personal-auto.md) | Save your usual nudge after Auto so Auto includes it next time. | Styles beside Auto, Settings › Editing › My Auto | Existing Auto | 53 for per-camera keys | B3 scene spine for where the offset applies | S–M |
+| [93 · Command Palette](93-command-palette.md) | Find and run any action, style, preset or setting from one search field. | ⌘K panel | Existing action registry | — | — | S–M |
+| [94 · macOS Platform APIs](94-macos-platform-apis.md) | Use more of what macOS already provides: instant folder metadata and thumbnails, text recognition, camera-made masks and depth, Cinematic focus, spatial audio, and more. | Spread across the plans it feeds; adds Focus for Cinematic clips and Show Viewer On… | Spotlight, Quick Look, Vision, ShazamKit, ImageIO, Cinematic, Core Audio, MapKit, TipKit, MetricKit | Feeds 10, 11, 20, 22, 53, 80–82, 97–99 | Probes on macOS 14, 15 and current first; three items deferred until signing | M |
+| [95 · CLI Parity Pass](95-cli-parity-pass.md) | Make every committed edit possible from the command line, and keep it that way with a check. | `lutty-cli`: picture, text, style layers, history, jobs | — | The feature plans it covers | — | M–L |
+| [96 · Settings and Configuration Pass](96-settings-and-configuration-pass.md) | Bring fixed behaviour that people would want to change into an organised Settings screen. | Settings sections, search, resets; `settings` commands | One settings registry | 95; 93 for palette entries; 00 for Models | — | M |
+| [97 · UI Polish Pass](97-ui-polish-pass.md) | Review every screen, state and common workflow against written principles, and fix what is found. | Whole app; theme, shared controls, glossary | — | 95, 96 and the feature plans | — | L |
+| [98 · Help and Tutorials Pass](98-help-and-tutorials-pass.md) | Tutorials, in-place help and reference docs for everything new. | Help page, first-run guide, tooltips, generated references | — | 97; 93 for anchors and palette; 95 and 96 for generated references | — | M–L |
+| [99 · Robustness, Performance and Code Quality Pass](99-robustness-performance-and-code-quality-pass.md) | Make the finished app dependable, measurably fast and maintainable. Runs last. | Whole app | Existing profiler; sanitisers where supported | 95–98 and all chosen features | Build and test speed work in `OPEN_ISSUES.md` section 1 should already be done | L |
 
 In-flight names are from the planning queue. Rational time, exact frame-rate policy and pending B work are inputs. B5 technical LUTs use the A3/B2 path described in the queue. B6, B1 and the preset research need no new work for these features.
-| [90 · One-Press Enhance](90-one-press-enhance.md) | Run suitable automatic corrections together. | Enhance bar and keyboard shortcut | Existing Auto, Auto Frame and audio tools | 92 for personal offsets later | Atomic edits and preview/export parity | M |
-| [91 · Copy and Paste Edits](91-copy-paste-edits.md) | Copy edits between items, or apply the previous item's edits with one key. | Edit menu, tile menus, Batch › Apply | Existing recipes | — | — | S |
-| [92 · Personal Auto](92-personal-auto.md) | Save your usual nudge after Auto so Auto includes it next time. | Styles beside Auto, Settings › Tools › My Auto | Existing Auto | 53 for per-camera keys | B3 scene spine for where the offset applies | S–M |
-| [93 · Command Palette](93-command-palette.md) | Search and run common editing actions. | Command palette and keyboard shortcut | Existing action and media registries | — | Keyboard focus and execution parity | S |
-| [95 · CLI Parity Pass](95-cli-parity-pass.md) | Make every committed edit possible from the command line, and keep it that way with a check. | `lutty-cli`: picture, text, style layers, history, jobs | — | The feature plans it covers | — | M–L |
-| [56 · One Preview Area and a Custom Layout](56-one-preview-area-and-custom-layout.md) | Shrink, hide or grow the media selector, compare selected files side by side and keep the layout you arrange. | Preview Single/Multi, tray selector, Settings inspector | Existing GradeEngine and AVFoundation | 55 | Preview and export parity for Multi cells | L |
 
 ## Recommended build waves
 
@@ -42,11 +63,83 @@ In-flight names are from the planning queue. Rational time, exact frame-rate pol
 4. **Colour and frame geometry.** Build 31 on the Clip/Shot selector and scope reference, 41 on the shared geometry, and the depth effects in 11 on B3’s scene-linear taps. Qualify 10’s downloadable prompted selection and video tracking. Add 52 using 40’s session wrapper after B8–B11 parity work.
 5. **Conditional model releases.** Ship 50’s filename/Vision base and evaluate semantic retrieval in-domain. Publish only the selected artifacts after their release gates. Keep opt-in checkpoint work independent of the core feature PRs so blocked conversions or provenance questions do not delay the native features.
 
+## Folder to film
+
+Plans 53, 54, 22 and 70 form one chain: organise a folder, find the good parts, even out the sound, and assemble films. They came from a reference folder of 59 clips (114 minutes over seven shooting days) in which six long clips hold two thirds of the footage.
+
+Suggested order, each step useful without the next:
+
+1. **53 stages 1–2.** Capture-date sort, grouping and filters. Small, and needs nothing else.
+2. **54 stage 0.** The moments probe script on real footage. This decides whether automatic detection is worth building.
+3. **54 stage 1.** Manual moments, the timeline lane and CLI. Useful with no detector.
+4. **22 stage 1.** The primary-audio-track rule, a likely fix to existing Unify output.
+5. **70 stage 1.** Multi-excerpt planning in Unify, testable with hand-added moments.
+6. **53 stages 3–4, 54 stages 2–5, 22 stages 2–4, 70 stages 2–5** as the earlier steps prove out. Plan 53 stage 3 (place names) is independent and can go any time after stage 2.
+
+Steps 1–4 are independent of the waves below and of the Unify thread. Plan 54's detection stages use plan 00's cache and scheduler when they exist and carry a small fallback when they do not.
+
+## Workflow speed
+
+Plans 90–93, 13 and 71 serve one aim: automatic first, then a small tweak, with everything reachable quickly.
+
+Suggested order, smallest and most independent first:
+
+1. **91 · Copy and Paste Edits.** Small, uses the existing recipe path.
+2. **93 stage 1 · Command Palette.** Small, built from the existing action registry.
+3. **90 stage 1 · One-Press Enhance.** Uses only autos that exist today.
+4. **92 stage 1 · Personal Auto.** Explicit save, keyed by input profile.
+5. **13 stages 1–2 · Spot Removal.** The main photo task Lutty lacks.
+6. **71 · Unify Storyboard Tweaks.** After plan 70 stage 1, with the Unify thread.
+
+Explicit HLG input now works in the shared ingest and delivery path. [Open issues](../OPEN_ISSUES.md) records the remaining HLG checks for Unify and display hardware.
+
+Five smaller additions agreed at the same time are rows in `NEXT-FEATURES.md` under Quick workflow additions: export sets, fit music to length, text tokens, analyse on open, and the share sheet.
+
+## The Record tab
+
+Plans 80–83 add one rail tab, **Record**, with three subtabs that share one project (sources, layout, title cards, output size):
+
+| Subtab | Plans | What it does |
+|---|---|---|
+| Capture | 82 | Record camera, microphone and screen as separate synced files |
+| Composite | 80, 81 | Arrange and switch sources with layouts; export. Plan 81 handles one pre-composited recording |
+| Stream | 83 | Show the live composition on a virtual display for sharing into a call |
+
+The owner set this structure and the names Record, Composite and Stream on 4 December 2026. "Capture" is plan 82's name for the first subtab.
+
+- **Scope.** Composite is scenes and layouts only: no free layer stack, no per-layer animation, no multi-track editing. Per-file work stays in the existing tabs. Plan 80 states this as a guard. It is the largest plan in this index.
+- **Order.** Plan 82 stage 1 (record three synced streams to a folder) needs nothing else and is useful alone. Plan 80 stage 0 (a real-time preview spike) decides the render route; its stage 1 is a usable manual Composite. Plan 81 stage 1 (hand-drawn regions) follows and is small. Plan 83 starts with its own spike.
+- **Recording removes guesswork.** A session made in Capture carries exact offsets, roles and live cues, so Composite's audio sync and role guessing are only needed for files made elsewhere.
+- **Stream uses a virtual display.** The owner chose it over a virtual camera on 4 December 2026: the audience gets a fixed frame size, apps treat a shared screen as the main content, it carries sound, and it needs no system extension or signing change. It depends on an undocumented macOS interface, so plan 83 keeps two fallbacks and holds the research, including the deferred virtual-camera findings.
+- **Shared with Unify.** The export writer, PCM reader and audio mixer exist inside `Sources/LuttyCore/Unify/`. Extracting a shared core, or copying a smaller one for Composite, is a decision for the Unify thread and the owner.
+
+## Closing passes
+
+Five passes run after the features, in this order. Each is a sweep across the whole app, not a feature.
+
+| Order | Pass | Why here |
+|---|---|---|
+| 1 | 95 · CLI parity | Agents verify the app through the CLI, so it must be complete before the passes that rely on it. |
+| 2 | 96 · Settings | Settles what is configurable before the interface is reviewed. |
+| 3 | 97 · UI polish | Reviews the whole interface, including the new Settings screen. |
+| 4 | 98 · Help and tutorials | Documents the interface once it has stopped changing. |
+| 5 | 99 · Robustness, performance and code quality | Last, when the code has stopped moving. |
+
+- **Each pass audits first, then fixes.** Audits are done by agents that read and do not build, so several can run at once. Fixes follow `AGENTS.md`: at most two or three agents compiling, each owning its files.
+- **Findings are sequenced, not cut.** Every finding is fixed or declined by the owner with a reason.
+- **Each pass leaves a check behind** so its result does not erode: a CLI parity test, a settings registry test, a scan for styling outside the theme, a tutorial checker, and a performance script.
+- **Two things should not wait for pass 99:** the build and test speed work in `OPEN_ISSUES.md` section 1, and splitting `LuttyApp.swift`. Both make everything before pass 99 cheaper.
+
 ## Shared UI and composition
 
-- **Rail and Settings.** The right rail has eight tabs in this order: Media, Styles, Picture, Audio, Text, Unify, Batch and Export. Two tabs have clickable titles: **Media | AI** and **Batch | Workflows**. AI opens generation, and Workflows records, edits and runs workflows ([plan 55](55-selection-batch-and-workflows.md)). One selection and one library filter are shared by every tab except Unify's reel sources. [Plan 56](56-one-preview-area-and-custom-layout.md) puts every setting in the inspector, lets the tray's selector hide or grow into a grid that carries the library filter, and adds a Multi preview of the selection. Unify and Export are rail tabs with plain titles. Shortcuts, Jobs and CLI commands open their destination directly. Jobs shows model downloads immediately and analysis after 500 ms. Settings › Models owns model inventory, availability, notices and cache management. Feature controls own the inline first-use prompt.
+- **Rail and Settings.** The right rail has eight tabs in this order: Media, Styles, Picture, Audio, Text, Unify, Batch and Export. Two tabs have clickable titles: **Media | AI** and **Batch | Workflows**. AI opens generation, and Workflows records, edits and runs workflows ([plan 55](55-selection-batch-and-workflows.md)). One selection and one library filter are shared by every tab except Unify's reel sources. [Plan 56](56-one-preview-area-and-custom-layout.md) puts every setting in the inspector, lets the tray's selector hide or grow into a grid that carries the library filter, and adds a Multi preview of the selection. Unify and Export are rail tabs with plain titles. Shortcuts, Jobs and CLI commands open their destination directly. Jobs shows model downloads immediately and analysis after 500 ms. Settings › AI owns model inventory, availability, notices and cache management. Feature controls own the inline first-use prompt.
+- **Editing and recording shortcuts.** `E` Enhance, `⇧⌘C` / `⇧⌘V` / `⌥⇧⌘V` copy and paste edits, `⌘D` same as previous, `⌘K` command palette, `M` / `⇧M` moments, `H` retouch, `⇧⌘R` Record. Record is proposed. Check the final recording chords against the current registry. Plain `1`, `2`, `0`, `K`, `L`, comma and period are taken globally, so Composite's layout keys and Unify's segment keys need their own scopes.
+- **Enhance bar.** Plan 90's chip row is the top row of the Media, Styles, Picture and Audio inspectors. Plan 92's suggestion and "+ mine" marker appear there and beside Auto.
+- **Rail.** The lower group becomes Record, Unify, Batch (plan 82). Record is the only new tab; Capture, Composite and Stream are subtabs inside it, switched with `⌃1`–`⌃3`. A separate, editable set of global cue keys on `⌃⌥` is active only while recording or on air.
 - **Picture and Styles.** Picture keeps Stabilisation next to Crop Presets. Motion, Depth Effects and Privacy have their own disclosures. Styles keeps suggestions inside Style Library and Match to… beside Auto. One Clip/Shot selector is shared between the Picture and Styles inspectors. Mask is one compact picker in StyleLayerControls with Whole, Subject, Person, Click, optional Depth, and Brush in that order. Legacy inverse brush appears as Brush with Invert selected.
 - **Text and Audio.** Text keeps Overlays, Captions and Transcript in its inspector. Audio keeps the B7 Voice, Gain, Denoise, EQ, loudness and limiter controls. Stems adds a disclosure below Voice. The audio lane shows its waveform and labelled passive duck and master gain traces, with transition fades behind them. Master gain nodes are editable in the Keyframe Lane.
+- **Media.** Sort, Group and filter chips from plan 53 are shared by the Media, Batch and Unify browsers. Plan 54 adds Interest and Moments sort keys and a heat strip under video tiles. Plan 51's Cull mode keeps its own filters and reuses the same group headers and stacks.
+- **Moments lane.** Plan 54's lane sits above the video section strip on the same time scale. Suggested cuts from plan 30 stay as ticks inside the strip, so the two never overlap. `M` adds a moment at the playhead and `⇧M` finds them; settle these with plan 51's single-key Media shortcuts before binding either set.
 - **Timeline.** Video segment interiors hold shot labels and speed badges. Suggested cuts are ticks, while transition controls sit at committed joins. Put captions, secondary shot and speed actions, and narrow-window overflow in the timeline menu. The optional Keyframe Lane sits between video and audio. Keep one rational edited playhead. ⇧B detects shots, ⇧F inserts a freeze, ⌥[ and ⌥] navigate keyframes and ⌥K toggles their lane. Shot suggestion navigation, privacy overlay and the Speed popover have no default chord.
 - **Viewer.** Crop/stabilisation, click-to-mask or focus, and privacy editing use the shared source transform; interactive authoring takes pointer priority. Use separate context actions for monitoring and comparison. Scopes dock at the bottom of Picture/Styles, with ⌥⌘S to toggle and an optional pop-out. Match supplies a temporary scopes reference and restores the user’s pin on exit. Still Enhance uses its labelled curtain. Existing Compare Styles and Compare Input chords stay in the viewer.
 - **Export and Batch.** One media-aware Enhance Resolution slot hosts the still or video card. Export also owns caption delivery options and opt-in privacy settings. Batch follows the same resolved settings per file and reports unavailable engines. Apply retimes before joins and use both source branches for crossfades. Source analyses stay in source time. Captions pick one branch at the midpoint, exclude removed handles and silent freezes, and render once over the picture.
@@ -70,4 +163,13 @@ These are planning totals, mixing known unpacked upstream sizes and conversion b
 - Use versioned Lutty GitHub release assets and pin each approved model digest in the shipped manifest. v0.3.0 excludes TransNetV2, SCNet, HTDemucs and OpenCLIP checkpoints. Revisit individual models after provenance and deployment review.
 - Keep prompted sky selection and manual tracked redaction in the initial feature plans. Revisit automatic sky and plate models after provenance, platform and accuracy checks.
 - Confirm whether to pursue neural fallback on older Macs for video interpolation or still/video enhancement after explicit RIFE/Real-ESRGAN checkpoint clearance. Current fallbacks are Frame Blend, Preserve Cadence and Lanczos.
+- Decided 4 December 2026: Media looks up place names from clip coordinates (plan 53), controlled by **Settings › Editing › Look up place names**. Still open: whether that setting starts on or off. The plan starts it off because it sends rounded coordinates to Apple.
+- Agree plan 70 and the Unify parts of plan 22 with the Unify thread, which owns `Sources/LuttyCore/Unify/` and the Unify tab. Confirm the primary-audio-track rule in plan 22, since it changes how clips with a spatial audio track sound in Unify today.
+- Choose Composite's render route after plan 80's spike: several synced players, or one composition with a custom compositor. Decide with the Unify thread whether to extract a shared export core from Unify.
+- Decide whether to move from ad hoc signing to a stable Developer ID signature. With ad hoc signing, each update is expected to ask again for camera, microphone and screen-recording permission, which matters once plan 82 ships. It is no longer required for live output: the virtual camera that needed it is deferred.
+- Decided 4 December 2026: Stream uses the undocumented virtual-display interface (plan 83), with real-display and window fallbacks.
+- Confirm the proposed shortcuts above, in particular `⌘D` for Same as Previous and `E` for Enhance.
+- Decide whether large object removal (plan 13 stage 4) should use an on-device model, the existing cloud AI Generation route, or neither.
+- Decided 4 December 2026: Intel support is removed and Lutty is Apple silicon only, with M1 Pro, M2 Pro, M3, M4 and later as the working set. Still open: whether to state the floor as 16 GB of memory, with 8 GB Macs as "works, with limits". Older plans that describe Intel fallbacks (00, 10, 11, 40, 50, 51, 52) drop them when built.
+- Decide whether to split `LuttyApp.swift` before the UI polish pass (cheaper polish) or leave it to plan 99.
 - Review local thresholds for transcript alignment, stem separation, masks and depth, semantic retrieval, and HDR/EDR effects on representative user media before releasing the associated optional engines.

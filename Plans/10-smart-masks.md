@@ -294,3 +294,7 @@ Example `mask track` JSON result:
 - **SAM 2.1 video memory modules**: Apple's official Core ML conversion omits `MemoryEncoder` and `MemoryAttention`; community conversions have reported ANE fallback slowdowns. Stage 3's Vision optical-flow + keyframe SAM 2.1 re-prompting de-risks shipping video click-tracking without waiting on custom memory-attention conversion, though fast occlusions/re-entries are weaker until Stage 5 lands.
 - **Vision `VNGeneratePersonInstanceMaskRequest` 4-person limit**: In crowd scenes (> 4 people), the API caps individual instances at 4; the UI must cleanly fall back to `VNGeneratePersonSegmentationRequest` (`All People`) and explain why individual chips are unavailable when > 4 people are detected.
 - **Interaction with `Crop`**: Masks are computed and stored in full uncropped source coordinates (matching `StyleBrushStroke`). When `Click` selection or `Refine with Brush` is active, `Viewer.Renderer` should keep the same uncropped fit behavior (`workspace.brushEditing` in `Viewer.swift`) or transform pointer coordinates cleanly through the active crop rectangle — decide whether `Click` follows `brushEditing` (uncropped view) or stays cropped (recommended: stay cropped so the user clicks what they see, mapping pointer coords through `grade.cropBounds` into full-frame normalized coords).
+
+## Related additions (4 December 2026)
+
+- [Plan 94](94-macos-platform-apis.md) adds masks carried inside iPhone photos (person, hair, skin, sky) as ready-made choices in the Mask picker, used before any model runs.

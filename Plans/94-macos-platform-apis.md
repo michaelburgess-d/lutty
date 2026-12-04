@@ -1,0 +1,154 @@
+# macOS Platform APIs
+
+A catalogue of macOS system features Lutty does not use yet and should, with where each one goes. Most are adopted inside another plan; this document is the single list, holds the items that have no other home, and records what is deferred and why.
+
+The owner asked for this on 4 December 2026, with one rule: **defer anything that needs proper signing.**
+
+## How firm this is
+
+The list came from knowledge of the SDK, not from documentation looked up at the time. Every name and version below must be confirmed against the SDK before it is built. Each item therefore starts with a small probe that checks the API exists and behaves as expected on macOS 14, 15 and the current release.
+
+None of these frameworks is imported by Lutty today. That was checked against the source on 4 December.
+
+## Rules for adopting a system feature
+
+- **Check at run time.** Lutty targets macOS 14. Anything newer is used only behind an availability check.
+- **Always have a fallback.** A missing or failing system feature degrades to the existing behaviour, never to an error.
+- **Say when data leaves the Mac.** Anything that uses the network is off by default and listed in Settings › Privacy ([plan 96](96-settings-and-configuration-pass.md)).
+- **Ask for a permission only when the feature is used,** with a plain explanation first.
+- **No private interfaces** beyond the one already accepted for the virtual display in [plan 83](83-stream.md).
+
+## Catalogue
+
+### Adopted in other plans
+
+| System feature | Used for | Goes in | Fallback |
+|---|---|---|---|
+| Spotlight metadata | Capture date, location, duration, size and codecs for a whole folder without opening each file | [53](53-capture-metadata-and-clip-organisation.md) | Read each file with AVFoundation |
+| Quick Look thumbnails and preview | Instant tiles from the system's thumbnail cache; preview an original | [53](53-capture-metadata-and-clip-organisation.md) | Lutty's own poster decode |
+| ShazamKit custom catalogues | Find where a trimmed copy sits in its original; line up separately recorded sources by sound | [53](53-capture-metadata-and-clip-organisation.md), [80](80-composite.md) | Envelope cross-correlation |
+| Vision text recognition | Name scenes from slide titles; read name labels in meeting recordings; tell screen content from camera | [80](80-composite.md), [81](81-composite-single-recording.md) | Unnamed scenes; user picks |
+| Spatial audio mix | Use the iPhone's extra spatial track to bring voice forward | [22](22-match-audio.md) | Use the stereo track only |
+| Core Audio process taps | Record sound from one chosen app | [82](82-record.md) | Whole-system audio |
+| Continuity Camera | Desk View as an overhead content camera; system video effects | [82](82-record.md) | Ordinary camera list |
+| MapKit snapshots | A map of where clips were shot as a title-card background | [80](80-composite.md), [70](70-unify-auto-edit-and-parts.md) | Colour or picture background |
+| TipKit | Timely tips that introduce a feature once | [98](98-help-and-tutorials-pass.md) | Tooltips and tutorials only |
+| MetricKit and signposts | Hang and crash diagnostics; Instruments traces | [99](99-robustness-performance-and-code-quality-pass.md) | The existing profiler log |
+| Haptics, Dock progress, notifications | Small feedback for snaps and long jobs | [97](97-ui-polish-pass.md) | None needed |
+
+### Adopted here
+
+These have no natural home in another plan and are specified below:
+
+- depth and mattes carried inside iPhone photos;
+- Cinematic-mode video;
+- showing the viewer on a second screen or television.
+
+### Conditional on a newer macOS
+
+Used behind availability checks; each could replace a model download in [plan 20](20-captions-and-transcript-editing.md).
+
+| System feature | Used for | Believed to need |
+|---|---|---|
+| On-device speech transcription (`SpeechAnalyzer`) | Captions and transcript editing without downloading a speech model | macOS 26 |
+| Translation | Translated captions | macOS 15 |
+| On-device language model (Foundation Models) | Draft titles, chapter names and a description from a transcript | macOS 26, on a Mac with Apple Intelligence turned on |
+
+### Deferred until Lutty is properly signed
+
+Each needs an extension, an entitlement or Xcode's build step, none of which the current ad hoc, Xcode-free build can provide.
+
+| System feature | Would give | Blocked by |
+|---|---|---|
+| App Intents | Enhance, Export with preset and Unify as actions in Shortcuts, Spotlight and Siri | The metadata step is believed to need Xcode's build tools |
+| Finder Quick Actions | Right-click files in Finder and export with a Lutty preset | An app extension |
+| Photos editing extension | "Edit in Lutty" inside Photos | An app extension |
+
+They join the virtual camera ([plan 83](83-stream.md)) as things a Developer ID signature would unlock. That signing decision is open in `OPEN_ISSUES.md` section 5.
+
+## Items specified here
+
+### Depth and mattes inside iPhone photos
+
+Portrait photos, and many ordinary iPhone photos, carry extra images alongside the picture: a depth map, and mattes for the person, hair, skin, teeth and sometimes glasses and sky. ImageIO can read them.
+
+- **Use.** Offer them as ready-made masks in the Mask picker of [plan 10](10-smart-masks.md) (Person, Hair, Skin, Sky) and as the depth source for [plan 11](11-depth-effects.md), in place of running a model.
+- **Why it is better.** They were made by the camera at capture with data a later model does not have, they cost nothing to compute, and they need no download.
+- **Where it shows.** A small "From camera" marker on a mask or depth map that came from the file.
+- **Fallback.** When the file has none, the model path in plans 10 and 11 runs as planned.
+- **Care needed.** The mattes are lower resolution than the photo and must be scaled and oriented with the picture, including after lens correction and crop.
+
+### Cinematic-mode video
+
+iPhone Cinematic videos store per-frame depth and the focus decisions made while shooting. The Cinematic framework can read them and re-render the blur.
+
+- **Use.** For a Cinematic clip, a **Focus** control in Picture: tap a subject to move focus, and a slider for the amount of background blur.
+- **Relation to plan 11.** Plan 11 estimates depth for any clip. For Cinematic clips, the recorded depth is used instead and is better.
+- **Detection.** The clip is recognised from its tracks on open; other clips never show the control.
+- **Export.** The chosen focus is rendered into the exported frames like any other edit, so preview and export match.
+- **Stage.** After plan 11's controls exist, since it shares them.
+
+### The viewer on a second screen
+
+Checking a film on a television is a common last step.
+
+- **Use.** A **Show Viewer On…** menu listing connected displays, including a television reached by AirPlay when macOS presents it as a display. The chosen display shows the graded picture full-screen while the controls stay on the main screen.
+- **Why not simply AirPlay the player.** Lutty draws its own graded picture; handing the system the original player would show the ungraded source.
+- **Shared code.** The full-screen output window is the one [plan 83](83-stream.md) builds for its real-display fallback.
+
+## Notes on items adopted elsewhere
+
+Details that belong with the catalogue; the behaviour is specified in each home plan.
+
+- **Spotlight metadata** is a fast first answer, not the last word. It may be missing on external or excluded volumes, and it does not keep the original time zone of a capture date. Plan 53 reads Spotlight first to sort at once, then confirms from the file in the background.
+- **ShazamKit** is designed for recognising music. Whether its signatures locate speech, wind and engine noise reliably is unknown. Plan 53's script compares it with envelope correlation on real clips before either is chosen.
+- **Spatial audio.** The reference folder's iPhone clips carry a 4-channel spatial track beside the stereo one, and in one of 59 clips the spatial track came first. The system's audio mix for such recordings is believed to need a recent macOS. Until confirmed, plan 22's rule of using the stereo track stands.
+- **Process taps** are believed to need macOS 14.2 and their own permission prompt for audio capture.
+- **MapKit snapshots** use the network, so they sit behind the same Privacy switch as place names.
+- **Notifications** from an ad hoc signed app should be checked; if they are unreliable, Dock progress alone is enough.
+
+## Probes
+
+One script per system feature in `Scripts/`, each printing whether the feature is available on this Mac and one real result:
+
+| Script | Prints |
+|---|---|
+| `probe_spotlight.py` | Indexed fields for each file in a folder, and how many files had none |
+| `probe_shazam.py` | The offset found for a known trimmed pair, beside the envelope method's offset |
+| `probe_text.py` | Text read from sampled frames of a screen recording, with time taken |
+| `probe_auxiliary.py` | Which depth maps and mattes each photo in a folder carries, and their sizes |
+| `probe_cinematic.py` | Whether a clip is Cinematic and its focus events |
+| `probe_spatial_audio.py` | Audio tracks and layouts per clip, and whether a system mix is offered |
+
+These are measurements, not tests. Their results are recorded in this plan and decide which items proceed.
+
+## Verification
+
+- **Availability.** Each adoption is tested with the feature present and with a stub that reports it absent; the fallback gives a correct result.
+- **No surprises on the network.** With every Privacy switch off, nothing in this plan makes a request.
+- **Per item,** in its home plan's tests: sort order from Spotlight equals sort order from files; a camera matte lines up with the photo after crop and rotation; a Cinematic focus change renders the same in preview and export.
+- **Hands-on.** Haptics, notifications, Desk View, system video effects and a television display need a person.
+
+## Stages
+
+1. **Probes.** Run all six on real footage and record the results.
+2. **Spotlight and Quick Look** in plan 53. Small, and they serve the folder-open budget in plan 99.
+3. **Text recognition** in plans 80 and 81.
+4. **Camera mattes and depth** with plans 10 and 11.
+5. **Spatial audio mix** in plan 22, if the probe confirms it.
+6. **Record additions:** Desk View, system effects, per-app audio, in plan 82.
+7. **Cinematic focus,** after plan 11.
+8. **Viewer on a second screen,** with plan 83's output window.
+9. **Conditional items** for newer macOS, with plan 20.
+10. **Small polish** in pass 97; TipKit in pass 98; MetricKit in pass 99.
+
+Size: **M** for the items specified here. The rest is counted in the home plans.
+
+## Risks and open questions
+
+- **Unconfirmed availability.** Several versions above are from memory. The probes exist to settle them.
+- **System features change between releases.** Each is isolated behind one small type with a fallback, as the virtual display is.
+- **Raising the minimum macOS.** Three items need a newer system than 14. They work behind checks, but supporting two code paths has a cost. Whether to raise the floor is an owner decision; dropping Intel has already removed the oldest machines.
+- **Apple Intelligence** must be turned on by the user for the language model. Lutty cannot assume it.
+- **Permissions add friction.** Per-app audio and notifications each prompt. Ask only on first use.
+- **Deferred items may become cheap later.** If signing is adopted for other reasons, App Intents is the first to revisit: the action registry already names every command.

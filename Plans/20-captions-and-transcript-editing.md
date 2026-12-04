@@ -142,3 +142,7 @@ Add typed `UIActions.swift` actions `open-captions`, `open-transcript`, `transcr
 - Timing precision and recognition quality vary independently. Keep grouped runs editable as captions and review or adjust uncertain cut boundaries. Measure locale coverage and update the qualified backend/locale matrix from fixtures.
 - macOS Speech assets can change independently of Lutty. Record OS and locale provenance, keep durable committed cues and avoid baking OS-specific assumptions into recipes.
 - Fast subtitle remux support depends on the configured tools and native player compatibility, especially for HDR or unusual MOV profiles. Advertise Subtitle Track only for tested combinations. Plain sidecars use the same cue iterator and remain available independently.
+
+## Related additions (4 December 2026)
+
+- [Plan 94](94-macos-platform-apis.md) lists system features on newer macOS that could replace a model download here: on-device speech transcription, caption translation, and an on-device language model for drafting titles and chapter names.
