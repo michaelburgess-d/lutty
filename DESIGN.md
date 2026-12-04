@@ -553,6 +553,14 @@ Each PR is mergeable on its own and leaves the app building. Later PRs depend on
 - DaVinci Resolve page bar. The interaction model for "one window, several jobs, shared playhead." Lutty’s pages are Media, Styles, Picture, Text, Export, and Batch.
 - FFmpeg `lut3d` filter. Tetrahedral interpolation is the method the Metal kernel should match closely enough that a cube preview agrees with an `ffmpeg` render of the same display-referred frame.
 
+## Integrated rendering and delivery
+
+The Rec.709 working and display space matches the CoreMedia709 profile used by AVFoundation. The S-Log3 inverse uses normalized camera code values (10-bit code divided by 1023). Limited-range IRE uses a different scale, (code − 64) / 876. Scene exposure, warmth and tint precede the rendering curve. Its finite shoulder rolls off highlights, and luminance scaling preserves hue. The combined Picture colour kernel includes a Black Point toe and Oklab Vibrance. Sharpening, spatial denoise and Definition scale their radii against a 2400-pixel detail reference.
+
+Posters use the shared preview decode path. Paused playback renders on demand, and the resident developed-RAW preview can be reused for subsequent grade changes. Prepared MOV files for MKV playback share a 10 GiB cache budget. An oversized active entry is eligible for eviction when another entry is requested.
+
+The video export watchdog reports the stalled phase when progress stops. The delivery path applies triangular dither immediately before 8-bit quantization, with a repeatable still seed and a changing video frame seed. Higher-bit-depth output bypasses this 8-bit dither.
+
 ## Timeline, layers, text, and delivery
 
 All edits remain attached to the workspace or media item. Crop and style masks use normalized source coordinates. Text uses normalized output canvas coordinates. Preview and export share the same render pipeline. Existing decisions load with an identity value for each new field.
