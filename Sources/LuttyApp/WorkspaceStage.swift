@@ -6,8 +6,10 @@ import SwiftUI
 /// tray (`WorkspaceTray`), which `WorkspaceView` draws once for every tab. Because every editing tab and Batch
 /// use this one view in the same place, switching between them keeps the Viewer, selection and playhead.
 ///
-/// Tab-specific content stays here rather than in the tray: Batch's filters above the canvas, and the Media tab's
-/// photo style carousel for stills below it. `WorkspaceSurface` lists which tabs use the stage.
+/// Tab-specific content stays here rather than in the tray. On Batch the stage is the work surface: the filters,
+/// a shorter preview of the current asset and the thumbnail browser (`BatchBrowser`) for choosing the files that
+/// Batch exports or runs a workflow on. The Media tab's photo style carousel for stills sits below the canvas.
+/// `WorkspaceSurface` lists which tabs use the stage.
 @MainActor
 struct WorkspaceStage: View {
     @ObservedObject var workspace: Workspace
@@ -15,23 +17,42 @@ struct WorkspaceStage: View {
     @Environment(\.workspaceStyleShelfHeight) private var styleShelfHeight
 
     var body: some View {
-        VStack(spacing: 0) {
-            if workspace.page == .batch && !workspace.previewFullscreen {
-                BatchToolbar(workspace: workspace)
+        GeometryReader { geometry in
+            let browsing = workspace.page == .batch && !workspace.previewFullscreen
+            VStack(spacing: 0) {
+                if browsing {
+                    BatchToolbar(workspace: workspace, compact: geometry.size.width < BatchToolbar.compactWidth)
+                }
+                // The canvas keeps its place in the hierarchy on every tab, so the Viewer survives tab switches.
+                // Batch shows it only for a current asset, at a height that leaves the browser most of the room.
+                if !browsing || workspace.selection != nil {
+                    previewCanvas
+                        .frame(maxWidth: .infinity,
+                               maxHeight: browsing ? Self.batchPreviewHeight(geometry.size.height) : .infinity)
+                        .accessibilityIdentifier("lutty.stage.preview")
+                }
+                if browsing {
+                    Rectangle().fill(LuttyTheme.divider).frame(height: 1).accessibilityHidden(true)
+                    BatchBrowser(workspace: workspace)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if styleShelfHeight > 0 {
+                    // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
+                    PhotoStyleCarousel(workspace: workspace)
+                        .frame(height: styleShelfHeight)
+                        .accessibilityIdentifier("lutty.stage.styleShelf")
+                }
             }
-            previewCanvas
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityIdentifier("lutty.stage.preview")
-            if styleShelfHeight > 0 {
-                // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
-                PhotoStyleCarousel(workspace: workspace)
-                    .frame(height: styleShelfHeight)
-                    .accessibilityIdentifier("lutty.stage.styleShelf")
-            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Preview")
+        .accessibilityLabel(workspace.page == .batch ? "Batch" : "Preview")
         .accessibilityIdentifier("lutty.stage")
+    }
+
+    /// The current asset's preview on Batch: about a third of the stage, so several rows of thumbnails stay in view.
+    private static func batchPreviewHeight(_ stage: CGFloat) -> CGFloat {
+        min(320, max(130, stage * 0.34))
     }
 
     private var previewCanvas: some View {

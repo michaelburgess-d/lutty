@@ -409,9 +409,15 @@ public enum ProductionExport {
                                   aspect: aspect, includeLocation: includeLocation, settings: settings, progress: progress)
     }
 
+    package struct Published: Sendable {
+        package let identity: UnifyFileIdentity
+        package let warnings: [String]
+    }
+
     package static func runVerified(source: URL, grade: Grade, destination: URL, preset: String, aspect: String,
                                     includeLocation: Bool, settings: [String: String],
-                                    progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> UnifyFileIdentity {
+                                    onStaged: (@Sendable (URL) async -> Void)? = nil,
+                                    progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Published {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
@@ -429,6 +435,7 @@ public enum ProductionExport {
         let encodeDestination = tools == nil ? staging : folder.url.appending(path: "encode.mp4")
         let engine = GradeEngine()
         let grade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
+        var warnings: [String] = []
         if configuration.isVideo {
             let video = try await ExportVideoSource(source, timeline: grade.timeline)
             let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
@@ -454,15 +461,16 @@ public enum ProductionExport {
                             boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio)
                     }
                 }
-                let audioTracks = try await video.write(
+                let write = try await video.write(
                     to: encodeDestination, in: folder, configuration: configuration, plan: plan,
                     grade: grade, engine: engine, loudness: loudness, includeLocation: includeLocation,
                     audioCalibration: &audioCalibration, progress: progress)
+                warnings = write.warnings
                 if let tools {
                     await progress?(.remuxing)
                     _ = try folder.verifiedFile(encodeDestination)
                     try folder.requireUnused(staging)
-                    try await MatroskaMedia.remux(encodeDestination, to: staging, plan: plan, audioTracks: audioTracks,
+                    try await MatroskaMedia.remux(encodeDestination, to: staging, plan: plan, audioTracks: write.audioTracks,
                                                   includeLocation: includeLocation, tools: tools) {
                         try folder.recordWritten(staging)
                     }
@@ -509,7 +517,12 @@ public enum ProductionExport {
         }
         let encoded = try folder.verifiedFile(staging)
         try Task.checkCancellation()
-        return try ExportPublication.publish(staging, expected: encoded.identity, to: destination)
+        if let onStaged {
+            await onStaged(staging)
+            try Task.checkCancellation()
+        }
+        let identity = try ExportPublication.publish(staging, expected: encoded.identity, to: destination)
+        return Published(identity: identity, warnings: warnings)
     }
 
     private static func outputSize(_ url: URL) throws -> Int64 {

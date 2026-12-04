@@ -2,6 +2,71 @@
 import CoreImage
 import Foundation
 
+/// Validates one storyboard's sources and options for a sequence of independently seekable posters.
+package struct UnifyPosterRenderer: Sendable {
+    private let configuration: UnifyCompositor.Configuration
+    private let queue: MediaReaderQueue
+
+    package init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine) async throws {
+        let queue = MediaReaderQueue("unify.poster")
+        configuration = try await Self.validate(sources: sources, plan: plan, options: options, engine: engine, on: queue)
+        self.queue = queue
+    }
+
+    private static func validate(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine,
+                                 on queue: isolated MediaReaderQueue) throws -> UnifyCompositor.Configuration {
+        try Task.checkCancellation()
+        return try .init(sources: sources, plan: plan, options: options, engine: engine)
+    }
+
+    package func poster(at seconds: Double, longEdge: CGFloat = 320) async throws -> CGImage? {
+        try await poster(at: seconds, longEdge: longEdge, on: queue)
+    }
+
+    private func poster(at seconds: Double, longEdge: CGFloat, on queue: isolated MediaReaderQueue) async throws -> CGImage? {
+        // Start the decoder at this seek, just as a standalone frame does, even if the preceding request
+        // used the same clip. Only validation is shared, so a failed read cannot taint the next poster.
+        let compositor = UnifyCompositor(configuration: configuration)
+        let image = try await compositor.frame(at: seconds, on: queue)
+        return Self.rasterize(image, longEdge: longEdge, engine: configuration.engine)
+    }
+
+    /// Cache keys use the same visual options and source revision data as the workspace's cached posters.
+    package static func cacheKeys(plan: UnifyPlan, options: UnifyOptions, sourceFingerprints: [Data]) -> [Data] {
+        var options = options
+        options.title = nil
+        options.endCard = nil
+        options.audio = .init()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let shared = (try? encoder.encode(options)) ?? Data()
+        return plan.segments.map { segment -> Data in
+            var normalized = segment
+            normalized.index = 0
+            normalized.start = 0
+            normalized.item = nil
+            normalized.backdropItem = nil
+            normalized.audio = nil
+            var key = (try? encoder.encode(normalized)) ?? Data()
+            key += shared
+            for item in [segment.item, segment.backdropItem].compactMap({ $0 }) where sourceFingerprints.indices.contains(item) {
+                key += sourceFingerprints[item]
+            }
+            return key
+        }
+    }
+
+    package static func rasterize(_ image: CIImage, longEdge: CGFloat, engine: GradeEngine) -> CGImage? {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return nil }
+        let scale = min(1, longEdge / max(extent.width, extent.height))
+        let scaled = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
+            .concatenating(CGAffineTransform(scaleX: scale, y: scale)))
+        let bounds = CGRect(x: 0, y: 0, width: (extent.width * scale).rounded(), height: (extent.height * scale).rounded())
+        return engine.context.createCGImage(scaled, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+    }
+}
+
 /// Builds canvas frames for a plan. Layers open lazily as segments become visible and are
 /// released when they end, so memory stays flat across long reels. Use from one task at a time.
 final class UnifyCompositor {
@@ -18,41 +83,74 @@ final class UnifyCompositor {
     private var active: [UnifyPlan.Segment] = []
     private var layers: [Int: UnifyLayer] = [:]
 
-    init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine) throws {
-        guard plan.width > 0, plan.height > 0, plan.frameCount > 0, !plan.segments.isEmpty else {
-            throw LuttyError.message("The Unify plan is empty.")
-        }
-        guard UnifyOptions.frameRates.contains(plan.fps), plan.duration.isFinite,
-              abs(plan.duration - Double(plan.frameCount) / Double(plan.fps)) < 1e-6 else {
-            throw LuttyError.message("The Unify plan has invalid timing. Plan the video again.")
-        }
-        for (index, segment) in plan.segments.enumerated() {
-            guard segment.index == index, segment.start.isFinite, segment.start >= 0,
-                  segment.duration.isFinite, segment.duration > 0, segment.end.isFinite,
-                  // The audio mixer converts these times and differences to sample positions.
-                  segment.end < Double(Int.max) / (UnifyAudioMixer.rate * 2),
-                  [segment.sourceStart, segment.sourceDuration].compactMap({ $0 }).allSatisfy({
-                      $0.isFinite && $0 >= 0 && $0 < Double(Int.max) / (UnifyAudioMixer.rate * 2)
-                  }) else {
-                throw LuttyError.message("The Unify plan has an invalid segment. Plan the video again.")
+    /// The validated inputs are immutable and can be used by independent frame decoders.
+    struct Configuration: Sendable {
+        let plan: UnifyPlan
+        let options: UnifyOptions
+        let sources: [UnifySource]
+        let engine: GradeEngine
+
+        init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine) throws {
+            guard plan.width > 0, plan.height > 0, plan.frameCount > 0, !plan.segments.isEmpty else {
+                throw LuttyError.message("The Unify plan is empty.")
             }
-            if let item = segment.item {
-                guard sources.indices.contains(item), segment.source.map({ $0 == sources[item].url.path }) ?? true else {
+            guard UnifyOptions.frameRates.contains(plan.fps), plan.duration.isFinite,
+                  abs(plan.duration - Double(plan.frameCount) / Double(plan.fps)) < 1e-6 else {
+                throw LuttyError.message("The Unify plan has invalid timing. Plan the video again.")
+            }
+            let observe = UnifyTimelineWork.observe
+            observe?(.validation)
+            for (index, segment) in plan.segments.enumerated() {
+                observe?(.validatedSegment)
+                guard segment.index == index, segment.start.isFinite, segment.start >= 0,
+                      segment.duration.isFinite, segment.duration > 0, segment.end.isFinite,
+                      // The audio mixer converts these times and differences to sample positions.
+                      segment.end < Double(Int.max) / (UnifyAudioMixer.rate * 2),
+                      [segment.sourceStart, segment.sourceDuration].compactMap({ $0 }).allSatisfy({
+                          $0.isFinite && $0 >= 0 && $0 < Double(Int.max) / (UnifyAudioMixer.rate * 2)
+                      }) else {
+                    throw LuttyError.message("The Unify plan has an invalid segment. Plan the video again.")
+                }
+                if let item = segment.item {
+                    guard sources.indices.contains(item), segment.source.map({ $0 == sources[item].url.path }) ?? true else {
+                        throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
+                    }
+                } else if segment.kind == .photo || segment.kind == .clip {
                     throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
                 }
-            } else if segment.kind == .photo || segment.kind == .clip {
-                throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
+                if let item = segment.backdropItem, !sources.indices.contains(item) {
+                    throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
+                }
             }
-            if let item = segment.backdropItem, !sources.indices.contains(item) {
-                throw LuttyError.message("The Unify plan does not match the sources. Plan the video again.")
-            }
+            self.plan = plan
+            self.options = options
+            self.sources = sources
+            self.engine = engine
         }
-        self.plan = plan
-        self.options = options
-        self.sources = sources
-        self.engine = engine
+    }
+
+    convenience init(sources: [UnifySource], plan: UnifyPlan, options: UnifyOptions, engine: GradeEngine) throws {
+        try self.init(configuration: Configuration(sources: sources, plan: plan, options: options, engine: engine))
+    }
+
+    init(configuration: Configuration) {
+        plan = configuration.plan
+        options = configuration.options
+        sources = configuration.sources
+        engine = configuration.engine
         canvas = CGRect(x: 0, y: 0, width: plan.width, height: plan.height)
         recipe = options.recipe
+    }
+
+    /// Compose a single seek using a fresh compositor, with the same clamping as the preview still.
+    func frame(at seconds: Double, on queue: isolated MediaReaderQueue) async throws -> CIImage {
+        try Task.checkCancellation()
+        let time = min(max(0, seconds), max(0, plan.duration - 1 / Double(plan.fps)))
+        try await prepare(at: time, on: queue)
+        try Task.checkCancellation()
+        let image = try image(at: time)
+        try Task.checkCancellation()
+        return image
     }
 
     /// Open the layers visible at `time` and release the others.

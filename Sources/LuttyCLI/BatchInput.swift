@@ -3,10 +3,6 @@ import Foundation
 import LuttyCore
 
 enum BatchInput {
-    private static let manifestByteLimit = 16 * 1024 * 1024
-    private static let jsonOptionByteLimit = 4 * 1024 * 1024
-    private static let readChunkSize = 64 * 1024
-
     static func paths(from value: String) throws -> [String] {
         try paths(from: value, interruptible: false)
     }
@@ -15,12 +11,12 @@ enum BatchInput {
         let (data, base): (Data, URL)
         let limitMessage = "The file manifest must be 16 MiB or smaller."
         if value == "-" {
-            data = try readBounded(from: FileHandle.standardInput, limit: manifestByteLimit, message: limitMessage,
+            data = try readBounded(from: FileHandle.standardInput, limit: BoundedInput.manifestByteLimit, message: limitMessage,
                                    interruptible: interruptible)
             base = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         } else {
             let manifest = URL(fileURLWithPath: WorkspaceState.path(value))
-            data = try readBounded(from: manifest, limit: manifestByteLimit, message: limitMessage)
+            data = try readBounded(from: manifest, limit: BoundedInput.manifestByteLimit, message: limitMessage)
             base = manifest.deletingLastPathComponent()
         }
         guard let text = String(data: data, encoding: .utf8) else {
@@ -51,7 +47,7 @@ enum BatchInput {
             throw CLIError.usage("Use either --\(name) or --\(name)-file.")
         }
         let url = URL(fileURLWithPath: WorkspaceState.path(file))
-        let data = try readBounded(from: url, limit: jsonOptionByteLimit,
+        let data = try readBounded(from: url, limit: BoundedInput.jsonOptionByteLimit,
                                    message: "--\(name)-file must be 4 MiB or smaller.")
         guard let text = String(data: data, encoding: .utf8) else {
             throw CLIError.usage("--\(name)-file must use UTF-8.")
@@ -60,9 +56,11 @@ enum BatchInput {
     }
 
     private static func readBounded(from url: URL, limit: Int, message: String) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        return try readBounded(from: handle, limit: limit, message: message)
+        do {
+            return try BoundedInput.readRegularFile(url, limit: limit, limitMessage: message)
+        } catch let invalid as BoundedInput.Invalid {
+            throw CLIError.usage(invalid.message)
+        }
     }
 
     private static func readBounded(from handle: FileHandle, limit: Int, message: String,
@@ -70,7 +68,7 @@ enum BatchInput {
         var data = Data()
         while data.count <= limit {
             let remaining = limit + 1 - data.count
-            let count = min(remaining, readChunkSize)
+            let count = min(remaining, BoundedInput.chunkSize)
             let chunk = if interruptible { try readAvailable(from: handle.fileDescriptor, count: count) }
                 else { try handle.read(upToCount: count) ?? Data() }
             guard !chunk.isEmpty else { break }

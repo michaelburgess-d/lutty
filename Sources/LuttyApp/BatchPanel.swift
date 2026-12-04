@@ -11,8 +11,9 @@ struct BatchPanel: View {
     }
 
     var body: some View {
-        Text("\(workspace.batchSelection.count) of \(workspace.media.count) selected")
+        Text("\(workspace.batchSelection.count) of \(workspace.media.count) in Batch")
             .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+        currentAsset
         PhotosImportControl(workspace: workspace, forBatch: true) {
             LuttyIconButton(title: "Select All", systemImage: "checklist") { workspace.batchSelection = Set(workspace.media) }
                 .disabled(workspace.media.isEmpty)
@@ -45,6 +46,30 @@ struct BatchPanel: View {
                     workspace.page = .export
                 }
             }
+        }
+    }
+
+    /// The asset in the preview and whether it is in the Batch, with the same toggle as its check in the browser.
+    @ViewBuilder
+    private var currentAsset: some View {
+        if let current = workspace.selection {
+            let member = workspace.batchSelection.contains(current)
+            HStack(spacing: 8) {
+                Image(systemName: "eye.fill").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(workspace.mediaTitle(current)).lineLimit(1).truncationMode(.middle)
+                    Text(member ? "Current, in Batch" : "Current, not in Batch")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                LuttyIconButton(title: member ? "Remove Current from Batch" : "Add Current to Batch",
+                                systemImage: member ? "minus.circle" : "plus.circle",
+                                detail: "Change whether the asset in the preview is in the Batch.") {
+                    workspace.toggleBatchMembership(current, visible: workspace.batchVisibleMedia, extends: false)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lutty.batch.current")
         }
     }
 

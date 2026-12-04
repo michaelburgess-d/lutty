@@ -139,7 +139,7 @@ struct ExportVideoSource {
     func write(to destination: URL, in staging: ExportStaging, configuration: ProductionExport.Configuration, plan: ProductionExport.Plan,
                grade: Grade, engine: GradeEngine, loudness: AudioEditing.LoudnessAnalysis?, includeLocation: Bool,
                audioCalibration: inout AudioCalibrationCache, stallTimeout: Duration = .seconds(45),
-               progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws -> Int {
+               progress: (@Sendable (ProductionExport.Progress) async -> Void)?) async throws -> (audioTracks: Int, warnings: [String]) {
         let isProRes = plan.codec.hasPrefix("prores")
         let decodeSettings = try await GradeEngine.videoPixelSettings(for: track, pixelFormat422: isProRes)
         let quickTime = destination.pathExtension == "mov"
@@ -185,6 +185,7 @@ struct ExportVideoSource {
         defer { videoReader.cancel() }
 
         var sound: [AudioPipe] = []
+        var warnings: [String] = []
         if configuration.id != "prototype", plan.audioMode != .none {
             let plans = try await audioPlans(for: plan, edits: grade.audio, truncated: truncated)
             for audioTrack in audio {
@@ -210,10 +211,16 @@ struct ExportVideoSource {
                     let calibrated = try await audioCalibration.resolve(trackID: audioTrack.trackID, key: key) {
                         let result = try await AudioCodecCeiling.calibrate(
                             trackPlan, track: audioTrack, asset: asset, edits: grade.audio, gain: gain,
-                            timeRange: range, boundaries: boundaries, stallTimeout: stallTimeout)
-                        return AudioCalibrationCache.Result(plan: result.plan, gain: result.gain)
+                            timeRange: range, boundaries: boundaries, in: staging, stallTimeout: stallTimeout)
+                        return AudioCalibrationCache.Result(plan: result.plan, gain: result.gain,
+                                                            loudnessShortfallLU: result.loudnessShortfallLU)
                     }
                     (trackPlan, gain) = (calibrated.plan, calibrated.gain)
+                    if let miss = calibrated.loudnessShortfallLU {
+                        let amount = abs(miss).formatted(.number.precision(.fractionLength(1)))
+                        let direction = miss > 0 ? "below" : "above"
+                        warnings.append("AAC audio track \(sound.count + 1) measured \(amount) LU \(direction) its loudness reference.")
+                    }
                 }
                 sound.append(try AudioPipe(route, edits: grade.audio, gain: gain,
                                            limiterCeilingDB: trackPlan.delivery.limiterCeilingDB))
@@ -328,7 +335,7 @@ struct ExportVideoSource {
             try await AudioCodecCeiling.verify(of: destination, expected: expected, timeout: stallTimeout,
                                                keeping: staging.holdForReadback())
         }
-        return sound.count
+        return (sound.count, warnings)
     }
 
     /// Omit an interval with no source media before adding writer inputs. A track expected to contain

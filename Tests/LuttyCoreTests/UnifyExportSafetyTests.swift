@@ -1311,7 +1311,7 @@ func unifyExclusiveCopyReportsFlushOrCloseFailureEvenWhenCancelled(failClose: Bo
     #expect(error.url == stage.target && error.errnoCode == EIO && error.localizedDescription == message)
     #expect(UnifyInterruption.classify(error, cancelRequested: true, destination: stage.target) == .failed(message))
     #expect(ExportJobOutcome.interrupted(by: error, cancelRequested: true, destination: stage.target)
-        == ExportJobOutcome(state: .failed, detail: message, remaining: nil, diskFull: false))
+        == ExportJobOutcome(state: .failed, detail: message, remaining: nil, diskFullVolume: nil))
     #expect(!stage.exists(stage.target) && !stage.exists(stage.sibling))
     stage.staging.finish()
     #expect(stage.hidden.isEmpty && stage.recoveries.isEmpty && stage.sentinelIntact())

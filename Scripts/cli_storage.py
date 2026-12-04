@@ -124,6 +124,33 @@ def queue_staging_space(cli, root):
             failed.pop("error")
             cli.workspace.write_text(json.dumps(stored))
 
+    assert cli.call("export", "wait", waiting["id"], "--seconds", "0")["status"] == "waiting"
+    marker = root / "retry-wait-opened"
+    environment = fault(library, "observe", cli.workspace)
+    args = [cli.binary, "--json", "--workspace", cli.workspace,
+            "export", "wait", waiting["id"], "--seconds", "5"]
+    process = None
+    try:
+        with hold_lock(cli.workspace, ".export-worker.lock"):
+            retry = cli.call("export", "retry", failed["id"])
+            process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       env=dict(os.environ, **environment, LUTTY_STORAGE_MARKER=str(marker)))
+            deadline = monotonic() + 2
+            while not marker.exists() and process.poll() is None and monotonic() < deadline:
+                sleep(0.01)
+            assert marker.exists(), "The waiter did not observe the queue during the retry."
+            # Give the waiter time to evaluate the snapshot while the retry is still held.
+            sleep(0.20)
+            assert process.poll() is None, "The waiter returned while a queued retry could release this job."
+        stdout, stderr = process.communicate(timeout=6)
+        assert process.returncode == 0, (stdout, stderr)
+        assert json.loads(stdout)["result"]["status"] == "done", stdout
+        assert state(cli)["state"]["jobs"][-1]["id"] == retry["id"]
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.communicate(timeout=3)
+
 
 def queue_wait_during_write(cli, root):
     root = root.resolve()

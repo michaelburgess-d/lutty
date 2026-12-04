@@ -154,47 +154,17 @@ struct Filmstrip: View {
     }
 
     private func activate(_ url: URL, role: TraySelectorRole, visible: [URL]) {
-        let modifiers = Self.clickModifiers()
+        let modifiers = MediaTileClick.modifiers()
         switch role {
         case .choose:
             workspace.chooseMedia(url, modifiers: modifiers)
         case .batchSelection:
             // A plain click previews the file; command toggles it and shift extends from the last toggled file,
-            // as in the old Batch grid. The check badge toggles without changing the preview.
-            if modifiers.contains(.shift) || modifiers.contains(.command) {
-                toggleBatch(url, visible: visible, extends: modifiers.contains(.shift))
-            } else {
-                workspace.chooseMedia(url, modifiers: [])
-            }
+            // as in Batch's thumbnail browser. The check badge toggles without changing the preview.
+            workspace.activateBatchItem(url, visible: visible, modifiers: modifiers)
         case .storyboardMembership:
             unify?.toggle(url)
         }
-    }
-
-    /// The modifiers of the click that activated a tile: the mouse event being handled carries the keys held when
-    /// it was made, while the global state is read at the moment the action runs and can miss a posted or quick
-    /// click. Keyboard and accessibility activation fall back to the keys held now.
-    @MainActor private static func clickModifiers() -> NSEvent.ModifierFlags {
-        let mouse: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
-                                             .otherMouseDown, .otherMouseUp]
-        let flags = if let event = NSApp.currentEvent, mouse.contains(event.type) {
-            event.modifierFlags
-        } else {
-            NSEvent.modifierFlags
-        }
-        return flags.intersection(.deviceIndependentFlagsMask)
-    }
-
-    private func toggleBatch(_ url: URL, visible: [URL], extends: Bool) {
-        if extends, let anchor = workspace.batchSelectionAnchor,
-           let a = visible.firstIndex(of: anchor), let b = visible.firstIndex(of: url) {
-            workspace.batchSelection.formUnion(visible[min(a, b)...max(a, b)])
-        } else if workspace.batchSelection.contains(url) {
-            workspace.batchSelection.remove(url)
-        } else {
-            workspace.batchSelection.insert(url)
-        }
-        workspace.batchSelectionAnchor = url
     }
 
     private func tile(_ url: URL, role: TraySelectorRole, visible: [URL], size: CGSize, compact: Bool) -> some View {
@@ -269,7 +239,9 @@ struct Filmstrip: View {
         case .choose:
             EmptyView()
         case .batchSelection:
-            Button { toggleBatch(url, visible: visible, extends: NSEvent.modifierFlags.contains(.shift)) } label: {
+            Button {
+                workspace.toggleBatchMembership(url, visible: visible, extends: MediaTileClick.modifiers().contains(.shift))
+            } label: {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(selected ? Color.accentColor : .white)

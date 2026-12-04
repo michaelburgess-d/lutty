@@ -13,6 +13,7 @@ from json import dumps, loads
 import math
 import os
 from pathlib import Path
+import shutil
 import shlex
 import selectors
 import signal
@@ -374,14 +375,90 @@ def cancel_during_analysis(cli, root):
                 process.communicate(timeout=5)
 
 
+def named_preparation_inputs(cli, root):
+    photo = root / "photo.png"
+    ffmpeg("-f", "lavfi", "-i", "color=c=white:s=64x36", "-frames:v", "1", photo)
+    manifest, options = root / "files.json", root / "options.json"
+    data = [(manifest, dumps([photo.name, photo.name])), (options, dumps({"style": "noir"}))]
+    for file, content in data:
+        regular = file.with_suffix(".regular")
+        regular.write_text(content)
+        file.symlink_to(regular.name)
+    named = cli.call("unify", "plan", "--files-from", manifest, "--options-file", options, without_workspace=True)
+    for stream in (dumps([str(photo)]), str(photo) + "\n", str(photo) + "\0"):
+        streamed = cli.call("unify", "plan", "--files-from", "-", "--options-file", options,
+                            stdin=stream, without_workspace=True)
+        assert streamed["inputs"] == named["inputs"] == [str(photo)]
+        assert streamed["options"] == named["options"] and named["options"]["style"] == "noir"
+
+    output = root / "fifo.mp4"
+    command = [cli.binary, "--json", "unify", "run", str(output), "--files-from", str(manifest),
+               "--options-file", str(options)]
+    for file, _ in data:
+        fifo = file.with_suffix(".fifo")
+        os.mkfifo(fifo)
+        regular = file.readlink()
+        file.unlink()
+        file.symlink_to(fifo.name)
+        try:
+            for idle_producer in (False, True):
+                # Keep the FIFO open without writing. A blocking implementation gets stuck on
+                # open without a producer, or on read with this idle producer.
+                handle = os.open(fifo, os.O_RDWR | os.O_NONBLOCK) if idle_producer else None
+                try:
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+                    envelope = loads(result.stdout)
+                    assert result.returncode == 2 and envelope["error"]["code"] == "E_USAGE", envelope
+                    assert "regular file" in envelope["error"]["message"] and str(file) in envelope["error"]["message"]
+                    assert not output.exists() and not list(root.glob(".lutty-*")), list(root.iterdir())
+                finally:
+                    if handle is not None:
+                        os.close(handle)
+        finally:
+            file.unlink()
+            file.symlink_to(regular)
+
+
+def cancel_during_tag_read(cli, root):
+    clips = [root / f"tag-{i}.mp4" for i in range(3)]
+    ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x36:r=12:d=1", "-c:v", "libx264", clips[0])
+    for clip in clips[1:]:
+        shutil.copyfile(clips[0], clip)
+    plan = cli.call("unify", "plan", *clips, without_workspace=True)
+    assert plan["inputs"] == list(map(str, clips))
+    for interrupt in (signal.SIGINT, signal.SIGTERM):
+        output = root / f"tag-cancel-{interrupt.name}.mp4"
+        command = [cli.binary, "--json", "unify", "run", str(output), *map(str, clips)]
+        env = dict(os.environ, LUTTY_TEST_UNIFY_TAG_READ_PAUSE="1")
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(process.stderr, selectors.EVENT_READ)
+                assert ready.select(timeout=10), "Unify did not enter the first cold tag read (requires a debug CLI)"
+                assert process.stderr.readline().strip() == f"Unify tag read paused for {clips[0].name}"
+            process.send_signal(interrupt)
+            stdout, stderr = process.communicate(timeout=5)
+            envelope = loads(stdout)
+            assert not stderr and process.returncode == 1 and envelope["error"]["code"] == "E_CANCELLED", (
+                process.returncode, envelope, stderr)
+            assert not output.exists() and not list(root.glob(".lutty-*")), list(root.iterdir())
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=5)
+
+
 def scenarios():
     return [
         ("unify-styles", styles), ("unify-plan-order-and-partial-options", plan_order_and_options),
         ("unify-invalid-options", invalid_options), ("unify-saved-grades", saved_grades),
         ("unify-frame", frame), ("unify-run-mixed-audio", run_with_audio), ("unify-beat-sync", beat_sync),
-        ("unify-cancel", cancel),
+        ("unify-cancel", cancel), ("unify-named-preparation-inputs", named_preparation_inputs),
     ] + ([("unify-cancel-during-analysis", cancel_during_analysis)]
-         if os.environ.get("LUTTY_TEST_UNIFY_ANALYSIS_PAUSE") == "1" else [])
+         if os.environ.get("LUTTY_TEST_UNIFY_ANALYSIS_PAUSE") == "1" else []) + (
+        [("unify-cancel-during-tag-read", cancel_during_tag_read)]
+        if os.environ.get("LUTTY_TEST_UNIFY_TAG_READ_PAUSE") == "1" else []
+    )
 
 
 def fixture(directory, binary):

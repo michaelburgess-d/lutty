@@ -21,6 +21,18 @@ public final class UnifyDraftStore: @unchecked Sendable {
         fileprivate let name: String
     }
 
+    /// The receipt failed and Lutty could not confirm removal of the rendered movie.
+    public struct AdoptionRecovery: LocalizedError, Sendable {
+        public let url: URL
+        fileprivate let receiptReason: String
+        fileprivate let cleanupReason: String
+
+        public var errorDescription: String? {
+            "Lutty could not record the draft: \(receiptReason). \(cleanupReason) "
+                + "Inspect the draft’s last verified location in Finder before removing anything: \(url.path)"
+        }
+    }
+
     public static let defaultRoot = FileManager.default.temporaryDirectory
         .appending(path: "Lutty Unify Drafts", directoryHint: .isDirectory)
     static let ownerName = ".owner"
@@ -78,22 +90,42 @@ public final class UnifyDraftStore: @unchecked Sendable {
     public func newDraftURL() -> URL { folder.appending(path: "\(UUID().uuidString).mp4") }
 
     /// Take ownership of the draft a render published at `url` with `identity`. Returns nil when the
-    /// path or identity does not match this store. Throws if the recovery ledger cannot record the draft.
+    /// path or identity does not match this store. If the receipt cannot be written, removes the confirmed
+    /// movie immediately or throws AdoptionRecovery with the location to inspect.
     public func adopt(_ url: URL, identity: UnifyFileIdentity) throws -> Draft? {
         try adopt(url, identity: identity, writeLedger: { Darwin.write($0, $1, $2) })
     }
 
     func adopt(_ url: URL, identity: UnifyFileIdentity,
+               removeFile: (Int32, String) -> Int32 = { unlinkat($0, $1, 0) },
                writeLedger: (Int32, UnsafeRawPointer, Int) -> Int) throws -> Draft? {
         let name = url.lastPathComponent
         guard url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
               Self.isDraftName(name) else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        guard owner >= 0, withFolder({ Self.regularFile(name, in: $0) == identity }) == true else { return nil }
-        try appendReceipt(name, identity: identity, writeLedger: writeLedger)
-        drafts[name] = identity
-        return Draft(url: folder.appending(path: name), identity: identity, name: name)
+        guard owner >= 0 else { return nil }
+        return try withFolder { directory -> Draft? in
+            guard Self.regularFile(name, in: directory) == identity else { return nil }
+            let draftURL = folder.appending(path: name)
+            do {
+                try appendReceipt(name, identity: identity, writeLedger: writeLedger)
+            } catch {
+                let cleanupReason: String
+                if Self.regularFile(name, in: directory) == identity {
+                    if removeFile(directory, name) == 0 { throw error }
+                    let code = errno
+                    cleanupReason = "Lutty could not remove the movie: \(String(cString: strerror(code)))."
+                } else {
+                    cleanupReason = "Lutty could not confirm the draft’s identity for cleanup."
+                }
+                throw AdoptionRecovery(url: draftURL,
+                                       receiptReason: UnifyInterruption.fileSystemReason(error) ?? error.localizedDescription,
+                                       cleanupReason: cleanupReason)
+            }
+            drafts[name] = identity
+            return Draft(url: draftURL, identity: identity, name: name)
+        } ?? nil
     }
 
     private func appendReceipt(_ name: String, identity: UnifyFileIdentity,
@@ -160,8 +192,9 @@ public final class UnifyDraftStore: @unchecked Sendable {
         owner = -1
     }
 
-    /// The message to show for a draft failure, without this machine's temporary paths.
+    /// The message to show for a draft failure. Include the private path when the user may need to recover a draft.
     public static func userMessage(for error: Error, root: URL = defaultRoot) -> String {
+        if let recovery = error as? AdoptionRecovery { return recovery.localizedDescription }
         let text = error.localizedDescription
         let escaped = NSRegularExpression.escapedPattern(for: root.standardizedFileURL.path)
         guard let pattern = try? NSRegularExpression(pattern: "(/private)?\(escaped)(/[^/\\s]*[^/\\s.,;:)])*") else { return text }
@@ -342,13 +375,13 @@ public final class UnifyDraftStore: @unchecked Sendable {
     }
 
     /// Runs `body` with a descriptor for this instance's folder, only while its path still opens that folder.
-    private func withFolder<T>(_ body: (Int32) -> T) -> T? {
+    private func withFolder<T>(_ body: (Int32) throws -> T) rethrows -> T? {
         let directory = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { return nil }
         defer { Darwin.close(directory) }
         var info = stat()
         guard fstat(directory, &info) == 0, UnifyFileIdentity(info) == identity else { return nil }
-        return body(directory)
+        return try body(directory)
     }
 
     private static func failure(_ code: Int32) -> LuttyError {

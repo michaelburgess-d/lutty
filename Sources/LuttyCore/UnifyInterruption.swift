@@ -28,6 +28,11 @@ public enum UnifyInterruption: Equatable, Sendable {
         // A publication step failed before it created anything; its message names the attempted location.
         if let failure = error as? UnifyPublicationFailure { return .failed(failure.localizedDescription) }
         if error is CancellationError { return .cancelled }
+        if ExportFailure.isDiskFull(error) {
+            let location = ExportFailure.path(forDiskFull: error) ?? destination
+            let subject = location.map { "Could not write to \($0.path)" } ?? "Could not save the video"
+            return .failed("\(subject): \(fileSystemReason(error) ?? error.localizedDescription)")
+        }
         if let reason = fileSystemReason(error) {
             let subject = destination.map { "Could not save \($0.lastPathComponent)" } ?? "Could not save the video"
             return .failed("\(subject): \(reason).")
@@ -97,33 +102,45 @@ public struct ExportJobOutcome: Equatable, Sendable {
     public let detail: String?
     /// Something from this attempt may remain here, and the user should check it before quitting.
     public let remaining: URL?
-    /// The destination ran out of space, so jobs waiting for that volume should pause.
-    public let diskFull: Bool
+    /// The scratch or destination volume that ran out of space.
+    package let diskFullVolume: String?
+    public var diskFull: Bool { diskFullVolume != nil }
 
-    public static let done = ExportJobOutcome(state: .done, detail: nil, remaining: nil, diskFull: false)
-    public static let cancelled = ExportJobOutcome(state: .cancelled, detail: nil, remaining: nil, diskFull: false)
+    public static let done = ExportJobOutcome(state: .done, detail: nil, remaining: nil, diskFullVolume: nil)
+    public static let cancelled = ExportJobOutcome(state: .cancelled, detail: nil, remaining: nil, diskFullVolume: nil)
 
     public static func interrupted(by error: Error, cancelRequested: Bool, destination: URL) -> ExportJobOutcome {
-        let diskFull = ExportFailure.isDiskFull(error)
-        switch UnifyInterruption.classify(error, cancelRequested: cancelRequested, destination: destination) {
+        interrupted(by: error, cancelRequested: cancelRequested, destination: destination, scratch: destination)
+    }
+
+    private static func interrupted(by error: Error, cancelRequested: Bool, destination: URL,
+                                    scratch: URL) -> ExportJobOutcome {
+        let diskFullVolume = ExportFailure.diskFullVolume(error, writing: scratch)
+        let location = diskFullVolume == nil ? destination : scratch
+        switch UnifyInterruption.classify(error, cancelRequested: cancelRequested, destination: location) {
         case .cancelled:
             return .cancelled
         case let .failed(message):
-            return ExportJobOutcome(state: .failed, detail: message, remaining: nil, diskFull: diskFull)
+            return ExportJobOutcome(state: .failed, detail: message, remaining: nil, diskFullVolume: diskFullVolume)
         case let .needsAttention(message, url):
             return ExportJobOutcome(state: .failed, detail: message, remaining: url.standardizedFileURL,
-                                    diskFull: diskFull)
+                                    diskFullVolume: diskFullVolume)
         }
     }
 
     /// Run one export job and report how it ended. Cancellation is read from the current task, which is
     /// the task the queue or the quit prompt cancels.
     public static func run(destination: URL, _ export: () async throws -> Void) async -> ExportJobOutcome {
+        await run(destination: destination, scratch: destination, export)
+    }
+
+    package static func run(destination: URL, scratch: URL,
+                            _ export: () async throws -> Void) async -> ExportJobOutcome {
         do {
             try await export()
             return .done
         } catch {
-            return interrupted(by: error, cancelRequested: Task.isCancelled, destination: destination)
+            return interrupted(by: error, cancelRequested: Task.isCancelled, destination: destination, scratch: scratch)
         }
     }
 }

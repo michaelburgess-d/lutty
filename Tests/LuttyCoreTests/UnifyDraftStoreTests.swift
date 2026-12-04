@@ -96,7 +96,7 @@ struct UnifyDraftStoreTests {
         #expect(!exists(draft))
     }
 
-    @Test func failedAppendAndLongLedgerPreserveUnrecordedFilesAcrossCleanup() throws {
+    @Test func failedAppendRemovesMovieAndLongLedgerPreservesUnknownEntries() throws {
         let root = try draftRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try UnifyDraftStore(root: root)
@@ -123,6 +123,7 @@ struct UnifyDraftStoreTests {
         }
         #expect(error.domain == NSPOSIXErrorDomain && error.code == Int(ENOSPC))
         #expect(try fd.seekToEnd() == offset)
+        #expect(!exists(failed))
 
         let recorded = store.newDraftURL()
         #expect(try store.adopt(recorded, identity: file(recorded)) != nil)
@@ -133,9 +134,70 @@ struct UnifyDraftStoreTests {
         try fd.write(contentsOf: Data(tail.utf8))
         store.releaseWithoutCleanup()
         #expect(UnifyDraftStore.removeAbandoned(in: root) == 1)
-        #expect(!exists(recorded) && exists(failed) && exists(unknown))
+        #expect(!exists(recorded) && !exists(failed) && exists(unknown))
         #expect(UnifyDraftStore.removeAbandoned(in: root) == 0)
-        #expect(exists(failed) && exists(unknown) && exists(ledger))
+        #expect(!exists(failed) && exists(unknown) && exists(ledger))
+    }
+
+    @Test func failedAppendPreservesReplacementAndReportsItsLastVerifiedLocation() throws {
+        let root = try draftRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try UnifyDraftStore(root: root)
+        let output = store.newDraftURL()
+        let identity = try file(output)
+        let moved = store.newDraftURL()
+        let replacement = store.newDraftURL()
+        let replacementID = try file(replacement, "replacement")
+        let unknown = store.folder.appending(path: "keep.txt")
+        let unknownID = try file(unknown, "unknown")
+
+        let recovery = try #require(throws: UnifyDraftStore.AdoptionRecovery.self) {
+            try store.adopt(output, identity: identity, removeFile: { _, _ in
+                Issue.record("Cleanup tried to remove a replacement")
+                return -1
+            }) { _, _, _ in
+                if Darwin.rename(output.path, moved.path) != 0 || Darwin.rename(replacement.path, output.path) != 0 {
+                    Issue.record("Could not substitute the replacement fixture")
+                }
+                errno = ENOSPC
+                return -1
+            }
+        }
+        #expect(recovery.url == output)
+        #expect(UnifyDraftStore.userMessage(for: recovery, root: root).contains(output.path))
+        store.releaseWithoutCleanup()
+        for _ in 0..<2 { #expect(UnifyDraftStore.removeAbandoned(in: root) == 0) }
+        try expectSurvivor(output, in: store.folder, identity: replacementID, bytes: "replacement")
+        try expectSurvivor(moved, in: store.folder, identity: identity, bytes: "movie")
+        try expectSurvivor(unknown, in: store.folder, identity: unknownID, bytes: "unknown")
+    }
+
+    @Test func failedAppendReportsTheMovieIfUnlinkFails() throws {
+        let root = try draftRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try UnifyDraftStore(root: root)
+        let output = store.newDraftURL()
+        let identity = try file(output)
+        var cleanupCalls = 0
+        let recovery = try #require(throws: UnifyDraftStore.AdoptionRecovery.self) {
+            try store.adopt(output, identity: identity, removeFile: { _, name in
+                cleanupCalls += 1
+                #expect(name == output.lastPathComponent)
+                errno = EACCES
+                return -1
+            }) { _, _, _ in
+                errno = ENOSPC
+                return -1
+            }
+        }
+        #expect(cleanupCalls == 1 && recovery.url == output)
+        let text = UnifyDraftStore.userMessage(for: recovery, root: root)
+        #expect(text.contains(String(cString: strerror(ENOSPC))))
+        #expect(text.contains(String(cString: strerror(EACCES))))
+        #expect(text.contains(output.path))
+        store.close()
+        for _ in 0..<2 { #expect(UnifyDraftStore.removeAbandoned(in: root) == 0) }
+        try expectSurvivor(output, in: store.folder, identity: identity, bytes: "movie")
     }
 
     @Test func unifyDraftStoreCloseRemovesItsDraftsAndEmptyFolder() throws {
@@ -318,7 +380,7 @@ struct UnifyInterruptionTests {
     @Test func unifyInterruptionKeepsAFileSystemReasonWhenCancelled() {
         let full = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC), userInfo: [NSFilePathErrorKey: destination.path])
         #expect(UnifyInterruption.classify(full, cancelRequested: true, destination: destination)
-            == .failed("Could not save Reel.mp4: \(String(cString: strerror(ENOSPC)))."))
+            == .failed("Could not write to \(destination.path): \(String(cString: strerror(ENOSPC)))"))
         let wrapped = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
                               userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))])
         #expect(UnifyInterruption.classify(wrapped, cancelRequested: false)

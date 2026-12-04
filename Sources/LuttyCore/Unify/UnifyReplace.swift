@@ -429,8 +429,7 @@ final class UnifyPrivateFolder: @unchecked Sendable {
     /// Remote volumes can synthesize file identities or report permissions they cannot enforce.
     /// Keep writer scratch local. ExFAT and other volumes ignoring ownership also need local staging.
     convenience init(beside destination: URL, prefix: String) throws {
-        let parent = destination.deletingLastPathComponent()
-        let stagingParent = Self.volumeEnforcesOwnership(parent) ? parent : FileManager.default.temporaryDirectory
+        let stagingParent = Self.stagingParent(beside: destination)
         guard Self.volumeEnforcesOwnership(stagingParent) else {
             throw ExportPublication.error(ENOTSUP, at: stagingParent)
         }
@@ -439,6 +438,11 @@ final class UnifyPrivateFolder: @unchecked Sendable {
             removeIfEmpty()
             throw ExportPublication.error(ENOTSUP, at: stagingParent)
         }
+    }
+
+    static func stagingParent(beside destination: URL) -> URL {
+        let parent = destination.deletingLastPathComponent()
+        return volumeEnforcesOwnership(parent) ? parent : FileManager.default.temporaryDirectory
     }
 
     private static func volumeEnforcesOwnership(_ url: URL) -> Bool {

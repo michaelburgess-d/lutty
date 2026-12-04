@@ -584,6 +584,8 @@ final class Workspace: ObservableObject {
     /// A batch whose recipe runs Auto Frame, while it is analysed and before its exports are queued.
     var exportPreparation: (id: UUID, task: Task<Void, Never>)?
     var pausedExportVolumes: Set<String> = []
+    var activeExportStorage: [UUID: ExportFailure.Storage] = [:]
+    var exportSpaceRetries: [UUID: Set<String>] = [:]
     @Published var duration = 0.0
     @Published var sourceDuration = 0.0 {
         didSet { refreshTimelineSegments() }

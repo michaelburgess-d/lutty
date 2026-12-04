@@ -24,6 +24,7 @@ enum ExportRunner {
             let grade = try recipe.decision.grade(library: (recipe.library ?? []).map { URL(fileURLWithPath: $0) })
             try staging.requireUnused(output)
             let identity: UnifyFileIdentity
+            var warnings: [String] = []
             if recipe.preset == "prototype", !grade.timeline.changesPlayback {
                 let render = Render()
                 let prepared = try await render.prepare(grade, source: job.file)
@@ -34,14 +35,18 @@ enum ExportRunner {
                     identity = try render.write(render.graded(frame, with: prepared), to: output.path)
                 }
             } else {
-                identity = try await ProductionExport.runVerified(source: source, grade: grade, destination: output,
-                                                                  preset: recipe.preset, aspect: recipe.aspect,
-                                                                  includeLocation: recipe.location == "include",
-                                                                  settings: recipe.settings)
+                let published = try await ProductionExport.runVerified(
+                    source: source, grade: grade, destination: output, preset: recipe.preset, aspect: recipe.aspect,
+                    includeLocation: recipe.location == "include", settings: recipe.settings)
+                identity = published.identity
+                warnings = published.warnings
             }
             try staging.recordWritten(output, expected: identity)
             let written = try staging.verifiedFile(output)
-            let metadata = ["locationPolicy": recipe.location, "actualBytes": String(written.size)]
+            var metadata = ["locationPolicy": recipe.location, "actualBytes": String(written.size)]
+            if !warnings.isEmpty {
+                metadata["audioLoudnessWarning"] = warnings.joined(separator: "\n")
+            }
             return .success(Output(metadata: metadata, identity: identity))
         } catch {
             return .failure(error)

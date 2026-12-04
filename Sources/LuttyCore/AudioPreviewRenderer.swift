@@ -99,9 +99,9 @@ final class AudioPreviewRenderer: @unchecked Sendable {
     }
 
     /// `maxFrames` is the largest slice the tap will ask for.
-    init(channels: Int, maxFrames: Int, latencyFrames: Int) {
+    init(channels: Int, maxFrames: Int, latencyFrames: Int, minimumLead: Int = 0) {
         self.channels = max(1, channels)
-        lead = 2 * max(1, maxFrames) + 2_048
+        lead = max(minimumLead, 2 * max(1, maxFrames) + 2_048)
         capacity = lead + 2 * max(1, maxFrames) + max(0, latencyFrames) + 8_192
         ring = .allocate(capacity: capacity * self.channels)
         ring.initialize(repeating: 0, count: capacity * self.channels)

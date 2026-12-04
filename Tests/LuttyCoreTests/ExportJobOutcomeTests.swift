@@ -65,7 +65,7 @@ struct ExportJobOutcomeTests {
             + "A file from this attempt may remain. Check \(scratch.destination.path)."
         #expect(outcome == ExportJobOutcome(state: .failed, detail: message,
                                             remaining: scratch.destination.standardizedFileURL,
-                                            diskFull: code == ENOSPC))
+                                            diskFullVolume: code == ENOSPC ? ExportFailure.volume(for: scratch.destination) : nil))
         #expect(try Data(contentsOf: scratch.destination) == bytes.prefix(4))
         #expect(try Data(contentsOf: scratch.source) == bytes)
     }
@@ -134,7 +134,7 @@ struct ExportJobOutcomeTests {
         }.value
         #expect(outcome == ExportJobOutcome(state: .failed,
                                             detail: "Could not save output.mp4: \(String(cString: strerror(EIO))).",
-                                            remaining: nil, diskFull: false))
+                                            remaining: nil, diskFullVolume: nil))
         #expect(!FileManager.default.fileExists(atPath: scratch.destination.path))
     }
 

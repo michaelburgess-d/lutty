@@ -22,6 +22,10 @@ final class GenerationWorkspace: ObservableObject {
     @Published private(set) var working = false
     @Published var message: String?
     @Published var quote: GenerationQuote?
+    /// The models chosen in Settings ▸ AI Generation for each group.
+    @Published private(set) var shelves: GenerationShelfChoices
+    /// The job whose output the main column previews. Nil shows the newest job.
+    @Published var selectedJobID: UUID?
 
     private let jobMonitor: BackgroundJobs
     private let defaults: UserDefaults
@@ -32,9 +36,13 @@ final class GenerationWorkspace: ObservableObject {
     private var submission: Task<Void, Never>?
     private var pending: [UUID: Task<Void, Never>] = [:]
 
-    /// Composer row order.
-    static let modes: [GenerationKind] = [.video, .image, .svg]
+    /// Composer output order. The app no longer creates SVG; the CLI and core still do, and saved SVG jobs stay
+    /// listed with their files.
+    static let modes: [GenerationKind] = [.video, .image]
     static let modePreference = "LuttyGenerationMode"
+
+    /// The composer output for a kind. A saved preference or capture argument of SVG opens Image.
+    static func composerKind(_ kind: GenerationKind) -> GenerationKind { kind == .svg ? .image : kind }
 
     enum CredentialSource: String {
         case disconnected, keychain, gopass
@@ -75,18 +83,29 @@ final class GenerationWorkspace: ObservableObject {
         self.defaults = defaults
         credentialSource = defaults.string(forKey: CredentialSource.preference)
             .flatMap(CredentialSource.init(rawValue:)) ?? .disconnected
-        let drafts: [GenerationKind: GenerationDraft] = [
-            .image: GenerationDraft(.image), .video: GenerationDraft(.video), .svg: GenerationDraft(.svg),
-        ]
-        let mode = defaults.string(forKey: Self.modePreference).flatMap(GenerationKind.init(rawValue:)) ?? .image
+        shelves = GenerationShelfChoices(defaults: defaults)
+        let drafts: [GenerationKind: GenerationDraft] = [.image: GenerationDraft(.image), .video: GenerationDraft(.video)]
+        // An earlier version saved SVG here. It opens Image and is overwritten the next time the output changes.
+        let mode = Self.composerKind(defaults.string(forKey: Self.modePreference)
+            .flatMap(GenerationKind.init(rawValue:)) ?? .image)
         self.drafts = drafts
         self.mode = mode
         activeDraft = drafts[mode]!
     }
 
-    func draft(_ kind: GenerationKind) -> GenerationDraft { drafts[kind]! }
+    func draft(_ kind: GenerationKind) -> GenerationDraft { drafts[Self.composerKind(kind)]! }
 
-    var cleanupDraft: GenerationDraft { cleanupTarget == .clip ? cleanupVideo : cleanupImage }
+    var cleanupDraft: GenerationDraft { cleanupDraft(for: cleanupTarget) }
+
+    func cleanupDraft(for target: CleanupTarget) -> GenerationDraft { target == .clip ? cleanupVideo : cleanupImage }
+
+    /// Every draft the page can show: the composer's outputs, then the Clean Up image and clip editors.
+    var allDrafts: [GenerationDraft] { Self.modes.map(draft) + [cleanupImage, cleanupVideo] }
+
+    /// The job the main column previews: the selected one, or the newest.
+    var selectedJob: GenerationJob? {
+        selectedJobID.flatMap { id in jobs.first { $0.id == id } } ?? jobs.first
+    }
 
     var canReview: Bool { canReview(activeDraft) }
 
@@ -94,8 +113,13 @@ final class GenerationWorkspace: ObservableObject {
         hasCredential && !working && draft.request(outputDirectory: nil) != nil
     }
 
+    /// Makes a draft the one Review Cost and the shortcuts act on. Leaving a draft cancels a cost review still
+    /// being prepared for it and drops its quote, so a sheet never opens for a request that is no longer shown.
     func activate(_ draft: GenerationDraft) {
-        if activeDraft !== draft { activeDraft = draft }
+        guard activeDraft !== draft else { return }
+        reviewTask?.cancel()
+        if reviewingDraft !== draft { quote = nil }
+        activeDraft = draft
     }
 
     func focusPrompt() { focusRequest += 1 }
@@ -103,6 +127,7 @@ final class GenerationWorkspace: ObservableObject {
     /// Switches the composer to another output. The prompt text moves with the switch so the single prompt box
     /// keeps showing what was typed; model, options and references stay with each mode.
     func selectMode(_ kind: GenerationKind, persist: Bool = true) {
+        let kind = Self.composerKind(kind)
         let previous = draft(mode)
         let next = draft(kind)
         if next !== previous, next.prompt != previous.prompt { next.prompt = previous.prompt }
@@ -297,8 +322,77 @@ final class GenerationWorkspace: ObservableObject {
     func loadModels(for draft: GenerationDraft, refresh: Bool = false) async {
         if service == nil { await open() }
         guard let service, !Task.isCancelled else { return }
-        do { try await draft.loadModels(using: service, refresh: refresh) }
+        do {
+            try await draft.loadModels(using: service, refresh: refresh) { catalog in
+                displayedModels(for: draft, catalog: catalog)
+            }
+        }
         catch { if self.service === service, !Task.isCancelled { report(error) } }
+    }
+
+    /// Lists every group's catalog for Settings ▸ AI Generation, one after another.
+    func loadShelfCatalogs(refresh: Bool = false) async {
+        for draft in allDrafts {
+            guard !Task.isCancelled else { return }
+            await loadModels(for: draft, refresh: refresh)
+        }
+    }
+
+    // MARK: Model shelves
+
+    func shelf(for draft: GenerationDraft) -> GenerationShelf { GenerationShelf.forDraft(draft) }
+
+    /// The models a draft offers, at most six: the group's chosen models this draft can use, or its defaults.
+    func displayedModels(for draft: GenerationDraft) -> [GenerationModel] {
+        displayedModels(for: draft, catalog: draft.catalog)
+    }
+
+    private func displayedModels(for draft: GenerationDraft, catalog: [GenerationModel]) -> [GenerationModel] {
+        GenerationShelfLayout.displayed(chosen: shelves.chosen(shelf(for: draft)), catalog: catalog,
+                                        defaultCount: defaultCount(for: draft))
+    }
+
+    private func defaultCount(for draft: GenerationDraft) -> Int {
+        guard draft.cleanup else { return GenerationShelf.limit }
+        return draft.kind == .video ? GenerationShelfLayout.cleanupClipDefault : GenerationShelfLayout.cleanupImageDefault
+    }
+
+    /// Every model listed for a group. Clean Up lists the image editors, then the clip editors.
+    func shelfCatalog(_ shelf: GenerationShelf) -> [GenerationModel] {
+        switch shelf {
+        case .video: draft(.video).catalog
+        case .image: draft(.image).catalog
+        case .cleanup: cleanupImage.catalog + cleanupVideo.catalog.filter { clip in
+            !cleanupImage.catalog.contains { $0.id == clip.id }
+        }
+        }
+    }
+
+    /// The IDs an Automatic group shows.
+    func defaultModelIDs(for shelf: GenerationShelf) -> [String] {
+        switch shelf {
+        case .video, .image:
+            return draft(shelf == .video ? .video : .image).catalog.prefix(GenerationShelf.limit).map(\.id)
+        case .cleanup:
+            let images = cleanupImage.catalog.prefix(GenerationShelfLayout.cleanupImageDefault).map(\.id)
+            let clips = cleanupVideo.catalog.prefix(GenerationShelfLayout.cleanupClipDefault).map(\.id)
+            return GenerationShelfChoices.sanitize(images + clips)
+        }
+    }
+
+    /// Saves a group's models, or returns it to Automatic with nil, and moves each affected draft off a model it
+    /// no longer shows.
+    func setShelf(_ shelf: GenerationShelf, models: [String]?) {
+        var updated = shelves
+        updated.set(shelf, models)
+        guard updated != shelves else { return }
+        shelves = updated
+        updated.save(to: defaults)
+        for draft in allDrafts where self.shelf(for: draft) == shelf {
+            let previous = draft.selectedModelID
+            draft.reconcileSelection(shown: displayedModels(for: draft))
+            if previous != draft.selectedModelID { invalidateQuote(for: draft) }
+        }
     }
 
     func loadDetails(for draft: GenerationDraft) async {
@@ -307,7 +401,9 @@ final class GenerationWorkspace: ObservableObject {
         catch { if self.service === service, !Task.isCancelled { report(error) } }
     }
 
-    func addReferences(_ files: [URL]) { addReferences(files, to: activeDraft) }
+    /// Adds references to the composer. Clean Up takes its one source from Media, so references added while it is
+    /// shown go to the composer's current output, which then becomes the visible task.
+    func addReferences(_ files: [URL]) { addReferences(files, to: activeDraft.cleanup ? draft(mode) : activeDraft) }
 
     func addReferences(_ files: [URL], to draft: GenerationDraft) {
         activate(draft)
@@ -364,6 +460,8 @@ final class GenerationWorkspace: ObservableObject {
                 let job = try await service.submit(reviewed, maxCostUSD: approved)
                 jobMonitor.useID(job.id, inPlaceOf: background)
                 await refreshJobs()
+                // The main column follows the new job, so its progress and then its output are what it shows.
+                if jobs.contains(where: { $0.id == job.id }) { selectedJobID = job.id }
                 guard self.service === service, !Task.isCancelled else {
                     finishMonitoring(job)
                     return
@@ -391,6 +489,7 @@ final class GenerationWorkspace: ObservableObject {
             let loaded = try await service.jobs()
             if self.service === service {
                 jobs = loaded
+                if let selected = selectedJobID, !loaded.contains(where: { $0.id == selected }) { selectedJobID = nil }
                 jobMonitor.keepRecent(loaded.prefix(24).map { job in
                     let (state, detail) = monitorState(for: job)
                     return BackgroundJob(id: job.id, title: "Generate \(job.kind.rawValue)", kind: .generation,

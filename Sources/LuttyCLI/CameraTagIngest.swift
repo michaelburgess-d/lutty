@@ -39,9 +39,10 @@ extension WorkspaceState {
 enum CameraTagIngest {
     /// Prepares the shared cache for commands that resolve defaults for files that may be outside the workspace
     /// (Unify sources, generation references): stored tags first, then the files' current tags.
-    static func prepare(_ files: [String], state: WorkspaceState?) async {
+    static func prepare(_ files: [String], state: WorkspaceState?,
+                        beforeRead: (@Sendable (URL) async throws -> Void)? = nil) async {
         state?.seedCameraLogTags()
         let candidates = files.filter { state?.inputFollowsCameraTag($0) ?? GradeEngine.isVideo(URL(fileURLWithPath: $0)) }
-        await PreviewMedia.CameraLogTags.shared.inspect(candidates.map { URL(fileURLWithPath: $0) })
+        await PreviewMedia.CameraLogTags.shared.inspect(candidates.map { URL(fileURLWithPath: $0) }, beforeRead: beforeRead)
     }
 }

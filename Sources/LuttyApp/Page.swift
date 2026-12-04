@@ -84,7 +84,7 @@ enum Page: String, CaseIterable {
         case .export: "Choose an output preset, framing, and destination for the current file."
         case .unify: "Turn many photos and videos into one finished video with a chosen style."
         case .batch: "Choose many files and export them all with one preset."
-        case .generation: "Generate images, videos, and vector artwork with OpenRouter."
+        case .generation: "Generate and clean up images and videos with OpenRouter."
         case .automation: "Automation. Record edits and build a workflow to repeat on other files."
         case .workflows: "Browse saved workflows and send one to Batch."
         case .settings: "Configure keyboard shortcuts, tooltips and appearance."

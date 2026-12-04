@@ -131,6 +131,9 @@ struct AppExportJob: Identifiable {
     /// Something an interrupted export may have left, shown on the row and before quitting.
     var remaining: URL?
     var actualBytes: Int64?
+    /// What the finished export reported, such as a measured AAC loudness miss. Only a done row has any; a failed
+    /// or cancelled attempt never publishes them.
+    var warnings: [String] = []
 }
 
 struct ExportPanel: View {
@@ -409,6 +412,13 @@ struct ExportPanel: View {
                 "Done · \($0.formatted(.byteCount(style: .file)))"
             } ?? job.status.rawValue.capitalized)
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+            if job.status == .done {
+                ForEach(job.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             switch job.status {
             case .waiting, .rendering:
                 LuttyIconButton(title: "Cancel Export", systemImage: "xmark", showsTitle: true) {

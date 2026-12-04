@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import Darwin
 import Foundation
 import os
 
@@ -312,6 +313,7 @@ struct AudioCalibrationCache {
     struct Result {
         let plan: AudioTrackPlan
         let gain: Double
+        let loudnessShortfallLU: Double?
     }
 
     private(set) var boundaryPlans: [CMPersistentTrackID: AudioEditing.BoundaryPlan] = [:]
@@ -382,7 +384,7 @@ enum AudioCodecCeiling {
     /// than `loudnessReachedLU`, positive when quieter.
     static func calibrate(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset, edits: AudioEdits,
                           gain: Double, timeRange: CMTimeRange?, boundaries: AudioEditing.BoundaryPlan,
-                          stallTimeout: Duration) async throws
+                          in staging: ExportStaging, stallTimeout: Duration) async throws
         -> (plan: AudioTrackPlan, gain: Double, loudnessShortfallLU: Double?) {
         guard plan.verifiesAAC else { return (plan, gain, nil) }
         let reference = try await loudnessReference(plan, track: track, asset: asset, edits: edits, gain: gain,
@@ -393,7 +395,7 @@ enum AudioCodecCeiling {
                                                loudnessShortfall: { shortfall = $0 }) { candidate, _ in
             try await measureCandidate(candidate.applied(to: plan).plan, track: track, asset: asset,
                                        edits: edits, gain: candidate.gain, timeRange: timeRange,
-                                       boundaries: boundaries, stallTimeout: stallTimeout)
+                                       boundaries: boundaries, in: staging, stallTimeout: stallTimeout)
         }
         guard let chosen else {
             throw LuttyError.message("The AAC encoder kept this audio above its \(plan.delivery.ceilingDB.formatted()) dBTP ceiling.")
@@ -550,9 +552,9 @@ enum AudioCodecCeiling {
     /// Encodes one candidate, measures it, and discards it before another candidate can start.
     private static func measureCandidate(_ plan: AudioTrackPlan, track: AVAssetTrack, asset: AVAsset,
                                          edits: AudioEdits, gain: Double, timeRange: CMTimeRange?,
-                                         boundaries: AudioEditing.BoundaryPlan,
+                                         boundaries: AudioEditing.BoundaryPlan, in staging: ExportStaging,
                                          stallTimeout: Duration) async throws -> (truePeakDB: Double, integratedLUFS: Double?) {
-        let scratch = try AudioCalibrationScratch()
+        let scratch = try AudioCalibrationScratch(in: staging)
         // AVFoundation objects and the immutable plan cross to this worker as a unit.
         let setup = UncheckedBox {
             let writer = try AVAssetWriter(outputURL: scratch.file, fileType: .m4a)
@@ -760,13 +762,17 @@ struct AudioWrittenTrack: Sendable {
 
 private final class AudioCalibrationScratch: Sendable {
     let directory: URL
+    private let stagingLease: ExportStaging.ReadLease
     private let discarded = OSAllocatedUnfairLock(initialState: false)
     var file: URL { directory.appending(path: "candidate.m4a") }
 
-    init() throws {
-        directory = FileManager.default.temporaryDirectory.appending(path: "lutty-audio-ceiling-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                attributes: [.posixPermissions: 0o700])
+    init(in staging: ExportStaging) throws {
+        // A stalled writer can outlive the export. Keep its parent until this scratch is removed.
+        stagingLease = staging.holdForReadback()
+        directory = staging.url.appending(path: "lutty-audio-ceiling-\(UUID().uuidString)", directoryHint: .isDirectory)
+        guard mkdir(directory.path, 0o700) == 0 else {
+            throw ExportPublication.error(errno, at: directory)
+        }
     }
 
     func discard() throws {

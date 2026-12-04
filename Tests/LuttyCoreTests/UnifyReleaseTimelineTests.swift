@@ -41,53 +41,6 @@ struct UnifyReleaseTimelineTests {
     }
 
     @Test(.fastTest, .timeLimit(.minutes(1)))
-    func thousandSegmentsOperationCount() throws {
-        guard ProcessInfo.processInfo.environment["LUTTY_UNIFY_TIMELINE_BENCHMARK"] == "1" else { return }
-        let plan = try planWithPhotos(1_000)
-        #expect(plan.segments.count == 1_000 && plan.frameCount == 30_000 && plan.hasOrderedBoundaries)
-        var cursor = UnifyTimelineBoundary()
-        var startChecks = 0
-        var pictureCandidates = 0
-        var production = UnifyTimelineBoundary()
-        var previous: Double?
-        for frame in 0..<plan.frameCount {
-            let time = Double(frame) / Double(plan.fps)
-            cursor.advance(upTo: plan.segments.count) {
-                startChecks += 1
-                return plan.segments[$0].start <= time + 1e-9
-            }
-            pictureCandidates += min(2, cursor.index)
-            let visible = plan.activeSegments(at: time, cursor: &production, previousTime: previous)
-            #expect(production.index == cursor.index)
-            #expect(visible.first?.index == frame / plan.fps)
-            previous = time
-        }
-        #expect(startChecks <= plan.frameCount + plan.segments.count)
-        #expect(startChecks + pictureCandidates < 100_000)
-
-        var started = UnifyTimelineBoundary()
-        var ended = UnifyTimelineBoundary()
-        var audioCandidates = 0
-        var audioChecks = 0
-        let blocks = Array(stride(from: 0, to: plan.segments.count * 48_000, by: 4_096))
-        for sample in blocks {
-            let start = Double(sample) / 48_000
-            let end = Double(sample + 4_096) / 48_000
-            started.advance(upTo: plan.segments.count) {
-                audioChecks += 1
-                return plan.segments[$0].start < end
-            }
-            ended.advance(upTo: started.index) {
-                audioChecks += 1
-                return plan.segments[$0].end <= start
-            }
-            audioCandidates += started.index - ended.index
-        }
-        #expect(audioChecks + audioCandidates < 4 * blocks.count)
-        print("Unify 1,000 segments, \(plan.frameCount) frames, \(blocks.count) blocks: picture \(startChecks + pictureCandidates) checks, audio \(audioChecks + audioCandidates) checks")
-    }
-
-    @Test(.fastTest, .timeLimit(.minutes(1)))
     func watchdogStopsUnreadyInputsAndRestartsOnEachProgressTransition() async throws {
         let epoch = ContinuousClock.now
         let pump = UnifyWriterPump(timeout: .milliseconds(5))

@@ -731,53 +731,45 @@ final class UnifyWorkspace: ObservableObject {
     private func renderThumbnails(_ prepared: Prepared) {
         thumbnailTask?.cancel()
         let engine = engine
-        var options = prepared.options
-        options.title = nil
-        options.endCard = nil
-        options.audio = .init()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        let shared = (try? encoder.encode(options)) ?? Data()
-        let keys = prepared.plan.segments.map { segment -> Data in
-            var normalized = segment
-            normalized.index = 0
-            normalized.start = 0
-            normalized.item = nil
-            normalized.backdropItem = nil
-            normalized.audio = nil
-            var key = (try? encoder.encode(normalized)) ?? Data()
-            key += shared
-            for item in [segment.item, segment.backdropItem].compactMap({ $0 }) where prepared.keys.indices.contains(item) {
-                key += prepared.keys[item].fingerprint
-            }
-            return key
-        }
+        let keys = UnifyPosterRenderer.cacheKeys(plan: prepared.plan, options: prepared.options,
+                                               sourceFingerprints: prepared.keys.map(\.fingerprint))
         var cached: [Int: CGImage] = [:]
         for (index, key) in keys.enumerated() { cached[index] = thumbnailCache[key] }
         thumbnails = cached
         thumbnailsSettled = false
+        let missing = prepared.plan.segments.filter { cached[$0.index] == nil }
         thumbnailTask = Task { [weak self] in
-            for segment in prepared.plan.segments where cached[segment.index] == nil {
+            defer {
+                if !Task.isCancelled, let self {
+                    self.thumbnailsSettled = true
+                    self.objectWillChange.send()
+                }
+            }
+            guard !missing.isEmpty, !Task.isCancelled else { return }
+            let renderer: UnifyPosterRenderer
+            do {
+                renderer = try await UnifyPosterRenderer(sources: prepared.sources, plan: prepared.plan,
+                                                        options: prepared.options, engine: engine)
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError), let self else { return }
+                self.noteFrameFailure(error, items: Self.itemIndices(missing), in: prepared)
+                return
+            }
+            for segment in missing {
                 guard !Task.isCancelled else { return }
                 let image: CGImage?
                 do {
-                    image = try await Self.frame(prepared.sources, prepared.plan, prepared.options,
-                                                 at: prepared.plan.posterTime(for: segment.index), longEdge: 320,
-                                                 engine: engine)
+                    image = try await renderer.poster(at: prepared.plan.posterTime(for: segment.index))
                 } catch {
-                    guard !Task.isCancelled, !(error is CancellationError), let self,
-                          self.prepared?.plan == prepared.plan else { continue }
+                    guard !Task.isCancelled, !(error is CancellationError), let self else { continue }
                     self.noteFrameFailure(error, items: Self.itemIndices([segment]), in: prepared)
                     continue
                 }
-                guard !Task.isCancelled, let self, self.prepared?.plan == prepared.plan, let image else { continue }
+                guard !Task.isCancelled, let self, let image else { continue }
                 if self.thumbnailCache.count > 400 { self.thumbnailCache.removeAll() }
                 self.thumbnailCache[keys[segment.index]] = image
                 self.thumbnails[segment.index] = image
             }
-            guard !Task.isCancelled, let self else { return }
-            self.thumbnailsSettled = true
-            self.objectWillChange.send()
         }
     }
 
@@ -885,7 +877,7 @@ final class UnifyWorkspace: ObservableObject {
                                                               options: prepared.options, to: output) { [weak self] fraction in
                     await self?.reportDraft(fraction, job: job)
                 }
-                guard let draft = try drafts.adopt(output, identity: rendered.identity) else {
+                guard let draft = try drafts.adopt(rendered.result.url, identity: rendered.identity) else {
                     throw LuttyError.message("The draft changed before it could be played. Render it again.")
                 }
                 produced = draft
@@ -908,13 +900,17 @@ final class UnifyWorkspace: ObservableObject {
                 // occupied name, and reports anything it kept; those stay untouched.
                 if let produced { store?.discard(produced) }
                 let message: String?
-                switch UnifyInterruption.classify(error, cancelRequested: Task.isCancelled || self.draftJob != job) {
-                case .cancelled:
-                    message = nil
-                case let .failed(reason):
-                    message = UnifyDraftStore.userMessage(for: LuttyError.message(reason))
-                case .needsAttention:
-                    message = "The draft could not be saved completely. Render it again."
+                if let recovery = error as? UnifyDraftStore.AdoptionRecovery {
+                    message = UnifyDraftStore.userMessage(for: recovery)
+                } else {
+                    switch UnifyInterruption.classify(error, cancelRequested: Task.isCancelled || self.draftJob != job) {
+                    case .cancelled:
+                        message = nil
+                    case let .failed(reason):
+                        message = UnifyDraftStore.userMessage(for: LuttyError.message(reason))
+                    case .needsAttention:
+                        message = "The draft could not be saved completely. Render it again."
+                    }
                 }
                 self.jobs.finish(job, state: message == nil ? .cancelled : .failed, detail: message)
                 if self.draftJob == job {

@@ -7,6 +7,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case keyboard = "Keyboard Shortcuts"
     case tools = "Tools"
     case appearance = "Appearance"
+    case generation = "AI Generation"
 
     var id: Self { self }
 
@@ -15,6 +16,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keyboard: "keyboard"
         case .tools: "wrench.and.screwdriver"
         case .appearance: "circle.lefthalf.filled"
+        case .generation: "sparkles"
         }
     }
 
@@ -23,6 +25,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 struct LuttySettingsPanel: View {
     @Binding var section: SettingsSection
     let paneWidth: CGFloat
+    /// Supplies the model catalogs and saved choices for AI Generation.
+    @ObservedObject var generation: GenerationWorkspace
+    /// False in capture sessions, which never list models from the network.
+    var loadsModels = true
     @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var model = Model()
     private static let shortcutRowHeight: CGFloat = 34
@@ -31,6 +37,7 @@ struct LuttySettingsPanel: View {
     @MainActor
     private final class Model: ObservableObject {
         @Published var search = ""
+        @Published var modelSearch = ""
         @Published var recording: ShortcutAction?
         @Published var physical = false
         @Published var message: String?
@@ -55,6 +62,9 @@ struct LuttySettingsPanel: View {
                 case .keyboard: keyboardGrid
                 case .tools: toolSettings
                 case .appearance: appearanceTheme
+                case .generation:
+                    GenerationModelSettingsPage(generation: generation, search: model.modelSearch,
+                                                loadsModels: loadsModels)
                 }
             }
         } inspector: {
@@ -70,6 +80,8 @@ struct LuttySettingsPanel: View {
                     FFmpegControls(settings: settings)
                 case .appearance:
                     appearanceControls
+                case .generation:
+                    GenerationModelSettingsControls(generation: generation, search: $model.modelSearch)
                 }
             }
         }

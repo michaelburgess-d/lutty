@@ -69,30 +69,41 @@ public struct UnifyCommit: Codable, Equatable, Sendable {
     }
 
     /// Write `files.json` and `options.json` into `folder`. With `replacing` false, an existing file is an error and
-    /// nothing is written over it.
-    public func write(to folder: URL, replacing: Bool = true) throws {
-        try write(to: folder, replacing: replacing, beforePublishing: { _ in })
+    /// nothing is written over it. Set `waitingForLock` to false for a prompt busy result.
+    public func write(to folder: URL, replacing: Bool = true, waitingForLock: Bool = true) throws {
+        try write(to: folder, replacing: replacing, waitingForLock: waitingForLock, beforePublishing: { _ in })
     }
 
-    func write(to folder: URL, replacing: Bool, beforePublishing: (URL) throws -> Void) throws {
+    func write(to folder: URL, replacing: Bool, waitingForLock: Bool = true,
+               beforePublishing: (URL) throws -> Void) throws {
         let (filesData, optionsData) = try encoded()
         try UnifyRecipeTransaction.write([(Self.filesName, filesData), (Self.optionsName, optionsData)],
-                                         in: folder, replacing: replacing, beforePublishing: beforePublishing)
+                                         in: folder, replacing: replacing, waitingForLock: waitingForLock,
+                                         beforePublishing: beforePublishing)
     }
 
     /// Read the two recipe files under the same shared lease as the CLI's manifest/options pair.
-    public static func read(from folder: URL) throws -> Self {
-        try withRecipeRead(in: folder) {
-            let paths = try JSONDecoder().decode([String].self, from: Data(contentsOf: folder.appending(path: filesName)))
-            let options = try decodeOptions(Data(contentsOf: folder.appending(path: optionsName)), base: folder)
+    public static func read(from folder: URL, waitingForLock: Bool = true) throws -> Self {
+        try withRecipeRead(in: folder, waitingForLock: waitingForLock) {
+            let manifest = try BoundedInput.readRegularFile(folder.appending(path: filesName),
+                                                            limit: BoundedInput.manifestByteLimit,
+                                                            limitMessage: "The file manifest must be 16 MiB or smaller.")
+            let settings = try BoundedInput.readRegularFile(folder.appending(path: optionsName),
+                                                            limit: BoundedInput.jsonOptionByteLimit,
+                                                            limitMessage: "The options file must be 4 MiB or smaller.")
+            let paths = try JSONDecoder().decode([String].self, from: manifest)
+            let options = try decodeOptions(settings, base: folder)
             try options.validate()
             let files = paths.map { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : folder.appending(path: $0) }
             return Self(files: files, options: options)
         }
     }
 
-    package static func withRecipeRead<T>(in folder: URL, _ read: () throws -> T) throws -> T {
-        try UnifyRecipeTransaction.withDirectory(folder, lock: LOCK_SH) { _ in try read() }
+    package static func withRecipeRead<T>(in folder: URL, waitingForLock: Bool = true,
+                                          _ read: () throws -> T) throws -> T {
+        try UnifyRecipeTransaction.withDirectory(folder, lock: LOCK_SH, waitingForLock: waitingForLock) { _ in
+            try read()
+        }
     }
 
     /// Decode partial options. Callers validate after applying any overrides of their own.

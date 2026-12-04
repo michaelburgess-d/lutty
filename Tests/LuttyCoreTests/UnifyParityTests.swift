@@ -1,7 +1,9 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import Darwin
 import Foundation
 import ImageIO
+import os
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
@@ -48,7 +50,8 @@ private func wav(_ url: URL, seconds: Double, sample: (Double) -> Float) throws 
 }
 
 /// A small H.264 clip with a solid picture and an AAC (or uncompressed float) stereo track.
-private func toneClip(_ url: URL, seconds: Double, pcm: Bool = false, audio: @escaping (Double) -> Float) async throws {
+private func toneClip(_ url: URL, seconds: Double, pcm: Bool = false, picture: ((Int) -> CIColor)? = nil,
+                      audio: @escaping (Double) -> Float) async throws {
     let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
         AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 96,
@@ -82,7 +85,7 @@ private func toneClip(_ url: URL, seconds: Double, pcm: Bool = false, audio: @es
             var buffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, try #require(adaptor.pixelBufferPool), &buffer)
             let pixels = try #require(buffer)
-            context.render(CIImage(color: CIColor(red: 0.4, green: 0.5, blue: 0.6))
+            context.render(CIImage(color: picture?(frame) ?? CIColor(red: 0.4, green: 0.5, blue: 0.6))
                 .cropped(to: CGRect(x: 0, y: 0, width: 160, height: 96)), to: pixels)
             #expect(adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)))
             frame += 1
@@ -571,4 +574,225 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
         #expect(actual == pixel(reference, x: 0.5, y: 0.5, engine: engine))
         #expect(actual.contains { $0 > 0.05 })
     }
+}
+
+
+private func posterBytes(_ image: CGImage) throws -> Data {
+    let rowBytes = image.width * 4
+    let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                         bytesPerRow: rowBytes, space: GradeEngine.sRGB,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    return Data(bytes: try #require(context.data), count: rowBytes * image.height)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPreparedPosterValidatesSourcesAndUsesNewOptions() async throws {
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let photo = folder.appending(path: "photo.png")
+    try bandedStill(photo, width: 64, height: 36, bands: [(1, 0, 0)])
+    let items = [UnifyItem(url: photo, kind: .photo, width: 64, height: 36)]
+    let sources = [UnifySource(url: photo)]
+    var options = draft(.slideshow)
+    options.styling = .keepEdits
+    var plan = try Unify.plan(items: items, options: options)
+    plan.width = 64
+    plan.height = 64
+    let engine = GradeEngine()
+    let time = plan.posterTime(for: 0)
+    let fill = try await UnifyPosterRenderer(sources: sources, plan: plan, options: options, engine: engine)
+    let stamp = try JSONEncoder().encode(#require(UnifyFileFingerprint.resolved(photo)))
+    let fillKeys = UnifyPosterRenderer.cacheKeys(plan: plan, options: options, sourceFingerprints: [stamp])
+    #expect(fillKeys == UnifyPosterRenderer.cacheKeys(plan: plan, options: options, sourceFingerprints: [stamp]))
+
+    options.framing = .fit
+    let fitKeys = UnifyPosterRenderer.cacheKeys(plan: plan, options: options, sourceFingerprints: [stamp])
+    #expect(fillKeys != fitKeys)
+    let fit = try await UnifyPosterRenderer(sources: sources, plan: plan, options: options, engine: engine)
+    let full = try await Unify.frame(sources: sources, plan: plan, options: options, at: time, engine: engine)
+    let expected = try #require(UnifyPosterRenderer.rasterize(full, longEdge: 320, engine: engine))
+    let fitImage = try #require(try await fit.poster(at: time))
+    let fillImage = try #require(try await fill.poster(at: time))
+    #expect(try posterBytes(fitImage) == posterBytes(expected))
+    #expect(try posterBytes(fillImage) != posterBytes(fitImage))
+
+    // Even an existing file at a different path cannot be used for this segment.
+    let wrongPhoto = folder.appending(path: "other.png")
+    try bandedStill(wrongPhoto, width: 64, height: 36, bands: [(0, 0, 1)])
+    let mismatch = try await #require(throws: LuttyError.self) {
+        try await UnifyPosterRenderer(sources: [UnifySource(url: wrongPhoto)], plan: plan, options: options, engine: engine)
+    }
+    #expect(mismatch.localizedDescription.contains("does not match the sources"))
+
+    // Replacing a source at the same path must miss the workspace's poster cache.
+    try FileManager.default.removeItem(at: photo)
+    try FileManager.default.moveItem(at: wrongPhoto, to: photo)
+    let replacementStamp = try JSONEncoder().encode(#require(UnifyFileFingerprint.resolved(photo)))
+    #expect(fitKeys != UnifyPosterRenderer.cacheKeys(plan: plan, options: options, sourceFingerprints: [replacementStamp]))
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyPreparedPosterMatchesFreshClipSeeks() async throws {
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let clip = folder.appending(path: "seek.mov")
+    try await toneClip(clip, seconds: 1, pcm: true, picture: { frame in
+        frame < 15 ? CIColor(red: 1, green: 0, blue: 0) : CIColor(red: 0, green: 0, blue: 1)
+    }) { _ in 0 }
+    var options = draft(.slideshow)
+    options.styling = .keepEdits
+    let item = UnifyItem(url: clip, kind: .clip, width: 160, height: 96, duration: 1, fps: 30, hasAudio: true)
+    var plan = try Unify.plan(items: [item], options: options)
+    plan.width = 64
+    plan.height = 36
+    let sources = [UnifySource(url: clip)]
+    let engine = GradeEngine()
+    let renderer = try await UnifyPosterRenderer(sources: sources, plan: plan, options: options, engine: engine)
+    var actual: [Data] = []
+    for time in [0.75, 0.15, 0.5, 0.15, 0.99, 0.02] {
+        let rendered = try #require(try await renderer.poster(at: time))
+        let single = try await Unify.frame(sources: sources, plan: plan, options: options, at: time, engine: engine)
+        let expected = try #require(UnifyPosterRenderer.rasterize(single, longEdge: 320, engine: engine))
+        let bytes = try posterBytes(rendered)
+        #expect(bytes == (try posterBytes(expected)))
+        actual.append(bytes)
+    }
+    #expect(actual[0] != actual[1], "The fixture must show different pixels on a backward seek")
+    #expect(actual[1] == actual[3])
+}
+
+@Test(.fastTest, .timeLimit(.minutes(4))) func unifyThousandUncachedPostersCountProductionWork() async throws {
+    guard ProcessInfo.processInfo.environment["LUTTY_UNIFY_TIMELINE_BENCHMARK"] == "1" else { return }
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let photo = folder.appending(path: "photo.png")
+    try bandedStill(photo, width: 64, height: 36, bands: [(1, 0, 0)])
+    let item = UnifyItem(url: photo, kind: .photo, width: 64, height: 36)
+    var options = draft(.slideshow)
+    options.styling = .keepEdits
+    options.photoSeconds = 1
+    options.transition = .cut
+    var plan = try Unify.plan(items: Array(repeating: item, count: 1_000), options: options)
+    plan.width = 64
+    plan.height = 36
+    // Reuse one source file without changing the number of segment validations or poster requests.
+    plan.segments = plan.segments.map { segment in
+        var result = segment
+        result.item = 0
+        return result
+    }
+    try #require(plan.segments.count == 1_000 && plan.hasOrderedBoundaries)
+    let counts = OSAllocatedUnfairLock(initialState: (validations: 0, segments: 0, probes: 0, candidates: 0))
+    let sources = [UnifySource(url: photo)]
+    let engine = GradeEngine()
+    let seeks = plan.segments.indices.map { plan.posterTime(for: $0) }
+        + [899.2, 1.25, 735.125, 0.25, 500.625, 10.5]
+    try await UnifyTimelineWork.$observe.withValue({ event in
+        counts.withLock { work in
+            switch event {
+            case .validation: work.validations += 1
+            case .validatedSegment: work.segments += 1
+            case let .pictureBoundaryProbes(count): work.probes += count
+            case let .pictureCandidates(count): work.candidates += count
+            case .advance: break
+            }
+        }
+    }) {
+        let renderer = try await UnifyPosterRenderer(sources: sources, plan: plan, options: options, engine: engine)
+        for time in seeks {
+            let image = try await renderer.poster(at: time)
+            try #require(image?.width == 64 && image?.height == 36)
+        }
+    }
+    let work = counts.withLock { $0 }
+    #expect(work.validations == 1 && work.segments == 1_000)
+    #expect(work.candidates >= seeks.count && work.candidates <= 2 * seeks.count)
+    #expect(work.probes > 0 && work.probes <= 11 * seeks.count)
+    print("Unify \(seeks.count) uncached posters: \(work.validations) validation, \(work.segments) segments, \(work.probes) boundary probes, \(work.candidates) picture candidates")
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(4))) func unifyThousandClipMixCountsProductionWindows() async throws {
+    guard ProcessInfo.processInfo.environment["LUTTY_UNIFY_TIMELINE_BENCHMARK"] == "1" else { return }
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let clip = folder.appending(path: "mix.mov")
+    try await toneClip(clip, seconds: 1, pcm: true) { Float(0.15 * sin($0 * 440 * 2 * .pi)) }
+    var options = draft(.slideshow)
+    options.audio.clipAudio = .keep
+    options.audio.normalize = false
+    options.audio.noiseReduction = 0
+    options.transition = .cut
+    let item = UnifyItem(url: clip, kind: .clip, width: 160, height: 96, duration: 1, fps: 30, hasAudio: true)
+    var plan = try Unify.plan(items: [item], options: options)
+    let template = try #require(plan.segments.first)
+    let count = 1_000
+    let step = 1 / Double(plan.fps)
+    plan.segments = (0..<count).map { index in
+        var segment = template
+        segment.index = index
+        segment.start = Double(index) * step
+        segment.duration = step
+        segment.sourceDuration = step
+        return segment
+    }
+    plan.frameCount = count
+    plan.duration = Double(count) * step
+    try #require(plan.hasOrderedBoundaries && template.playsAudio)
+    let mixer = try await UnifyAudioMixer(sources: [UnifySource(url: clip)], plan: plan, options: options, progress: nil)
+    let advances = OSAllocatedUnfairLock(initialState: [(index: Int, probes: Int)]())
+    var blocks = 0
+    var samples = 0
+    var hasSignal = false
+    try UnifyTimelineWork.$observe.withValue({ event in
+        if case let .advance(index, probes) = event {
+            advances.withLock { $0.append((index, probes)) }
+        }
+    }) {
+        while let chunk = try mixer.next() {
+            blocks += 1
+            samples += chunk.count
+            hasSignal = hasSignal || chunk.contains { abs($0) > 0.02 }
+        }
+    }
+    let windows = advances.withLock { $0 }
+    // Each actual mix pass advances its start and end boundaries in this order. A soundtrack is absent,
+    // so the two ducking cursors make no calls. The first pass primes the limiter.
+    try #require(windows.count == 2 * (blocks + 1))
+    #expect(windows[windows.count - 2].index == count)
+    var candidates = 0
+    for index in stride(from: 0, to: windows.count, by: 2) {
+        let width = windows[index].index - windows[index + 1].index
+        #expect((0...5).contains(width))
+        candidates += width
+    }
+    let probes = windows.reduce(0) { $0 + $1.probes }
+    #expect(probes <= 2 * count + windows.count)
+    #expect(candidates >= count && candidates <= 5 * (blocks + 1))
+    #expect(hasSignal && samples == mixer.totalFrames * 2)
+    print("Unify \(count) clip segments, \(blocks) output blocks: \(probes) mix boundary probes, \(candidates) clip candidates")
+}
+
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyVerifiedDraftIsRemovedWhenAdoptionCannotAppend() async throws {
+    let folder = try scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let photo = folder.appending(path: "photo.png")
+    try bandedStill(photo, width: 64, height: 36, bands: [(1, 0, 0)])
+    var options = draft(.slideshow)
+    options.photoSeconds = 1
+    let item = UnifyItem(url: photo, kind: .photo, width: 64, height: 36)
+    var plan = try Unify.plan(items: [item], options: options)
+    plan.width = 64
+    plan.height = 36
+    let store = try UnifyDraftStore(root: folder.appending(path: "drafts"))
+    let output = store.newDraftURL()
+    let rendered = try await Unify.renderVerified(sources: [UnifySource(url: photo)], plan: plan, options: options,
+                                                  to: output)
+    #expect(UnifyFileIdentity.regularFile(at: output) == rendered.identity)
+    let error = try #require(throws: NSError.self) {
+        try store.adopt(rendered.result.url, identity: rendered.identity) { _, _, _ in
+            errno = ENOSPC
+            return -1
+        }
+    }
+    #expect(error.domain == NSPOSIXErrorDomain && error.code == Int(ENOSPC))
+    #expect(!FileManager.default.fileExists(atPath: output.path))
 }

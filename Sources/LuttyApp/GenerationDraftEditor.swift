@@ -2,16 +2,17 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The full editor for one draft: model catalog, options, prompt and cost review. Clean Up uses it directly.
-/// The generation composer builds the same parts around one shared prompt and three model rows.
+/// The full editor for one draft in the inspector: the shown models, their options, the prompt and cost review.
+/// Clean Up uses it directly; the composer builds the same parts around its Video and Image outputs.
 struct GenerationDraftEditor: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
+    var chooseModels: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            GenerationModelCatalog(workspace: workspace, model: model, draft: draft)
+        VStack(alignment: .leading, spacing: 12) {
+            GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft, chooseModels: chooseModels)
             GenerationModelOptions(draft: draft)
             GenerationPromptField(workspace: workspace, model: model, draft: draft)
             if !draft.cleanup { GenerationReferences(workspace: workspace, model: model, draft: draft) }
@@ -52,115 +53,15 @@ private struct GenerationDraftTasks: ViewModifier {
     }
 }
 
-struct GenerationModelCatalog: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var model: GenerationWorkspace
-    @ObservedObject var draft: GenerationDraft
-
-    var body: some View {
-        let available = draft.catalog.matching(draft.search)
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                TextField("Search models", text: $draft.search)
-                    .font(LuttyTheme.bodyFont)
-                    .frame(maxWidth: 290)
-                LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise") {
-                    Task { await model.loadModels(for: draft, refresh: true) }
-                }
-                .disabled(draft.loading)
-            }
-            if draft.loading && available.isEmpty {
-                ProgressView("Loading models").controlSize(.small)
-            } else if available.isEmpty {
-                Text(GenerationModelTiles.emptyMessage(for: draft))
-                    .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
-            } else {
-                GenerationModelTiles(model: model, draft: draft, models: available, active: true)
-                    .accessibilityLabel("\(draft.cleanup ? "Cleanup" : draft.kind.title) models")
-            }
-        }
-        .task(id: model.catalogRevision) { if !workspace.isCaptureSession { await model.loadModels(for: draft) } }
-    }
-}
-
-/// A horizontal row of model tiles for one draft.
-struct GenerationModelTiles: View {
-    @ObservedObject var model: GenerationWorkspace
-    @ObservedObject var draft: GenerationDraft
-    let models: [GenerationModel]
-    /// Only the active draft's selection is drawn as selected, so the page shows one chosen model at a time.
-    let active: Bool
-    var compact = false
-    var choose: (() -> Void)?
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: compact ? 6 : 8) {
-                ForEach(models) { entry in tile(entry) }
-            }
-        }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .frame(height: compact ? 60 : 78)
-    }
-
-    static func emptyMessage(for draft: GenerationDraft) -> String {
-        if !draft.search.isEmpty { return "No matching models." }
-        // OpenRouter lists models without a key, so an empty list after loading means the list could not be read
-        // or holds nothing for this output, not that a key is missing. The key is needed to review costs; the
-        // page's banner and the Review Cost reason say so.
-        if draft.cleanup { return "No compatible editing model is listed. Refresh Models to try again." }
-        return "No \(draft.kind.title) models are listed. Refresh Models to try again."
-    }
-
-    private func tile(_ entry: GenerationModel) -> some View {
-        let chosen = entry.id == draft.selectedModelID
-        let selected = chosen && active
-        let text = entry.tileText
-        return Button {
-            choose?()
-            model.activate(draft)
-            draft.selectModel(entry.id)
-        } label: {
-            VStack(spacing: compact ? 2 : 3) {
-                Image(systemName: entry.symbol).font(.system(size: compact ? 13 : 15, weight: .medium))
-                    .foregroundStyle(chosen ? LuttyTheme.accent : LuttyTheme.secondary)
-                Text(text.title)
-                    .font(LuttyTheme.bodyFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                if !text.subtitle.isEmpty {
-                    Text(text.subtitle)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(compact ? 1 : 2)
-                }
-            }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 5)
-            .frame(width: compact ? 116 : 132, height: compact ? 59 : 77)
-            .background { LuttyTheme.optionSurface(selected: selected) }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(entry.name)
-        .accessibilityValue(chosen ? (active ? "Selected" : "Chosen for \(draft.kind.title)") : "")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .optionTooltip(entry.name, detail: entry.description.isEmpty ? entry.id : String(entry.description.prefix(240)))
-    }
-}
-
 struct GenerationModelOptions: View {
     @ObservedObject var draft: GenerationDraft
-    /// Identifies the section for `ScrollViewReader`, so the composer's Model Options button can reveal it.
-    var scrollID: String?
-
     var body: some View {
+        // Directly below the model grid, so opening it never needs a scroll to find it.
         if let details = draft.details, Self.available(for: draft) {
-            let section = InspectorSection(title: "Model Options", symbol: "slider.horizontal.3",
-                                           expanded: $draft.optionsExpanded) {
+            InspectorSection(title: "Model Options", symbol: "slider.horizontal.3", expanded: $draft.optionsExpanded) {
                 options(details)
             }
-            if let scrollID { section.id(scrollID) } else { section }
+            .accessibilityIdentifier("lutty.generation.modelOptions")
         }
     }
 
@@ -177,7 +78,8 @@ struct GenerationModelOptions: View {
             if details.providers.count > 1 {
                 picker("Provider", selection: $draft.provider, values: details.providers)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), alignment: .leading)], alignment: .leading, spacing: 9) {
+            // One column in the inspector; two when it is wide enough.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading, spacing: 9) {
                 if !details.resolutions.isEmpty { picker("Resolution", selection: $draft.resolution, values: details.resolutions) }
                 if !details.aspectRatios.isEmpty { picker("Aspect ratio", selection: $draft.aspectRatio, values: details.aspectRatios) }
                 if !details.qualities.isEmpty { picker("Quality", selection: $draft.quality, values: details.qualities) }
@@ -260,13 +162,15 @@ extension GenerationPromptField {
         return switch draft.kind {
         case .video: "Describe the video: subject, setting, camera movement and mood."
         case .image: "Describe the image: subject, setting, lighting and style."
-        case .svg: "Describe the artwork: shapes, colours and style."
+        // The app no longer creates SVG; a draft is never SVG, but the kind stays for the CLI and saved jobs.
+        case .svg: "Describe the image: subject, setting, lighting and style."
         }
     }
 }
 
-/// The current mode's reference files as one compact strip: a header with the count and add actions, then a
-/// row of file chips with their role and remove buttons. It lives in `GenerationActionBar`, so it stays short.
+/// The current output's reference files as one compact block for the narrow inspector: a header with the count
+/// and add actions, the reason Use Selected Media is unavailable, a row of file chips with their role and remove
+/// buttons, then Strip Metadata.
 struct GenerationReferences: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
@@ -290,15 +194,18 @@ struct GenerationReferences: View {
                 count: draft.references.count, limit: details.maximumReferences, output: draft.kind.title)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    // Each mode keeps its own references; the title says which mode these belong to.
+                    // Each output keeps its own references; the title says which output these belong to.
                     Text(draft.cleanup ? "References" : "\(draft.kind.title) References").font(LuttyTheme.sectionFont)
+                        .lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
                     if details.maximumReferences > 0 {
                         Text("\(draft.references.count) of \(details.maximumReferences)")
                             .font(LuttyTheme.secondaryFont.monospacedDigit())
                             .foregroundStyle(draft.references.count > details.maximumReferences ? .orange : LuttyTheme.secondary)
+                            .fixedSize()
                             .accessibilityLabel("\(draft.references.count) of \(details.maximumReferences) references")
                     }
+                    Spacer(minLength: 4)
                     if details.maximumReferences > 0 {
                         LuttyIconButton(title: "Choose Reference Files", systemImage: "paperclip") {
                             model.activate(draft)
@@ -312,23 +219,17 @@ struct GenerationReferences: View {
                         }
                         .disabled(useSelectedBlocker != nil)
                         .accessibilityHint(useSelectedBlocker ?? "")
-                        // The count already shows a full strip; a selected clip or no selection says why here.
-                        if let useSelectedBlocker, draft.references.count < details.maximumReferences {
-                            Text(useSelectedBlocker)
-                                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                                .lineLimit(1).truncationMode(.tail)
-                                .help(useSelectedBlocker)
-                                .accessibilityHidden(true)
-                        }
                     }
-                    Spacer(minLength: 0)
-                    if !draft.references.isEmpty, details.maximumReferences > 0 {
-                        Toggle("Strip Metadata", isOn: $draft.stripMetadata)
-                            .font(LuttyTheme.secondaryFont)
-                            .fixedSize()
-                            .accessibilityLabel("Strip reference metadata before upload")
-                            .optionTooltip("Strip Metadata", detail: "Remove location, camera and other metadata from reference files before upload.")
-                    }
+                }
+                // The count already shows a full strip; a selected clip or no selection says why here.
+                if details.maximumReferences > 0, let useSelectedBlocker,
+                   draft.references.count < details.maximumReferences {
+                    Text(useSelectedBlocker)
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(2).truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(useSelectedBlocker)
+                        .accessibilityHidden(true)
                 }
                 if draft.references.count > details.maximumReferences {
                     Text("Remove references to meet this model’s limit of \(details.maximumReferences).")
@@ -349,6 +250,13 @@ struct GenerationReferences: View {
                     .scrollIndicators(.never)
                     .accessibilityLabel("Reference files")
                 }
+                if !draft.references.isEmpty, details.maximumReferences > 0 {
+                    Toggle("Strip Metadata", isOn: $draft.stripMetadata)
+                        .font(LuttyTheme.secondaryFont)
+                        .fixedSize()
+                        .accessibilityLabel("Strip reference metadata before upload")
+                        .optionTooltip("Strip Metadata", detail: "Remove location, camera and other metadata from reference files before upload.")
+                }
             }
         }
     }
@@ -358,7 +266,7 @@ struct GenerationReferences: View {
             Image(systemName: "photo").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
             Text(file.lastPathComponent)
                 .lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 160, alignment: .leading)
+                .frame(maxWidth: 140, alignment: .leading)
             if details.referenceRoles.count > 1 {
                 LuttyPicker("Reference role", selection: role(for: file),
                             choices: details.referenceRoles.map { .init($0, $0.title) }, showsTitle: false)
@@ -391,18 +299,17 @@ struct GenerationReviewButton: View {
 
     var body: some View {
         let enabled = model.canReview(draft)
-        let reason = enabled ? nil : blocker?.message(output: draft.kind.title, cleanup: draft.cleanup)
+        let reason = enabled ? nil : blocker.map(message)
         HStack(spacing: 10) {
-            Spacer(minLength: 6)
             // A disabled button says what is missing, beside it and in its tooltip and VoiceOver hint.
             if let reason {
                 Text(reason)
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .multilineTextAlignment(.trailing)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityHidden(true)
             }
+            Spacer(minLength: 0)
             LuttyIconButton(title: "Review Cost", systemImage: "checklist",
                             detail: reason ?? "Inspect the model, price limit, and attached files before sending a paid job.",
                             prominent: true, showsTitle: true) {
@@ -412,6 +319,12 @@ struct GenerationReviewButton: View {
             .accessibilityHint(reason ?? "")
             .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupReview" : "lutty.generation.review")
         }
+    }
+
+    /// The page has no model rows now, so a missing composer model names the output's model grid instead.
+    private func message(_ blocker: GenerationReviewBlocker) -> String {
+        if blocker == .noModel, !draft.cleanup { return "Choose a model above." }
+        return blocker.message(output: draft.kind.title, cleanup: draft.cleanup)
     }
 
     private var blocker: GenerationReviewBlocker? {

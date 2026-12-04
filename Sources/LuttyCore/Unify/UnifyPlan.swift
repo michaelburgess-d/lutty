@@ -193,7 +193,9 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
     }
 
     private func activeSegments(at time: Double, through boundary: Int) -> [Segment] {
-        let active = segments[max(0, boundary - 2)..<boundary].filter { time < $0.end - 1e-9 }
+        let candidates = segments[max(0, boundary - 2)..<boundary]
+        UnifyTimelineWork.observe?(.pictureCandidates(candidates.count))
+        let active = candidates.filter { time < $0.end - 1e-9 }
         if !active.isEmpty { return active }
         let fallback = boundary > 0 && segments[boundary - 1].start > time ? startBoundary(time) : boundary
         return fallback > 0 ? [segments[fallback - 1]] : []
@@ -202,7 +204,9 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
     private func startBoundary(_ time: Double) -> Int {
         var low = 0
         var high = segments.count
+        var probes = 0
         while low < high {
+            probes += 1
             let mid = low + (high - low) / 2
             if segments[mid].start <= time {
                 low = mid + 1
@@ -210,11 +214,13 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
                 high = mid
             }
         }
+        UnifyTimelineWork.observe?(.pictureBoundaryProbes(probes))
         return low
     }
 
     /// Retain the legacy behavior of old or externally edited plans without ordered boundaries.
     private func scanSegments(at time: Double) -> [Segment] {
+        UnifyTimelineWork.observe?(.pictureCandidates(segments.count))
         let active = segments.filter { $0.start <= time + 1e-9 && time < $0.end - 1e-9 }.suffix(2)
         if active.isEmpty, let last = segments.last(where: { $0.start <= time }) { return [last] }
         return Array(active)
@@ -226,6 +232,24 @@ struct UnifyTimelineBoundary {
     var index = 0
 
     mutating func advance(upTo end: Int, while matches: (Int) -> Bool) {
+        let start = index
         while index < end, matches(index) { index += 1 }
+        if let observe = UnifyTimelineWork.observe {
+            // Each successful predicate advances one position. A failed predicate stops before end.
+            observe(.advance(index: index, probes: index - start + (index < end ? 1 : 0)))
+        }
     }
+}
+
+/// Operation counts collected only when a qualification test observes this task.
+enum UnifyTimelineWork {
+    enum Event: Sendable {
+        case validation
+        case validatedSegment
+        case pictureCandidates(Int)
+        case pictureBoundaryProbes(Int)
+        case advance(index: Int, probes: Int)
+    }
+
+    @TaskLocal static var observe: (@Sendable (Event) -> Void)?
 }

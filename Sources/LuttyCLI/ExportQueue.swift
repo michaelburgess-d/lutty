@@ -33,13 +33,16 @@ enum ExportQueue {
             do {
                 staging = try ExportStaging(beside: destination, prefix: ".lutty-job-")
             } catch {
-                _ = try beginPublication(job, result: .failure(error), to: destination, workspace: workspace)
+                _ = try beginPublication(job, result: .failure(error), to: destination,
+                                         writing: ExportFailure.Storage(destination: destination).scratchParent,
+                                         workspace: workspace)
                 continue
             }
             defer { staging.finish() }
             let staged = staging.url.appending(path: destination.lastPathComponent)
             let result = await encode(job, at: staged, in: staging, workspace: workspace)
-            guard let output = try beginPublication(job, result: result, to: destination, workspace: workspace)
+            guard let output = try beginPublication(job, result: result, to: destination,
+                                                    writing: staged, workspace: workspace)
             else { continue }
             let publication = Result { try ExportPublication.publish(staged, expected: output.identity, to: destination) }
             try finishPublication(job, output: output, publication: publication, at: destination, workspace: workspace)
@@ -79,6 +82,7 @@ enum ExportQueue {
             if let identity = job.stagedIdentity, ExportPublication.matches(identity, at: destination, size: bytes) {
                 state.jobs[index].status = "done"
                 state.jobs[index].error = nil
+                clearSpacePause(for: job, in: &state, at: index)
                 continue
             }
             // A restarted worker cannot verify ownership of abandoned scratch or a different public file.
@@ -110,19 +114,25 @@ enum ExportQueue {
             }
             let result = await tasks.next() ?? .failure(CancellationError())
             tasks.cancelAll()
+            // Cancellation can wake the observer just before the writer reports a full disk.
+            if case .failure = result,
+               case let .failure(error)? = await tasks.next(), ExportFailure.isDiskFull(error) {
+                return .failure(error)
+            }
             return result
         }
     }
 
     private static func beginPublication(_ job: WorkspaceState.Job, result: Result<ExportRunner.Output, Error>,
-                                         to destination: URL, workspace: String) throws -> ExportRunner.Output? {
+                                         to destination: URL, writing attemptedFile: URL,
+                                         workspace: String) throws -> ExportRunner.Output? {
         let lock = try WorkspaceLock(workspace)
         var state = try lock.load()
         guard let index = state.jobs.firstIndex(where: { $0.id == job.id }) else { return nil }
         switch state.jobs[index].status {
         case "cancelling":
             if case let .failure(error) = result, ExportFailure.isDiskFull(error) {
-                fail(job, at: index, in: &state, error: error)
+                fail(at: index, in: &state, error: error, writing: attemptedFile)
             } else {
                 state.jobs[index].status = "cancelled"
             }
@@ -133,10 +143,17 @@ enum ExportQueue {
                 state.jobs[index].stagedIdentity = ExportPublication.receipt(for: output.identity)
                 state.jobs[index].publicationDestination = destination.path
                 state.jobs[index].status = "publishing"
+                if state.jobs[index].spaceRetryVolumes?.isEmpty == false {
+                    let scratch = ExportFailure.volume(for: attemptedFile)
+                    if scratch != ExportFailure.volume(for: destination),
+                       state.jobs[index].spaceRetryVolumes?.remove(scratch) != nil {
+                        state.pausedExportVolumes?.remove(scratch)
+                    }
+                }
                 try lock.save(state)
                 return output
             case let .failure(error):
-                fail(job, at: index, in: &state, error: error)
+                fail(at: index, in: &state, error: error, writing: attemptedFile)
             }
         default: return nil
         }
@@ -160,32 +177,41 @@ enum ExportQueue {
             if ExportPublication.matches(receipt, at: destination) {
                 state.jobs[index].stagedIdentity = receipt
                 state.jobs[index].status = "done"
+                clearSpacePause(for: job, in: &state, at: index)
             } else {
-                fail(job, at: index, in: &state, error: ExportPublication.error(ESTALE, at: destination))
+                fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: destination), writing: destination)
             }
         case let .failure(error):
-            fail(job, at: index, in: &state, error: error)
+            fail(at: index, in: &state, error: error, writing: destination)
         }
         try lock.save(state)
     }
 
-    private static func fail(_ job: WorkspaceState.Job, at index: Int, in state: inout WorkspaceState, error: Error) {
+    private static func fail(at index: Int, in state: inout WorkspaceState, error: Error, writing file: URL) {
         state.jobs[index].status = "failed"
         state.jobs[index].error = error.localizedDescription
-        if ExportFailure.isDiskFull(error) {
+        if let volume = ExportFailure.diskFullVolume(error, writing: file) {
+            if case let .failed(message) = UnifyInterruption.classify(error, cancelRequested: false, destination: file) {
+                state.jobs[index].error = message
+            }
             var paused = state.pausedExportVolumes ?? []
-            paused.insert(volume(job))
+            paused.insert(volume)
             state.pausedExportVolumes = paused
         }
     }
 
-    private static func volume(_ job: WorkspaceState.Job) -> String {
-        ExportFailure.volume(for: URL(fileURLWithPath: job.output))
+    private static func clearSpacePause(for job: WorkspaceState.Job, in state: inout WorkspaceState, at index: Int) {
+        if let volumes = state.jobs[index].spaceRetryVolumes {
+            let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: job.output))
+            state.pausedExportVolumes?.subtract(storage.pauses(in: volumes))
+            state.jobs[index].spaceRetryVolumes = nil
+        }
     }
 
     private static func isPaused(_ job: WorkspaceState.Job, in state: WorkspaceState) -> Bool {
         guard let paused = state.pausedExportVolumes, !paused.isEmpty else { return false }
-        return paused.contains(volume(job))
+        let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: job.output))
+        return storage.isPaused(in: paused, retrying: job.spaceRetryVolumes ?? [])
     }
 
     static func wait(_ workspace: String, ids: [String], seconds: Double?) async throws -> [WorkspaceState.Job] {
@@ -212,7 +238,18 @@ enum ExportQueue {
                     }
                     return job
                 }
-                if jobs.allSatisfy({ terminal.contains($0.status) || ($0.status == "waiting" && isPaused($0, in: state)) }) {
+                let retrying = state.jobs.reduce(into: Set<String>()) { volumes, job in
+                    guard job.status == "waiting" || job.status == "rendering" || job.status == "publishing",
+                          let retry = job.spaceRetryVolumes, !retry.isEmpty, !isPaused(job, in: state) else { return }
+                    volumes.formUnion(retry)
+                }
+                let blocked = (state.pausedExportVolumes ?? []).subtracting(retrying)
+                if jobs.allSatisfy({ job in
+                    if terminal.contains(job.status) { return true }
+                    guard job.status == "waiting", !blocked.isEmpty else { return false }
+                    let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: job.output))
+                    return storage.isPaused(in: blocked, retrying: job.spaceRetryVolumes ?? [])
+                }) {
                     return jobs
                 }
             }
@@ -301,7 +338,10 @@ enum ExportQueue {
         let original = URL(fileURLWithPath: job.output)
         var names = ExportNames(jobs: state.jobs)
         retried.output = names.allocate(original).path
-        state.pausedExportVolumes?.remove(volume(job))
+        // Other jobs that use these volumes stay waiting until the retry verifies writes there.
+        let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: retried.output))
+        let volumes = storage.pauses(in: state.pausedExportVolumes ?? [])
+        retried.spaceRetryVolumes = volumes.isEmpty ? nil : volumes
         state.jobs.append(retried)
         return retried
     }

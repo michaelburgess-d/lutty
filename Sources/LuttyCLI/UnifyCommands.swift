@@ -128,7 +128,9 @@ enum UnifyCommands {
             }
             let library = state?.styleURLs ?? []
             // Never-opened clips default to their camera log tag, as in the app.
-            await CameraTagIngest.prepare(files, state: state)
+            await CameraTagIngest.prepare(files, state: state,
+                                          beforeRead: id == "unify run" ? UnifyCommands.tagReadTestPause : nil)
+            try Task.checkCancellation()
             let decisions = files.map { state?.decision($0) ?? Decision(file: $0) }
             let sources = try zip(files, decisions).map { file, decision in
                 try Task.checkCancellation()
@@ -454,6 +456,18 @@ enum UnifyCommands {
         } catch is CancellationError {
             throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
         }
+    }
+
+    private static var tagReadTestPause: (@Sendable (URL) async throws -> Void)? {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["LUTTY_TEST_UNIFY_TAG_READ_PAUSE"] == "1" {
+            return { source in
+                FileHandle.standardError.write(Data("Unify tag read paused for \(source.lastPathComponent)\n".utf8))
+                try await Task.sleep(for: .seconds(15))
+            }
+        }
+        #endif
+        return nil
     }
 
     private static var analysisTestPause: (@Sendable (Double) async -> Void)? {

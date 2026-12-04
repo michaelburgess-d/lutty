@@ -73,10 +73,14 @@ extension Unify {
             for (name, identity) in owned { folder.remove(name, ifIdentity: identity) }
             folder.removeIfEmpty()
         }
-        try await UnifyWriter(plan: plan, options: options, compositor: compositor, mixer: mixer)
-            .write(in: folder, owned: &owned, pump: pump, on: queue) {
-                await progress?(preparation + $0 * (0.99 - preparation))
-            }
+        do {
+            try await UnifyWriter(plan: plan, options: options, compositor: compositor, mixer: mixer)
+                .write(in: folder, owned: &owned, pump: pump, on: queue) {
+                    await progress?(preparation + $0 * (0.99 - preparation))
+                }
+        } catch {
+            throw ExportFailure.locatingDiskFull(error, writing: staging)
+        }
         guard let movie = folder.regularFile(movieName), movie.identity == owned[movieName] else {
             throw LuttyError.message("The encoded video changed in its staging folder.")
         }
@@ -112,12 +116,7 @@ public extension Unify {
                               engine: GradeEngine, on queue: isolated MediaReaderQueue) async throws -> CIImage {
         try Task.checkCancellation()
         let compositor = try UnifyCompositor(sources: sources, plan: plan, options: options, engine: engine)
-        let time = min(max(0, seconds), max(0, plan.duration - 1 / Double(plan.fps)))
-        try await compositor.prepare(at: time, on: queue)
-        try Task.checkCancellation()
-        let image = try compositor.image(at: time)
-        try Task.checkCancellation()
-        return image
+        return try await compositor.frame(at: seconds, on: queue)
     }
 }
 
@@ -264,6 +263,8 @@ private struct UnifyWriter {
         writer.endSession(atSourceTime: CMTime(value: CMTimeValue(plan.frameCount), timescale: CMTimeScale(plan.fps)))
         // Let AVFoundation settle before releasing the writer or removing its staging directory.
         await writer.finishWriting()
+        let failure = writer.status == .failed ? writer.error : nil
+        if let failure, ExportFailure.isDiskFull(failure) { throw failure }
         try Task.checkCancellation()
         guard writer.status == .completed else {
             throw writer.error ?? LuttyError.message("The Unify video did not finish.")

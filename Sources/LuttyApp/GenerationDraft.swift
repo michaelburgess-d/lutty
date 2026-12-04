@@ -43,7 +43,10 @@ final class GenerationDraft: ObservableObject {
         selectModel(nil)
     }
 
-    func loadModels(using service: GenerationService, refresh: Bool) async throws {
+    /// Lists the models for this draft. `shown` narrows a catalog to the models the page offers (Settings ▸ AI
+    /// Generation); a selection outside them is cleared, or for Clean Up moved to the first one shown.
+    func loadModels(using service: GenerationService, refresh: Bool,
+                    shown: ([GenerationModel]) -> [GenerationModel]) async throws {
         guard catalog.isEmpty || refresh else { return }
         let request = UUID()
         catalogRequest = request
@@ -60,14 +63,22 @@ final class GenerationDraft: ObservableObject {
             return first == second ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : first < second
         }
         catalogRevision += 1
-        if !models.contains(where: { $0.id == selectedModelID }) {
-            selectModel(cleanup ? catalog.first?.id : nil)
+        let visible = shown(catalog)
+        if !visible.contains(where: { $0.id == selectedModelID }) {
+            selectModel(cleanup ? visible.first?.id : nil)
         } else if refresh {
             // The same ID can come back with other limits or options. Drop the old details, so no request is built
             // from them, and load them again; the stale quote is dropped with the request.
             details = nil
             detailsNeedRefresh = true
         }
+    }
+
+    /// Applies a changed model list from Settings. Without a catalog (offline, or not listed yet) the selection is
+    /// kept, because nothing can be checked against it and no request can be built without its details.
+    func reconcileSelection(shown: [GenerationModel]) {
+        guard !catalog.isEmpty, !shown.contains(where: { $0.id == selectedModelID }) else { return }
+        selectModel(cleanup ? shown.first?.id : nil)
     }
 
     func selectModel(_ id: String?) {

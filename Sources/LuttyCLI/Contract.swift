@@ -161,7 +161,7 @@ struct Command {
         .init("cache clear"),
         .init("cache benchmark [--runs N] [--file PATH]", values: ["runs", "file"]),
         .init("debug info OUTPUT", 1...1),
-        .init("ui screenshot OUTPUT [--app BUNDLE] [--file PATH] [--look PATH] [--page PAGE] [--time SECONDS] [--backend auto|content|window] [--preview-fullscreen | --cleanup | --tutorial GUIDE] [--generation-mode video|image|svg] [--text-preset PRESET]",
+        .init("ui screenshot OUTPUT [--app BUNDLE] [--file PATH] [--look PATH] [--page PAGE] [--time SECONDS] [--backend auto|content|window] [--preview-fullscreen | --cleanup | --tutorial GUIDE | --generation-mode video|image] [--text-preset PRESET]",
               1...1, values: ["app", "file", "look", "page", "time", "backend", "tutorial", "generation-mode", "text-preset"],
               flags: ["preview-fullscreen", "cleanup"]),
         .init("ui action ACTION [--app BUNDLE] [--value VALUE] [--profile PATH]", 1...1, values: ["app", "value", "profile"]),

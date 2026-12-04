@@ -416,9 +416,10 @@ extension Workspace {
                 mediaDates[file] = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             }
             if saveEnabled, snapshot.inheritedDefaults?[file.path] == nil {
-                if snapshot.inheritedDefaults == nil { snapshot.inheritedDefaults = [:] }
-                snapshot.inheritedDefaults?[file.path] = currentFolder.flatMap { snapshot.defaults[$0.path] }
+                let inherited = currentFolder.flatMap { snapshot.defaults[$0.path] }
                     ?? LibrarySnapshot.FolderSettings()
+                if snapshot.inheritedDefaults == nil { snapshot.inheritedDefaults = [:] }
+                snapshot.inheritedDefaults?[file.path] = inherited
                 changed = true
             }
         }

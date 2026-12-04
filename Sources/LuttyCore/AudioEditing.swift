@@ -1329,8 +1329,11 @@ final class AudioPlayerTap: @unchecked Sendable {
                                                         limitsAlways: crossfades, engines: .basic, stages: stages,
                                                         failsOnVoiceError: false)
                     chain.measuresOutput = meterOutput
+                    // An asset reader can consume several render blocks in one decode call. Prime
+                    // its ring before the first callback while keeping the player's lead short.
+                    let readerLead = waitsForRenderer ? Int(min(96_000, format.rate * 2)) : 0
                     let preview = AudioPreviewRenderer(channels: channels, maxFrames: maxFrames,
-                                                       latencyFrames: chain.latencyFrames)
+                                                       latencyFrames: chain.latencyFrames, minimumLead: readerLead)
                     preview.start(feed: previewSource.makeFeed(format.rate, channels),
                                   chain: PreviewChain(renderer: chain, parameters: parameterLock,
                                                       applied: snapshot.version),

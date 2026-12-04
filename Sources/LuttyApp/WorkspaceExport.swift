@@ -264,10 +264,15 @@ extension Workspace {
                 jobs.finish(job.id, state: .failed, detail: exportJobs[index].error)
                 continue
             }
-            if pausedExportVolumes.contains(ExportFailure.volume(for: job.destination)) {
+            let storage = ExportFailure.Storage(destination: job.destination)
+            let retry = exportSpaceRetries[job.id] ?? []
+            if storage.isPaused(in: pausedExportVolumes, retrying: retry) {
                 jobs.update(job.id, detail: "Waiting for storage space")
                 continue
             }
+            if activeExportStorage.contains(where: { activeID, activeStorage in
+                storage.conflicts(with: activeStorage, retrying: retry, otherRetry: exportSpaceRetries[activeID] ?? [])
+            }) { continue }
             if GradeEngine.isVideo(job.source) {
                 if video { continue }
                 video = true
@@ -275,6 +280,7 @@ extension Workspace {
                 if stills >= 2 { continue }
                 stills += 1
             }
+            activeExportStorage[job.id] = storage
             exportJobs[index].status = .rendering
             jobs.run(job.id, detail: "Preparing export")
             let profile = LuttyProfiler.active
@@ -283,15 +289,23 @@ extension Workspace {
                 // A published export is a success even if cancelled afterwards. Anything an interrupted export
                 // may have left keeps its reason and location, and a file-system failure keeps its cause, even
                 // when a cancellation was pending; only a clean cancellation is reported as cancelled.
-                let outcome = await ExportJobOutcome.run(destination: job.destination) {
-                    try await ProductionExport.run(source: job.source, grade: grade, destination: job.destination,
-                        preset: job.preset.rawValue, aspect: job.aspect.rawValue, includeLocation: job.location,
-                        settings: job.settings) { [weak self] progress in
+                // Set only when this attempt returned, so a failed or cancelled attempt has none to publish.
+                var warnings: [String] = []
+                let outcome = await ExportJobOutcome.run(destination: job.destination, scratch: storage.scratchParent) {
+                    let result = try await ProductionExport.runVerified(
+                        source: job.source, grade: grade, destination: job.destination, preset: job.preset.rawValue,
+                        aspect: job.aspect.rawValue, includeLocation: job.location, settings: job.settings,
+                        onStaged: { [weak self] file in
+                            if !retry.isEmpty { await self?.resumeExportScratch(job.id, at: file) }
+                        }
+                    ) { [weak self] progress in
                             await self?.reportExportProgress(progress, id: job.id)
                         }
+                    warnings = result.warnings
                 }
                 profile?.record("export.end", trace: trace, since: trace, outcome: String(describing: outcome.state))
-                await self?.finishExport(job.id, outcome)
+                let published = outcome.state == .done ? warnings : []
+                await self?.finishExport(job.id, outcome, warnings: published)
             }
         }
         exporting = !exportTasks.isEmpty
@@ -319,6 +333,7 @@ extension Workspace {
         guard let index = exportJobs.firstIndex(where: { $0.id == id }) else { return }
         if exportJobs[index].status == .waiting {
             exportJobs[index].status = .cancelled
+            exportSpaceRetries[id] = nil
             jobs.finish(id, state: .cancelled)
             trimExportHistory()
         } else if let task = exportTasks[id] {
@@ -333,7 +348,8 @@ extension Workspace {
         var names = ExportNames(reserving: reservedExportDestinations)
         let path = names.allocate(exportJobs[index].destination)
         exportJobs[index].destination = path
-        pausedExportVolumes.remove(ExportFailure.volume(for: path))
+        let storage = ExportFailure.Storage(destination: path)
+        exportSpaceRetries[id] = storage.pauses(in: pausedExportVolumes)
         exportJobs[index].status = .waiting
         exportJobs[index].error = nil
         exportJobs[index].remaining = nil
@@ -361,13 +377,24 @@ extension Workspace {
         for task in active { await task.value }
     }
 
-    private func finishExport(_ id: UUID, _ outcome: ExportJobOutcome) {
+    private func resumeExportScratch(_ id: UUID, at staged: URL) {
+        guard let scratch = activeExportStorage[id]?.crossVolumeScratch,
+              scratch == ExportFailure.volume(for: staged),
+              exportSpaceRetries[id]?.remove(scratch) != nil else { return }
+        pausedExportVolumes.remove(scratch)
+    }
+
+    private func finishExport(_ id: UUID, _ outcome: ExportJobOutcome, warnings reported: [String] = []) {
         exportTasks[id] = nil
+        let storage = activeExportStorage.removeValue(forKey: id)
+        let retry = exportSpaceRetries.removeValue(forKey: id)
+        // Warnings describe a published file, so only a success shows them.
+        let warnings = outcome.state == .done ? reported : []
         let result: AppExportJob.Status
         switch outcome.state {
         case .done:
             result = .done
-            jobs.finish(id)
+            jobs.finish(id, detail: warnings.isEmpty ? nil : warnings.joined(separator: " "))
         case .failed:
             result = .failed
             jobs.finish(id, state: .failed, detail: outcome.detail, remaining: outcome.remaining)
@@ -379,15 +406,22 @@ extension Workspace {
             exportJobs[index].status = result
             exportJobs[index].error = outcome.detail
             exportJobs[index].remaining = outcome.remaining
+            exportJobs[index].warnings = warnings
             if result == .done,
                let bytes = try? exportJobs[index].destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                 exportJobs[index].actualBytes = Int64(bytes)
             }
             // A finished export keeps a receipt: name, size, location and any leftover file, not its grade.
-            if result == .done { exportJobs[index].grade = nil }
-            if outcome.diskFull { pausedExportVolumes.insert(ExportFailure.volume(for: exportJobs[index].destination)) }
+            if result == .done {
+                exportJobs[index].grade = nil
+                if let retry, let storage { pausedExportVolumes.subtract(storage.pauses(in: retry)) }
+            }
+            if let volume = outcome.diskFullVolume {
+                pausedExportVolumes.insert(volume)
+            }
             status = outcome.detail
-                ?? "\(result.rawValue.capitalized) · \(exportJobs[index].destination.lastPathComponent)"
+                ?? ([result.rawValue.capitalized, exportJobs[index].destination.lastPathComponent] + warnings)
+                    .joined(separator: " · ")
         }
         trimExportHistory()
         scheduleExports()

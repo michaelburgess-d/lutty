@@ -119,9 +119,14 @@ struct WorkspaceView: View {
     private func fullPageContent(inspectorWidth: CGFloat) -> some View {
         switch workspace.page {
         case .settings:
-            LuttySettingsPanel(section: $navigation.settingsSection, paneWidth: inspectorWidth)
+            LuttySettingsPanel(section: $navigation.settingsSection, paneWidth: inspectorWidth,
+                               generation: workspace.generation, loadsModels: !workspace.isCaptureSession)
         case .generation:
-            GenerationPanel(workspace: workspace, model: workspace.generation, paneWidth: inspectorWidth)
+            GenerationPanel(workspace: workspace, model: workspace.generation, paneWidth: inspectorWidth) {
+                // Choose Models opens Settings ▸ AI Generation.
+                navigation.settingsSection = .generation
+                workspace.page = .settings
+            }
         case .automation:
             AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
         case .workflows:

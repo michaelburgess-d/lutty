@@ -14,19 +14,21 @@ enum Screenshot {
         let tutorial = try command["tutorial"].map { guide in
             try command.choice(guide, from: TutorialGuide.allCases.map(\.rawValue), label: "tutorial")
         }
-        guard [fullscreen, cleanup, tutorial != nil].filter({ $0 }).count <= 1 else {
+        let generationMode = try command["generation-mode"].map { mode in
+            // Old screenshot scripts still open the native Image composer for SVG.
+            try command.choice(mode.lowercased() == "svg" ? "image" : mode,
+                               from: ["video", "image"], label: "generation mode")
+        }
+        guard [fullscreen, cleanup, tutorial != nil, generationMode != nil].filter({ $0 }).count <= 1 else {
             throw CLIError.usage("Choose one screenshot mode.")
         }
         if (fullscreen || cleanup) && command["file"] == nil {
             throw CLIError.usage("Provide --file to capture focused preview or cleanup.")
         }
-        let generationMode = try command["generation-mode"].map { mode in
-            try command.choice(mode, from: GenerationKind.allCases.map(\.rawValue), label: "generation mode")
-        }
         let textPreset = try command["text-preset"].map { preset in
             try command.choice(preset, from: TextPreset.allCases.map(\.rawValue), label: "text preset")
         }
-        if (generationMode != nil || textPreset != nil) && (tutorial != nil || fullscreen) {
+        if textPreset != nil && (tutorial != nil || fullscreen) {
             throw CLIError.usage("Choose one screenshot mode.")
         }
         if textPreset != nil && command["file"] == nil {

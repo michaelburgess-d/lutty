@@ -218,29 +218,34 @@ public enum PreviewMedia {
         /// tag (or none). Stills and Matroska files have no tag. Runs off the caller's actor.
         @discardableResult
         public func inspect(_ source: URL) async -> Record {
-            await Task.detached(priority: .utility) { await self.read(source) }.value
+            await read(source)
         }
 
         /// Inspects files one at a time (parallel AVFoundation reads can stall) and returns the files whose
         /// profile changed.
         @discardableResult
         public func inspect(_ sources: [URL]) async -> [URL] {
-            let videos = sources.filter(GradeEngine.isVideo)
-            guard !videos.isEmpty else { return [] }
-            return await Task.detached(priority: .utility) {
-                var changed: [URL] = []
-                for source in videos {
-                    if Task.isCancelled { break }
-                    let before = self.profile(for: source)
-                    let after = await self.read(source).profile
-                    if before.map({ $0 != after }) ?? true { changed.append(source) }
-                }
-                return changed
-            }.value
+            await inspect(sources, beforeRead: nil)
         }
 
-        private func read(_ source: URL) async -> Record {
+        @discardableResult
+        package func inspect(_ sources: [URL], beforeRead: (@Sendable (URL) async throws -> Void)?) async -> [URL] {
+            var changed: [URL] = []
+            for source in sources {
+                if Task.isCancelled { break }
+                guard GradeEngine.isVideo(source) else { continue }
+                let before = profile(for: source)
+                let after = await read(source, beforeRead: beforeRead).profile
+                if Task.isCancelled { break }
+                if before.map({ $0 != after }) ?? true { changed.append(source) }
+            }
+            return changed
+        }
+
+        private func read(_ source: URL, beforeRead: (@Sendable (URL) async throws -> Void)? = nil) async -> Record {
             let known = record(for: source)
+            let unread = Record(profile: known?.profile, revision: nil)
+            guard !Task.isCancelled else { return known ?? unread }
             guard GradeEngine.isVideo(source), !MediaFormats.isMatroska(source) else {
                 let none = Record(profile: nil, revision: nil)
                 if known != none { store(none, for: source) }
@@ -256,16 +261,23 @@ public enum PreviewMedia {
             if let known, known.revision == revision { return known }
             let profile: InputProfile?
             do {
-                if let track = try await AVURLAsset(url: source).loadTracks(withMediaType: .video).first {
-                    profile = try await GradeEngine.detectedLogProfile(track)
-                } else {
-                    profile = nil
+                try await beforeRead?(source)
+                try Task.checkCancellation()
+                let asset = AVURLAsset(url: source)
+                profile = try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+                    try Task.checkCancellation()
+                    return try await GradeEngine.detectedLogProfile(track)
+                } onCancel: {
+                    asset.cancelLoading()
                 }
+                try Task.checkCancellation()
             } catch {
-                // Unreadable now (for example still being copied): no tag, and read again next time.
-                let failed = Record(profile: known?.profile, revision: nil)
-                store(failed, for: source)
-                return failed
+                if Task.isCancelled { return known ?? unread }
+                // Unreadable now (for example still being copied): keep the last tag and try again next time.
+                store(unread, for: source)
+                return unread
             }
             // A file replaced while it was read is read again next time.
             let stable = UnifyFileFingerprint.resolved(source) == revision

@@ -150,16 +150,22 @@ struct AudioInfrastructureTests {
                                   writerSettings: [:], hasBoundaryFades: false)
         var cache = AudioCalibrationCache()
         let key = AudioCalibrationCache.Key(delivery: delivery, edits: edits, gain: 1, range: nil)
-        let first = try await cache.resolve(trackID: 1, key: key) { .init(plan: plan, gain: 0.5) }
+        let first = try await cache.resolve(trackID: 1, key: key) {
+            .init(plan: plan, gain: 0.5, loudnessShortfallLU: 0.8)
+        }
         let retry = try await cache.resolve(trackID: 1, key: key) {
             Issue.record("A video-only budget retry re-measured the same audio.")
-            return .init(plan: plan, gain: 0.6)
+            return .init(plan: plan, gain: 0.6, loudnessShortfallLU: nil)
         }
         #expect(first.gain == retry.gain)
+        #expect(retry.loudnessShortfallLU == 0.8)
         edits.gainDB = -3
         let changed = AudioCalibrationCache.Key(delivery: delivery, edits: edits, gain: 1, range: nil)
-        let updated = try await cache.resolve(trackID: 1, key: changed) { .init(plan: plan, gain: 0.75) }
+        let updated = try await cache.resolve(trackID: 1, key: changed) {
+            .init(plan: plan, gain: 0.75, loudnessShortfallLU: nil)
+        }
         #expect(updated.gain == 0.75)
+        #expect(updated.loudnessShortfallLU == nil)
     }
 
     @Test func sparseLoudnessGapMatchesExplicitSilenceAndChecksCancellation() throws {

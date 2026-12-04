@@ -113,7 +113,7 @@ struct UnifyWorkflowControls: View {
         panel.message = "Choose a folder containing \(UnifyCommit.filesName) and \(UnifyCommit.optionsName)."
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         do {
-            let recipe = try UnifyCommit.read(from: folder)
+            let recipe = try UnifyCommit.read(from: folder, waitingForLock: false)
             unify.replay(recipe, label: "Open Reel Recipe")
             notice = "Opened the reel recipe in \(folder.lastPathComponent)."
         } catch {
@@ -142,7 +142,7 @@ struct UnifyWorkflowControls: View {
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         do {
-            try unify.writeCommit(to: folder, replacing: !existing.isEmpty)
+            try unify.commit.write(to: folder, replacing: !existing.isEmpty, waitingForLock: false)
             notice = "Saved the reel recipe. Render it with: lutty-cli unify run OUT.mp4 --files-from " +
                 "\(folder.appending(path: UnifyCommit.filesName).path) --options-file " +
                 "\(folder.appending(path: UnifyCommit.optionsName).path)"

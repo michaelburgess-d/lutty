@@ -181,6 +181,8 @@ struct WorkspaceState: Codable {
         var recipe: ExportRecipe?
         var stagedIdentity: String?
         var publicationDestination: String?
+        // An explicit retry may probe the paused volumes it needs.
+        var spaceRetryVolumes: Set<String>?
     }
 
     static func path(_ value: String) -> String {

@@ -18,28 +18,50 @@ enum UnifyRecipeTransaction {
         }
     }
 
-    static func withDirectory<T>(_ folder: URL, lock: Int32, _ body: (Int32) throws -> T) throws -> T {
+    struct Busy: LocalizedError {
+        let folder: URL
+
+        var errorDescription: String? {
+            "Another process is opening or saving the reel recipe in \(folder.path). Try again shortly."
+        }
+    }
+
+    struct UnsupportedVolume: LocalizedError {
+        let folder: URL
+
+        var errorDescription: String? {
+            "The volume containing \(folder.path) cannot safely rename recipe files and folders without "
+                + "overwriting occupied names. Save the reel recipe to a different volume."
+        }
+    }
+
+    typealias ExclusiveRename = (Int32, String, Int32, String) -> Int32
+
+    static func withDirectory<T>(_ folder: URL, lock: Int32, waitingForLock: Bool = true,
+                                 _ body: (Int32) throws -> T) throws -> T {
         try Task.checkCancellation()
         let directory = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard directory >= 0 else { throw ExportPublication.error(errno, at: folder) }
         defer { close(directory) }
         while flock(directory, lock | LOCK_NB) != 0 {
             let code = errno
+            try Task.checkCancellation()
             if code == EINTR { continue }
             guard code == EWOULDBLOCK else { throw ExportPublication.error(code, at: folder) }
-            try Task.checkCancellation()
-            // The lock covers only local file I/O. Check cancellation while another process holds it.
+            guard waitingForLock else { throw Busy(folder: folder) }
+            // Check cancellation while another process holds the lease.
             usleep(10_000)
         }
+        try Task.checkCancellation()
         if try entry(pending, in: directory, at: folder) != nil {
             throw Recovery(location: folder.appending(path: pending))
         }
         return try body(directory)
     }
 
-    static func write(_ files: [(String, Data)], in folder: URL, replacing: Bool,
-                      beforePublishing: (URL) throws -> Void) throws {
-        try withDirectory(folder, lock: LOCK_EX) { directory in
+    static func write(_ files: [(String, Data)], in folder: URL, replacing: Bool, waitingForLock: Bool = true,
+                      rename: ExclusiveRename = renameExclusively, beforePublishing: (URL) throws -> Void) throws {
+        try withDirectory(folder, lock: LOCK_EX, waitingForLock: waitingForLock) { directory in
             var originals: [String: UnifyFileIdentity] = [:]
             for (name, _) in files {
                 guard let original = try entry(name, in: directory, at: folder) else { continue }
@@ -49,18 +71,20 @@ enum UnifyRecipeTransaction {
                 originals[name] = UnifyFileIdentity(original)
             }
 
+            let scratchName = ".lutty-recipe-\(UUID().uuidString)"
+            let scratchURL = folder.appending(path: scratchName)
             let stagingURL = folder.appending(path: pending)
-            guard mkdirat(directory, pending, 0o700) == 0 else {
-                let code = errno
-                if code == EEXIST { throw Recovery(location: stagingURL) }
-                throw ExportPublication.error(code, at: stagingURL)
+            guard mkdirat(directory, scratchName, 0o700) == 0 else {
+                throw ExportPublication.error(errno, at: scratchURL)
             }
-            let staging = openat(directory, pending, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard staging >= 0 else { throw Recovery(location: stagingURL, cause: ExportPublication.error(errno, at: stagingURL)) }
+            let staging = openat(directory, scratchName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard staging >= 0 else {
+                throw Recovery(location: scratchURL, cause: ExportPublication.error(errno, at: scratchURL))
+            }
             defer { close(staging) }
             var info = stat()
             guard fstat(staging, &info) == 0 else {
-                throw Recovery(location: stagingURL, cause: ExportPublication.error(errno, at: stagingURL))
+                throw Recovery(location: scratchURL, cause: ExportPublication.error(errno, at: scratchURL))
             }
             let stagingIdentity = UnifyFileIdentity(info)
             var owned: [String: UnifyFileIdentity] = [:]
@@ -68,21 +92,39 @@ enum UnifyRecipeTransaction {
             var published: [String] = []
 
             do {
-                // Identify the original pair even if the process stops between directory updates.
+                // Test regular-file rename with the receipt inside scratch. Arm recovery with a directory
+                // rename only after staging is complete. Neither operation touches a public recipe name.
                 let previous = files.map { name, _ in "\(name): \(originals[name] == nil ? "absent" : "present")" }
                 let receipt = Data((previous.joined(separator: "\n") + "\n").utf8)
-                try stage(receipt, name: "previous-state.txt", in: staging, at: stagingURL, owned: &owned)
+                let probe = "prepared-state.txt"
+                try stage(receipt, name: probe, in: staging, at: scratchURL, owned: &owned)
+                owned["previous-state.txt"] = owned[probe]
+                try move(probe, from: staging, to: "previous-state.txt", in: staging, at: scratchURL, rename: rename)
+                owned.removeValue(forKey: probe)
                 for (name, data) in files {
-                    try stage(data, name: "new-" + name, in: staging, at: stagingURL, owned: &owned)
+                    try stage(data, name: "new-" + name, in: staging, at: scratchURL, owned: &owned)
                 }
-                try sync(staging, at: stagingURL)
-                try sync(directory, at: folder)
+                try sync(staging, at: scratchURL)
+                try require(stagingIdentity, name: scratchName, in: directory, at: folder)
+                try move(scratchName, from: directory, to: pending, in: directory, at: folder, rename: rename)
+            } catch {
+                guard (try? require(stagingIdentity, name: scratchName, in: directory, at: folder)) != nil else {
+                    // If the rename's result cannot be verified, leave any staged data for inspection.
+                    throw Recovery(location: stagingURL, cause: error)
+                }
+                clean(staging, identity: stagingIdentity, owned: owned, name: scratchName, in: directory, at: folder)
+                if error is UnsupportedVolume { throw UnsupportedVolume(folder: folder) }
+                throw error
+            }
 
+            do {
+                try require(stagingIdentity, name: pending, in: directory, at: folder)
+                try sync(directory, at: folder)
                 for (name, _) in files {
                     if let original = originals[name] {
                         try require(original, name: name, in: directory, at: folder)
                         let backup = "previous-" + name
-                        try move(name, from: directory, to: backup, in: staging, at: stagingURL)
+                        try move(name, from: directory, to: backup, in: staging, at: stagingURL, rename: rename)
                         displaced.append(name)
                         try require(original, name: backup, in: staging, at: stagingURL)
                         owned[backup] = original
@@ -92,7 +134,7 @@ enum UnifyRecipeTransaction {
                     try beforePublishing(folder.appending(path: name))
                     let staged = "new-" + name
                     try require(owned[staged], name: staged, in: staging, at: stagingURL)
-                    try move(staged, from: staging, to: name, in: directory, at: folder)
+                    try move(staged, from: staging, to: name, in: directory, at: folder, rename: rename)
                     published.append(name)
                 }
                 for (name, _) in files {
@@ -105,26 +147,39 @@ enum UnifyRecipeTransaction {
                     for name in published.reversed() {
                         let staged = "new-" + name
                         try require(owned[staged], name: name, in: directory, at: folder)
-                        try move(name, from: directory, to: staged, in: staging, at: stagingURL)
+                        try move(name, from: directory, to: staged, in: staging, at: stagingURL, rename: rename)
                     }
                     for name in displaced.reversed() {
                         let backup = "previous-" + name
                         try require(owned[backup], name: backup, in: staging, at: stagingURL)
-                        try move(backup, from: staging, to: name, in: directory, at: folder)
+                        try move(backup, from: staging, to: name, in: directory, at: folder, rename: rename)
                     }
-                    try sync(staging, at: stagingURL)
-                    try sync(directory, at: folder)
-                    try retire(staging, identity: stagingIdentity, owned: owned, from: directory, at: folder)
+                    if !published.isEmpty || !displaced.isEmpty {
+                        try sync(staging, at: stagingURL)
+                        try sync(directory, at: folder)
+                    }
+                    try retire(staging, identity: stagingIdentity, owned: owned, from: directory, at: folder, rename: rename)
                 } catch {
                     let recovery = error as? Recovery
                     let reason = recovery?.cause ?? error
+                    // If the first public move failed and the original names still match, there is
+                    // no displaced pair to protect. An empty marker can be removed without rename.
+                    if displaced.isEmpty, published.isEmpty, recovery?.location == stagingURL,
+                       reason is UnsupportedVolume,
+                       files.allSatisfy({ name, _ in
+                           (try? originalMatches(originals[name], name: name, in: directory, at: folder)) == true
+                       }),
+                       clean(staging, identity: stagingIdentity, owned: owned, name: pending, in: directory, at: folder) {
+                        if cause is UnsupportedVolume { throw UnsupportedVolume(folder: folder) }
+                        throw cause
+                    }
                     throw Recovery(location: recovery?.location ?? stagingURL, cause: LuttyError.message(
                         "\(cause.localizedDescription) Recipe recovery failed. \(reason.localizedDescription)"
                     ))
                 }
                 throw cause
             }
-            try retire(staging, identity: stagingIdentity, owned: owned, from: directory, at: folder)
+            try retire(staging, identity: stagingIdentity, owned: owned, from: directory, at: folder, rename: rename)
         }
     }
 
@@ -137,32 +192,52 @@ enum UnifyRecipeTransaction {
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { throw ExportPublication.error(errno, at: url) }
         owned[name] = UnifyFileIdentity(info)
-        try file.write(contentsOf: data)
-        try sync(descriptor, at: url)
+        do {
+            try file.write(contentsOf: data)
+            try sync(descriptor, at: url)
+        } catch {
+            if fstat(descriptor, &info) == 0 { owned[name] = UnifyFileIdentity(info) }
+            throw error
+        }
+        // Some filesystems assign the final inode only when data is allocated.
+        guard fstat(descriptor, &info) == 0 else { throw ExportPublication.error(errno, at: url) }
+        owned[name] = UnifyFileIdentity(info)
         try file.close()
     }
 
     private static func retire(_ staging: Int32, identity: UnifyFileIdentity, owned: [String: UnifyFileIdentity],
-                               from directory: Int32, at folder: URL) throws {
+                               from directory: Int32, at folder: URL, rename: ExclusiveRename) throws {
         var location = folder.appending(path: pending)
         do {
             try require(identity, name: pending, in: directory, at: folder)
             let retired = ".lutty-recipe-\(UUID().uuidString)"
-            try move(pending, from: directory, to: retired, in: directory, at: folder)
+            try move(pending, from: directory, to: retired, in: directory, at: folder, rename: rename)
             location = folder.appending(path: retired)
             // Keep the backups until the removal of the pending marker is durable.
             try sync(directory, at: folder)
-            for (name, receipt) in owned {
-                if (try? require(receipt, name: name, in: staging, at: location)) != nil {
-                    unlinkat(staging, name, 0)
-                }
-            }
-            if (try? require(identity, name: retired, in: directory, at: folder)) != nil {
-                unlinkat(directory, retired, AT_REMOVEDIR)
-            }
+            clean(staging, identity: identity, owned: owned, name: retired, in: directory, at: folder)
         } catch {
             throw Recovery(location: location, cause: error)
         }
+    }
+
+    @discardableResult
+    private static func clean(_ staging: Int32, identity: UnifyFileIdentity, owned: [String: UnifyFileIdentity],
+                              name: String, in directory: Int32, at folder: URL) -> Bool {
+        let location = folder.appending(path: name)
+        guard (try? require(identity, name: name, in: directory, at: folder)) != nil else { return false }
+        for (file, receipt) in owned {
+            if (try? require(receipt, name: file, in: staging, at: location)) != nil {
+                unlinkat(staging, file, 0)
+            }
+        }
+        guard (try? require(identity, name: name, in: directory, at: folder)) != nil else { return false }
+        return unlinkat(directory, name, AT_REMOVEDIR) == 0
+    }
+
+    private static func originalMatches(_ receipt: UnifyFileIdentity?, name: String, in directory: Int32,
+                                        at folder: URL) throws -> Bool {
+        try entry(name, in: directory, at: folder).map(UnifyFileIdentity.init) == receipt
     }
 
     private static func entry(_ name: String, in directory: Int32, at folder: URL) throws -> stat? {
@@ -180,11 +255,17 @@ enum UnifyRecipeTransaction {
         }
     }
 
+    static func renameExclusively(_ source: Int32, _ name: String, _ destination: Int32, _ target: String) -> Int32 {
+        renameatx_np(source, name, destination, target, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+    }
+
     private static func move(_ name: String, from source: Int32, to target: String, in destination: Int32,
-                             at folder: URL) throws {
-        guard renameatx_np(source, name, destination, target, UInt32(RENAME_EXCL)) == 0 else {
-            throw ExportPublication.error(errno, at: folder.appending(path: target))
+                             at folder: URL, rename: ExclusiveRename) throws {
+        let code = rename(source, name, destination, target)
+        if code == ENOTSUP || code == ENOSYS || code == EINVAL {
+            throw UnsupportedVolume(folder: folder)
         }
+        guard code == 0 else { throw ExportPublication.error(code, at: folder.appending(path: target)) }
     }
 
     private static func sync(_ descriptor: Int32, at url: URL) throws {

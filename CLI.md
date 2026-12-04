@@ -65,6 +65,8 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 
 `view layout` reports the page surface, tray top and height, transport role, selector role and media selector position. It accepts window dimensions in points. Unify routes transport to the storyboard. Batch uses the media selector for batch membership. Use `view gallery filmstrip|grid` to select a media layout. `ui action preview-single-click` checks pause, and `ui action preview-double-click` checks the Media viewer’s full-screen toggle. Use `view page audio` or `ui screenshot --page audio` to target the Audio workspace.
 
+Use `ui screenshot --generation-mode video` or `--generation-mode image` to capture an AI composer. Use `--cleanup` with `--file` to capture Clean Up. Older screenshot scripts that request `--generation-mode svg` open Image. The headless `generate` commands still accept `--kind svg`.
+
 Picture recipes accept `blackPoint`, `vibrance`, `tint` and `definition` under `picture`. For example, `{"picture":{"blackPoint":0.1,"vibrance":0.2}}` changes those two controls.
 
 Style discovery and import recognise CLF and CTF process lists. Supported nodes include LUT1D, LUT3D, Matrix, Range, Log, Exponent and ASC_CDL, plus Gamma in CTF. Lutty samples the result into a 3D table bounded by the input domain. Cube imports support a 1D shaper followed by a 3D table, per-stage input ranges, domain bounds, and input/output video-range flags. Style import also supports 16-bit 3DL and Hald images up to level 12.
