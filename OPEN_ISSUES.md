@@ -219,12 +219,16 @@ The README update was checked against PictureAdjustments, AudioEditing, AudioLou
 
 See `Plans/README.md` for detail.
 
-1. **Toolchain.** Pin the Xcode release used for builds.
-2. **Model host.** Choose a pinned host for downloadable models.
-3. **SCNet for music separation.** The weights are MIT, but they were trained on MUSDB, whose terms are uncertain. HTDemucs weights are limited to scientific use.
-4. **TransNetV2 for shot detection.** Decide whether its checkpoint can be redistributed.
-5. **OpenCLIP for semantic search.** The licence is MIT, but LAION advises against deployment.
-6. **Automatic sky and licence-plate detection.** Look for better-sourced models, or keep the manual and click-to-select fallbacks.
+Resolved for v0.3.0, with reversible decisions for the future feature plans:
+
+1. **Toolchain.** Use Command Line Tools 27.0 with the compiler and SDK build pinned by the release wrapper. The measured universal build passed signature and architecture checks.
+2. **Model host.** Use versioned assets on the existing Lutty GitHub Releases repository, with a per-asset SHA-256 in the corresponding shipped manifest. The existing v0.2.0 release confirmed that this repository serves versioned assets. The host choice does not publish any model.
+3. **Music separation.** Exclude SCNet and HTDemucs checkpoints from v0.3.0 distribution. Revisit with documented commercial redistribution and training-data provenance.
+4. **Shot detection.** Exclude the TransNetV2 checkpoint from v0.3.0 distribution. Retain classical shot detection in the feature plan.
+5. **Semantic search.** Exclude OpenCLIP checkpoints from v0.3.0 distribution. Retain the filename and Vision paths in the feature plan.
+6. **Sky and licence plates.** Keep the prompted selection and manual tracked redaction fallbacks in the feature plans. Defer automatic models until their provenance and in-domain accuracy are verified.
+
+No SCNet, HTDemucs, TransNetV2 or OpenCLIP checkpoint is declared in the baseline package. These choices settle the release decisions listed here. The numbered feature plans describe future implementations.
 
 ## 6. Housekeeping
 
