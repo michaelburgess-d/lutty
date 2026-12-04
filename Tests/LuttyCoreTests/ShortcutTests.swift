@@ -114,3 +114,35 @@ import Testing
     }
     #expect(!ShortcutAction.allCases.contains { $0.title.contains("Repeat") || $0.title.contains("Automation") })
 }
+
+/// The media selector's shortcuts work on every tab, take free chords and yield to a saved custom binding.
+@Test(.fastTest, .timeLimit(.minutes(1))) func mediaSelectorShortcutsAreGlobalAndYieldToCustomBindings() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    for action in [ShortcutAction.cycleMediaSelector, .toggleMediaSelector] {
+        #expect(action.scope == .global)
+        #expect(action.group == .media)
+        #expect(!action.defaults.isEmpty)
+        for chord in action.defaults {
+            #expect(chord.isValid && !chord.isReserved)
+            #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
+            #expect(profile.matching(chord, in: [.browser, .video, .asset, .media]) == action)
+        }
+    }
+    let cycleDefault = ShortcutChord("m", [.command, .shift])
+    var previous = ShortcutProfile()
+    previous.set(cycleDefault, for: .addTitle)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .addTitle) == [cycleDefault])
+    #expect(migrated.bindings(for: .cycleMediaSelector).isEmpty)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func mediaSelectorSizesCycleAndHide() {
+    #expect(SelectorSize.strip.cycled == .rows)
+    #expect(SelectorSize.rows.cycled == .grid)
+    #expect(SelectorSize.grid.cycled == .strip)
+    #expect(SelectorSize.hidden.cycled == .strip)
+    #expect(SelectorSize.grid.toggledVisibility == .hidden)
+    #expect(SelectorSize.hidden.toggledVisibility == .strip)
+}

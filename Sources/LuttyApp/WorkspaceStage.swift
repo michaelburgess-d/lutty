@@ -2,14 +2,13 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// The shared preview canvas: the primary content of every editing tab and of Batch. It sits above the shared
-/// tray (`WorkspaceTray`), which `WorkspaceView` draws once for every tab. Because every editing tab and Batch
-/// use this one view in the same place, switching between them keeps the Viewer, selection and playhead.
+/// The shared preview canvas: the primary content of every editing tab, Batch and Settings. It sits above the
+/// shared tray (`WorkspaceTray`), which `WorkspaceView` draws once for every tab. Because these tabs use this one
+/// view in the same place, switching between them keeps the Viewer, selection and playhead.
 ///
-/// Tab-specific content stays here rather than in the tray. On Batch the stage is the work surface: the filters,
-/// a shorter preview of the current asset and the thumbnail browser (`BatchBrowser`) for choosing the files that
-/// Batch exports or runs a workflow on. The Media tab's photo style carousel for stills sits below the canvas.
-/// `WorkspaceSurface` lists which tabs use the stage.
+/// Batch shows the same full preview as the editing tabs: its files are chosen in the tray's media selector, which
+/// grows into a grid with the library filter in its header (`MediaSelector`). The Media tab's photo style carousel
+/// for stills sits below the canvas. `WorkspaceSurface` lists which tabs use the stage.
 @MainActor
 struct WorkspaceStage: View {
     @ObservedObject var workspace: Workspace
@@ -18,26 +17,11 @@ struct WorkspaceStage: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let browsing = workspace.page == .batch && !workspace.previewFullscreen
             VStack(spacing: 0) {
-                if browsing {
-                    BatchToolbar(workspace: workspace, compact: geometry.size.width < BatchToolbar.compactWidth)
-                        .devLabel("BatchToolbar", row: 1)
-                }
                 // The canvas keeps its place in the hierarchy on every tab, so the Viewer survives tab switches.
-                // Batch shows it only for a current asset, at a height that leaves the browser most of the room.
-                if !browsing || workspace.selection != nil {
-                    previewCanvas
-                        .frame(maxWidth: .infinity,
-                               maxHeight: browsing ? Self.batchPreviewHeight(geometry.size.height) : .infinity)
-                        .accessibilityIdentifier("lutty.stage.preview")
-                }
-                if browsing {
-                    Rectangle().fill(LuttyTheme.divider).frame(height: 1).accessibilityHidden(true)
-                    BatchBrowser(workspace: workspace)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .devLabel("BatchBrowser")
-                }
+                previewCanvas
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("lutty.stage.preview")
                 if styleShelfHeight > 0 {
                     // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
                     PhotoStyleCarousel(workspace: workspace)
@@ -48,20 +32,27 @@ struct WorkspaceStage: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
         }
+        .background {
+            // With nothing selected Batch's canvas shows the empty stage, so nothing on it reports readiness; this
+            // probe does, as Settings' does. With media selected the Viewer's frame finishes the capture.
+            if workspace.page == .batch && workspace.awaitingCapture {
+                SettingsCaptureProbe(workspace: workspace)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(workspace.page == .batch ? "Batch" : "Preview")
         .accessibilityIdentifier("lutty.stage")
     }
 
-    /// The current asset's preview on Batch: about a third of the stage, so several rows of thumbnails stay in view.
-    private static func batchPreviewHeight(_ stage: CGFloat) -> CGFloat {
-        min(320, max(130, stage * 0.34))
-    }
-
     private var previewCanvas: some View {
-        ZStack {
+        let multi = workspace.multiPreviewEffective
+        return ZStack {
             Color.black
-            if workspace.selection != nil {
+            if multi {
+                // Multi replaces the Viewer, which is rebuilt when Single returns (plan 56, MultiPreview.swift).
+                MultiPreview(workspace: workspace)
+                    .devLabel("MultiPreview", row: 1)
+            } else if workspace.selection != nil {
                 // A content capture keeps the live Viewer: it paints the rendered frame inside the canvas, under
                 // the AppKit text selection, so the capture shows the same outline and handles as the window.
                 Viewer(workspace: workspace)
@@ -91,15 +82,35 @@ struct WorkspaceStage: View {
         .overlay(alignment: .topTrailing) {
             // Hidden while cropping: the crop's corner handles reach the picture's corners, where these buttons
             // sit. Apply or Cancel in the inspector, Return or Escape end the crop and bring them back.
-            if workspace.selection != nil, !workspace.cropEditing {
-                HStack(spacing: 6) {
-                    if !workspace.previewFullscreen {
-                        LuttyIconButton(title: "Clean Up", systemImage: "wand.and.stars",
-                                        detail: "Open AI cleanup for the selected media.",
-                                        action: workspace.openCleanup)
+            if workspace.selection != nil || multi, !workspace.cropEditing {
+                VStack(alignment: .trailing, spacing: 6) {
+                    HStack(spacing: 6) {
+                        // Temporary Single | Multi control until the controls overlay arrives (plan 56, stage 4).
+                        LuttyIconButton(title: workspace.layout.arrangement == .multi ? "Single Preview" : "Multi Preview",
+                                        systemImage: workspace.layout.arrangement == .multi ? "rectangle" : "square.grid.2x2",
+                                        detail: workspace.layout.arrangement == .multi
+                                            ? "Show only the current file."
+                                            : "Show the selected files side by side, with their edits.") {
+                            workspace.layout.arrangement = workspace.layout.arrangement == .multi ? .single : .multi
+                        }
+                        if workspace.selection != nil, !workspace.previewFullscreen {
+                            LuttyIconButton(title: "Clean Up", systemImage: "wand.and.stars",
+                                            detail: "Open AI cleanup for the selected media.",
+                                            action: workspace.openCleanup)
+                        }
+                        if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
+                            PreviewFullscreenButton(workspace: workspace)
+                        }
                     }
-                    if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                        PreviewFullscreenButton(workspace: workspace)
+                    if workspace.layout.arrangement == .multi, !multi {
+                        Text(workspace.batchSelection.count < 2 ? "Select two or more files for Multi"
+                             : "Single while editing on one canvas")
+                            .font(.caption)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.6), in: Capsule())
+                            .accessibilityIdentifier("lutty.stage.multiPreview.note")
                     }
                 }
                 .padding(9)
@@ -113,10 +124,18 @@ struct WorkspaceStage: View {
     /// open but none selected it points at the selector in the tray instead.
     private var emptyStage: some View {
         let nothingOpen = workspace.media.isEmpty
+        let batch = workspace.page == .batch
+        let message = switch (nothingOpen, batch) {
+        case (true, false): "Open a folder or add photos and videos. You can also drop files, folders or style files here."
+        case (true, true): "Open a folder or add photos and videos, then select the files to apply edits to and export."
+        case (false, false): "Choose a photo or video in the media selector below."
+        case (false, true): "Click a file in the media selector below to preview it. Command-click or its check adds it "
+            + "to the selection that Batch applies edits to and exports."
+        }
         return VStack(spacing: 14) {
-            Image(systemName: "photo.on.rectangle.angled").font(.system(size: 34)).accessibilityHidden(true)
-            Text(nothingOpen ? "Open a folder or add photos and videos. You can also drop files, folders or style files here."
-                 : "Choose a photo or video in the media selector below.")
+            Image(systemName: batch ? Page.batch.icon : "photo.on.rectangle.angled").font(.system(size: 34))
+                .accessibilityHidden(true)
+            Text(message)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -128,7 +147,14 @@ struct WorkspaceStage: View {
                     LuttyIconButton(title: "Add Media Files", systemImage: "plus", detail: "Choose photos or videos from disk.",
                                     shortcut: .importMedia, showsTitle: true, action: workspace.importMedia)
                 }
-                if workspace.page != .media {
+                if !nothingOpen && workspace.layout.selector == .hidden {
+                    LuttyIconButton(title: "Show Media Selector", systemImage: MediaSelector.symbol(.strip),
+                                    detail: "Show the media selector in the tray. Applies on every tab.",
+                                    shortcut: .toggleMediaSelector, showsTitle: true) {
+                        workspace.layout.selector = .strip
+                    }
+                }
+                if workspace.page != .media && !batch {
                     LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab, showsTitle: true) {
                         workspace.page = .media
                     }
@@ -143,69 +169,4 @@ struct WorkspaceStage: View {
 
     private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")
         .flatMap(NSImage.init(contentsOf:))
-}
-
-/// The one tray at the bottom of the left-hand column on every tab: transport and lanes, then the media selector.
-/// `WorkspaceView` creates it once, outside the per-tab content, so its identity, scroll position and the
-/// playhead it shows survive every tab switch. Its transport drives the selected clip, or the Unify storyboard
-/// while Unify is open; its selector's click follows `TraySelectorRole`.
-@MainActor
-struct WorkspaceTray: View {
-    @ObservedObject var workspace: Workspace
-    let layout: LuttyCore.PreviewLayout
-
-    var body: some View {
-        VStack(spacing: 0) {
-            switch layout.transport {
-            case .clip:
-                HStack(spacing: 4) {
-                    TransportView(workspace: workspace)
-                        .devLabel("TransportView", row: 1)
-                    VideoFrameActions(workspace: workspace).padding(.trailing, 8)
-                }
-                .frame(height: LuttyCore.PreviewLayout.transportHeight)
-                .background(LuttyTheme.rail)
-                .accessibilityIdentifier("lutty.tray.transport")
-                VStack(spacing: 0) {
-                    if layout.momentsLaneHeight > 0 {
-                        MomentsLane(entries: workspace.momentLaneEntries, selectedID: workspace.selectedMomentID,
-                                    duration: workspace.duration, playhead: workspace.playhead,
-                                    actions: .init(select: workspace.selectMoment,
-                                                   seek: { workspace.scrub(to: $0, precise: true) },
-                                                   add: workspace.addMoment, setBounds: workspace.setMomentBounds,
-                                                   remove: workspace.removeMoment, dismiss: workspace.dismissMoment,
-                                                   markerFocusChanged: { workspace.momentMarkerFocused = $0 }),
-                                    addShortcut: .addMoment, previousShortcut: .previousMoment, nextShortcut: .nextMoment,
-                                    allowsAdd: workspace.canAddMoment)
-                        .devLabel("MomentsLane")
-                    }
-                    TimelineEditor(workspace: workspace)
-                        .devLabel("TimelineEditor")
-                    AudioTimeline(workspace: workspace)
-                        .devLabel("AudioTimeline")
-                }
-                .frame(height: layout.videoControlsHeight - LuttyCore.PreviewLayout.transportHeight, alignment: .top)
-                .clipped()
-                .background(LuttyTheme.rail)
-                .accessibilityIdentifier("lutty.tray.timeline")
-            case .storyboard:
-                UnifyTransport(unify: workspace.unify)
-                    .accessibilityIdentifier("lutty.tray.transport")
-                    .devLabel("UnifyTransport", row: 1)
-            case .none:
-                EmptyView()
-            }
-            if layout.filmstripHeight > 0 {
-                Filmstrip(workspace: workspace)
-                    .frame(height: layout.filmstripHeight)
-                    .background(LuttyTheme.rail)
-                    .accessibilityIdentifier("lutty.tray.mediaSelector")
-                    .devLabel("Filmstrip", row: 1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Transport and media")
-        .accessibilityIdentifier("lutty.tray")
-    }
 }

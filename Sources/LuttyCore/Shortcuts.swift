@@ -122,6 +122,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case generationTab, automationTab, workflowsTab, focusGenerationPrompt, addGenerationReference, reviewGeneration
     case commandPalette, enhance
     case addMoment, previousMoment, nextMoment, dismissMoment
+    case cycleMediaSelector, toggleMediaSelector
 
     public var id: Self { self }
 
@@ -144,7 +145,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .commandPalette:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
-             .clearSelection, .markPick, .markReject, .clearMark, .enhance:
+             .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector:
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized:
@@ -265,6 +266,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .previousMoment: "Previous Moment"
         case .nextMoment: "Next Moment"
         case .dismissMoment: "Dismiss Selected Moment"
+        case .cycleMediaSelector: "Cycle Media Selector Size"
+        case .toggleMediaSelector: "Hide or Show Media Selector"
         }
     }
 
@@ -295,7 +298,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
-             .undo, .redo, .showHistory, .resetEdits, .commandPalette:
+             .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector:
             .global
         }
     }
@@ -377,9 +380,27 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .addMoment: [.init("m")]
         case .previousMoment: [.init(",", .option)]
         case .nextMoment: [.init(".", .option)]
+        case .cycleMediaSelector: [.init("m", [.command, .shift])]
+        case .toggleMediaSelector: [.init("m", [.command, .control])]
         default: []
         }
     }
+}
+
+/// What the media selector's shortcuts and View menu commands do (plan 56). The layout itself is a preference, not
+/// an edit: the app stores it in its settings and the CLI in its view state.
+extension SelectorSize {
+    /// Cycle Media Selector Size: Strip, Rows and Grid in turn. A hidden selector comes back as the strip.
+    public var cycled: SelectorSize {
+        switch self {
+        case .hidden, .grid: .strip
+        case .strip: .rows
+        case .rows: .grid
+        }
+    }
+
+    /// Hide or Show Media Selector: a shown selector hides; a hidden one comes back as the strip.
+    public var toggledVisibility: SelectorSize { self == .hidden ? .strip : .hidden }
 }
 
 public struct ShortcutProfile: Codable, Equatable, Sendable {
@@ -406,7 +427,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         // win when they already use one of the newly introduced defaults.
         for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab,
                        .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .commandPalette,
-                       .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance]
+                       .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance,
+                       .cycleMediaSelector, .toggleMediaSelector]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

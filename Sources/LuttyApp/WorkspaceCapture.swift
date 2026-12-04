@@ -24,19 +24,17 @@ extension Workspace {
         if StyleThumbnailReadiness.shared.isRendering { return false }
         if page == .export && exportPreviewPlan == nil { return false }
         if page == .generation { return true }
-        // Settings shows the shared canvas beside its inspector. With nothing selected it is ready at once; with
-        // media selected it waits for the Viewer's frame, like the editing tabs.
-        if page == .settings && selection == nil { return true }
+        // Settings and Batch show the shared canvas beside their inspector. With nothing selected Settings is ready
+        // at once and Batch once the media selector's first posters are in (its probe is on the stage); with media
+        // selected both wait for the Viewer's frame, like the editing tabs.
+        if page == .settings || page == .batch, selection == nil {
+            return page == .settings || media.isEmpty || posters.images.count >= min(3, media.count)
+        }
         if page == .unify {
             // A populated tab waits for the first picker posters and, once the tab exists, a settled preview
             // and storyboard (or the errors that replace them).
             let postersReady = media.isEmpty || posters.images.count >= min(3, media.count)
             return postersReady && (UnifyWorkspace.loaded?.isSettledForCapture ?? true)
-        }
-        if page == .batch {
-            guard media.isEmpty || posters.images.count >= min(3, media.count) else { return false }
-            // With media selected, Batch previews it on the shared canvas, so it waits for that frame too.
-            if selection == nil { return true }
         }
         if let target = captureTargetTime {
             return lastFrameTime.map { abs($0 - target) < 0.12 } ?? false

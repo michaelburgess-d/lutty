@@ -55,6 +55,9 @@ struct LuttyApp: App {
             }
             CommandGroup(after: .toolbar) {
                 ViewingTransformMenu()
+                Divider()
+                // The media selector's size: Hidden, Strip, Rows or Grid, plus the cycle and hide shortcuts' commands.
+                MediaSelectorCommands(workspace: workspace)
             }
             CommandGroup(replacing: .help) {
                 Button("Lutty Tutorials") { workspace.page = .help }

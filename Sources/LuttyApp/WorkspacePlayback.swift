@@ -60,6 +60,7 @@ extension Workspace {
 
     func updatePlayerMute() {
         player.isMuted = grade.audio.muted || grade.audio.removed || !(speed > 0 && speed <= 3)
+            || multiPreviewMutesCurrentFile
     }
 
     /// The target an Automatic loudness setting previews: the selected export preset's default.
@@ -334,9 +335,11 @@ extension Workspace {
         if wasBuffered { parkPlayerOnShownFrame() }
         videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
         requestViewerRedraw()
+        multiPreviewTransportChanged()
     }
 
     func startTransport() {
+        defer { multiPreviewTransportChanged() }
         let wasBuffered = bufferedPlaybackActive
         steppedPlayback?.cancel()
         steppedPlayback = nil
@@ -489,6 +492,7 @@ extension Workspace {
 
     func queueSeek(to time: CMTime, precise: Bool) {
         guard time.isNumeric else { return }
+        multiPreviewTransportSeeked(to: time.seconds, precise: precise)
         queuedSeek = (time, precise)
         processSeek()
     }
@@ -542,6 +546,7 @@ extension Workspace {
         transportWatch = nil
         bufferedPlaybackActive = false
         player.pause()
+        multiPreviewTransportChanged()
     }
 
     func endScrubbing(at seconds: Double) {
@@ -656,5 +661,26 @@ extension Workspace {
                 self.queueSeek(to: sample, precise: true)
             }
         }
+    }
+
+    // MARK: Multi preview hooks (plan 56)
+    // While the Multi preview shows, the tray's transport also drives the video cells on its page
+    // (MultiPreviewPlayback.swift): play, pause and rate, and seeks that move every cell to the same time from its
+    // start. Cells are muted unless their speaker routes audio to them; routing audio away from the current file
+    // mutes this player. Each hook does nothing while Single shows.
+
+    /// Play, pause, rate or scrubbing changed.
+    func multiPreviewTransportChanged() {
+        multiPreview.transportChanged()
+    }
+
+    /// The transport is moving to `seconds` of the edited timeline.
+    func multiPreviewTransportSeeked(to seconds: Double, precise: Bool) {
+        multiPreview.transportSeeked(to: seconds, precise: precise)
+    }
+
+    /// The Multi preview plays other cells' audio instead of the current file's.
+    var multiPreviewMutesCurrentFile: Bool {
+        multiPreview.mutesCurrentFile
     }
 }

@@ -1,0 +1,66 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+
+/// The one selection and the current file, shared by the tray's media selector, Media's catalogue and Batch's
+/// inspector so each changes the same `Workspace` state the same way.
+extension Workspace {
+    /// Adds or removes one file, as command-click and the check badges do, or with `extends` (shift) adds every
+    /// shown file between the anchor and this one. The current file does not change.
+    func toggleSelection(_ url: URL, extends: Bool) {
+        batchSelection = LibrarySelection.toggling(url, in: batchSelection, shown: visibleMedia,
+                                                   anchor: selectionAnchor ?? selection, extends: extends)
+        selectionAnchor = url
+    }
+
+    /// Adds every file shown to the selection. Selected files the filters hide stay selected.
+    func selectShown() {
+        batchSelection.formUnion(visibleMedia)
+    }
+
+    func clearSelection() {
+        batchSelection = []
+        selectionAnchor = nil
+    }
+
+    /// Appends the selection to the Unify reel in library order and opens Unify. Files already in the reel keep
+    /// their place.
+    func makeReelFromSelection() {
+        let ordered = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+        guard !ordered.isEmpty else {
+            status = "Select files to make a reel."
+            return
+        }
+        let before = unify.selection.count
+        unify.add(ordered)
+        let added = unify.selection.count - before
+        page = .unify
+        let skipped = ordered.count - added
+        let files = "\(added) selected file\(added == 1 ? "" : "s")"
+        status = if added == 0 {
+            ordered.count == 1 ? "The selected file is already in the reel." : "All \(ordered.count) selected files are already in the reel."
+        } else if skipped == 0 {
+            "Added \(files) to the end of the reel."
+        } else {
+            "Added \(files) to the end of the reel. \(skipped) \(skipped == 1 ? "was" : "were") already in it."
+        }
+    }
+}
+
+/// The modifiers of the click that activated a media tile.
+@MainActor
+enum MediaTileClick {
+    /// The mouse event being handled carries the keys held when it was made, while the global state is read at the
+    /// moment the action runs and can miss a posted or quick click. Keyboard and accessibility activation fall back
+    /// to the keys held now.
+    static func modifiers() -> NSEvent.ModifierFlags {
+        let mouse: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+                                             .otherMouseDown, .otherMouseUp]
+        let flags = if let event = NSApp.currentEvent, mouse.contains(event.type) {
+            event.modifierFlags
+        } else {
+            NSEvent.modifierFlags
+        }
+        return flags.intersection(.deviceIndependentFlagsMask)
+    }
+}

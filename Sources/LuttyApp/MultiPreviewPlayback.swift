@@ -1,0 +1,861 @@
+import AppKit
+import AVFoundation
+import Combine
+import CoreImage
+import LuttyCore
+import SwiftUI
+
+/// What the Multi preview shows (plan 56). Multi is a view: it changes no edits and records nothing.
+@MainActor
+extension Workspace {
+    /// The selection in library order: the files the filters show first, then selected files they hide.
+    var multiPreviewFiles: [URL] {
+        LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+    }
+
+    /// Crop, brush and text editing need one canvas, so they show Single until they end.
+    var singleCanvasToolActive: Bool {
+        cropEditing || activeBrushMask != nil || (page == .text && selectedTextOverlay != nil)
+    }
+
+    /// True when the shared preview shows the Multi grid instead of the Viewer.
+    var multiPreviewEffective: Bool {
+        MultiPreviewLayout.isEffective(arrangement: layout.arrangement, fileCount: batchSelection.count,
+                                       singleCanvasToolActive: singleCanvasToolActive)
+    }
+}
+
+/// One cell of the Multi preview: a file's committed grade at cell size and, for a video, its own player, time
+/// and audio band. `MultiPreviewModel` creates the cells on the current page, drives them and tears them down.
+@MainActor
+final class MultiPreviewCellModel: ObservableObject {
+    let url: URL
+    let isVideo: Bool
+
+    @Published fileprivate(set) var image: CGImage?
+    @Published fileprivate(set) var failure: String?
+    /// The cell is playing, on its own or with the transport.
+    @Published fileprivate(set) var playing = false
+    /// Edited timeline time shown, for the scrub bar.
+    @Published fileprivate(set) var time = 0.0
+    @Published fileprivate(set) var duration = 0.0
+    @Published fileprivate(set) var waveform: StereoWaveform?
+    /// The cell's audio is routed to the speakers (whichever player plays it).
+    @Published fileprivate(set) var audible = false
+    /// The user chose this cell's audio with its speaker button.
+    @Published fileprivate(set) var audioChosen = false
+
+    // Grade: the prepared committed grade and the fingerprint it was prepared for.
+    fileprivate var grade: Grade?
+    fileprivate var fingerprint: Data?
+    fileprivate var requestedFingerprint: Data?
+    fileprivate var prepareTask: Task<Void, Never>?
+
+    // Rendering: the latest frame wanted, and whether one is in flight.
+    fileprivate var renderSize = CGSize.zero
+    fileprivate var pendingRequest: (request: MultiPreviewCell.Request, key: MultiPreviewFrameKey?)?
+    fileprivate var rendering = false
+
+    // Still
+    fileprivate var still: (image: CIImage, scale: CGFloat, input: InputProfile, lensCorrection: Bool)?
+    fileprivate var stillTask: Task<Void, Never>?
+
+    // Video
+    fileprivate var player: AVPlayer?
+    fileprivate var output: AVPlayerItemVideoOutput?
+    fileprivate var geometry: VideoFrameGeometry?
+    /// Keeps a prepared MKV remux from cache eviction while the cell plays it.
+    fileprivate var prepared: MediaFormats.PreparedVideo?
+    fileprivate var timeline: TimelineEdits?
+    fileprivate var segments: [TimelineSegment] = []
+    fileprivate var loadTask: Task<Void, Never>?
+    fileprivate var waveformTask: Task<Void, Never>?
+    fileprivate var endObservation: NSObjectProtocol?
+    fileprivate var lastPixels: CVPixelBuffer?
+    fileprivate var frameTime: Double?
+    fileprivate var inGap = false
+    fileprivate var awaitingFrame = false
+    fileprivate var awaitingSince: CFTimeInterval = 0
+    fileprivate var seekInFlight = false
+    fileprivate var queuedSeek: (seconds: Double, precise: Bool)?
+    fileprivate var lastSeekTarget: Double?
+    /// Playing from its own button rather than the transport.
+    fileprivate var ownPlayback = false
+    /// Paused and seeking to the transport's time as it moves (`MultiPreviewCell.Transport.follow`).
+    fileprivate var following = false
+
+    init(url: URL) {
+        self.url = url
+        isVideo = GradeEngine.isVideo(url)
+    }
+
+    var name: String { url.lastPathComponent }
+
+    fileprivate var isMoving: Bool { (player?.rate ?? 0) != 0 }
+
+    fileprivate func tearDown() {
+        prepareTask?.cancel()
+        stillTask?.cancel()
+        waveformTask?.cancel()
+        resetVideo()
+        still = nil
+        pendingRequest = nil
+    }
+
+    fileprivate func resetVideo() {
+        loadTask?.cancel()
+        loadTask = nil
+        if let endObservation { NotificationCenter.default.removeObserver(endObservation) }
+        endObservation = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        output = nil
+        geometry = nil
+        prepared = nil
+        timeline = nil
+        segments = []
+        lastPixels = nil
+        frameTime = nil
+        inGap = false
+        awaitingFrame = false
+        seekInFlight = false
+        queuedSeek = nil
+        lastSeekTarget = nil
+        ownPlayback = false
+        following = false
+        playing = false
+    }
+}
+
+/// The Multi preview's cells on the current page, their players and audio routing (plan 56).
+///
+/// Each cell renders its file's committed grade with `MultiPreviewCell`, the viewer's recipe at cell size, on a
+/// background queue with at most `maxConcurrentRenders` frames in flight; each cell keeps only its latest wanted
+/// frame. Paused frames are cached by file, grade fingerprint, time and size. A video cell has its own `AVPlayer`
+/// with an `AVPlayerItemVideoOutput`, so there are never more live decoders than cells on a page (at most nine);
+/// players are torn down when their cell leaves the page or Multi ends.
+///
+/// The tray's transport drives every video cell through the hooks in WorkspacePlayback.swift. The current file's
+/// own player stays the audio source by default; cell players are muted unless their speaker routes audio to them.
+@MainActor
+final class MultiPreviewModel: ObservableObject {
+    static let maxConcurrentRenders = 3
+    /// Frames a playing or settling cell is polled at.
+    static let pullInterval: Duration = .milliseconds(33)
+
+    unowned let workspace: Workspace
+    private lazy var engine = GradeEngine()
+    private let rawPreviewCache = PreviewMedia.RawPreviewCache()
+    private let renderQueue = DispatchQueue(label: "Lutty.MultiPreview.Render", qos: .userInitiated,
+                                            attributes: .concurrent)
+
+    @Published private(set) var cells: [URL: MultiPreviewCellModel] = [:]
+    @Published private(set) var audio = MultiPreviewAudio()
+    private(set) var isActive = false
+    /// The files on the page, in order.
+    private var files: [URL] = []
+    private var cellSize = CGSize.zero
+    private var cache = MultiPreviewFrameCache<CGImage>(capacity: 18)
+    private var preparedGrades: [URL: (fingerprint: Data, grade: Grade)] = [:]
+    private var inFlight = 0
+    private var pullTask: Task<Void, Never>?
+    /// The transport's last time, which new cells start at.
+    private var transportTime = 0.0
+    private var watches: Set<AnyCancellable> = []
+    private var occlusionObservation: NSObjectProtocol?
+    private weak var window: NSWindow?
+    private var windowVisible = true
+    /// Multi preview views on screen; Multi ends when the last one goes.
+    private var appearances = 0
+    /// Set while reading grades, whose bookkeeping can republish the workspace, so that does not read them again.
+    private var readingGrades = false
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+    }
+
+    // MARK: Page
+
+    /// Shows `files` (the current page, in order) in cells of `size` pixels. Starts Multi on first use.
+    func update(files newFiles: [URL], cellSize size: CGSize) {
+        let activating = !isActive
+        if activating { activate() }
+        for (url, cell) in cells where !newFiles.contains(url) {
+            cell.tearDown()
+            cells[url] = nil
+        }
+        for url in newFiles where cells[url] == nil {
+            let cell = MultiPreviewCellModel(url: url)
+            cell.renderSize = size
+            cells[url] = cell
+        }
+        files = newFiles
+        audio.keep(Set(newFiles))
+        if size != cellSize {
+            cellSize = size
+            for cell in cells.values where cell.renderSize != size {
+                cell.renderSize = size
+                renderLatest(cell)
+            }
+        }
+        refreshGrades()
+        applyAudio()
+        if activating { transportTime = workspace.isVideo ? workspace.playhead : 0 }
+    }
+
+    func viewAppeared() {
+        appearances += 1
+    }
+
+    /// The last Multi preview view left the screen: end Multi.
+    func viewDisappeared() {
+        appearances = max(0, appearances - 1)
+        if appearances == 0 { deactivate() }
+    }
+
+    /// Ends Multi: tears down every cell and its player and gives the audio back to the current file.
+    func deactivate() {
+        guard isActive else { return }
+        isActive = false
+        watches.removeAll()
+        if let occlusionObservation { NotificationCenter.default.removeObserver(occlusionObservation) }
+        occlusionObservation = nil
+        pullTask?.cancel()
+        pullTask = nil
+        for cell in cells.values { cell.tearDown() }
+        cells = [:]
+        files = []
+        cache.removeAll()
+        preparedGrades = [:]
+        workspace.updatePlayerMute()
+    }
+
+    private func activate() {
+        isActive = true
+        // The hidden Viewer no longer reports its frame time; stepping and overlays fall back to the playhead.
+        workspace.lastFrameTime = nil
+        // Any edit, undo, Batch apply or style reload republishes the workspace. Fingerprints decide what changed.
+        workspace.objectWillChange
+            .filter { [weak self] _ in MainActor.assumeIsolated { self?.readingGrades == false } }
+            .throttle(for: .milliseconds(66), scheduler: DispatchQueue.main, latest: true)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refreshGrades()
+                    // The Viewer checks capture readiness on every redraw; the cells check on every change.
+                    self?.tryCapture()
+                }
+            }
+            .store(in: &watches)
+        workspace.$selection.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // Wait for the change to land, then route audio to the new current file.
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self.applyAudio() } }
+                }
+            }
+            .store(in: &watches)
+        // The clip reaching its end, or native reverse reaching its start, stops the transport without a hook.
+        workspace.$playing.removeDuplicates().dropFirst().filter { !$0 }
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self.transportChanged() } }
+                }
+            }
+            .store(in: &watches)
+        // Capture probes and style previews ask the Viewer to draw again; Multi answers with its cells.
+        workspace.viewerRedraw
+            .sink { [weak self] in MainActor.assumeIsolated { self?.tryCapture() } }
+            .store(in: &watches)
+    }
+
+    /// The window the preview is in, to pause cells while it is hidden and to capture it in automation.
+    func attach(window newWindow: NSWindow?) {
+        guard newWindow !== window else { return }
+        if let occlusionObservation { NotificationCenter.default.removeObserver(occlusionObservation) }
+        occlusionObservation = nil
+        window = newWindow
+        guard let newWindow else { return }
+        windowVisible = newWindow.occlusionState.contains(.visible)
+        occlusionObservation = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: newWindow, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window else { return }
+                self.windowVisibilityChanged(window.occlusionState.contains(.visible))
+            }
+        }
+        tryCapture()
+    }
+
+    private func windowVisibilityChanged(_ visible: Bool) {
+        guard visible != windowVisible else { return }
+        windowVisible = visible
+        guard isActive else { return }
+        if visible {
+            transportChanged()
+        } else {
+            // Nothing on screen: stop decoding. The transport's own player keeps playing, so cells re-sync when
+            // the window shows again.
+            for cell in cells.values where cell.isVideo {
+                cell.player?.pause()
+                cell.ownPlayback = false
+                cell.playing = false
+            }
+        }
+    }
+
+    // MARK: Grades
+
+    /// Recomputes each cell's committed grade and fingerprint, and prepares and renders the ones that changed.
+    private func refreshGrades() {
+        guard isActive, !files.isEmpty else { return }
+        readingGrades = true
+        let entries = workspace.unifyGrades(for: files)
+        readingGrades = false
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for (url, entry) in zip(files, entries) {
+            guard let cell = cells[url] else { continue }
+            var grade = entry.grade
+            var fingerprint = entry.fingerprint
+            // The viewer renders the current file with the workspace's Auto result; use the same one.
+            if url == workspace.selection { grade.autoAdjustment = workspace.currentAutoAdjustment }
+            if let auto = grade.autoAdjustment, let data = try? encoder.encode(auto) { fingerprint += data }
+            guard cell.requestedFingerprint != fingerprint else { continue }
+            cell.requestedFingerprint = fingerprint
+            prepare(cell, grade: grade, fingerprint: fingerprint)
+        }
+    }
+
+    /// Resolves defaults and Auto analysis once, as preview and export do (`GradeEngine.preparedGrade`).
+    private func prepare(_ cell: MultiPreviewCellModel, grade: Grade, fingerprint: Data) {
+        cell.prepareTask?.cancel()
+        let url = cell.url
+        if let known = preparedGrades[url], known.fingerprint == fingerprint {
+            apply(known.grade, fingerprint: fingerprint, to: cell)
+            return
+        }
+        let engine = engine
+        cell.prepareTask = Task { [weak self, weak cell] in
+            let request = Task.detached(priority: .userInitiated) {
+                try await engine.preparedGrade(for: url, with: grade)
+            }
+            let prepared: Grade
+            do {
+                prepared = try await withTaskCancellationHandler(operation: { try await request.value },
+                                                                 onCancel: { request.cancel() })
+            } catch {
+                guard !Task.isCancelled else { return }
+                // Show the edits without Auto rather than nothing, as the viewer does while Auto fails.
+                var fallback = grade
+                fallback.input = grade.input.supported(for: url)
+                if !GradeEngine.isVideo(url) { fallback.technicalLook = nil }
+                fallback.autoAdjustment = nil
+                prepared = fallback
+            }
+            guard !Task.isCancelled, let self, let cell, self.cells[url] === cell,
+                  cell.requestedFingerprint == fingerprint else { return }
+            self.preparedGrades[url] = (fingerprint, prepared)
+            self.apply(prepared, fingerprint: fingerprint, to: cell)
+        }
+    }
+
+    private func apply(_ grade: Grade, fingerprint: Data, to cell: MultiPreviewCellModel) {
+        cell.grade = grade
+        cell.fingerprint = fingerprint
+        if cell.isVideo {
+            if cell.player == nil && cell.loadTask == nil || cell.timeline != grade.timeline {
+                loadVideo(cell)
+            } else {
+                renderLatest(cell)
+            }
+            applyAudio()
+        } else {
+            let lensCorrection = grade.geometry.rawLensCorrection
+            if let still = cell.still, still.lensCorrection == lensCorrection,
+               (still.input == .cameraRaw) == (grade.input == .cameraRaw) {
+                renderLatest(cell)
+            } else {
+                loadStill(cell)
+            }
+        }
+    }
+
+    // MARK: Stills
+
+    /// Decodes a still as the viewer does: a RAW develops at preview size, other stills at their own size.
+    private func loadStill(_ cell: MultiPreviewCellModel) {
+        guard let grade = cell.grade else { return }
+        cell.stillTask?.cancel()
+        let url = cell.url
+        let input = grade.input
+        let lensCorrection = grade.geometry.rawLensCorrection
+        let cache = rawPreviewCache
+        let engine = engine
+        cell.stillTask = Task { [weak self, weak cell] in
+            let request = Task.detached(priority: .userInitiated) { () throws -> (CIImage, CGFloat) in
+                let image = try cache.openStill(url, using: engine, lensCorrection: lensCorrection, input: input)
+                var scale: CGFloat = 1
+                if PreviewMedia.RawPreviewCache.isReducedPreview(image, for: url),
+                   let native = PictureMetadata.stillProperties(for: url).longEdge, native > 0 {
+                    scale = min(1, max(image.extent.width, image.extent.height) / native)
+                }
+                return (image, scale)
+            }
+            do {
+                let (image, scale) = try await withTaskCancellationHandler(operation: { try await request.value },
+                                                                            onCancel: { request.cancel() })
+                guard !Task.isCancelled, let self, let cell, self.cells[url] === cell else { return }
+                cell.still = (image, scale, input, lensCorrection)
+                self.renderLatest(cell)
+            } catch {
+                guard !Task.isCancelled, let cell else { return }
+                cell.failure = error.localizedDescription
+                self?.tryCapture()
+            }
+        }
+    }
+
+    // MARK: Video
+
+    /// Opens the clip with its timeline edits applied, as the workspace's player does, and shows the frame at
+    /// the transport's time.
+    private func loadVideo(_ cell: MultiPreviewCellModel) {
+        guard let grade = cell.grade else { return }
+        let wasPlaying = cell.playing && !cell.ownPlayback
+        cell.resetVideo()
+        let url = cell.url
+        let timeline = grade.timeline
+        cell.timeline = timeline
+        cell.loadTask = Task { [weak self, weak cell] in
+            do {
+                let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
+                try Task.checkCancellation()
+                let asset = prepared.makeAsset()
+                guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                    throw LuttyError.message("This file has no video track.")
+                }
+                let transform = try await track.load(.preferredTransform)
+                let size = try await track.load(.naturalSize)
+                let descriptions = try await track.load(.formatDescriptions)
+                let sourceLength = try await asset.load(.duration).seconds
+                let edited = try await timeline.asset(from: asset)
+                try Task.checkCancellation()
+                guard let self, let cell, self.cells[url] === cell, cell.timeline == timeline else { return }
+                let output = AVPlayerItemVideoOutput(pixelBufferAttributes: GradeEngine.videoPixelSettings(for: descriptions))
+                let item = AVPlayerItem(asset: edited)
+                item.audioTimePitchAlgorithm = .spectral
+                item.add(output)
+                let player = AVPlayer(playerItem: item)
+                player.isMuted = true
+                player.actionAtItemEnd = .pause
+                let sourceDuration = sourceLength.isFinite ? max(0, sourceLength) : 0
+                cell.prepared = prepared
+                cell.geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
+                cell.duration = timeline.duration(sourceDuration: sourceDuration)
+                cell.segments = timeline.segments(sourceDuration: sourceDuration)
+                cell.player = player
+                cell.output = output
+                cell.loadTask = nil
+                let token = ObjectIdentifier(player)
+                cell.endObservation = NotificationCenter.default.addObserver(
+                    forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+                ) { [weak self, weak cell] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let cell, cell.player.map(ObjectIdentifier.init) == token else { return }
+                        self.cellStopped(cell)
+                    }
+                }
+                self.seek(cell, to: self.transportTime, precise: true)
+                self.applyAudio()
+                if wasPlaying || self.transportPlaying { self.applyTransport(to: cell, startingAt: self.transportTime) }
+                self.loadWaveform(cell, timeline: timeline)
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError), let cell else { return }
+                cell.loadTask = nil
+                cell.failure = error.localizedDescription
+                self?.tryCapture()
+            }
+        }
+    }
+
+    /// A compact band of the clip's audio peaks, read with the same reader as the Audio lane at a lower resolution.
+    private func loadWaveform(_ cell: MultiPreviewCellModel, timeline: TimelineEdits) {
+        cell.waveformTask?.cancel()
+        let url = cell.url
+        cell.waveformTask = Task { [weak cell] in
+            let request = Task.detached(priority: .utility) {
+                try? await AudioEditing.waveform(from: url, timeline: timeline, bins: 160)
+            }
+            let waveform = await withTaskCancellationHandler(operation: { await request.value },
+                                                              onCancel: { request.cancel() })
+            guard !Task.isCancelled, let cell, cell.timeline == timeline else { return }
+            cell.waveform = waveform
+        }
+    }
+
+    private func seek(_ cell: MultiPreviewCellModel, to seconds: Double, precise: Bool) {
+        guard let player = cell.player else { return }
+        let target = MultiPreviewCell.time(forTransport: seconds, duration: cell.duration)
+        cell.lastSeekTarget = target
+        if !cell.isMoving { cell.time = target }
+        guard !cell.seekInFlight else {
+            cell.queuedSeek = (target, precise || cell.queuedSeek?.precise == true)
+            return
+        }
+        cell.seekInFlight = true
+        let tolerance: CMTime = precise ? .zero : CMTime(value: 1, timescale: 20)
+        let token = ObjectIdentifier(player)
+        player.seek(to: TimelineEdits.roundedTime(target), toleranceBefore: tolerance,
+                    toleranceAfter: tolerance) { [weak self, weak cell] _ in
+            Task { @MainActor in
+                guard let self, let cell, cell.player.map(ObjectIdentifier.init) == token else { return }
+                cell.seekInFlight = false
+                if let next = cell.queuedSeek {
+                    cell.queuedSeek = nil
+                    self.seek(cell, to: next.seconds, precise: next.precise)
+                    return
+                }
+                cell.awaitingFrame = true
+                cell.awaitingSince = CACurrentMediaTime()
+                self.ensurePulling()
+            }
+        }
+    }
+
+    /// A cell stopped: take the exact paused frame, and render the last one at full quality meanwhile.
+    private func settle(_ cell: MultiPreviewCellModel) {
+        cell.awaitingFrame = true
+        cell.awaitingSince = CACurrentMediaTime()
+        if let time = cell.player?.currentTime().seconds, time.isFinite { cell.time = time }
+        renderLatest(cell)
+        ensurePulling()
+    }
+
+    private func cellStopped(_ cell: MultiPreviewCellModel) {
+        objectWillChange.send()
+        cell.playing = false
+        cell.ownPlayback = false
+        cell.following = false
+        settle(cell)
+        applyAudio()
+    }
+
+    // MARK: Frames
+
+    private var needsPulling: Bool {
+        isActive && windowVisible && cells.values.contains { cell in
+            cell.isVideo && (cell.isMoving || cell.awaitingFrame || cell.following)
+        }
+    }
+
+    private func ensurePulling() {
+        guard pullTask == nil, needsPulling else { return }
+        pullTask = Task { [weak self] in
+            while let self, !Task.isCancelled, self.needsPulling {
+                self.pullFrames()
+                try? await Task.sleep(for: Self.pullInterval)
+            }
+            self?.pullTask = nil
+        }
+    }
+
+    /// Takes each moving or settling cell's newest decoded frame, and moves following cells to the transport.
+    private func pullFrames() {
+        let now = CACurrentMediaTime()
+        for url in files {
+            guard let cell = cells[url], cell.isVideo, let player = cell.player, let output = cell.output else { continue }
+            if cell.following, !cell.seekInFlight {
+                let target = MultiPreviewCell.time(forTransport: workspace.playhead, duration: cell.duration)
+                if abs(target - (cell.lastSeekTarget ?? -1)) > 1 / 60 { seek(cell, to: target, precise: false) }
+            }
+            let moving = cell.isMoving
+            guard moving || cell.awaitingFrame else { continue }
+            let mapped = output.itemTime(forHostTime: now)
+            let itemTime = moving && mapped.isNumeric ? mapped : player.currentTime()
+            guard itemTime.isNumeric else { continue }
+            let seconds = itemTime.seconds
+            if moving, abs(seconds - cell.time) >= 0.1 { cell.time = seconds }
+            let gap = TimelineSegment.containing(seconds, in: cell.segments)?.isGap == true
+            var displayTime = CMTime.invalid
+            if gap {
+                if !cell.inGap || cell.awaitingFrame {
+                    cell.inGap = true
+                    cell.frameTime = seconds
+                    cell.awaitingFrame = false
+                    renderLatest(cell, highQuality: !moving && !cell.following)
+                }
+            } else if output.hasNewPixelBuffer(forItemTime: itemTime),
+                      let pixels = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) {
+                cell.inGap = false
+                cell.lastPixels = pixels
+                cell.frameTime = displayTime.isNumeric ? displayTime.seconds : seconds
+                cell.awaitingFrame = false
+                renderLatest(cell, highQuality: !moving && !cell.following)
+            } else if cell.awaitingFrame, now - cell.awaitingSince > 2 {
+                cell.awaitingFrame = false
+                tryCapture()
+            }
+            if !moving, !cell.awaitingFrame {
+                cell.time = cell.frameTime ?? seconds
+                // The current file's cell shows its paused frame, which the transport steps and captures from.
+                if url == workspace.selection, !workspace.playing { workspace.lastFrameTime = cell.frameTime }
+            }
+        }
+    }
+
+    /// Renders the cell's latest source with its grade at the cell's size.
+    private func renderLatest(_ cell: MultiPreviewCellModel, highQuality requested: Bool? = nil) {
+        guard isActive, let grade = cell.grade, let fingerprint = cell.fingerprint,
+              cell.renderSize.width >= 1, cell.renderSize.height >= 1 else { return }
+        let viewing = ViewingTransform.viewerSetting()
+        let request: MultiPreviewCell.Request
+        if cell.isVideo {
+            guard let geometry = cell.geometry else { return }
+            let highQuality = requested ?? !cell.isMoving
+            if cell.inGap {
+                request = .init(source: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: geometry.bounds.size)),
+                                grade: grade, time: cell.frameTime, size: cell.renderSize, isGap: true,
+                                highQuality: highQuality, viewing: viewing)
+            } else {
+                guard let pixels = cell.lastPixels else { return }
+                // Clean aperture and natural size, placed exactly as export places them.
+                request = .init(source: geometry.present(pixels, using: engine, input: grade.input), grade: grade,
+                                time: cell.frameTime, size: cell.renderSize, highQuality: highQuality, viewing: viewing)
+            }
+        } else {
+            guard let still = cell.still else { return }
+            var stillGrade = grade
+            // Render with the input the still was developed for, as the viewer does.
+            stillGrade.input = still.input
+            stillGrade.technicalLook = nil
+            request = .init(source: still.image, grade: stillGrade, time: nil, size: cell.renderSize,
+                            sourceScale: still.scale, viewing: viewing)
+        }
+        var key: MultiPreviewFrameKey?
+        if request.highQuality {
+            var stamp = fingerprint
+            stamp += Data(viewing.rawValue.utf8)
+            let frameKey = MultiPreviewFrameKey(file: cell.url, fingerprint: stamp,
+                                                time: cell.isVideo ? (cell.frameTime ?? 0) : nil, size: cell.renderSize)
+            if let cached = cache.value(for: frameKey) {
+                cell.pendingRequest = nil
+                cell.image = cached
+                cell.failure = nil
+                tryCapture()
+                return
+            }
+            key = frameKey
+        }
+        cell.pendingRequest = (request, key)
+        pump()
+    }
+
+    /// Starts pending renders, the current file first, up to `maxConcurrentRenders` at once.
+    private func pump() {
+        guard inFlight < Self.maxConcurrentRenders else { return }
+        let current = workspace.selection
+        let order = files.filter { $0 == current } + files.filter { $0 != current }
+        for url in order {
+            guard inFlight < Self.maxConcurrentRenders else { return }
+            guard let cell = cells[url], !cell.rendering, let pending = cell.pendingRequest else { continue }
+            cell.pendingRequest = nil
+            cell.rendering = true
+            inFlight += 1
+            let engine = engine
+            let request = pending.request
+            let key = pending.key
+            renderQueue.async { [weak self, weak cell] in
+                let image = autoreleasepool { MultiPreviewCell.cgImage(for: request, using: engine) }
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.inFlight -= 1
+                    if let cell {
+                        cell.rendering = false
+                        if self.cells[cell.url] === cell, let image {
+                            cell.image = image
+                            cell.failure = nil
+                            if let key { self.cache.insert(image, for: key) }
+                        }
+                    }
+                    self.pump()
+                    self.tryCapture()
+                }
+            }
+        }
+    }
+
+    // MARK: Transport (driven from WorkspacePlayback.swift's Multi preview hooks)
+
+    /// True while the tray's transport plays the current clip.
+    private var transportPlaying: Bool {
+        workspace.isVideo && workspace.playing && !workspace.scrubbing
+    }
+
+    /// Play, pause, rate or scrub changed: every video cell follows the transport.
+    func transportChanged() {
+        guard isActive else { return }
+        if workspace.isVideo {
+            let current = workspace.player.currentTime().seconds
+            transportTime = workspace.playing || !current.isFinite ? workspace.playhead : current
+        }
+        for url in files {
+            guard let cell = cells[url], cell.isVideo, cell.player != nil else { continue }
+            applyTransport(to: cell, startingAt: transportTime)
+        }
+        applyAudio()
+        ensurePulling()
+    }
+
+    /// The transport moved to `seconds` of the edited timeline: every cell shows the same time from its start.
+    func transportSeeked(to seconds: Double, precise: Bool) {
+        guard isActive, seconds.isFinite else { return }
+        transportTime = seconds
+        for url in files {
+            guard let cell = cells[url], cell.isVideo else { continue }
+            cell.ownPlayback = false
+            seek(cell, to: seconds, precise: precise)
+        }
+    }
+
+    private func applyTransport(to cell: MultiPreviewCellModel, startingAt seconds: Double) {
+        guard let player = cell.player, let item = player.currentItem else { return }
+        let mode = MultiPreviewCell.transport(playing: transportPlaying && windowVisible, rate: workspace.speed,
+                                              capabilities: PlaybackTransport.Capabilities(item))
+        cell.following = mode == .follow
+        switch mode {
+        case .paused:
+            let wasMoving = cell.isMoving
+            cell.ownPlayback = false
+            cell.playing = false
+            if wasMoving { player.pause() }
+            // Paused together on the transport's exact time.
+            if workspace.isVideo { seek(cell, to: seconds, precise: true) } else if wasMoving { settle(cell) }
+        case .native(let rate):
+            cell.ownPlayback = false
+            guard MultiPreviewCell.playsForward(fromTransport: seconds, duration: cell.duration) else {
+                // The transport is past this clip's end: hold its last frame.
+                if cell.isMoving { player.pause() }
+                cell.playing = false
+                seek(cell, to: seconds, precise: true)
+                return
+            }
+            if !cell.isMoving {
+                // Start from the transport's time, so every cell begins in step.
+                cell.lastSeekTarget = MultiPreviewCell.time(forTransport: seconds, duration: cell.duration)
+                player.seek(to: TimelineEdits.roundedTime(cell.lastSeekTarget ?? seconds),
+                            toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            player.playImmediately(atRate: rate)
+            cell.playing = true
+        case .follow:
+            cell.ownPlayback = false
+            if cell.isMoving { player.pause() }
+            cell.playing = true
+        }
+    }
+
+    /// Whether the Multi preview routes audio away from the current file, which mutes the workspace's player.
+    var mutesCurrentFile: Bool {
+        isActive && !audio.currentIsAudible(current: workspace.selection)
+    }
+
+    // MARK: Cell controls
+
+    /// A cell's own play button plays or pauses only that cell.
+    func toggleCellPlayback(_ url: URL) {
+        guard let cell = cells[url], let player = cell.player else { return }
+        if cell.isMoving || cell.playing {
+            player.pause()
+            cellStopped(cell)
+            return
+        }
+        cell.following = false
+        if !MultiPreviewCell.playsForward(fromTransport: cell.time, duration: cell.duration) {
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            cell.time = 0
+        }
+        cell.ownPlayback = true
+        cell.playing = true
+        player.playImmediately(atRate: 1)
+        applyAudio()
+        ensurePulling()
+    }
+
+    /// Plays or pauses every video cell on the page on its own, for when the current file is a still and the
+    /// tray has no transport.
+    func togglePagePlayback() {
+        objectWillChange.send()
+        let videos = files.compactMap { cells[$0] }.filter { $0.isVideo && $0.player != nil }
+        if videos.contains(where: { $0.playing }) {
+            for cell in videos where cell.playing {
+                cell.player?.pause()
+                cellStopped(cell)
+            }
+        } else {
+            for cell in videos { toggleCellPlayback(cell.url) }
+        }
+    }
+
+    var pageHasVideo: Bool { files.contains { cells[$0]?.isVideo == true } }
+    var pagePlaying: Bool { files.contains { cells[$0]?.playing == true } }
+
+    /// Dragging a cell's scrub bar pauses that cell and moves only it.
+    func scrubCell(_ url: URL, to fraction: Double, precise: Bool) {
+        guard let cell = cells[url], let player = cell.player, cell.duration > 0 else { return }
+        if cell.isMoving { player.pause() }
+        cell.playing = false
+        cell.ownPlayback = false
+        cell.following = false
+        seek(cell, to: min(1, max(0, fraction)) * cell.duration, precise: precise)
+        applyAudio()
+    }
+
+    /// The speaker: a click solos the cell, an Option-click mixes it in or out.
+    func speakerClicked(_ url: URL, mixing: Bool) {
+        if mixing { audio.mix(url, current: workspace.selection) } else { audio.solo(url) }
+        applyAudio()
+    }
+
+    /// Routes audio: cells are muted unless chosen, and the current file is heard through the workspace's player
+    /// while the transport plays it.
+    private func applyAudio() {
+        guard isActive else { return }
+        let current = workspace.selection
+        let audible = audio.audible(current: current)
+        let transportPlaysCurrent = transportPlaying
+        for cell in cells.values {
+            cell.audible = audible.contains(cell.url)
+            cell.audioChosen = audio.isChosen(cell.url)
+            guard cell.isVideo, let player = cell.player else { continue }
+            let muted = cell.grade.map { $0.audio.muted || $0.audio.removed } ?? true
+            player.isMuted = !audio.cellIsAudible(cell.url, current: current,
+                                                   transportPlaysCurrent: transportPlaysCurrent,
+                                                   rate: cell.ownPlayback ? 1 : workspace.speed, mutedByEdits: muted)
+        }
+        workspace.updatePlayerMute()
+    }
+
+    // MARK: Capture
+
+    /// In an automation capture, records the window once every cell on the page has rendered (or failed).
+    private func tryCapture() {
+        guard isActive, workspace.isCaptureSession, workspace.awaitingCapture, let window, inFlight == 0,
+              !files.isEmpty else { return }
+        var image: CGImage?
+        for url in files {
+            guard let cell = cells[url], cell.pendingRequest == nil, !cell.rendering else { return }
+            if cell.failure == nil {
+                guard let rendered = cell.image else { return }
+                if cell.isVideo, cell.awaitingFrame { return }
+                image = image ?? rendered
+            }
+        }
+        // `recordCaptureWindow` needs a frame for canvas tabs; any cell's stands in for the Viewer's.
+        workspace.recordCaptureWindow(window, image: image ?? cells.values.compactMap(\.image).first)
+    }
+}

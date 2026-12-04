@@ -95,7 +95,8 @@ extension Workspace {
     private func canPerformShortcut(_ action: ShortcutAction) -> Bool {
         if page == .unify, action.scope == .video { return action == .playPause && unify.canTogglePlayback }
         return switch action {
-        case .focusSearch: [.media, .looks, .batch, .unify].contains(page)
+        // Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
+        case .focusSearch: page == .media || page == .looks || showsTraySelector
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             page == .media && selection != nil
         case .deleteSection: canDeleteTimelineSegment
@@ -150,7 +151,10 @@ extension Workspace {
         case .nextMedia: navigateMedia(by: 1, extending: false)
         case .extendPreviousMedia: navigateMedia(by: -1, extending: true)
         case .extendNextMedia: navigateMedia(by: 1, extending: true)
-        case .focusSearch: searchFocusRequest += 1
+        case .focusSearch:
+            // The selector's search is in its grid header or its filter popover, so a hidden selector shows first.
+            if page != .media, page != .looks, layout.selector == .hidden { layout.selector = .strip }
+            searchFocusRequest += 1
         case .selectVisible:
             if page == .unify { unify.add(unifyVisibleMedia) } else { selectShown() }
         case .clearSelection:
@@ -234,6 +238,8 @@ extension Workspace {
         case .sameAsPrevious: applyPreviousEdits()
         case .commandPalette: openCommandPalette()
         case .enhance: enhanceCurrent()
+        case .cycleMediaSelector: layout.selector = layout.selector.cycled
+        case .toggleMediaSelector: layout.selector = layout.selector.toggledVisibility
         }
     }
 
@@ -271,7 +277,7 @@ extension Workspace {
         guard !canPerformShortcut(action) else { return nil }
         if page == .unify, action.scope == .video { return "On Unify only Play or Pause works" }
         return switch action {
-        case .focusSearch: "Only on Media, Styles, Batch or Unify"
+        case .focusSearch: "Needs media in the library"
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
         case .deleteSection: "Needs a section that can be deleted"

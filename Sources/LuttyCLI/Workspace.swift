@@ -427,11 +427,11 @@ struct WorkspaceState: Codable {
         return item.path
     }
 
-    /// The files the Multi preview shows: the selection, in library order (the current sort, ignoring filters).
+    /// The files the Multi preview shows: the selected files shown by the filter, then the ones it hides.
     var multiPreviewFiles: [String] {
-        let chosen = Set(selected)
+        // The app's rule (and Make Reel's): shown files in their shown order, then selected files the filter hides.
         let library = Filter(kind: "all", search: "", sort: filter.sort, mark: nil)
-        return filtered(using: library).filter(chosen.contains)
+        return LibrarySelection.ordered(Set(selected), shown: filtered(using: filter), library: filtered(using: library))
     }
 
     /// The Multi preview's grid for an area, or nil when the preview shows Single.

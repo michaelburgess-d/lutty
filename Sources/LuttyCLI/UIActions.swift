@@ -469,6 +469,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.view.page == "unify" { reel.redo() } else { try edits.apply(.redo, scope: nil, through: nil) }
         case .resetEdits:
             if state.current != nil { try edits.reset(in: state) }
+        // The selector's size is a layout preference, as `set-selector` and the app's View menu set it.
+        case .cycleMediaSelector:
+            state.view.updateLayout { $0.selector = $0.selector.cycled }
+        case .toggleMediaSelector:
+            state.view.updateLayout { $0.selector = $0.selector.toggledVisibility }
         default: break
         }
     }
@@ -532,7 +537,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
              .markPick, .markReject, .clearMark, .autoFrame, .resetEdits,
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
             return state.current == nil ? "Select media first" : nil
-        case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop, .undo, .redo, .addMoment, .dismissMoment:
+        case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop, .undo, .redo, .addMoment, .dismissMoment,
+             .cycleMediaSelector, .toggleMediaSelector:
             return nil
         case .previousMoment, .nextMoment:
             guard let current = state.current, edits.moments(for: URL(fileURLWithPath: current), in: state)

@@ -100,6 +100,8 @@ extension Workspace {
         // The steps say "Apply to 2" and "Export 2": an earlier selection must not be edited or exported with the
         // samples.
         if kinds.contains(.select) { clearSelection() }
+        // Select and Add steps are done in the media selector, which is their spotlight target, so a hidden one shows.
+        if kinds.contains(.select) || kinds.contains(.reelAdd), layout.selector == .hidden { layout.selector = .strip }
         if kinds.contains(.record) {
             // The Record step needs the Record button, and its steps must not join a saved workflow left open.
             pauseWorkflowRecording()

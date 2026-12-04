@@ -48,6 +48,9 @@ final class LuttySettings: ObservableObject {
         var collapsedSections: Set<String>? = nil
         var expandedSections: Set<String>? = nil
         var developerMode: Bool? = nil
+        /// Plan 56 layout: selector size, lanes, inspector, preview arrangement and overlays. Missing reads as the
+        /// earlier gallery default migrated onto the selector.
+        var layout: LayoutPreferences? = nil
     }
 
     private let defaults: UserDefaults
@@ -61,6 +64,15 @@ final class LuttySettings: ObservableObject {
     @Published private(set) var ffprobePath: String?
     /// Shows each major component's Swift type name at its corner (`DeveloperLabels.swift`). Off by default.
     @Published var developerMode: Bool { didSet { save() } }
+    /// The left column's layout (plan 56). A setting, not an edit: it is not undoable and Automation does not
+    /// record it. The CLI keeps its own copy in its view state.
+    @Published var layout: LayoutPreferences {
+        didSet {
+            let normalized = layout.normalized()
+            if normalized != layout { layout = normalized; return }
+            save()
+        }
+    }
     /// Sections the person collapsed or expanded. An id in neither set uses its disclosure's default.
     @Published private(set) var collapsedSections: Set<String>
     @Published private(set) var expandedSections: Set<String>
@@ -82,6 +94,9 @@ final class LuttySettings: ObservableObject {
         ffmpegPath = stored.ffmpegPath
         ffprobePath = stored.ffprobePath
         developerMode = stored.developerMode ?? false
+        // Before plan 56 the selector's one or two rows were saved on their own as `LuttyPreviewGallery`.
+        layout = (stored.layout ?? LayoutPreferences(gallery: defaults.string(forKey: "LuttyPreviewGallery")
+            .flatMap(PreviewGallery.init(rawValue:)))).normalized()
         collapsedSections = stored.collapsedSections ?? []
         expandedSections = stored.expandedSections ?? []
         shortcuts = stored.shortcuts.validationProblems().isEmpty ? stored.shortcuts : ShortcutProfile()
@@ -129,7 +144,7 @@ final class LuttySettings: ObservableObject {
                                     ffmpegPath: ffmpegPath, ffprobePath: ffprobePath,
                                     collapsedSections: collapsedSections.isEmpty ? nil : collapsedSections,
                                     expandedSections: expandedSections.isEmpty ? nil : expandedSections,
-                                    developerMode: developerMode)
+                                    developerMode: developerMode, layout: layout)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: storageKey)
         }

@@ -34,10 +34,21 @@ final class Workspace: ObservableObject {
     let commandPalette = CommandPaletteModel()
     @Published private(set) var nativeFullscreen = false
     @Published var previewMode = PreviewMode.editor
-    @Published var previewGallery = UserDefaults.standard.string(forKey: "LuttyPreviewGallery")
-        .flatMap(PreviewGallery.init(rawValue:)) ?? .filmstrip {
-        didSet { UserDefaults.standard.set(previewGallery.rawValue, forKey: "LuttyPreviewGallery") }
+    /// The left column's layout preferences (plan 56), stored per user in `LuttySettings`. Changes republish
+    /// through `layoutObserver`, so views that observe the workspace follow them.
+    var layout: LayoutPreferences {
+        get { LuttySettings.shared.layout }
+        set { LuttySettings.shared.layout = newValue }
     }
+    private var layoutObserver: AnyCancellable?
+    /// The selector's one or two rows, as before plan 56. Grid reads as two rows and Hidden as one; setting it
+    /// chooses Strip or Rows.
+    var previewGallery: PreviewGallery {
+        get { layout.selector.gallery ?? (layout.selector == .grid ? .grid : .filmstrip) }
+        set { layout.selector = SelectorSize(gallery: newValue) }
+    }
+    /// The Multi preview's page, from 0. Not saved: it follows the selection.
+    @Published var multiPreviewPage = 0
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }
     private weak var previewWindow: NSWindow?
     private var requestedNativeFullscreen = false
@@ -120,9 +131,9 @@ final class Workspace: ObservableObject {
     /// on the media, gallery and what its transport drives (the clip, or the Unify storyboard), never on the tab's
     /// own content, so the media selector and transport stay put when switching tabs.
     func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
-        LuttyCore.PreviewLayout(in: size, transport: trayTransport, mode: previewMode,
+        LuttyCore.PreviewLayout(in: size, preferences: layout, transport: trayTransport, mode: previewMode,
                                 hasFilmstrip: showsTraySelector, hasPhotoStyles: hasPhotoStyles,
-                                mediaGallery: previewGallery, hasMoments: hasMomentLane)
+                                hasMoments: hasMomentLane)
     }
 
     /// What the shared tray's transport controls on the current tab.
@@ -916,6 +927,8 @@ final class Workspace: ObservableObject {
     }
 
     init() {
+        layoutObserver = LuttySettings.shared.$layout.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.objectWillChange.send() } }
         // Workflows' "Use in Batch" sets the Batch workflow, so Batch's Apply picker shows Workflow.
         batchWorkflowWatch = automation.$batchWorkflowID.dropFirst().removeDuplicates()
             .sink { [weak self] id in
@@ -949,6 +962,10 @@ final class Workspace: ObservableObject {
     /// The RAW lens profile setting the shown still was developed with, or nil before one is requested.
     var stillLensCorrection: Bool?
     @Published var autoFraming = false
+
+    // MARK: Multi preview storage (plan 56, MultiPreviewPlayback.swift)
+    /// The Multi preview's cells, cell players and audio routing. Idle, with no players, while Single shows.
+    lazy var multiPreview = MultiPreviewModel(workspace: self)
 
     // MARK: Enhance storage (WorkspaceEnhance.swift)
     /// Session-only results per file, read by the Enhance bar's chips. Never saved. Saved Frame and Audio opt-outs

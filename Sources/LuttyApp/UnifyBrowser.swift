@@ -3,15 +3,12 @@ import LuttyCore
 import SwiftUI
 
 extension Workspace {
-    /// Library media (and examples while they are shown) that match the Unify browser filters.
+    /// Library media, then examples while they are shown, that match the one library filter (search, kind, mark
+    /// and Media's metadata filters), as the media selector lists them on every tab.
     var unifyVisibleMedia: [URL] {
-        let candidates = media + (showExamples ? examples.filter { !media.contains($0) } : [])
-        let kind = unify.browserKind
-        let query = unify.browserQuery
-        return candidates.filter { url in
-            (kind == .all || (kind == .video) == GradeEngine.isVideo(url)) &&
-                (query.isEmpty || url.lastPathComponent.localizedCaseInsensitiveContains(query))
-        }
+        guard showExamples else { return visibleMedia }
+        let library = Set(media)
+        return visibleMedia + workflow.visibleMarkedMedia(visibleExamples).filter { !library.contains($0) }
     }
 
     /// Selected Unify sources that are not in the open folder or the shown examples, such as files kept from
@@ -25,7 +22,6 @@ extension Workspace {
 struct UnifyBrowser: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
-    @FocusState private var searchFocused: Bool
 
     var body: some View {
         let visible = workspace.unifyVisibleMedia
@@ -49,26 +45,16 @@ struct UnifyBrowser: View {
             }
         }
         .background(LuttyTheme.canvas)
-        .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
-            if request != 0 {
-                searchFocused = true
-                workspace.searchFocusRequest = 0
-            }
-        }
         .background {
             if workspace.awaitingCapture { SettingsCaptureProbe(workspace: workspace) }
         }
         .background { UnifyTutorialSamples(workspace: workspace, unify: unify, tutorials: workspace.tutorials) }
     }
 
+    /// The reel's summary and commands. The search, kind and mark filter is the one library filter, on the media
+    /// selector below, where Focus Search goes.
     private func toolbar(_ visible: [URL]) -> some View {
         HStack(spacing: 10) {
-            TextField("Search media", text: $unify.browserQuery)
-                .focused($searchFocused)
-                .frame(maxWidth: 220)
-                .help("Show only files whose names contain this text. Focus Search moves here from anywhere on the tab.")
-            LuttyPicker("Media kind", selection: $unify.browserKind,
-                        choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, showsTitle: false)
             Text(selectionSummary)
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
@@ -144,8 +130,8 @@ struct UnifyBrowser: View {
     }
 }
 
-/// While a guided tutorial asks for samples in the video, clears the Unify browser filters that would hide them, so
-/// the tray lists every sample to click. The tray is where they are added; this browser has no grid of its own.
+/// While a guided tutorial asks for samples in the video, clears the library filter that would hide them, so the
+/// tray lists every sample to click. The tray is where they are added; this browser has no grid of its own.
 private struct UnifyTutorialSamples: View {
     let workspace: Workspace
     let unify: UnifyWorkspace
@@ -162,8 +148,7 @@ private struct UnifyTutorialSamples: View {
         let visible = Set(workspace.unifyVisibleMedia)
         guard tutorials.currentSamples.contains(where: { !visible.contains($0) }) else { return }
         workspace.showExamples = true
-        unify.browserQuery = ""
-        unify.browserKind = .all
+        workspace.clearLibraryFilters()
     }
 }
 
