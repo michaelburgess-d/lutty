@@ -64,19 +64,16 @@ struct LuttyPaneMasthead: View {
         .frame(width: 126, height: 42, alignment: .leading)
     }
 
-    /// Type size, width and word gap for a grouped title, widest first. Two words fit at the normal title size.
-    /// The five Export words do not: at 17pt condensed with 5pt gaps they lay out at 294pt of the 304pt a 340pt
-    /// pane leaves, so that is their one normal size at every pane width. Later entries are a safety net only.
-    private static func titleFits(for count: Int) -> [SectionTitleFit] {
-        count > 3
-            ? [.init(size: 17, width: .condensed, gap: 5), .init(size: 16, width: .condensed, gap: 5),
-               .init(size: 15, width: .condensed, gap: 4), .init(size: 14, width: .compressed, gap: 3)]
-            : [.init(size: 23, width: .standard, gap: 8), .init(size: 20, width: .standard, gap: 7),
-               .init(size: 17, width: .standard, gap: 6), .init(size: 17, width: .condensed, gap: 5)]
-    }
+    /// Type size, width and word gap for a grouped title, widest first. Both groups fit at the normal title size:
+    /// "Batch | Workflows | Repeat" lays out at 287pt of the 304pt a 340pt pane leaves. Later entries are a safety
+    /// net only.
+    private static let titleFits: [SectionTitleFit] = [
+        .init(size: 23, width: .standard, gap: 8), .init(size: 20, width: .standard, gap: 7),
+        .init(size: 17, width: .standard, gap: 6), .init(size: 17, width: .condensed, gap: 5),
+    ]
 
     private func sectionTitle(_ sections: [Page]) -> some View {
-        let fits = Self.titleFits(for: sections.count)
+        let fits = Self.titleFits
         return ViewThatFits(in: .horizontal) {
             sectionTitle(sections, fit: fits[0])
             sectionTitle(sections, fit: fits[1])

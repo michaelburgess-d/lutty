@@ -25,7 +25,7 @@ enum Page: String, CaseIterable {
     var railPage: Page {
         switch self {
         case .generation: .media
-        case .batch, .workflows, .automation, .unify: .export
+        case .workflows, .automation: .batch
         default: self
         }
     }
@@ -33,7 +33,7 @@ enum Page: String, CaseIterable {
     var sectionPages: [Page] {
         switch railPage {
         case .media: [.media, .generation]
-        case .export: [.export, .batch, .workflows, .automation, .unify]
+        case .batch: [.batch, .workflows, .automation]
         default: []
         }
     }
@@ -41,8 +41,6 @@ enum Page: String, CaseIterable {
     var sectionTitle: String {
         switch self {
         case .generation: "AI"
-        case .batch: "Apply"
-        case .workflows: "Remember"
         case .automation: "Repeat"
         default: rawValue
         }
@@ -52,10 +50,8 @@ enum Page: String, CaseIterable {
     var accessibilityTitle: String {
         switch self {
         case .generation: "AI, generate media"
-        case .batch: "Apply, batch selection and export"
-        case .workflows: "Remember, saved workflows"
+        case .workflows: "Workflows, saved workflows"
         case .automation: "Repeat, automation"
-        case .unify: "Unify, reel"
         default: rawValue
         }
     }
@@ -86,11 +82,11 @@ enum Page: String, CaseIterable {
         case .audio: "Adjust stereo EQ, levels, loudness and voice cleanup."
         case .text: "Add titles, text overlays, and watermarks."
         case .export: "Choose an output preset, framing, and destination for the current file."
-        case .unify: "Unify reel. Turn many photos and videos into one finished video with a chosen style."
-        case .batch: "Batch selection and export. Choose many files and export them all with one preset."
+        case .unify: "Turn many photos and videos into one finished video with a chosen style."
+        case .batch: "Choose many files and export them all with one preset."
         case .generation: "Generate images, videos, and vector artwork with OpenRouter."
         case .automation: "Automation. Record edits and build a workflow to repeat on other files."
-        case .workflows: "Saved workflows. Browse them and send one to Apply."
+        case .workflows: "Browse saved workflows and send one to Batch."
         case .settings: "Configure keyboard shortcuts, tooltips and appearance."
         case .help: "Learn Lutty with step-by-step tutorials."
         }
@@ -99,9 +95,9 @@ enum Page: String, CaseIterable {
     /// The hint on the rail icon. A rail tab that holds other pages lists them, so they can be found from the rail.
     var railDetail: String {
         switch self {
-        case .export:
-            "Export the current file. Also here: Apply (batch selection and export), Remember (saved workflows), "
-                + "Repeat (automation) and Unify (reel)."
+        case .batch:
+            "Export many files with one preset. Also here, from the title: Workflows (saved workflows) and "
+                + "Repeat (automation)."
         default: detail
         }
     }

@@ -142,7 +142,7 @@ struct WorkspaceView: View {
             }
     }
 
-    private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .export]
+    private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .unify, .batch, .export]
 
     private var navigationRail: some View {
         VStack(spacing: 6) {
