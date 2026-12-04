@@ -32,7 +32,7 @@ struct StyleTile: View {
 
     var body: some View {
         let layer = look.flatMap(workspace.tileStyle)
-        let membership = stackMembership(whole: layer)
+        let membership = workspace.tileMembership(look, whole: layer)
         let enabled = layer?.enabled ?? (look == nil && !workspace.applyingCreativeStyles)
         let selected = layer.map { $0.id == workspace.selectedStyleLayer } ?? false
         let hidden = membership?.whole == .hidden
@@ -117,12 +117,6 @@ struct StyleTile: View {
         } else if modifiers.contains(.option) {
             workspace.applyStyle(to: workspace.mediaSelection)
         }
-    }
-
-    /// How the stack uses this tile's style. Nil for the Original tile and for styles without a stack key.
-    private func stackMembership(whole: StyleLayerDecision?) -> StyleTileMembership? {
-        guard let key = workspace.styleToken(look) else { return nil }
-        return StyleTileMembership(key: key, layers: workspace.grade.styleLayers, whole: whole)
     }
 
     /// Double-click is a non-destructive toggle of the style's whole-frame layer: it adds the layer, then hides

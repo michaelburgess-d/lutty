@@ -19,6 +19,18 @@ struct StyleAutoReport: Equatable {
 /// command leaves the layers it does not target unchanged.
 @MainActor
 extension Workspace {
+    /// How the stack uses this tile's style. Nil for the Original tile and for styles without a stack key.
+    func tileMembership(_ look: Cube?, whole: StyleLayerDecision?) -> StyleTileMembership? {
+        guard let key = styleToken(look) else { return nil }
+        return StyleTileMembership(key: key, layers: grade.styleLayers, whole: whole)
+    }
+
+    /// Brush layers painted with this style, top layer first as in Style Layers.
+    func brushLayers(for look: Cube) -> [StyleLayerDecision] {
+        guard let key = styleToken(look) else { return [] }
+        return grade.styleLayers.filter { $0.styleKey == key && $0.mask.usesBrush }.reversed()
+    }
+
     // MARK: Style stack
 
     /// Applies a change to one layer. `originalStyleID` stands for a single legacy look, which is promoted to a

@@ -104,7 +104,7 @@ struct StyleTileMenu: View {
     var body: some View {
         if let look {
             let whole = workspace.tileStyle(look)
-            let brushes = brushLayers(for: look)
+            let brushes = workspace.brushLayers(for: look)
             Button("Use Only \(look.title)") { workspace.useOnlyStyle(look) }
             if whole == nil {
                 Button("Add \(look.title) to Stack") { workspace.activateStyleTile(look, mode: .toggle) }
@@ -127,11 +127,5 @@ struct StyleTileMenu: View {
             Button("Clear Style Stack") { workspace.useOnlyStyle(nil) }
                 .disabled(!workspace.applyingCreativeStyles)
         }
-    }
-
-    /// Brush layers painted with this style, top layer first as in Style Layers.
-    private func brushLayers(for look: Cube) -> [StyleLayerDecision] {
-        guard let key = workspace.styleToken(look) else { return [] }
-        return workspace.grade.styleLayers.filter { $0.styleKey == key && $0.mask.usesBrush }.reversed()
     }
 }
