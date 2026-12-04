@@ -103,7 +103,11 @@ struct FrameCues: Sendable {
 private struct EdgePixel {
     var x: Float
     var y: Float
+    /// Gradient magnitude, capped so one hard edge cannot outweigh many soft ones when lines are found.
     var weight: Float
+    /// Gradient magnitude before the cap. A capped edge across a sharp step is a flat ridge two or three pixels
+    /// wide, which hides where the step lies within it, so a line is fitted to this instead.
+    var magnitude: Float
     var tilt: Float
     var rising: Bool
 }
@@ -344,7 +348,8 @@ private struct EdgeField {
         return (level, candidates(low: true), candidates(low: false))
     }
 
-    /// Sharpens a candidate line's tilt and distance.
+    /// Sharpens a candidate line's tilt and distance: first to the projection bin it peaks in, then by fitting a
+    /// line through its edge pixels.
     func refined(_ line: (tilt: Double, rho: Double, rising: Bool)) -> (tilt: Double, rho: Double, rising: Bool) {
         var profile = [Float](repeating: 0, count: 2 * bins)
         var best = line, bestValue: Float = 0
@@ -360,7 +365,56 @@ private struct EdgeField {
                 }
             }
         }
-        return best
+        return fitted(best)
+    }
+
+    /// Fits a line by weighted least squares to the edge pixels of one polarity within two pixels of an estimate,
+    /// and repeats from the fit until it settles.
+    ///
+    /// Projection alone resolves a tilt only to about one bin over the line's length, over a degree on a short
+    /// line. On a perfectly sharp edge, such as a letterbox bar, a mat or a rendered panel, every tilt in that range
+    /// piles the edge into the same bins with exactly the same weight, and taking the first of those tied tilts put
+    /// a square border 1.3° off level. That turned a square crop into a rotated one and stopped a lone black bar
+    /// from counting as a border.
+    private func fitted(_ line: (tilt: Double, rho: Double, rising: Bool)) -> (tilt: Double, rho: Double, rising: Bool) {
+        var tilt: Double = line.tilt
+        var rho: Double = line.rho
+        for _ in 0..<4 {
+            let s: Double = sin(tilt * .pi / 180), c: Double = cos(tilt * .pi / 180)
+            var total = 0.0, sumAlong = 0.0, sumAcross = 0.0, sumAlongSquared = 0.0, sumProduct = 0.0
+            for pixel in pixels[run(near: Float(tilt))] where pixel.rising == line.rising {
+                let x = Double(pixel.x), y = Double(pixel.y)
+                let across: Double = horizontal ? y * c - x * s : x * c + y * s
+                guard abs(across - rho) <= 2 else { continue }
+                let along: Double = horizontal ? x * c + y * s : y * c - x * s
+                let weight = Double(pixel.magnitude)
+                total += weight
+                sumAlong += weight * along
+                sumAcross += weight * across
+                sumAlongSquared += weight * along * along
+                sumProduct += weight * along * across
+            }
+            guard total > 0 else { return line }
+            let meanAlong: Double = sumAlong / total, meanAcross: Double = sumAcross / total
+            let spread: Double = sumAlongSquared / total - meanAlong * meanAlong
+            guard spread > 1e-9 else {
+                rho = meanAcross
+                break
+            }
+            // The weighted centre of the pixels, which the fitted line passes through.
+            let centreX: Double = horizontal ? meanAlong * c - meanAcross * s : meanAcross * c - meanAlong * s
+            let centreY: Double = horizontal ? meanAlong * s + meanAcross * c : meanAcross * s + meanAlong * c
+            let slope: Double = (sumProduct / total - meanAlong * meanAcross) / spread
+            // Distance across grows with a tilt for horizontal lines and shrinks with it for vertical ones.
+            let turn: Double = atan(slope) * 180 / .pi * (horizontal ? 1 : -1)
+            tilt += turn
+            let s2: Double = sin(tilt * .pi / 180), c2: Double = cos(tilt * .pi / 180)
+            rho = horizontal ? centreY * c2 - centreX * s2 : centreX * c2 + centreY * s2
+            if abs(turn) < 0.005 { break }
+        }
+        // The fit refines the line projection found. One that wanders off has latched onto something else.
+        guard tilt.isFinite, rho.isFinite, abs(tilt - line.tilt) <= 2, abs(tilt) <= Self.range else { return line }
+        return (tilt, rho, line.rising)
     }
 }
 
@@ -450,13 +504,13 @@ private struct FramingSample {
                         let tilt = atan(-gx / gy) * 180 / .pi
                         if abs(tilt) <= limit {
                             horizontal.append(EdgePixel(x: Float(x) - centreX, y: Float(y) - centreY, weight: weight,
-                                                        tilt: tilt, rising: gy > 0))
+                                                        magnitude: magnitude, tilt: tilt, rising: gy > 0))
                         }
                     } else {
                         let tilt = atan(gy / gx) * 180 / .pi
                         if abs(tilt) <= limit {
                             vertical.append(EdgePixel(x: Float(x) - centreX, y: Float(y) - centreY, weight: weight,
-                                                      tilt: tilt, rising: gx > 0))
+                                                      magnitude: magnitude, tilt: tilt, rising: gx > 0))
                         }
                     }
                 }
