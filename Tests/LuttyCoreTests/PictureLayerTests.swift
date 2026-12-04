@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Test func pictureExposureAndSaturationChangePixels() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func pictureExposureAndSaturationChangePixels() throws {
     let engine = GradeEngine()
     let red = CIImage(color: CIColor(red: 0.6, green: 0.18, blue: 0.18))
         .cropped(to: CGRect(x: 0, y: 0, width: 72, height: 48))
@@ -21,7 +21,7 @@ import Testing
     #expect(try JSONDecoder().decode(PictureAdjustments.self, from: JSONEncoder().encode(adjustments)) == adjustments)
 }
 
-@Test func brushMaskUsesBottomLeftCoordinatesAndSupportsErasing() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func brushMaskUsesBottomLeftCoordinatesAndSupportsErasing() throws {
     let engine = GradeEngine()
     let source = CIImage(color: CIColor(red: 0.8, green: 0.2, blue: 0.12))
         .cropped(to: CGRect(x: 16, y: 32, width: 120, height: 80))
@@ -55,7 +55,7 @@ import Testing
     #expect(try JSONDecoder().decode(StyleLayerDecision.self, from: JSONEncoder().encode(layer)) == layer)
 }
 
-@Test func stylesRenderFromTheBottomLayerToTheTopLayer() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func stylesRenderFromTheBottomLayerToTheTopLayer() {
     let engine = GradeEngine()
     let source = CIImage(color: CIColor(red: 0.65, green: 0.4, blue: 0.27))
         .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))

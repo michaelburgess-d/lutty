@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Test func photosImportKeepsFileBytesAndNamesAfterTransferEnds() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func photosImportKeepsFileBytesAndNamesAfterTransferEnds() throws {
     let root = temporaryPhotosDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let incoming = root.appending(path: "Picker", directoryHint: .isDirectory)
@@ -21,7 +21,7 @@ import Testing
     }
 }
 
-@Test func photosImportPublishesConcurrentCollisionsWithoutReplacingFiles() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func photosImportPublishesConcurrentCollisionsWithoutReplacingFiles() async throws {
     let root = temporaryPhotosDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = PhotosImportStore(directory: root.appending(path: "Imports"))
@@ -42,7 +42,7 @@ import Testing
     #expect(try Set(outputs.flatMap { try Data(contentsOf: $0) }) == [0, 1, 2, 3])
 }
 
-@Test func photosImportSniffsExtensionlessFilesAndLeavesNoIncompleteOutput() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func photosImportSniffsExtensionlessFilesAndLeavesNoIncompleteOutput() async throws {
     let root = temporaryPhotosDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

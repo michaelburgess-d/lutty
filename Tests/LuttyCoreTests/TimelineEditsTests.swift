@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Test func timelineSplitsMapToSourceAfterRippleDeletion() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func timelineSplitsMapToSourceAfterRippleDeletion() throws {
     let sourceDuration = 12.0
     var edits = TimelineEdits()
     #expect(edits.rippleDelete)
@@ -31,7 +31,7 @@ import Testing
     #expect(try JSONDecoder().decode(TimelineEdits.self, from: encoded) == edits)
 }
 
-@Test func timelineCanKeepAndThenCloseAGap() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func timelineCanKeepAndThenCloseAGap() throws {
     let sourceDuration = 12.0
     var edits = TimelineEdits()
     let splitAtThree = edits.split(at: 3, sourceDuration: sourceDuration)
@@ -58,10 +58,12 @@ import Testing
     #expect(edits == TimelineEdits())
 }
 
-@Test func composedVideoKeepsNonRippleTrailingGap() async throws {
-    let root = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    let file = root.appending(path: "Samples/Extra/Lavender-Rec709.mp4")
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func composedVideoKeepsNonRippleTrailingGap() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "trailing-gap.mp4")
+    try await writeTestVideo(to: file)
     let original = AVURLAsset(url: file)
     let sourceDuration = try await original.load(.duration).seconds
     var edits = TimelineEdits()
@@ -84,7 +86,7 @@ import Testing
     #expect(abs(shortenedDuration - sourceDuration / 2) < 0.001)
 }
 
-@Test func cachedSegmentLookupPreservesCutAndEndBoundaries() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func cachedSegmentLookupPreservesCutAndEndBoundaries() {
     var edits = TimelineEdits()
     for time in [1.0, 2, 3, 4] {
         let split = edits.split(at: time, sourceDuration: 5)

@@ -5,8 +5,8 @@ import os
 import Testing
 @testable import LuttyCore
 
-@Suite(.serialized) struct ExportPipelineTests {
-    @Test func aacPlanAndEncodeAgreement() async throws {
+@Suite(.serialized, .timeLimit(.minutes(1))) struct ExportPipelineTests {
+    @Test(.tags(.media), .mediaTest) func aacPlanAndEncodeAgreement() async throws {
         let directory = try pipelineScratch()
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -95,7 +95,7 @@ import Testing
         #expect(packetsAreUnchanged)
     }
 
-    @Test func surround51DownmixPeakBoundAndCoefficients() async throws {
+    @Test(.tags(.media), .mediaTest) func surround51DownmixPeakBoundAndCoefficients() async throws {
         // Direct AudioDownmixer coefficient and worst-case coherent peak checks.
         let stereoDownmix = AudioDownmixer(sourceChannels: 6, targetChannels: 2)
         #expect(stereoDownmix.matrix.count == 12)
@@ -142,7 +142,7 @@ import Testing
         #expect(peak > 0.35 && peak <= 0.62)
     }
 
-    @Test func eightBitTPDFDitherBreaksGradientBanding() throws {
+    @Test(.fastTest) func eightBitTPDFDitherBreaksGradientBanding() throws {
         let engine = GradeEngine()
         let width = 256
         let height = 32
@@ -228,13 +228,13 @@ import Testing
         #expect(capturedTransitions > plainTransitions * 5)
     }
 
-    @Test func deletedFrameNotEmittedAtRippleCut() async throws {
+    @Test(.tags(.media), .mediaTest) func deletedFrameNotEmittedAtRippleCut() async throws {
         let directory = try pipelineScratch()
         defer { try? FileManager.default.removeItem(at: directory) }
 
         // 90-frame 30000/1001 fps clip: frames 0..<30 blue, 30..<60 red (deleted), 60..<90 green.
         let source = try await makeColorCodedMovie(in: directory, name: "ntsc_cuts.mov",
-                                                   totalFrames: 90, timescale: 30_000, frameTicks: 1001)
+                                                   totalFrames: 90, frameRate: .ntsc29_97)
         let cutStart = 30.0 * 1001.0 / 30_000.0 // 1.001s
         let cutEnd = 60.0 * 1001.0 / 30_000.0   // 2.002s (previously truncated one tick early, leaking frame 59)
 
@@ -261,49 +261,59 @@ import Testing
         #expect(colors.suffix(30).allSatisfy { $0.g > 150 && $0.r < 80 })
     }
 
-    @Test func repeatedRippleDeleteExportWithAudioCompletes() async throws {
+    @Test(.tags(.media), .mediaTest) func rippleDeleteExportWithAudioKeepsTracksAligned() async throws {
+        try await runRippleDeleteExports(batches: 1, concurrentExports: 1)
+    }
+
+    @Test(.tags(.media), .mediaTest, .enabled(if: ProcessInfo.processInfo.environment["LUTTY_EXPORT_SOAK"] == "1"))
+    func repeatedRippleDeleteExportWithAudioCompletes() async throws {
+        let started = ContinuousClock.now
+        try await runRippleDeleteExports(batches: 4, concurrentExports: 3)
+        print("Completed 12 ripple-delete exports with up to 3 concurrent exports in \(ContinuousClock.now - started).")
+    }
+
+    private func runRippleDeleteExports(batches: Int, concurrentExports: Int) async throws {
         let directory = try pipelineScratch()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        // Create an AAC-audio clip, apply a ripple delete across the middle, and export repeatedly
-        // (including parallel tasks) to exercise the non-blocking per-track export pump.
+        let sourceDuration = 1.5
+        let keptDuration = 1.0
         let pcmSource = try await makeToneMovie(in: directory, name: "ripple_pcm.mov",
-                                                sampleRate: 48_000, channels: 2, duration: 4.0)
+                                                sampleRate: 48_000, channels: 2, duration: sourceDuration)
         let aacSource = directory.appending(path: "ripple_aac.mp4")
         try await ProductionExport.run(source: pcmSource, grade: Grade(), destination: aacSource,
                                        preset: "custom", aspect: "keep", includeLocation: false, settings: [:])
 
         var grade = Grade()
-        let firstCut = grade.timeline.split(at: 1.0, sourceDuration: 4.0)
+        let firstCut = grade.timeline.split(at: 0.5, sourceDuration: sourceDuration)
         let middle = try #require(firstCut)
-        let lastCut = grade.timeline.split(at: 2.5, sourceDuration: 4.0)
+        let lastCut = grade.timeline.split(at: 1.0, sourceDuration: sourceDuration)
         try #require(lastCut != nil)
-        let deleted = grade.timeline.delete(segmentID: middle, sourceDuration: 4.0)
+        let deleted = grade.timeline.delete(segmentID: middle, sourceDuration: sourceDuration)
         try #require(deleted)
 
-        // Run 12 ripple-delete exports in batches of 3 concurrently.
-        for batch in 0..<4 {
-            try await withThrowingTaskGroup(of: Double.self) { group in
-                for worker in 0..<3 {
-                    let index = batch * 3 + worker
-                    let out = directory.appending(path: "ripple_\(index).mp4")
+        for batch in 0..<batches {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for worker in 0..<concurrentExports {
+                    let out = directory.appending(path: "ripple_\(batch)_\(worker).mp4")
                     group.addTask { [grade] in
                         try await ProductionExport.run(source: aacSource, grade: grade, destination: out,
                                                        preset: "custom", aspect: "keep", includeLocation: false, settings: [:])
                         let asset = AVURLAsset(url: out)
                         let audio = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-                        #expect(abs(try await audio.load(.timeRange).duration.seconds - 2.5) < 0.15)
-                        return try await asset.load(.duration).seconds
+                        let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+                        let audioDuration = try await audio.load(.timeRange).duration.seconds
+                        let videoDuration = try await video.load(.timeRange).duration.seconds
+                        #expect(abs(audioDuration - keptDuration) < 0.15)
+                        #expect(abs(videoDuration - keptDuration) < 0.15)
                     }
                 }
-                for try await duration in group {
-                    #expect(abs(duration - 2.5) < 0.15)
-                }
+                try await group.waitForAll()
             }
         }
     }
 
-    @Test func exportPumpWatchdogFailsCleanlyOnStall() async throws {
+    @Test(.fastTest) func exportPumpWatchdogFailsCleanlyOnStall() async throws {
         let aborted = OSAllocatedUnfairLock(initialState: false)
         let pumpState = ExportPumpState(trackCount: 2) {
             aborted.withLock { $0 = true }
@@ -328,7 +338,7 @@ private func makeToneMovie(in directory: URL, name: String, sampleRate: Double,
                            channels: Int, duration: Double, amplitude: Float = 0.25) async throws -> URL {
     let videoURL = try await makeColorCodedMovie(
         in: directory, name: "\(UUID().uuidString)-picture.mov",
-        totalFrames: Int((duration * 30).rounded()), timescale: 30, frameTicks: 1
+        totalFrames: Int((duration * 30).rounded()), frameRate: .rate30
     )
     let wav = directory.appending(path: "\(UUID().uuidString).wav")
     let layoutTag: AudioChannelLayoutTag = switch channels {
@@ -375,70 +385,12 @@ private func makeToneMovie(in directory: URL, name: String, sampleRate: Double,
 }
 
 private func makeColorCodedMovie(in directory: URL, name: String,
-                                 totalFrames: Int, timescale: CMTimeScale, frameTicks: CMTimeValue) async throws -> URL {
+                                 totalFrames: Int, frameRate: FrameRate) async throws -> URL {
     let destination = directory.appending(path: name)
-    let width = 160
-    let height = 90
-    let writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
-    let settings: [String: Any] = [
-        AVVideoCodecKey: AVVideoCodecType.h264,
-        AVVideoWidthKey: width,
-        AVVideoHeightKey: height,
-        AVVideoColorPropertiesKey: [
-            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-        ],
-    ]
-    let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-    input.mediaTimeScale = timescale
-    let attrs: [String: Any] = [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        kCVPixelBufferWidthKey as String: width,
-        kCVPixelBufferHeightKey as String: height,
-    ]
-    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: attrs)
-    writer.add(input)
-    try #require(writer.startWriting())
-    writer.startSession(atSourceTime: .zero)
-    let pool = try #require(adaptor.pixelBufferPool)
-
-    for frame in 0..<totalFrames {
-        while !input.isReadyForMoreMediaData {
-            if let error = writer.error { throw error }
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        var buffer: CVPixelBuffer?
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
-        let pb = try #require(buffer)
-        CVPixelBufferLockBaseAddress(pb, [])
-        let base = try #require(CVPixelBufferGetBaseAddress(pb)).assumingMemoryBound(to: UInt8.self)
-        let rowBytes = CVPixelBufferGetBytesPerRow(pb)
-        let (b, g, r): (UInt8, UInt8, UInt8) = if frame < 30 {
-            (230, 20, 20)   // Blue
-        } else if frame < 60 {
-            (20, 20, 230)   // Red (deleted region)
-        } else {
-            (20, 230, 20)   // Green
-        }
-        for y in 0..<height {
-            let row = base.advanced(by: y * rowBytes)
-            for x in 0..<width {
-                row[x * 4] = b
-                row[x * 4 + 1] = g
-                row[x * 4 + 2] = r
-                row[x * 4 + 3] = 255
-            }
-        }
-        CVPixelBufferUnlockBaseAddress(pb, [])
-        let pts = CMTime(value: CMTimeValue(frame) * frameTicks, timescale: timescale)
-        try #require(adaptor.append(pb, withPresentationTime: pts))
-    }
-    writer.endSession(atSourceTime: CMTime(value: CMTimeValue(totalFrames) * frameTicks, timescale: timescale))
-    input.markAsFinished()
-    await writer.finishWriting()
-    guard writer.status == .completed else {
-        throw writer.error ?? LuttyError.message("Could not build color-coded movie fixture.")
+    try await writeTestVideo(to: destination, frameRate: frameRate, frameCount: totalFrames) { frame in
+        if frame < 30 { return (20, 20, 230) }  // Blue
+        if frame < 60 { return (230, 20, 20) }  // Red (deleted region)
+        return (20, 230, 20)                   // Green
     }
     return destination
 }

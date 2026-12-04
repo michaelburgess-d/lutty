@@ -9,10 +9,6 @@ import UniformTypeIdentifiers
 // Destination safety and soundtrack validation for Unify exports: exclusive new paths, identity-checked
 // replacement through private staging, protected inputs, cancellation cleanup and plan/run agreement.
 
-private let movingChart = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    .appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
-
 private func folder() throws -> URL {
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyUnifySafety-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -89,7 +85,7 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
 
 // MARK: Destinations
 
-@Test func unifyExportToANewPathIsExclusiveAndNeverTouchesSiblings() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyExportToANewPathIsExclusiveAndNeverTouchesSiblings() async throws {
     let fixture = try await Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let outcome = try await Unify.export(sources: fixture.sources, plan: fixture.plan, options: fixture.options,
@@ -106,7 +102,7 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
 }
 
-@Test func unifyReplacementUsesPrivateStagingAndOnlyReplacesTheAuthorizedFile() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyReplacementUsesPrivateStagingAndOnlyReplacesTheAuthorizedFile() async throws {
     let fixture = try await Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     try Data("old movie".utf8).write(to: fixture.target)
@@ -120,7 +116,7 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
 }
 
-@Test func unifyReplacementRefusesAFileThatChangedBeforeRendering() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyReplacementRefusesAFileThatChangedBeforeRendering() async throws {
     let fixture = try await Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     try Data("old movie".utf8).write(to: fixture.target)
@@ -135,7 +131,7 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
 }
 
-@Test func unifyReplacementRedirectsToAFreshNameWhenTheFileChangesWhileRendering() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyReplacementRedirectsToAFreshNameWhenTheFileChangesWhileRendering() async throws {
     let fixture = try await Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     try Data("old movie".utf8).write(to: fixture.target)
@@ -155,7 +151,7 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
 }
 
-@Test func unifyReplacementNeverReplacesAnInputOrTheSoundtrack() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyReplacementNeverReplacesAnInputOrTheSoundtrack() async throws {
     let fixture = try await Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let input = fixture.sources[0].url
@@ -189,7 +185,7 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
 
 // MARK: Cancellation
 
-@Test func unifyCancelledReplacementLeavesTheOriginalAndNoStaging() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyCancelledReplacementLeavesTheOriginalAndNoStaging() async throws {
     let fixture = try await Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     try Data("old movie".utf8).write(to: fixture.target)
@@ -216,7 +212,7 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
     #expect(fixture.sentinelIntact() && fixture.leftovers.isEmpty)
 }
 
-@Test func unifyCancellationAfterPublishingStillReportsSuccess() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyCancellationAfterPublishingStillReportsSuccess() async throws {
     let fixture = try await Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let (sources, plan, options, target) = (fixture.sources, fixture.plan, fixture.options, fixture.target)
@@ -235,12 +231,14 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
 
 // MARK: Soundtrack validation
 
-@Test func unifySoundtrackWithoutAudioFailsPlanningWithOrWithoutBeatSync() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifySoundtrackWithoutAudioFailsPlanningWithOrWithoutBeatSync() async throws {
     let fixture = try await Fixture()
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let silentVideo = fixture.directory.appending(path: "silent.mp4")
+    try await writeTestVideo(to: silentVideo)
     let picture = fixture.directory.appending(path: "cover.jpg")
     try Data("not really a jpeg".utf8).write(to: picture)
-    for soundtrack in [movingChart, picture] {
+    for soundtrack in [silentVideo, picture] {
         for style in [UnifyStyle.slideshow, .beatSync] {
             var scored = safetyOptions(style)
             scored.audio.soundtrack = soundtrack
@@ -249,7 +247,7 @@ private func cancelCurrentTask() { withUnsafeCurrentTask { $0?.cancel() } }
             }
         }
     }
-    await #expect(throws: LuttyError.self) { try await Unify.validateSoundtrack(movingChart) }
+    await #expect(throws: LuttyError.self) { try await Unify.validateSoundtrack(silentVideo) }
     await #expect(throws: LuttyError.self) { try await Unify.validateSoundtrack(fixture.directory) }
 
     // Silent audio is still a soundtrack: it plans with regular pacing and renders with an audio track.

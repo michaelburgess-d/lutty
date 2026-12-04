@@ -91,7 +91,7 @@ private let extremes: [Double] = [-1, 0, 1]
 
 // MARK: - Picture: identity
 
-@Test func zeroedPictureSlidersAreTheIdentity() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func zeroedPictureSlidersAreTheIdentity() {
     let engine = GradeEngine()
     let patches: [SIMD3<Float>] = [
         SIMD3(repeating: 0), SIMD3(repeating: 0.02), SIMD3(repeating: 0.409), SIMD3(repeating: 1),
@@ -117,7 +117,7 @@ private let extremes: [Double] = [-1, 0, 1]
 
 // MARK: - Picture: one kernel, no tone inversion
 
-@Test func pictureKernelMatchesItsToneReferenceForEveryExtremeCombination() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func pictureKernelMatchesItsToneReferenceForEveryExtremeCombination() {
     let engine = GradeEngine()
     let steps = 256
     let ramp = (0...steps).map { Float($0) / Float(steps) }
@@ -152,7 +152,7 @@ private let extremes: [Double] = [-1, 0, 1]
     #expect(worstDrop < 0.0003)
 }
 
-@Test func pictureToneReferenceIsStrictlyMonotonicForEverySliderCombination() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func pictureToneReferenceIsStrictlyMonotonicForEverySliderCombination() {
     // The kernel equals this reference (previous test). Here the reference is sampled densely for
     // every corner of the slider cube and a seeded sweep of its interior.
     var combinations: [[Double]] = []
@@ -193,7 +193,7 @@ private let extremes: [Double] = [-1, 0, 1]
     #expect(minimumSlope > 0.03)
 }
 
-@Test func colouredRampsKeepTheirLuminanceOrderUnderSaturationAndVibrance() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func colouredRampsKeepTheirLuminanceOrderUnderSaturationAndVibrance() {
     let engine = GradeEngine()
     let hues: [SIMD3<Float>] = [SIMD3(1, 0.6, 0.3), SIMD3(0.3, 0.7, 1), SIMD3(0.5, 1, 0.45), SIMD3(1, 0.45, 0.9)]
     let weights = SIMD3<Float>(0.2126, 0.7152, 0.0722)
@@ -218,7 +218,7 @@ private let extremes: [Double] = [-1, 0, 1]
 
 // MARK: - Picture: neutrality
 
-@Test func neutralGraysStayNeutralExceptUnderWarmthAndTint() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func neutralGraysStayNeutralExceptUnderWarmthAndTint() {
     let engine = GradeEngine()
     let ramp = (0...64).map { Float($0) / 64 }
     let source = gray(ramp, height: 32)
@@ -272,7 +272,7 @@ private let extremes: [Double] = [-1, 0, 1]
     #expect(abs(warmOut.y - 0.5) < 0.001)
 }
 
-@Test func tintActsOnceOnSceneLightForLogSources() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func tintActsOnceOnSceneLightForLogSources() {
     // Exposure, Warmth and Tint scale scene light ahead of the rendering curve. Tint must take the
     // same route as Warmth, and must not be applied a second time by the display kernel.
     func encode(_ value: Float) -> Float {
@@ -300,7 +300,7 @@ private let extremes: [Double] = [-1, 0, 1]
 
 // MARK: - Picture: Black Point
 
-@Test func blackPointReshapesOnlyTheToe() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func blackPointReshapesOnlyTheToe() {
     let engine = GradeEngine()
     let levels: [Float] = [0, 0.05, 0.2, 0.3, 0.409, 0.6, 0.9, 1]
     let source = gray(levels)
@@ -328,7 +328,7 @@ private let extremes: [Double] = [-1, 0, 1]
 
 // MARK: - Picture: Vibrance
 
-@Test func vibranceScalesPerceptualChromaByHowMutedAColourIs() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func vibranceScalesPerceptualChromaByHowMutedAColourIs() {
     let engine = GradeEngine()
     let muted = SIMD3<Float>(0.55, 0.47, 0.42)
     let skin = SIMD3<Float>(0.78, 0.57, 0.46)
@@ -378,7 +378,7 @@ private let extremes: [Double] = [-1, 0, 1]
 
 // MARK: - Picture: Definition
 
-@Test func definitionRadiusScalesWithImageExtent() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func definitionRadiusScalesWithImageExtent() {
     let preview = GradeEngine.definitionRadius(for: CGRect(x: 0, y: 0, width: 2400, height: 1600))
     let fullRes = GradeEngine.definitionRadius(for: CGRect(x: 0, y: 0, width: 5472, height: 3648))
     let video = GradeEngine.definitionRadius(for: CGRect(x: 0, y: 0, width: 1080, height: 1920))
@@ -387,7 +387,7 @@ private let extremes: [Double] = [-1, 0, 1]
     #expect(abs(video - 0.02 * 1920) < 0.001)
 }
 
-@Test func definitionMatchesBetweenPreviewAndFullResolution() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func definitionMatchesBetweenPreviewAndFullResolution() {
     let engine = GradeEngine()
     var adjustment = PictureAdjustments()
     adjustment.definition = 1
@@ -409,7 +409,7 @@ private let extremes: [Double] = [-1, 0, 1]
     #expect(mismatch < 0.004)
 }
 
-@Test func definitionIsLuminanceOnlyAndKeepsBlackAndWhite() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func definitionIsLuminanceOnlyAndKeepsBlackAndWhite() {
     let engine = GradeEngine()
     var adjustment = PictureAdjustments()
     adjustment.definition = 1
@@ -444,7 +444,7 @@ private let extremes: [Double] = [-1, 0, 1]
 
 // MARK: - Export fill
 
-@Suite(.serialized) struct ExportFillTests {
+@Suite(.serialized, .fastTest, .timeLimit(.minutes(1))) struct ExportFillTests {
     private static let video = URL(fileURLWithPath: "/synthetic.mp4")
     private static let still = URL(fileURLWithPath: "/synthetic.jpg")
 

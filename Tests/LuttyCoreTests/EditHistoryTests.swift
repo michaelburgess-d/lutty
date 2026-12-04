@@ -2,7 +2,7 @@ import Foundation
 import LuttyCore
 import Testing
 
-@Suite
+@Suite(.fastTest, .timeLimit(.minutes(1)))
 struct EditHistoryTests {
     private let asset = URL(fileURLWithPath: "/clips/one.mov")
     private let other = URL(fileURLWithPath: "/clips/two.mov")

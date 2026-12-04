@@ -4,7 +4,7 @@ import ImageIO
 import Testing
 @testable import LuttyCore
 
-@Test func generatedMediaDownloadsExcludeLocalAndSpecialPurposeAddresses() async {
+@Test(.fastTest, .timeLimit(.minutes(1))) func generatedMediaDownloadsExcludeLocalAndSpecialPurposeAddresses() async {
     #expect(GenerationURL.isPublicIPv4(1, 1, 1))
     #expect(!GenerationURL.isPublicIPv4(127, 0, 0))
     #expect(!GenerationURL.isPublicIPv4(192, 168, 1))
@@ -74,7 +74,7 @@ private func isPublicIPv6Address(_ address: String) -> Bool {
     }
 }
 
-@Test func openRouterDownloadPublishRefusesToOverwriteExistingFileOrSymlink() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterDownloadPublishRefusesToOverwriteExistingFileOrSymlink() throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -293,9 +293,11 @@ private actor RouterFixture: GenerationTransport {
                 """)
         case ("GET", "/api/v1/videos/video-123/content"):
             authorizedVideo = bearer == "Bearer mock-key" && url.query == "index=0"
-            let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
-            return .init(status: 200, body: try Data(contentsOf: sample))
+            let directory = try fixtureDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let video = directory.appending(path: "generated.mp4")
+            try await writeTestVideo(to: video)
+            return .init(status: 200, body: try Data(contentsOf: video))
         default:
             Issue.record("Unexpected fixture route: \(url.path)")
             return .init(status: 404)
@@ -319,7 +321,7 @@ private var imageRequest: GenerationRequest {
     .init(modelID: "test/image", kind: .image, prompt: "Café at dusk", outputFormat: "png", quality: "low")
 }
 
-@Test func openRouterDiscoveryQuoteAndImageDownload() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterDiscoveryQuoteAndImageDownload() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture(.signed)
@@ -350,7 +352,7 @@ private var imageRequest: GenerationRequest {
     #expect(stored.range(of: Data("temporary-token".utf8)) == nil)
 }
 
-@Test func openRouterQuoteMustBeBoundedAndRefreshed() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterQuoteMustBeBoundedAndRefreshed() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let changing = RouterFixture()
@@ -374,7 +376,7 @@ private var imageRequest: GenerationRequest {
     #expect(await uncertain.observations().posts == 0)
 }
 
-@Test func openRouterLookupFailureLeavesNoChargeReservation() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterLookupFailureLeavesNoChargeReservation() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture()
@@ -388,7 +390,7 @@ private var imageRequest: GenerationRequest {
     #expect(await router.observations().posts == 0)
 }
 
-@Test func openRouterBudgetIsSharedAndAmbiguousPostIsNeverRetried() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterBudgetIsSharedAndAmbiguousPostIsNeverRetried() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture(.ambiguous)
@@ -409,7 +411,7 @@ private var imageRequest: GenerationRequest {
     #expect(await router.observations().posts == 1)
 }
 
-@Test func openRouterRejectedSubmissionReleasesBudget() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterRejectedSubmissionReleasesBudget() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture(.rejected)
@@ -425,7 +427,7 @@ private var imageRequest: GenerationRequest {
     #expect(await router.observations().posts == 2)
 }
 
-@Test func openRouterVideoResumesAndDownloadsWithAuthorizedContentEndpoint() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func openRouterVideoResumesAndDownloadsWithAuthorizedContentEndpoint() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let reference = directory.appending(path: "Reference.png")
@@ -453,7 +455,7 @@ private var imageRequest: GenerationRequest {
     #expect(await router.observations().stripped)
 }
 
-@Test func openRouterSeedanceUsesPublishedDimensionsForUpperBound() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterSeedanceUsesPublishedDimensionsForUpperBound() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let service = try GenerationService(apiKey: nil, directory: directory, transport: RouterFixture())
@@ -469,7 +471,7 @@ private var imageRequest: GenerationRequest {
     #expect(quote.upperBoundUSD == cost("0.281232"))
 }
 
-@Test func openRouterSVGPreservesVectorAndPublishesPNGAndRejectsHostileSVG() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterSVGPreservesVectorAndPublishesPNGAndRejectsHostileSVG() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let request = GenerationRequest(modelID: "test/vector", kind: .svg, prompt: "Gradient geometries")
@@ -495,7 +497,7 @@ private var imageRequest: GenerationRequest {
     #expect(rejected.actualUSD == cost("0.07"))
 }
 
-@Test func openRouterPreservesGIFAndProvidesEditableFirstFrame() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterPreservesGIFAndProvidesEditableFirstFrame() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let service = try GenerationService(apiKey: "mock-key", directory: directory, transport: RouterFixture(.gif))
@@ -506,7 +508,7 @@ private var imageRequest: GenerationRequest {
     #expect(try Data(contentsOf: #require(result.resultFiles.first)) == Fixture.gif)
 }
 
-@Test func openRouterPriceBoundsRequireKnownDimensionsAndDuration() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterPriceBoundsRequireKnownDimensionsAndDuration() throws {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
     let model = try decoder.decode(CatalogModel.self, from: Data("""
@@ -528,7 +530,7 @@ private var imageRequest: GenerationRequest {
     #expect(throws: (any Error).self) { try decoder.decode(Money.self, from: Data(#""0.00junk""#.utf8)) }
 }
 
-@Test func openRouterSharedTagCannotAuthorizeOneEndpointPrice() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterSharedTagCannotAuthorizeOneEndpointPrice() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture(.duplicateTag)
@@ -538,7 +540,7 @@ private var imageRequest: GenerationRequest {
     #expect(await router.observations().posts == 0)
 }
 
-@Test func openRouterTransientImageDownloadRetriesOnlyTheGET() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterTransientImageDownloadRetriesOnlyTheGET() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture(.retrySigned)
@@ -548,7 +550,7 @@ private var imageRequest: GenerationRequest {
     #expect(await router.observations().posts == 1)
 }
 
-@Test func openRouterConcurrentBudgetEditsPreserveBothLimits() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterConcurrentBudgetEditsPreserveBothLimits() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let first = try GenerationService(apiKey: nil, directory: directory, transport: RouterFixture())
@@ -559,7 +561,7 @@ private var imageRequest: GenerationRequest {
     #expect(try await first.budget() == GenerationBudget(perJobUSD: 1, periodUSD: 2))
 }
 
-@Test func openRouterCancelledLocalWaitLeavesJobResumable() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func openRouterCancelledLocalWaitLeavesJobResumable() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture()
@@ -576,14 +578,14 @@ private var imageRequest: GenerationRequest {
     #expect(await router.observations().posts == 1)
 }
 
-@Test func openRouterCleanupSendsOnlyTheChosenFrameAfterApproval() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func openRouterCleanupSendsOnlyTheChosenFrameAfterApproval() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture()
     let service = try GenerationService(apiKey: "mock-key", directory: directory, transport: router)
-    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
-    let frame = GenerationReference.VideoFrame(seconds: 0.5, input: .slog3Cine)
+    let source = directory.appending(path: "source.mp4")
+    try await writeTestVideo(to: source) { _ in (128, 128, 128) }
+    let frame = GenerationReference.VideoFrame(seconds: 0.5, input: .display)
     let editable = try await service.models(kind: .image).first { $0.id == "test/cleanup" }
     #expect(editable?.maximumReferences == 1)
     let request = GenerationRequest(modelID: "test/cleanup", kind: .image, prompt: "Reduce noise",
@@ -605,13 +607,13 @@ private var imageRequest: GenerationRequest {
     #expect(properties[kCGImagePropertyGPSDictionary] == nil)
 }
 
-@Test func openRouterVideoEditPricesSourceLengthAndSendsTheApprovedClip() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func openRouterVideoEditPricesSourceLengthAndSendsTheApprovedClip() async throws {
     let directory = try fixtureDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let router = RouterFixture()
     let service = try GenerationService(apiKey: "mock-key", directory: directory, transport: router)
-    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
+    let source = directory.appending(path: "source.mp4")
+    try await writeTestVideo(to: source) { _ in (128, 128, 128) }
     let editor = try await service.models(kind: .video).first { $0.id == "black-forest-labs/flux-video-edit" }
     #expect(editor?.referenceRoles == [.sourceVideo])
     var request = GenerationRequest(modelID: try #require(editor?.id), kind: .video, prompt: "Reduce artifacts",
@@ -635,7 +637,7 @@ private var imageRequest: GenerationRequest {
     #expect(try Data(base64Encoded: String(inline.dropFirst(prefix.count))) == Data(contentsOf: source))
 }
 
-@Test func generationCleanupDevelopsTheSonyRAWReferenceToJPEG() throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func generationCleanupDevelopsTheSonyRAWReferenceToJPEG() throws {
     let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appending(path: "Samples/Extra/Sony-RX100V-Flower.ARW")
     let prefix = "data:image/jpeg;base64,"

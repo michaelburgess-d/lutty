@@ -4,14 +4,14 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Test func smallTextOverlayChoosesTheNearestResizeHandle() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func smallTextOverlayChoosesTheNearestResizeHandle() {
     let frame = CGRect(x: 12, y: 34, width: 6, height: 6)
     let corner = TextOverlayLayout.Corner.topLeft
     #expect(TextOverlayLayout.Corner.nearest(to: corner.point(in: frame), in: frame, tolerance: 7) == corner)
     #expect(TextOverlayLayout.Corner.nearest(to: .zero, in: frame, tolerance: 7) == nil)
 }
 
-@Test func textDragAndResizeUseTheCroppedCanvasAndKeepTheOppositeCorner() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func textDragAndResizeUseTheCroppedCanvasAndKeepTheOppositeCorner() throws {
     let canvas = CGRect(x: 30, y: -15, width: 900, height: 500)
     var overlay = TextPreset.editorialTitle.overlay()
     overlay.content = "Chapter"
@@ -38,7 +38,7 @@ import Testing
     #expect(abs(unlockedRect.minY - layout.rect.minY) < 0.001)
 }
 
-@Test func textResizeStaysInsideANarrowCanvas() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func textResizeStaysInsideANarrowCanvas() throws {
     var overlay = TextPreset.editorialTitle.overlay()
     overlay.content = "Narrow frame"
     let canvas = CGRect(x: 0, y: 0, width: 70, height: 400)
@@ -51,7 +51,7 @@ import Testing
     #expect(abs(result.rect.minY - original.rect.minY) < 0.001)
 }
 
-@Test func textScaleKeepsLegacyDocumentsAndAutomationFieldsIndependent() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func textScaleKeepsLegacyDocumentsAndAutomationFieldsIndependent() throws {
     var overlay = TextOverlay(kind: .text)
     overlay.start = 1
     overlay.end = 3
@@ -77,7 +77,7 @@ import Testing
     #expect(restored.textOverlays[0].end == 3)
 }
 
-@Test func textCanvasScaleIsRenderedByStillExport() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func textCanvasScaleIsRenderedByStillExport() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -105,7 +105,7 @@ import Testing
     #expect(actual == preview)
 }
 
-@Test func exportPreviewAtViewerSizeKeepsTheExportTextLayout() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func exportPreviewAtViewerSizeKeepsTheExportTextLayout() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }

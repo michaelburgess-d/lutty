@@ -6,91 +6,6 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-private func repoRootURL() -> URL {
-    URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-}
-
-private func writeSolidVideo(
-    to url: URL,
-    width: Int,
-    height: Int,
-    frameRate: FrameRate,
-    frameCount: Int,
-    colorForFrame: (Int) -> (UInt8, UInt8, UInt8) = { _ in (255, 255, 255) }
-) async throws {
-    let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-    let settings: [String: Any] = [
-        AVVideoCodecKey: AVVideoCodecType.h264,
-        AVVideoWidthKey: width,
-        AVVideoHeightKey: height,
-        AVVideoCompressionPropertiesKey: [
-            AVVideoAverageBitRateKey: 4_000_000,
-            AVVideoExpectedSourceFrameRateKey: frameRate.value,
-        ],
-    ]
-    let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-    input.expectsMediaDataInRealTime = false
-    input.mediaTimeScale = CMTimeScale(frameRate.numerator)
-    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-        assetWriterInput: input,
-        sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height,
-        ]
-    )
-    writer.add(input)
-    guard writer.startWriting() else {
-        throw writer.error ?? LuttyError.message("Failed to start synthetic video writer.")
-    }
-    writer.startSession(atSourceTime: .zero)
-
-    for index in 0..<frameCount {
-        while !input.isReadyForMoreMediaData {
-            guard writer.status == .writing else {
-                throw writer.error ?? LuttyError.message("Synthetic writer stopped before all frames were appended.")
-            }
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        var pixelBuffer: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pixelBuffer
-        )
-        guard status == kCVReturnSuccess, let buffer = pixelBuffer else {
-            throw LuttyError.message("Failed to allocate pixel buffer.")
-        }
-        CVPixelBufferLockBaseAddress(buffer, [])
-        if let base = CVPixelBufferGetBaseAddress(buffer) {
-            let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-            let (r, g, b) = colorForFrame(index)
-            let ptr = base.assumingMemoryBound(to: UInt8.self)
-            for y in 0..<height {
-                let row = ptr.advanced(by: y * bytesPerRow)
-                for x in 0..<width {
-                    row[x * 4 + 0] = b
-                    row[x * 4 + 1] = g
-                    row[x * 4 + 2] = r
-                    row[x * 4 + 3] = 255
-                }
-            }
-        }
-        CVPixelBufferUnlockBaseAddress(buffer, [])
-        let pts = CMTime(value: Int64(index) * Int64(frameRate.denominator), timescale: CMTimeScale(frameRate.numerator))
-        guard adaptor.append(buffer, withPresentationTime: pts) else {
-            throw writer.error ?? LuttyError.message("Failed to append frame \(index).")
-        }
-    }
-
-    writer.endSession(atSourceTime: CMTime(value: Int64(frameCount) * Int64(frameRate.denominator),
-                                           timescale: CMTimeScale(frameRate.numerator)))
-    input.markAsFinished()
-    await writer.finishWriting()
-    if let error = writer.error { throw error }
-}
-
 private func readVideoTimestamps(from asset: AVAsset) async throws -> [CMTime] {
     guard let track = try await asset.loadTracks(withMediaType: .video).first else { return [] }
     let reader = try AVAssetReader(asset: asset)
@@ -176,10 +91,10 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
 
 // MARK: - 1. NTSC rational frame rates (video #1)
 
-@Suite(.serialized) struct FrameRateGeometryTests {
+@Suite(.serialized, .timeLimit(.minutes(1))) struct FrameRateGeometryTests {
     private static let videoURL = URL(fileURLWithPath: "/synthetic.mp4")
 
-    @Test func ntscAndIntegerFrameRateResolutionMatchesReportCases() throws {
+    @Test(.fastTest) func ntscAndIntegerFrameRateResolutionMatchesReportCases() throws {
         #expect(FrameRate.matching(23.976) == .ntsc23_976)
         #expect(FrameRate.matching(29.97) == .ntsc29_97)
         #expect(FrameRate.matching(59.94) == .ntsc59_94)
@@ -265,7 +180,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         #expect(!p15_ig.regridsFrameRate)
     }
 
-    @Test func ntscVideoExportPreservesFrameCountAndRationalTimestamps() async throws {
+    @Test(.tags(.media), .mediaTest) func ntscVideoExportPreservesFrameCountAndRationalTimestamps() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -273,7 +188,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         // 23.976 fps -> youtube-1080p: no regridding, exact 24 frames preserved
         let src23976 = folder.appendingPathComponent("src23976.mp4")
         let out23976 = folder.appendingPathComponent("out23976.mp4")
-        try await writeSolidVideo(to: src23976, width: 320, height: 180, frameRate: .ntsc23_976, frameCount: 24)
+        try await writeTestVideo(to: src23976, width: 320, height: 180, frameRate: .ntsc23_976, frameCount: 24)
         try await ProductionExport.run(
             source: src23976, grade: Grade(), destination: out23976,
             preset: "youtube-1080p", aspect: "keep", includeLocation: false, settings: [:]
@@ -288,7 +203,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         let src5994 = folder.appendingPathComponent("src5994.mp4")
         let out5994_4k = folder.appendingPathComponent("out5994_4k.mp4")
         let out5994_1080 = folder.appendingPathComponent("out5994_1080.mp4")
-        try await writeSolidVideo(to: src5994, width: 320, height: 180, frameRate: .ntsc59_94, frameCount: 30)
+        try await writeTestVideo(to: src5994, width: 320, height: 180, frameRate: .ntsc59_94, frameCount: 30)
 
         try await ProductionExport.run(
             source: src5994, grade: Grade(), destination: out5994_4k,
@@ -313,7 +228,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
 
     // MARK: - 2. Target-size ladder (video #6)
 
-    @Test func targetSizeLadderDropsResolutionBeforeFrameRateAndUsesIntegerDivisors() throws {
+    @Test(.fastTest) func targetSizeLadderDropsResolutionBeforeFrameRateAndUsesIntegerDivisors() throws {
         let size = CGSize(width: 1920, height: 1080)
         func budget(bytes: Int64, duration: Double = 20, rate: FrameRate = .rate30,
                     efficient: Bool = false, withAudio: Bool = false) throws -> DeliveryBudget.VideoPlan {
@@ -355,7 +270,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
 
     // MARK: - 3. Even dimensions and dark-edge-free cover rendering (video #7, preview #3)
 
-    @Test func evenDimensionsAndCoverRenderingEliminateDarkEdgesOnWhiteFrames() async throws {
+    @Test(.tags(.media), .mediaTest) func evenDimensionsAndCoverRenderingEliminateDarkEdgesOnWhiteFrames() async throws {
         let engine = GradeEngine()
         let white1080 = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1920, height: 1080))
 
@@ -414,7 +329,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         defer { try? FileManager.default.removeItem(at: folder) }
         let src = folder.appendingPathComponent("white.mp4")
         let out = folder.appendingPathComponent("white-wa.mp4")
-        try await writeSolidVideo(to: src, width: 1920, height: 1080, frameRate: .rate30, frameCount: 6)
+        try await writeTestVideo(to: src, width: 1920, height: 1080, frameRate: .rate30, frameCount: 6)
         try await ProductionExport.run(
             source: src, grade: Grade(), destination: out,
             preset: "whatsapp-480p", aspect: "keep", includeLocation: false, settings: [:]
@@ -431,7 +346,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
 
     // MARK: - 4. Timeline frame snapping and exact rational cuts (video #9, preview #1)
 
-    @Test func timelineSplitSnapsToFrameBoundariesAndEliminatesSubFrameSlivers() async throws {
+    @Test(.tags(.media), .mediaTest) func timelineSplitSnapsToFrameBoundariesAndEliminatesSubFrameSlivers() async throws {
         // Model-level snapping at 25 fps
         var model = TimelineEdits()
         let first = model.split(at: 1.013, sourceDuration: 4.0, frameRate: .rate25)
@@ -459,7 +374,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let clip25 = folder.appendingPathComponent("clip25.mp4")
-        try await writeSolidVideo(to: clip25, width: 160, height: 90, frameRate: .rate25, frameCount: 75) {
+        try await writeTestVideo(to: clip25, frameRate: .rate25, frameCount: 75) {
             (25..<51).contains($0) ? (0, 0, 0) : (255, 255, 255)
         }
 
@@ -491,9 +406,10 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         let (kept, _) = try await cutFrame.image(at: CMTime(value: 25, timescale: 25))
         #expect(minBorderLuma(of: CIImage(cgImage: kept), engine: GradeEngine()) >= 245)
 
-        // Real 29.97 fps sample: Lavender-Rec709.mp4 (240 frames, frame 60 = 2.002 s = 2.0019999999999998)
-        let lavender = repoRootURL().appendingPathComponent("Samples/Extra/Lavender-Rec709.mp4")
-        let timeline = try await VideoFrameTimeline.load(from: lavender)
+        // Frame 60 is exactly 2.002 s at 29.97 fps, which Double approximates.
+        let clip29 = folder.appendingPathComponent("clip29.mp4")
+        try await writeTestVideo(to: clip29, frameRate: .ntsc29_97, frameCount: 90)
+        let timeline = try await VideoFrameTimeline.load(from: clip29)
         var edits = TimelineEdits()
         let cut1 = try #require(try await edits.split(at: 30.0 * 1001.0 / 30000.0, using: timeline))
         let cut2 = try #require(try await edits.split(at: 60.0 * 1001.0 / 30000.0, using: timeline))
@@ -503,9 +419,9 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         let removedAfterCut = edits.delete(segmentID: cut1.id, sourceDuration: length)
         try #require(removedAfterCut)
 
-        let composition = try await edits.asset(from: AVURLAsset(url: lavender))
+        let composition = try await edits.asset(from: AVURLAsset(url: clip29))
         let timestamps = try await readVideoTimestamps(from: composition)
-        try #require(timestamps.count == 210)
+        try #require(timestamps.count == 60)
         #expect(CMTimeCompare(timestamps[29], CMTime(value: 29_029, timescale: 30_000)) == 0)
         #expect(CMTimeCompare(timestamps[30], CMTime(value: 30_030, timescale: 30_000)) == 0)
         for i in 1..<timestamps.count {
@@ -516,9 +432,13 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
 
     // MARK: - 5. Timeline-aware rational frame stepping (preview #4)
 
-    @Test func frameSteppingAfterDeletionMovesExactlyOneFrameEachWay() async throws {
-        let lavender = repoRootURL().appendingPathComponent("Samples/Extra/Lavender-Rec709.mp4")
-        let timeline = try await VideoFrameTimeline.load(from: lavender)
+    @Test(.tags(.media), .mediaTest) func frameSteppingAfterDeletionMovesExactlyOneFrameEachWay() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clip = folder.appendingPathComponent("clip.mp4")
+        try await writeTestVideo(to: clip, frameRate: .ntsc29_97, frameCount: 90)
+        let timeline = try await VideoFrameTimeline.load(from: clip)
 
         var edits = TimelineEdits()
         let firstCut = try #require(try await edits.split(at: 30.0 * 1001.0 / 30000.0, using: timeline))
@@ -573,7 +493,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
 
     // MARK: - 6. Text overlays: script overhang, pixel snapping, scaled shadow, font fallback (preview #6)
 
-    @Test func signatureAndScriptFontsAreNotClippedAtBitmapEdges() throws {
+    @Test(.fastTest) func signatureAndScriptFontsAreNotClippedAtBitmapEdges() throws {
         let canvases = [
             CGRect(x: 0, y: 0, width: 1920, height: 1080),
             CGRect(x: 0, y: 0, width: 854, height: 480),
@@ -599,7 +519,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         }
     }
 
-    @Test func unscaledTextOverlayOriginSnapsToWholePixels() throws {
+    @Test(.fastTest) func unscaledTextOverlayOriginSnapsToWholePixels() throws {
         let canvas = CGRect(x: 0, y: 0, width: 1920, height: 1080)
         for preset in [TextPreset.openingTitle, .editorialTitle, .signature, .centeredCaption] {
             var overlay = preset.overlay()
@@ -615,7 +535,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         }
     }
 
-    @Test func textShadowScalesLinearlyWithOutputResolution() {
+    @Test(.fastTest) func textShadowScalesLinearlyWithOutputResolution() {
         let s480 = OverlayGlyphs.shadowMetrics(fontSize: 480 * 0.075)
         let s1080 = OverlayGlyphs.shadowMetrics(fontSize: 1080 * 0.075)
         let s4k = OverlayGlyphs.shadowMetrics(fontSize: 2160 * 0.075)
@@ -628,7 +548,7 @@ private func maxBorderAlpha(of cgImage: CGImage) -> UInt8 {
         #expect(abs(s480.offset.height - s1080.offset.height * (480.0 / 1080.0)) < 1e-6)
     }
 
-    @Test func missingFontDetectsFallbackAndWarnsInExportPlan() throws {
+    @Test(.fastTest) func missingFontDetectsFallbackAndWarnsInExportPlan() throws {
         for preset in TextPreset.allCases {
             let overlay = preset.overlay()
             #expect(!overlay.usesFallbackFont, "Preset \(preset.rawValue) font \(overlay.fontName) unexpectedly reported fallback")

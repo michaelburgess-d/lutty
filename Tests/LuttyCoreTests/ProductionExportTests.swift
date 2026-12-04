@@ -6,7 +6,7 @@ import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
 
-@Test func productionStillExportGeometryAndMetadata() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func productionStillExportGeometryAndMetadata() async throws {
     let directory = try exportScratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let source = directory.appending(path: "source.jpg")
@@ -70,7 +70,7 @@ import UniformTypeIdentifiers
             == ["feed.jpg", "master.tiff", "source.jpg"])
 }
 
-@Test func productionMovieExportKeepsAudioAndWholeTimeline() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func productionMovieExportKeepsAudioAndWholeTimeline() async throws {
     let directory = try exportScratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let source = try await exportMovieWithSound(in: directory)
@@ -102,7 +102,7 @@ import UniformTypeIdentifiers
         #expect(finished)
         let asset = AVURLAsset(url: destination)
         let duration = try await asset.load(.duration)
-        #expect(abs(duration.seconds - 4) < 0.05)
+        #expect(abs(duration.seconds - 1) < 0.05)
         let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
         let format = try #require(try await video.load(.formatDescriptions).first)
         #expect(format.mediaSubType.rawValue == codec)
@@ -113,7 +113,7 @@ import UniformTypeIdentifiers
         #expect(times.count == sourceTimes.count)
         #expect(zip(times, sourceTimes).allSatisfy { abs($0.seconds - $1.seconds) < 0.001 })
         let audio = try #require(try await asset.loadTracks(withMediaType: .audio).first)
-        #expect(try await audio.load(.timeRange).duration.seconds > 3.9)
+        #expect(try await audio.load(.timeRange).duration.seconds > 0.9)
         let soundFormat = try #require(try await audio.load(.formatDescriptions).first)
         #expect(soundFormat.mediaSubType.rawValue == (destination == h264 ? kAudioFormatMPEG4AAC : kAudioFormatLinearPCM))
         let metadata = try await asset.load(.metadata)
@@ -134,7 +134,7 @@ private actor ExportProgressRecorder {
     }
 }
 
-@Test func productionPresetEstimatesAndRates() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func productionPresetEstimatesAndRates() throws {
     let source = URL(fileURLWithPath: "/source.mov")
     let bounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)
     let grade = Grade()
@@ -189,12 +189,11 @@ private func exportFrameTimes(_ asset: AVURLAsset) async throws -> [CMTime] {
 }
 
 private func exportMovieWithSound(in directory: URL) async throws -> URL {
-    let videoURL = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
+    let videoURL = directory.appending(path: "picture.mp4")
+    try await writeTestVideo(to: videoURL, width: 96, height: 64) { _ in (128, 128, 128) }
     let wav = directory.appending(path: "sound.wav")
     let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 192_000))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
     let channel = try #require(buffer.floatChannelData?[0])
     buffer.frameLength = buffer.frameCapacity
     for index in 0..<Int(buffer.frameLength) {
@@ -211,7 +210,7 @@ private func exportMovieWithSound(in directory: URL) async throws -> URL {
         let input = try #require(try await asset.loadTracks(withMediaType: mediaType).first)
         let output = try #require(composition.addMutableTrack(withMediaType: mediaType,
                                                                preferredTrackID: kCMPersistentTrackID_Invalid))
-        try output.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(value: 4, timescale: 1)),
+        try output.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1)),
                                    of: input, at: .zero)
     }
     let writer = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))

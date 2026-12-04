@@ -61,7 +61,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #7 K-weighting (ITU-R BS.1770-4)
 
-@Test func kWeightingMatchesBS1770AcrossSampleRates() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func kWeightingMatchesBS1770AcrossSampleRates() {
     // Reference ITU-R BS.1770-4 K-weighting gains (dB) at 100 Hz, 1000 Hz, 10000 Hz.
     // Computed directly from the BS.1770-4 analog prototype / 48 kHz standard coefficients.
     let frequencies = [100.0, 1_000.0, 10_000.0]
@@ -99,7 +99,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #3 Look-ahead peak limiter
 
-@Test func lookAheadLimiterHasLowTHDAndIsTransparentBelowCeiling() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func lookAheadLimiterHasLowTHDAndIsTransparentBelowCeiling() {
     let rate = 48_000.0
     let frames = Int(rate * 3)
     let fullSine = (0..<frames).map { Float(sin(2.0 * .pi * 997.0 * Double($0) / rate)) }
@@ -192,7 +192,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #4 Normalize Loudness (post-EQ & quiet-clip-with-one-peak)
 
-@Test func loudnessNormalizationMeasuresAfterEQAndHandlesIsolatedPeak() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func loudnessNormalizationMeasuresAfterEQAndHandlesIsolatedPeak() async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyLoudness-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -245,7 +245,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     }
 }
 
-@Test func loudnessGatesExcludeQuietBlocksAndSilence() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func loudnessGatesExcludeQuietBlocksAndSilence() throws {
     let rate = 48_000.0
     let frames = Int(rate * 6)
     let loud = (0..<frames).map { Float(0.1 * sin(2.0 * .pi * 1_000.0 * Double($0) / rate)) }
@@ -262,14 +262,13 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #2 Clicks at cuts & gap edges
 
-@Test func boundaryFadesEliminateClicksAtRippleJoinsAndGapEdges() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func boundaryFadesEliminateClicksAtRippleJoinsAndGapEdges() async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyDSP-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
 
-    let video = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
+    let video = directory.appending(path: "picture.mp4")
+    try await writeTestVideo(to: video, frameCount: 60) { _ in (128, 128, 128) }
     let source = try await toneFixture(video: video, in: directory, frequency: 440, amplitude: 0.125, durationSeconds: 2.0)
 
     // Normal 440 Hz sine max sample-to-sample step at 48 kHz: 0.125 * 2*pi*440/48000 ≈ 0.00720.
@@ -323,7 +322,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #8 Denoise (linked, smoothed, post-gain, quiet-speech safe)
 
-@Test func denoiseIsLinkedSmoothedPostGainAndPreservesQuietSpeech() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func denoiseIsLinkedSmoothedPostGainAndPreservesQuietSpeech() {
     let rate = 48_000.0
     let frames = Int(rate * 2)
     let steady = Int(rate)..<frames
@@ -378,7 +377,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #9 Voice modes (phase-coherent mid/side, no 700 Hz notch)
 
-@Test func voiceModesArePhaseCoherentWithout700HzNotch() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func voiceModesArePhaseCoherentWithout700HzNotch() {
     let rate = 48_000.0
     let frames = Int(rate * 0.5)
     let steady = Int(rate * 0.15)..<frames
@@ -438,7 +437,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #6 Parameter smoothing & #10 Live post-processing meters
 
-@Test func liveParameterUpdatesSmoothWithoutResettingStateAndMeterReflectsOutput() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func liveParameterUpdatesSmoothWithoutResettingStateAndMeterReflectsOutput() {
     let rate = 48_000.0
     let blockFrames = 1_024
     var edits = AudioEdits()
@@ -499,7 +498,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
     #expect(hotMeter.leftPeak <= Float(pow(10.0, -1.0 / 20.0)) + 0.01)
 }
 
-@Test func playbackTapPublishesPostProcessingPeaks() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func playbackTapPublishesPostProcessingPeaks() async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyAudioMeter-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -524,7 +523,7 @@ private func measureLUFS(_ samples: [Float], channels: Int, rate: Double = 48_00
 
 // MARK: - #12 Mono & Surround channel edge cases
 
-@Test func monoHonoursMuteRightAndSurroundWeightsMatchBS1770() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func monoHonoursMuteRightAndSurroundWeightsMatchBS1770() {
     let rate = 48_000.0
     let frames = 2_400
     let tone = (0..<frames).map { Float(0.2 * sin(2.0 * .pi * 440.0 * Double($0) / rate)) }

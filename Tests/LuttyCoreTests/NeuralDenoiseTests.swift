@@ -142,7 +142,7 @@ private func makeNoisySpeechFixture(sampleRate: Double, channels: Int) -> (
     return (mixed, clean, preRange, speechRange, postRange)
 }
 
-@Test(arguments: [
+@Test(.fastTest, .timeLimit(.minutes(1)), arguments: [
     (48_000.0, 1),
     (48_000.0, 2),
     (44_100.0, 1),
@@ -176,7 +176,7 @@ func neuralDenoiseReducesNoiseFloorAndPreservesSpeech(sampleRate: Double, channe
     }
 }
 
-@Test(arguments: [
+@Test(.fastTest, .timeLimit(.minutes(1)), arguments: [
     (48_000.0, 1),
     (48_000.0, 2),
     (44_100.0, 1),
@@ -223,7 +223,7 @@ func amountZeroIsBitIdenticalPassthroughAfterLatency(sampleRate: Double, channel
     }
 }
 
-@Test(arguments: [
+@Test(.fastTest, .timeLimit(.minutes(1)), arguments: [
     (48_000.0, 1),
     (48_000.0, 2),
     (44_100.0, 1),
@@ -258,7 +258,7 @@ func silenceAndNonFiniteInputProduceNoNaNs(sampleRate: Double, channels: Int) {
     }
 }
 
-@Test func chunkSizeInvarianceResetAndWetDryBlending() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func chunkSizeInvarianceResetAndWetDryBlending() {
     for sampleRate in [48_000.0, 44_100.0] {
         let fixture = makeNoisySpeechFixture(sampleRate: sampleRate, channels: 2)
         let denoiserA = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 2, amount: 0.75)
@@ -300,7 +300,7 @@ func silenceAndNonFiniteInputProduceNoNaNs(sampleRate: Double, channels: Int) {
     }
 }
 
-@Test func vadGateAttenuatesNonSpeechAndPreservesSpeech() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func vadGateAttenuatesNonSpeechAndPreservesSpeech() {
     let sampleRate = 48_000.0
     let fixture = makeNoisySpeechFixture(sampleRate: sampleRate, channels: 2)
     let gated = AudioNeuralDenoiser(
@@ -325,7 +325,7 @@ func silenceAndNonFiniteInputProduceNoNaNs(sampleRate: Double, channels: Int) {
     #expect(abs(outSpeechDB - cleanSpeechDB) <= 1.5)
 }
 
-@Test func audioBufferListPlanarAndInterleavedMatch() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func audioBufferListPlanarAndInterleavedMatch() {
     let sampleRate = 44_100.0
     let frames = 4_410
     var rng = SeededNoise(seed: 0x1234_5678)
@@ -379,7 +379,7 @@ func silenceAndNonFiniteInputProduceNoNaNs(sampleRate: Double, channels: Int) {
     }
 }
 
-@Test func worksAtAdditionalSampleRates() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func worksAtAdditionalSampleRates() {
     for sampleRate in [16_000.0, 96_000.0] {
         let fixture = makeNoisySpeechFixture(sampleRate: sampleRate, channels: 1)
         let denoiser = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: 1, amount: 1.0)
@@ -392,7 +392,7 @@ func silenceAndNonFiniteInputProduceNoNaNs(sampleRate: Double, channels: Int) {
     }
 }
 
-@Test(arguments: [44_100.0, 48_000.0])
+@Test(.fastTest, .timeLimit(.minutes(1)), arguments: [44_100.0, 48_000.0])
 func neuralDenoiseReprimesWithoutDroppingDelayedDryAudio(sampleRate: Double) {
     let channels = 3
     let processor = AudioNeuralDenoiser(sampleRate: sampleRate, channelCount: channels, amount: 0)
@@ -412,7 +412,7 @@ func neuralDenoiseReprimesWithoutDroppingDelayedDryAudio(sampleRate: Double) {
     #expect(output.dropFirst(delayedSamples).elementsEqual(expectedWet.dropFirst(delayedSamples)))
 }
 
-@Test func denoisingUsesIndependentChannelHistory() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func denoisingUsesIndependentChannelHistory() {
     let rate = 44_100.0
     let fixture = makeNoisySpeechFixture(sampleRate: rate, channels: 3)
     let surround = AudioNeuralDenoiser(sampleRate: rate, channelCount: 3)

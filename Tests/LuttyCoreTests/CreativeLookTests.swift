@@ -3,7 +3,7 @@ import Foundation
 import LuttyCore
 import Testing
 
-@Test func creativeLooksRenderAndHonorZeroStrength() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func creativeLooksRenderAndHonorZeroStrength() throws {
     let engine = GradeEngine()
     let source = CIImage(color: CIColor(red: 0.45, green: 0.30, blue: 0.23))
         .cropped(to: CGRect(x: 0, y: 0, width: 24, height: 24))
@@ -24,7 +24,7 @@ import Testing
     #expect(StockLook(name: "Orange & Blue") == .orangeBlue)
 }
 
-@Test func layerGrainIsDeterministicAndOptional() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func layerGrainIsDeterministicAndOptional() throws {
     let engine = GradeEngine()
     let source = CIImage(color: CIColor(red: 0.45, green: 0.45, blue: 0.45))
         .cropped(to: CGRect(x: 0, y: 0, width: 48, height: 48))

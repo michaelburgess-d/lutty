@@ -26,7 +26,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     return UnifyActivity(binSeconds: bin, levels: levels)
 }
 
-@Test func unifyStylesHaveStableIdentifiersAndDefaultPacing() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyStylesHaveStableIdentifiersAndDefaultPacing() throws {
     #expect(UnifyStyle.allCases.count == 11)
     #expect(UnifyStyle.allCases.map(\.rawValue) == [
         "slideshow", "screensaver", "day-vibe", "night-vibe", "party-vibe", "cinematic", "memories", "noir",
@@ -46,7 +46,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(UnifyStyle.beforeAfter.recipe.beforeAfter && UnifyStyle.beforeAfter.recipe.motion == .none)
 }
 
-@Test func unifyOverlapArithmeticDependsOnTransition() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyOverlapArithmeticDependsOnTransition() throws {
     var options = UnifyOptions(style: .slideshow)
     let dissolve = try Unify.plan(items: photos(3), options: options)
     #expect(dissolve.segments.map(\.start).enumerated().allSatisfy { near($1, [0, 4.2, 8.4][$0]) })
@@ -69,7 +69,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(fade.segments[1].start, 5))
 }
 
-@Test func unifyClampsTransitionsOnShortSegments() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyClampsTransitionsOnShortSegments() throws {
     var options = UnifyOptions(style: .slideshow)
     options.photoSeconds = 1
     options.transitionSeconds = 2
@@ -79,7 +79,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(plan.segments[0].fadeIn <= 0.4 + 1e-9)
 }
 
-@Test func unifyOrdersByDateAndShufflesDeterministically() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyOrdersByDateAndShufflesDeterministically() throws {
     let day = 86_400.0
     let items = [
         photo("c", date: Date(timeIntervalSince1970: 3 * day)), photo("none1"),
@@ -100,7 +100,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(try Unify.plan(items: many, options: options).segments.compactMap(\.item) != first)
 }
 
-@Test func unifyFixedTrimNeverLeavesLessThanOneSecond() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyFixedTrimNeverLeavesLessThanOneSecond() throws {
     var options = UnifyOptions()
     options.trim = .init(mode: .fixed, startSeconds: 2, endSeconds: 3)
     let long = try Unify.plan(items: [clip("long", duration: 10)], options: options).segments[0]
@@ -113,7 +113,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(tiny.sourceStart ?? -1, 0) && near(tiny.duration, 0.8))
 }
 
-@Test func unifyAudioTrimRemovesSilence() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAudioTrimRemovesSilence() throws {
     let envelope = activity(duration: 8, loud: 2...6)
     #expect(envelope.soundRange.map { near($0.lowerBound, 2) && near($0.upperBound, 6) } == true)
     var options = UnifyOptions()
@@ -125,7 +125,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(silent.sourceStart ?? -1, 0) && near(silent.duration, 8))
 }
 
-@Test func unifyCapsClipsAtTheLoudestOrCentredWindow() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyCapsClipsAtTheLoudestOrCentredWindow() throws {
     var options = UnifyOptions()
     options.maxClipSeconds = 4
     let loud = try Unify.plan(items: [clip("loud", duration: 20, audio: true, activity: activity(duration: 20, loud: 12...16))],
@@ -137,7 +137,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(try Unify.plan(items: [clip("full", duration: 20)], options: options).segments[0].duration, 20))
 }
 
-@Test func unifyFitsTargetLengthAndWarnsWhenUnreachable() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyFitsTargetLengthAndWarnsWhenUnreachable() throws {
     var options = UnifyOptions()
     options.targetSeconds = 30
     let plan = try Unify.plan(items: photos(10) + [clip("c", duration: 30, audio: true)], options: options)
@@ -153,7 +153,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(abs(highlights.duration - 30) < 0.7)
 }
 
-@Test func unifyAddsTitleAndEndCards() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAddsTitleAndEndCards() throws {
     var options = UnifyOptions(style: .cinematic)
     options.title = UnifyCard(title: "Summer", subtitle: "2026", seconds: 4, background: .picture)
     options.endCard = UnifyCard(title: "The End")
@@ -167,7 +167,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(try !Unify.plan(items: photos(1), options: options).letterbox)
 }
 
-@Test func unifyVibesMapBrightnessToLooks() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyVibesMapBrightnessToLooks() throws {
     let items = [photo("bright", luma: 0.75), photo("dark", luma: 0.12), photo("dark2", luma: 0.1), photo("mid", luma: 0.4)]
     #expect(items.map(\.brightness) == [.bright, .dark, .dark, .mid])
     let night = try Unify.plan(items: items, options: UnifyOptions(style: .nightVibe)).segments
@@ -188,7 +188,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(near(half.look?.strength ?? 0, 0.5) && near(half.look?.picture.exposure ?? 0, (night[0].look?.picture.exposure ?? 0) / 2))
 }
 
-@Test func unifyKeepEditsUsesBaseGrades() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyKeepEditsUsesBaseGrades() throws {
     var options = UnifyOptions(style: .nightVibe)
     options.styling = .keepEdits
     let plan = try Unify.plan(items: [photo("a", edited: true), photo("b")], options: options)
@@ -197,7 +197,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(plan.warnings.isEmpty)
 }
 
-@Test func unifyPicturesAddVibeDeltasOnTopOfBaseAdjustments() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPicturesAddVibeDeltasOnTopOfBaseAdjustments() {
     var grade = Grade()
     grade.picture.exposure = 3.8
     grade.picture.vignette = 0.2
@@ -211,7 +211,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(grade.unifyBefore.look == nil && grade.unifyBefore.picture == PictureAdjustments())
 }
 
-@Test func unifyBeforeAfterFallsBackForUneditedItems() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterFallsBackForUneditedItems() throws {
     let items = [photo("edited", edited: true), photo("plain1"), photo("plain2"), clip("c", duration: 6, audio: true)]
     let plan = try Unify.plan(items: items, options: UnifyOptions(style: .beforeAfter))
     #expect(plan.segments.allSatisfy { $0.motion == nil })
@@ -230,7 +230,7 @@ private func activity(duration: Double, loud: ClosedRange<Double>) -> UnifyActiv
     #expect(kept.warnings == ["3 items have no edits, so Before / After shows no change for them."])
 }
 
-@Test func unifyBeforeAfterComposesWithOtherVibes() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterComposesWithOtherVibes() throws {
     var options = UnifyOptions(style: .nightVibe)
     options.beforeAfter = true
     let plan = try Unify.plan(items: photos(3), options: options)
@@ -256,7 +256,7 @@ private func onGrid(_ time: Double, _ grid: [Double], fps: Int = 30) -> Bool {
     grid.contains { abs($0 - time) <= 0.5 / Double(fps) }
 }
 
-@Test func unifyBeatSyncPutsEveryBoundaryOnTheBeatGrid() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeatSyncPutsEveryBoundaryOnTheBeatGrid() throws {
     var options = UnifyOptions(style: .beatSync)
     options.title = UnifyCard(title: "Go", seconds: 2)
     let items = photos(6) + [clip("c", duration: 3.3)] + photos(3)
@@ -279,7 +279,7 @@ private func onGrid(_ time: Double, _ grid: [Double], fps: Int = 30) -> Bool {
     #expect(near(clipSegment.sourceStart ?? -1, 0.15))
 }
 
-@Test func unifyBeatSyncChoosesNearestBeatCountAndWorksWithAnyVibe() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeatSyncChoosesNearestBeatCountAndWorksWithAnyVibe() throws {
     var options = UnifyOptions(style: .slideshow)
     options.beatSync = true
     options.photoSeconds = 1.6
@@ -296,7 +296,7 @@ private func onGrid(_ time: Double, _ grid: [Double], fps: Int = 30) -> Bool {
     #expect(plan.segments[3].beats == 2)
 }
 
-@Test func unifyBeatSyncFallsBackWithAWarning() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeatSyncFallsBackWithAWarning() throws {
     let missing = try Unify.plan(items: photos(3), options: UnifyOptions(style: .beatSync))
     #expect(!missing.beatSynced && missing.warnings == ["Beat Sync needs a soundtrack. Using regular pacing."])
     #expect(near(missing.segments[1].duration, 2))
@@ -305,7 +305,7 @@ private func onGrid(_ time: Double, _ grid: [Double], fps: Int = 30) -> Bool {
     #expect(!flat.beatSynced && flat.warnings == ["No steady beat was found in the soundtrack. Using regular pacing."])
 }
 
-@Test func unifyWarnsAboutSilentClipsAndRejectsEmptyInput() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyWarnsAboutSilentClipsAndRejectsEmptyInput() throws {
     let plan = try Unify.plan(items: [clip("a", duration: 3), clip("b", duration: 3, audio: true)], options: UnifyOptions())
     #expect(plan.warnings == ["1 clip has no audio."])
     #expect(plan.hasAudio && plan.segments[1].playsAudio && !plan.segments[0].playsAudio)
@@ -316,7 +316,7 @@ private func onGrid(_ time: Double, _ grid: [Double], fps: Int = 30) -> Bool {
     #expect(throws: LuttyError.self) { try Unify.plan(items: [], options: UnifyOptions()) }
 }
 
-@Test func unifyOptionsDecodePartialJSONAndRejectBadInput() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyOptionsDecodePartialJSONAndRejectBadInput() throws {
     let decoder = JSONDecoder()
     let partial = try decoder.decode(UnifyOptions.self, from: Data(#"{"style":"night-vibe","photoSeconds":3}"#.utf8))
     var expected = UnifyOptions(style: .nightVibe)
@@ -358,7 +358,7 @@ private func onGrid(_ time: Double, _ grid: [Double], fps: Int = 30) -> Bool {
     #expect(throws: LuttyError.self) { try invalid.validate() }
 }
 
-@Test func unifyPlanRoundTripsThroughJSON() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPlanRoundTripsThroughJSON() throws {
     var options = UnifyOptions(style: .memories)
     options.title = UnifyCard(title: "Trip")
     options.captions = .name
@@ -373,7 +373,7 @@ private func onGrid(_ time: Double, _ grid: [Double], fps: Int = 30) -> Bool {
     #expect(try Unify.plan(items: items, options: options) == plan)
 }
 
-@Test func unifyMotionStaysDeterministicAndInsideThePicture() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyMotionStaysDeterministicAndInsideThePicture() throws {
     let plan = try Unify.plan(items: photos(4), options: UnifyOptions(style: .slideshow))
     let motions = plan.segments.compactMap(\.motion)
     #expect(motions.count == 4 && motions[0].startZoom < motions[0].endZoom && motions[1].startZoom > motions[1].endZoom)

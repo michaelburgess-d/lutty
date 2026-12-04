@@ -107,7 +107,7 @@ private func cpuTetrahedral(_ table: [SIMD3<Double>], size: Int, rgb: SIMD3<Doub
     return a + w.x * (b - a) + w.y * (c - b) + w.z * (d111 - c)
 }
 
-@Suite struct LUTImportTests {
+@Suite(.fastTest, .timeLimit(.minutes(1))) struct LUTImportTests {
     // MARK: - Interpolation & Core LUT Accuracy
 
     @Test func tetrahedralInterpolationMatchesCPUReference() throws {

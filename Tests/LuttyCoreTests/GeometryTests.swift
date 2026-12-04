@@ -59,7 +59,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     return value
 }
 
-@Test func identityGeometryLeavesTheFrameAndCropUntouched() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func identityGeometryLeavesTheFrameAndCropUntouched() {
     var grade = Grade()
     grade.crop = .square
     let source = CGRect(x: 16, y: 32, width: 120, height: 80)
@@ -74,7 +74,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(grade.geometry.isIdentity)
 }
 
-@Test func quarterTurnsAndFlipsMovePixelsExactly() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func quarterTurnsAndFlipsMovePixelsExactly() {
     let engine = GradeEngine()
     let source = quadrants()
     var grade = Grade()
@@ -107,7 +107,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(bitmap(engine.render(source, with: both), engine: engine) == bitmap(source, engine: engine))
 }
 
-@Test func perspectiveAndStraightenFollowTheirDocumentedDirections() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func perspectiveAndStraightenFollowTheirDocumentedDirections() {
     func width(_ quad: [CGPoint], top: Bool) -> Double { top ? abs(quad[2].x - quad[3].x) : abs(quad[1].x - quad[0].x) }
     func height(_ quad: [CGPoint], right: Bool) -> Double { right ? abs(quad[2].y - quad[1].y) : abs(quad[3].y - quad[0].y) }
 
@@ -139,7 +139,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(extreme.canvas.width < 4000 && extreme.canvas.height < 4000)
 }
 
-@Test func turnsAndFlipsCarryCorrectionsWithThePicture() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func turnsAndFlipsCarryCorrectionsWithThePicture() {
     func normalizedSet(_ framing: PictureFraming) -> [CGPoint] {
         framing.normalizedQuad.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
     }
@@ -164,7 +164,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     for (a, b) in zip(actual, expected) { #expect(abs(a.x - b.x) < 0.01 && abs(a.y - b.y) < 0.01) }
 }
 
-@Test func cropsNeverLeaveThePicture() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func cropsNeverLeaveThePicture() {
     let engine = GradeEngine()
     // A generated colour has no edge to sample past, so use real pixels.
     let source = pixels(width: 240, height: 160) { _, _ in (1, 0, 0) }
@@ -207,7 +207,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     }
 }
 
-@Test func cropHelpersShrinkConstrainAndPlaceInsideTheQuad() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func cropHelpersShrinkConstrainAndPlaceInsideTheQuad() {
     let framing = PictureFraming(source: CGRect(x: 0, y: 0, width: 1200, height: 800),
                                  geometry: geometry { $0.straighten = 12 })
     let full = CropGeometry.full
@@ -244,7 +244,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(turned.contains(full))
 }
 
-@Test func geometryCodingOmitsDefaultsAndReadsOlderEdits() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func geometryCodingOmitsDefaultsAndReadsOlderEdits() throws {
     #expect(String(data: try JSONEncoder().encode(PictureGeometry()), encoding: .utf8) == "{}")
     #expect(try JSONDecoder().decode(PictureGeometry.self, from: Data("{}".utf8)) == PictureGeometry())
     let edit = geometry {
@@ -259,7 +259,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(stray.normalized.quarterTurns == 3 && stray.normalized.straighten == 45 && stray.normalized.stretch == 1)
 }
 
-@Test func vignetteCentresOnTheDeliveredFrame() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func vignetteCentresOnTheDeliveredFrame() {
     let engine = GradeEngine()
     let source = CIImage(color: CIColor(red: 0.7, green: 0.7, blue: 0.7)).cropped(to: CGRect(x: 0, y: 0, width: 400, height: 240))
     var grade = Grade()
@@ -286,7 +286,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
 // MARK: Resampling
 
-@Test func resamplingKeepsFineDetailAndExactQuarterTurns() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func resamplingKeepsFineDetailAndExactQuarterTurns() {
     let engine = GradeEngine()
     // Stripes four and eight pixels wide per cycle. A bilinear filter loses about a fifth of the finer set
     // at these angles; the bicubic filter must keep at least nine tenths.
@@ -333,7 +333,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(values(engine.render(odd, with: grade), engine: engine) == original)
 }
 
-@Test func narrowingStretchFiltersDetailInsteadOfAliasing() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func narrowingStretchFiltersDetailInsteadOfAliasing() {
     let engine = GradeEngine()
     // One-pixel stripes squeezed to 0.7× are finer than the narrower picture can hold. Interpolating
     // alone turns them into broad false bands; the filtered result is close to even grey.
@@ -358,7 +358,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(narrowed.extent == CGRect(x: 0, y: 0, width: 420, height: 60))
 }
 
-@Test func tilesOfAWarpedRenderMatchTheWholeRender() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func tilesOfAWarpedRenderMatchTheWholeRender() {
     let engine = GradeEngine()
     let source = pixels(width: 700, height: 500) { x, y in
         (Float(x % 37) / 36, Float(y % 29) / 28, Float((x / 16 + y / 16) % 2))
@@ -393,7 +393,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
 // MARK: Lens distortion
 
-@Test func barrelDistortionIsStraightenedToWithinAPixel() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func barrelDistortionIsStraightenedToWithinAPixel() {
     let engine = GradeEngine()
     let width = 600, height = 400
     let centre = SIMD2(Double(width) / 2, Double(height) / 2)
@@ -451,7 +451,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     }
 }
 
-@Test func fullCanvasShowsNothingPastTheFoldOfAStrongCorrection() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func fullCanvasShowsNothingPastTheFoldOfAStrongCorrection() {
     let engine = GradeEngine()
     let source = pixels(width: 300, height: 200) { _, _ in (1, 0, 0) }
     var grade = Grade()
@@ -480,7 +480,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
 // MARK: Optical corrections
 
-@Test func vignettingRemovalFollowsTheCosineFourthLawInLinearLight() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func vignettingRemovalFollowsTheCosineFourthLawInLinearLight() {
     let engine = GradeEngine()
     let width = 300, height = 200
     let centre = SIMD2(Double(width) / 2, Double(height) / 2)
@@ -515,7 +515,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(abs(lifted[middle] - 0.5) < 0.002 && abs(lifted[middle + 2] - 0.8) < 0.002)
 }
 
-@Test func fringingRemovalLeavesCleanPicturesAloneAndCalmsColouredEdges() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func fringingRemovalLeavesCleanPicturesAloneAndCalmsColouredEdges() {
     let engine = GradeEngine()
     let width = 1200, height = 800
     func scene(_ x: Double, _ y: Double) -> Float {
@@ -568,7 +568,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(worstLuma < 0.004)
 }
 
-@Test func rawLensProfileIsOnByDefaultAndCanBeTurnedOff() throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func rawLensProfileIsOnByDefaultAndCanBeTurnedOff() throws {
     // Core Image applies the embedded profile unless told otherwise, so "on" has to be the stored default.
     #expect(PictureGeometry().rawLensCorrection)
     #expect(PictureGeometry().isIdentity)
@@ -610,7 +610,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
 // MARK: Carrying the crop
 
-@Test func carryingACropKeepsItsSubjectAndIsReversible() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func carryingACropKeepsItsSubjectAndIsReversible() {
     let source = CGRect(x: 0, y: 0, width: 1200, height: 800)
     let reference = PictureFraming(source: source, geometry: PictureGeometry())
     let crop = CGRect(x: 0.55, y: 0.5, width: 0.3, height: 0.3)
@@ -650,7 +650,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(adrift.width >= 0.15 - 1e-9)
 }
 
-@Test func draggingACropSlidesAlongThePictureEdge() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func draggingACropSlidesAlongThePictureEdge() {
     let framing = PictureFraming(source: CGRect(x: 0, y: 0, width: 1200, height: 800), geometry: geometry { $0.straighten = 12 })
     let start = CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)
     // Pushed hard to the left and a little upward: the leftward travel stops at the edge, the upward travel carries on.
@@ -665,7 +665,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     #expect(abs(grown.width / grown.height - 1) < 1e-6)
 }
 
-@Test func turnsAndSwapsCarryCropsTilesAndSavedCrops() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func turnsAndSwapsCarryCropsTilesAndSavedCrops() {
     let size = CGSize(width: 1200, height: 800)
     var grade = Grade()
     grade.crop = .portrait5x7
@@ -732,7 +732,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
 // MARK: Export framing
 
-@Test func exportFramingKeepsItsRulesUnderGeometry() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func exportFramingKeepsItsRulesUnderGeometry() throws {
     let video = try ProductionExport.Configuration(source: URL(fileURLWithPath: "/tmp/clip.mov"), preset: "custom", settings: [:])
     let story = try ProductionExport.Configuration(source: URL(fileURLWithPath: "/tmp/clip.mov"), preset: "instagram-story", settings: [:])
     let engine = GradeEngine()
@@ -787,7 +787,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
     for _ in 0..<20 { #expect(close.cropVariant(matchingAspect: 16.0 / 9) == CGRect(x: 0, y: 0, width: 0.5, height: 0.5)) }
 }
 
-@Test func fringingRemovalTurnsAPurpleFringeTowardTheSkyBehindIt() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func fringingRemovalTurnsAPurpleFringeTowardTheSkyBehindIt() {
     let engine = GradeEngine()
     // A dark twig against blue sky with a two-pixel purple fringe on each side.
     let image = pixels(width: 1200, height: 800) { x, _ in
@@ -815,7 +815,7 @@ private func geometry(_ edit: (inout PictureGeometry) -> Void) -> PictureGeometr
 
 // MARK: Brush masks and text
 
-@Test func brushStrokesStayOnThePixelsTheyWerePaintedOn() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func brushStrokesStayOnThePixelsTheyWerePaintedOn() {
     let engine = GradeEngine()
     let source = pixels(width: 400, height: 300) { _, _ in (0.8, 0.2, 0.12) }
     for edit in [PictureGeometry(), geometry { $0.quarterTurns = 1 }, geometry { $0.flipHorizontal = true; $0.straighten = 14 },

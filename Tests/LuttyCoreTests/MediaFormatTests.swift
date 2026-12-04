@@ -5,7 +5,7 @@ import ImageIO
 import Testing
 @testable import LuttyCore
 
-@Test func customPNGPreservesAlphaThroughPaddingAndGrading() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func customPNGPreservesAlphaThroughPaddingAndGrading() async throws {
     let directory = try makeMediaFormatScratch()
     defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -54,7 +54,7 @@ import Testing
     #expect(zip(rgb.prefix(3), [23, 56, 207]).allSatisfy { abs(Int($0) - $1) <= 7 })
 }
 
-@Test func customVideoContainersRetainCodecSelectionAndValidateFormat() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func customVideoContainersRetainCodecSelectionAndValidateFormat() throws {
     let source = URL(fileURLWithPath: "/source.mkv")
     #expect(MediaFiles.isMedia(source))
     #expect(try ProductionExport.outputExtensions(source: source, preset: "custom",
@@ -69,7 +69,7 @@ import Testing
     }
 }
 
-@Test(.enabled(if: MediaFormats.capabilities.ffmpegAvailable))
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1)), .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
 func matroskaPreparationKeepsPictureAndAudioAndExportsSelectedContainer() async throws {
     let tools = try FFmpegTools()
     let directory = try makeMediaFormatScratch()
@@ -155,7 +155,7 @@ func matroskaPreparationKeepsPictureAndAudioAndExportsSelectedContainer() async 
     await #expect(throws: LuttyError.self) { try await MediaFormats.prepareVideo(source) }
 }
 
-@Test func cancellingFFmpegStopsWaitingForProcess() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func cancellingFFmpegStopsWaitingForProcess() async throws {
     let child = Task {
         try await FFmpegCall.run(URL(fileURLWithPath: "/bin/sleep"), arguments: ["10"], title: "test cancellation")
     }
@@ -166,7 +166,7 @@ func matroskaPreparationKeepsPictureAndAudioAndExportsSelectedContainer() async 
     #expect(ContinuousClock.now - start < .seconds(3))
 }
 
-@Test func matroskaLanguageTagSanitizesAndRejectsUnsafeValues() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func matroskaLanguageTagSanitizesAndRejectsUnsafeValues() {
     #expect(MatroskaMedia.languageTag(from: ["language": "eng"]) == "eng")
     #expect(MatroskaMedia.languageTag(from: ["language": "jpn"]) == "jpn")
     #expect(MatroskaMedia.languageTag(from: ["language": "und"]) == "und")

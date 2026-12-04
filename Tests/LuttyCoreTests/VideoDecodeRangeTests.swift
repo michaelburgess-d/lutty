@@ -141,8 +141,8 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
     return columns.map { Int(line[$0] >> 6) }
 }
 
-@Suite struct VideoDecodeRangeTests {
-    @Test func sonyColorDecodeMirrorsVideoRangeAffine() {
+@Suite(.timeLimit(.minutes(1))) struct VideoDecodeRangeTests {
+    @Test(.fastTest) func sonyColorDecodeMirrorsVideoRangeAffine() {
         let cases: [(code: Float, expected: Float)] = [
             (95, 0.0),
             (420, 0.18),
@@ -162,7 +162,7 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         }
     }
 
-    @Test func tvFlaggedMovingChartFixtureMatchesPcTwin() async throws {
+    @Test(.tags(.media), .mediaTest) func tvFlaggedMovingChartFixtureMatchesPcTwin() async throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let pcClip = repoRoot.appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
@@ -210,7 +210,7 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         }
     }
 
-    @Test(.enabled(if: MediaFormats.capabilities.ffmpegAvailable))
+    @Test(.tags(.media), .mediaTest, .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
     func slog3TvAndPcTwinsDecodeExactSceneLinearAndPreserveSuperWhites() async throws {
         let tools = try FFmpegTools()
         let scratch = try makeScratchDirectory("LuttySLog3Range")
@@ -291,7 +291,7 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         }
     }
 
-    @Test(.enabled(if: MediaFormats.capabilities.ffmpegAvailable))
+    @Test(.tags(.media), .mediaTest, .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
     func rec709LimitedRangeIdentityRoundTripPreservesWhiteAndHeadroom() async throws {
         let tools = try FFmpegTools()
         let scratch = try makeScratchDirectory("Lutty709RoundTrip")
@@ -342,7 +342,7 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         #expect(abs(measured[2] - 940) <= 1)
     }
 
-    @Test(.enabled(if: MediaFormats.capabilities.ffmpegAvailable))
+    @Test(.tags(.media), .mediaTest, .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
     func transferTagsMatchXvYCCAnd2020To709WhileHonouringPrimariesAndHDR() async throws {
         let tools = try FFmpegTools()
         let scratch = try makeScratchDirectory("LuttyTransferTags")
@@ -425,7 +425,7 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         #expect(rgb2020.x < rgb709.x - 0.15)
     }
 
-    @Test(.enabled(if: MediaFormats.capabilities.ffmpegAvailable))
+    @Test(.tags(.media), .mediaTest, .enabled(if: MediaFormats.capabilities.ffmpegAvailable))
     func posterAndVideoScrubberMatchReaderPath() async throws {
         let tools = try FFmpegTools()
         let scratch = try makeScratchDirectory("LuttyPosterMatch")
@@ -456,7 +456,7 @@ private func firstFrameLumaCodes(from url: URL, columns: [Int], row: Int = 100) 
         }
     }
 
-    @Test func matroskaDiskCacheEvictsLRUAndDeletesMissingSources() throws {
+    @Test(.fastTest) func matroskaDiskCacheEvictsLRUAndDeletesMissingSources() throws {
         let scratch = try makeScratchDirectory("LuttyMatroskaCache")
         defer { try? FileManager.default.removeItem(at: scratch) }
 

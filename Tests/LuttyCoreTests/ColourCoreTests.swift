@@ -53,7 +53,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - colour #3: Auto black subtraction precedes Picture exposure
 
-@Test func autoBlackSubtractionHappensBeforePictureExposure() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoBlackSubtractionHappensBeforePictureExposure() {
     let engine = GradeEngine()
     let sceneLevels: [Float] = [0.02, 0.035, 0.045, 0.09, 0.18]
     let source = slog3Row(sceneLevels.map { SIMD3(repeating: $0) })
@@ -87,7 +87,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - colour #2: Confidence-weighted Auto white balance
 
-@Test func autoWhiteBalancePreservesDominantColourScenesAndCorrectsNeutralCasts() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoWhiteBalancePreservesDominantColourScenesAndCorrectsNeutralCasts() {
     // Report's six dominant-colour cases: none should be shifted away from their natural colour.
     let dominantCases: [(String, SIMD3<Float>)] = [
         ("lavender field", SIMD3(0.22, 0.17, 0.33)),
@@ -143,7 +143,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - colour #5: Key-aware Auto exposure & smooth C1 display tone curve
 
-@Test func autoExposureIsKeyAwareWithHighlightGuardAndPooledStats() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoExposureIsKeyAwareWithHighlightGuardAndPooledStats() {
     // Night scene (median ~0.01) does not get lifted to +2 EV.
     let night: [SIMD3<Float>] = (0..<98).map { i -> SIMD3<Float> in
         let v = Float(0.002 + 0.03 * pow(Double(i) / 99.0, 2.0))
@@ -184,7 +184,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
     #expect(abs(pooled.highlightPeak - 0.50 * gain) < 0.00001)
 }
 
-@Test func autoDisplayToneCurveIsSmoothMonotoneAndAvoidsNearBlackNoiseAmplification() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoDisplayToneCurveIsSmoothMonotoneAndAvoidsNearBlackNoiseAmplification() {
     let engine = GradeEngine()
     let cases: [(black: Float, white: Float, peak: Float)] = [
         (0.01, 1.1, 2.0),    // normal
@@ -245,7 +245,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - colour #6: White-normalised tone curve reaches display white
 
-@Test func toneCurveReachesDisplayWhiteWhileHoldingGrayAndSlopes() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func toneCurveReachesDisplayWhiteWhileHoldingGrayAndSlopes() {
     for rendering in LogRendering.allCases {
         for white in [Float(0.25), 0.725, 2.9, 5.8, 11.6] {
             let curve = SceneRendering(rendering, sceneWhite: white)
@@ -284,7 +284,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - colour #7: Hue-preserving tone curve reduces hue skew and matches CPU reference
 
-@Test func huePreservingToneCurveReducesOklabHueSkewAndMatchesCPU() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func huePreservingToneCurveReducesOklabHueSkewAndMatchesCPU() {
     let engine = GradeEngine()
     let weights = SIMD3<Float>(0.2126, 0.7152, 0.0722)
     let rendering = SceneRendering(.standard)
@@ -328,7 +328,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - colour #8: Picture adjustments preserve endpoints, mid-gray, and monotonicity
 
-@Test func pictureAdjustmentsPreserveEndpointsMidGrayAndMonotonicity() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func pictureAdjustmentsPreserveEndpointsMidGrayAndMonotonicity() {
     let engine = GradeEngine()
     let ramp = (0...256).map { i in SIMD3<Float>(repeating: Float(i) / 256.0) }
     let source = rec709Row(ramp)
@@ -390,7 +390,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - lut.md #1: Soft preset contrast and exposure in sliders kernel
 
-@Test func presetSlidersRollOffContrastAndExposureInsteadOfClipping() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func presetSlidersRollOffContrastAndExposureInsteadOfClipping() {
     let engine = GradeEngine()
     let probeValues: [Float] = [0.0, 0.10, 0.20, 0.409, 0.70, 0.80, 0.90, 0.95, 1.0]
     let source = rec709Row(probeValues.map { SIMD3(repeating: $0) })
@@ -426,7 +426,7 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - video.md #3: Stable CoreMedia709 working color space golden values
 
-@Test func rec709WorkingColorSpaceMatchesCoreMedia709GoldenValues() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func rec709WorkingColorSpaceMatchesCoreMedia709GoldenValues() {
     let engine = GradeEngine()
     let source = rec709Row([SIMD3(repeating: 0.10), SIMD3(repeating: 0.25)])
     var out = [Float](repeating: 0, count: 8)
@@ -440,14 +440,14 @@ private func hueDeltaDegrees(_ from: Float, _ to: Float) -> Float {
 
 // MARK: - colour #12: Resolution-scaled sharpening radius for RAW preview vs export
 
-@Test func sharpenRadiusScalesWithImageExtent() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func sharpenRadiusScalesWithImageExtent() {
     let preview = GradeEngine.sharpenRadius(for: CGRect(x: 0, y: 0, width: 2400, height: 1600))
     let fullRes = GradeEngine.sharpenRadius(for: CGRect(x: 0, y: 0, width: 5472, height: 3648))
     #expect(abs(preview - 1.69) < 0.001)
     #expect(abs(fullRes - 1.69 * (5472.0 / 2400.0)) < 0.001)
 }
 
-@Test func noiseReductionScalesItsFootprintAndPreservesFineDetail() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func noiseReductionScalesItsFootprintAndPreservesFineDetail() {
     let engine = GradeEngine()
     var adjustment = PictureAdjustments()
     adjustment.noiseReduction = 1

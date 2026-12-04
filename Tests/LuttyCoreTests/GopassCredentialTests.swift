@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Test func gopassLooksUpTheLuttyEntryBeforeTheFallback() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func gopassLooksUpTheLuttyEntryBeforeTheFallback() async throws {
     let fixture = try GopassFixture("""
         [ "$1" = show ] && [ "$2" = --password ] && [ "$3" = --nofuzzysearch ] && [ "$4" = --nosync ] || exit 2
         case "$5" in
@@ -16,7 +16,7 @@ import Testing
     #expect(key == "fixture-primary")
 }
 
-@Test func gopassFallsBackOnlyWhenThePreferredEntryIsMissing() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func gopassFallsBackOnlyWhenThePreferredEntryIsMissing() async throws {
     let fixture = try GopassFixture("""
         case "$5" in
           lutty/openrouter-api-key) echo 'Entry is not in the password store' >&2; exit 1 ;;
@@ -29,7 +29,7 @@ import Testing
     #expect(key == "fixture-fallback")
 }
 
-@Test func gopassReportsMissingAndSanitizesUnlockErrors() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func gopassReportsMissingAndSanitizesUnlockErrors() async throws {
     let missing = try GopassFixture("echo 'Entry is not in the password store' >&2; exit 1")
     let failed = try GopassFixture("""
         case "$5" in
@@ -52,7 +52,7 @@ import Testing
     }
 }
 
-@Test func gopassRejectsOversizedPasswordsAndStopsOnTimeoutOrCancellation() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func gopassRejectsOversizedPasswordsAndStopsOnTimeoutOrCancellation() async throws {
     let oversized = try GopassFixture("""
         i=0
         while [ "$i" -lt 1100 ]; do
@@ -73,7 +73,7 @@ import Testing
     await #expect(throws: CancellationError.self) { _ = try await lookup.value }
 }
 
-@Test func gopassLoadsRotatedCredentialsForEveryAuthenticatedRequest() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func gopassLoadsRotatedCredentialsForEveryAuthenticatedRequest() async throws {
     let fixture = try GopassFixture("""
         if [ -s "$LUTTY_TEST_KEY_FILE" ]; then
           /bin/cat "$LUTTY_TEST_KEY_FILE"

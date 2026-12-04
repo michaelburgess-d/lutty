@@ -36,7 +36,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     return file
 }
 
-@Test func identityCLFAndMetadataImport() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func identityCLFAndMetadataImport() throws {
     let xml = """
     <?xml version="1.0" encoding="UTF-8"?>
     <ProcessList id="urn:test:identity-v3" name="ACES Identity" compCLFversion="3.0" xmlns="urn:AMPAS:CLF:v3.0">
@@ -102,7 +102,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     }
 }
 
-@Test func matrixAndLUT1DChainMatchesHandComputedValues() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func matrixAndLUT1DChainMatchesHandComputedValues() throws {
     // 3x4 Matrix followed by a 3-channel 5-entry LUT1D.
     // Matrix:
     //   r1 = 0.6*r + 0.2*g + 0.0*b + 0.10
@@ -176,7 +176,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(simd_reduce_max(simd_abs(rendered[1] - expected2)) < 0.0002)
 }
 
-@Test func lut3DMatchesEquivalentCubeFile() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func lut3DMatchesEquivalentCubeFile() throws {
     // Asymmetric 5x5x5 3D LUT so any R/B ordering bug immediately fails.
     let size = 5
     func colorFunc(_ r: Float, _ g: Float, _ b: Float) -> SIMD3<Float> {
@@ -257,7 +257,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     }
 }
 
-@Test func trilinearLUT3DResamplesAcrossChannels() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func trilinearLUT3DResamplesAcrossChannels() throws {
     // R × G differs from tetrahedral interpolation of the same 2x2x2 lattice.
     let xml = """
     <ProcessList id="trilinear" compCLFversion="3.0">
@@ -282,7 +282,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(simd_reduce_max(simd_abs(output - expected)) < 0.00025)
 }
 
-@Test func bitDepthScalingAcrossNodes() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func bitDepthScalingAcrossNodes() throws {
     // Node 1: Matrix 10i -> 12i: scales 10i (0..1023) to 12i (0..4095) with 0.5 gain + 409.5 offset (+0.1 normalized).
     //   m = 0.5 * (4095 / 1023), offset = 409.5
     //   So normalized x -> 0.5 * x + 0.1
@@ -362,7 +362,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(simd_reduce_max(simd_abs(intRendered[0] - SIMD3(0.25, 0.5, 0.75))) < 0.0001)
 }
 
-@Test func rangeClampingNoClampAndExtendedDomainShaper() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func rangeClampingNoClampAndExtendedDomainShaper() throws {
     // 10-bit legal-to-full Range with Clamp vs noClamp.
     func rangeXML(style: String) -> String {
         """
@@ -444,7 +444,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(simd_reduce_max(simd_abs(hdrRendered[1] - SIMD3(0.5, 0.75, 1.0))) < 0.0005)
 }
 
-@Test func logStylesIncludingCameraLogToLinAndSLog3() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func logStylesIncludingCameraLogToLinAndSLog3() throws {
     // S-Log3 cameraLogToLin and cameraLinToLog match SonyColor reference values.
     let slog3ToLinXML = """
     <ProcessList id="slog3-to-lin" compCLFversion="3.0">
@@ -515,7 +515,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     }
 }
 
-@Test func exponentBasicAndMonCurveStyles() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func exponentBasicAndMonCurveStyles() throws {
     // sRGB monCurveFwd and monCurveRev round-trip + toe slope verification.
     let fwdXML = """
     <ProcessList id="srgb-eotf" compCLFversion="3.0">
@@ -562,7 +562,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(abs(out.z - 0.5) < 1e-6)
 }
 
-@Test func ascCDLForwardAndReverseStyles() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func ascCDLForwardAndReverseStyles() throws {
     let fwdXML = """
     <ProcessList id="cdl-fwd" compCLFversion="3.0">
       <ASC_CDL inBitDepth="32f" outBitDepth="32f" style="Fwd">
@@ -626,7 +626,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(abs(rtOut.z - testVal.z) < 1e-6)
 }
 
-@Test func lut1DHalfDomainAndRawHalfs() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func lut1DHalfDomainAndRawHalfs() throws {
     // Exhaustive round-trip verification of all 65,536 IEEE-754 binary16 bit patterns.
     for bits in UInt16.min...UInt16.max {
         let f = StyleCLF.halfBitsToFloat(bits)
@@ -685,7 +685,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(simd_reduce_max(simd_abs(rendered[0] - SIMD3(0.1, 0.35, 0.6))) < 0.001)
 }
 
-@Test func autodeskCTFExtensionAndIndexMapImport() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func autodeskCTFExtensionAndIndexMapImport() throws {
     let ctfXML = """
     <?xml version="1.0" encoding="UTF-8"?>
     <ProcessList id="ctf-test" name="CTF Curve" version="1.7">
@@ -723,7 +723,7 @@ private func writeTempFile(name: String, contents: String) throws -> URL {
     #expect(simd_reduce_max(simd_abs(rendered[0] - SIMD3(0.0, 0.04, 0.64))) < 0.001)
 }
 
-@Test func unsupportedNodesAndMalformedXMLFailClearly() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unsupportedNodesAndMalformedXMLFailClearly() {
     // Unsupported process node must throw an error naming the node.
     let unsupportedXML = """
     <ProcessList id="unsupported" compCLFversion="3.0">

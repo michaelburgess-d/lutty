@@ -98,6 +98,7 @@ private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil
     let samples = Int(seconds * 48_000)
     var frame = 0
     var sample = 0
+    var lastProgress = ContinuousClock.now
     while frame < frames || (sound != nil && sample < samples) {
         try #require(writer.status == .writing)
         var progressed = false
@@ -138,7 +139,14 @@ private func clip(_ url: URL, seconds: Double, audio: ((Double) -> Float)? = nil
             if sample == samples { sound.markAsFinished() }
             progressed = true
         }
-        if !progressed { try await Task.sleep(for: .milliseconds(2)) }
+        if progressed {
+            lastProgress = ContinuousClock.now
+        } else {
+            guard ContinuousClock.now - lastProgress < .seconds(5) else {
+                throw writer.error ?? LuttyError.message("Audio/video fixture writer stalled.")
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
     }
     await writer.finishWriting()
     #expect(writer.status == .completed)
@@ -210,7 +218,7 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
 
 // MARK: Analysis
 
-@Test func unifyAnalysisClassifiesBrightnessAndDetectsEdits() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAnalysisClassifiesBrightnessAndDetectsEdits() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let dark = directory.appending(path: "dark.png")
@@ -235,7 +243,7 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     }
 }
 
-@Test func unifyAnalysisMeasuresClipDurationAndAudio() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyAnalysisMeasuresClipDurationAndAudio() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let talking = directory.appending(path: "talking.mov")
@@ -253,7 +261,7 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     #expect(try await !Unify.analyze([UnifySource(url: talking, grade: muted)])[0].hasAudio)
 }
 
-@Test func unifyPreparationReportsCompletionOnlyForAValidPlan() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPreparationReportsCompletionOnlyForAValidPlan() async throws {
     let progress = ProgressLog()
     await #expect(throws: LuttyError.self) {
         try await Unify.prepare([], options: UnifyOptions()) { await progress.add($0) }
@@ -261,7 +269,7 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     #expect(await progress.values.isEmpty)
 }
 
-@Test func unifyAnalysisHonorsCancellationFromItsLastProgressCallback() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyAnalysisHonorsCancellationFromItsLastProgressCallback() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let photo = directory.appending(path: "photo.png")
@@ -274,7 +282,7 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     await #expect(throws: CancellationError.self) { try await task.value }
 }
 
-@Test func unifyBeatTrackerFindsAKnownTempo() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyBeatTrackerFindsAKnownTempo() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let track = directory.appending(path: "clicks.wav")
@@ -294,11 +302,13 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     try wave(quiet, seconds: 5) { _ in 0 }
     let silence = try await Unify.analyzeSoundtrack(quiet)
     #expect(silence.beats.isEmpty && silence.tempo == nil && abs(silence.duration - 5) < 0.01)
-    let picture = try await Unify.analyzeSoundtrack(chart)
-    #expect(picture.beats.isEmpty && picture.duration > 3)
+    let silentVideo = directory.appending(path: "silent.mp4")
+    try await writeTestVideo(to: silentVideo)
+    let picture = try await Unify.analyzeSoundtrack(silentVideo)
+    #expect(picture.beats.isEmpty && abs(picture.duration - 1) < 0.05)
 }
 
-@Test func unifySoundtrackAnalysisIsRepeatable() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifySoundtrackAnalysisIsRepeatable() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     // AVAssetReader's own conversion to the analysis rate moved with its run-dependent buffer boundaries; AAC at
@@ -317,7 +327,7 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     }
 }
 
-@Test func unifyResamplerOutputIgnoresChunkBoundaries() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyResamplerOutputIgnoresChunkBoundaries() throws {
     let source = 48_000.0
     let signal = (0..<Int(source)).map { clicks(bpm: 120, offset: 0.05)(Double($0) / source) }
     func resampled(chunk: Int) throws -> [Float] {
@@ -338,7 +348,7 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
     #expect(try same.convert([0.25, -0.5]) == [0.25, -0.5] && (try same.finish()).isEmpty)
 }
 
-@Test func unifySpectrumKeepsItsFFTBuffersAligned() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifySpectrumKeepsItsFFTBuffersAligned() throws {
     // vDSP_fft_zrip rounds differently for split buffers off 64-byte alignment, which made tempos heap-dependent.
     let size = UnifyBeatTracker.window
     let frame = (0..<size).map { Float(sin(Double($0) * 0.37) + 0.25 * cos(Double($0) * 2.9)) }
@@ -358,7 +368,7 @@ private func draftOptions(_ style: UnifyStyle) -> UnifyOptions {
 
 // MARK: Rendering
 
-@Test func unifyRendersPhotosToTheExpectedFile() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyRendersPhotosToTheExpectedFile() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     var sources: [UnifySource] = []
@@ -411,7 +421,7 @@ private actor ProgressLog {
     func add(_ value: Double) { values.append(value) }
 }
 
-@Test func unifyCancellationLeavesNoFiles() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyCancellationLeavesNoFiles() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appending(path: "photo.png")
@@ -431,7 +441,7 @@ private actor ProgressLog {
     #expect(left == ["photo.png"], "\(left)")
 }
 
-@Test func unifyPublicationPreservesADestinationClaimedDuringEncoding() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyPublicationPreservesADestinationClaimedDuringEncoding() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let photo = directory.appending(path: "photo.png")
@@ -452,7 +462,7 @@ private actor ProgressLog {
     #expect(try Set(FileManager.default.contentsOfDirectory(atPath: directory.path)) == ["photo.png", "occupied.mp4"])
 }
 
-@Test func unifyRendersPhotosAndLogClipsTogether() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyRendersPhotosAndLogClipsTogether() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let photo = directory.appending(path: "photo.png")
@@ -481,7 +491,7 @@ private actor ProgressLog {
     #expect((rgb(frame, x: 0.5, y: 0.5, engine: engine).max() ?? 0) > 0.05)
 }
 
-@Test func unifyDissolveBlendsNeighbouringSegments() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyDissolveBlendsNeighbouringSegments() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let red = directory.appending(path: "red.png")
@@ -507,7 +517,7 @@ private actor ProgressLog {
     #expect(abs(blend[0] - 0.5) < 0.12 && abs(blend[2] - 0.5) < 0.12, "\(blend) \(before) \(after)")
 }
 
-@Test func unifyNightVibeTurnsBrightColourfulStillsMonochrome() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyNightVibeTurnsBrightColourfulStillsMonochrome() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appending(path: "pastel.png")
@@ -523,7 +533,7 @@ private actor ProgressLog {
     }
 }
 
-@Test func unifyBeforeAfterWipesFromOriginalToFinishedGrade() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterWipesFromOriginalToFinishedGrade() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appending(path: "orange.png")
@@ -549,7 +559,7 @@ private actor ProgressLog {
     #expect(chroma(rgb(wiping, x: 0.8, y: 0.5, engine: engine)) > 0.5)
 }
 
-@Test func unifyMixesClipAudioUnderADuckedSoundtrack() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyMixesClipAudioUnderADuckedSoundtrack() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let photo = directory.appending(path: "photo.png")
@@ -586,7 +596,7 @@ private actor ProgressLog {
     #expect(level(of: 1_000, in: samples, from: 0.6, to: 1.6) < 0.01)
 }
 
-@Test func unifyBeatSyncRenderFollowsTheClickTrack() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyBeatSyncRenderFollowsTheClickTrack() async throws {
     let directory = try scratchDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     var sources: [UnifySource] = []

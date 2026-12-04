@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Test func audioEditsRoundTripThroughHistoryRecipeAndAutomation() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func audioEditsRoundTripThroughHistoryRecipeAndAutomation() throws {
     let source = URL(fileURLWithPath: "/clip.mov")
     let original = Grade()
     var edited = original
@@ -41,7 +41,7 @@ import Testing
     #expect(throws: LuttyError.self) { try prepared.apply(to: other, isVideo: false) }
 }
 
-@Test func equalizerLinksOneBandAndDecodesOriginalAudioSettings() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func equalizerLinksOneBandAndDecodesOriginalAudioSettings() throws {
     let original = Data("""
     {"muted":false,"removed":false,"leftMuted":false,"rightMuted":false,"normalizeLoudness":false,
      "gainDB":0,"bassDB":3,"midDB":0,"trebleDB":0,"noiseReduction":0,"voiceMode":"off"}
@@ -63,7 +63,7 @@ import Testing
     #expect(try JSONDecoder().decode(AudioEdits.self, from: JSONEncoder().encode(edits)) == edits)
 }
 
-@Test func lowMidAndHighMidFilterTheSelectedChannels() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func lowMidAndHighMidFilterTheSelectedChannels() {
     let start = 2_000
     let frames = 9_600
     func peaks(at frequency: Double, edits: AudioEdits) -> (left: Float, right: Float) {
@@ -92,7 +92,7 @@ import Testing
     #expect(linked.left < 0.05 && linked.right < 0.05)
 }
 
-@Test func stereoVoiceToolsSeparateCenteredAndSideSound() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func stereoVoiceToolsSeparateCenteredAndSideSound() {
     let frames = 4_800
     var original = [Float](repeating: 0, count: 2 * frames)
     for frame in 0..<frames {
@@ -126,7 +126,7 @@ import Testing
     #expect(reduced.side > 0.85 * source.side)
 }
 
-@Test func audioEqualizerAndNormalizationRespondToLevels() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func audioEqualizerAndNormalizationRespondToLevels() {
     let frames = 24_000
     func signal(_ hz: Double, _ amplitude: Double) -> [Float] {
         (0..<frames).map { Float(amplitude * sin(2 * .pi * hz * Double($0) / 48_000)) }
@@ -152,13 +152,12 @@ import Testing
     #expect(normalizationGain(signal(440, 0)) == 1)
 }
 
-@Test func audioWaveformAndProductionExportUseEditedSound() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func audioWaveformAndProductionExportUseEditedSound() async throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: "LuttyAudio-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let silent = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
+    let silent = directory.appending(path: "silent.mp4")
+    try await writeTestVideo(to: silent, frameCount: 45) { _ in (128, 128, 128) }
     #expect(try await AudioEditing.waveform(from: silent) == nil)
     let source = try await stereoFixture(video: silent, in: directory)
     let wave = try #require(await AudioEditing.waveform(from: source, bins: 24))

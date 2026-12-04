@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Test func automationReplaysSparsePictureControlsInOrder() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func automationReplaysSparsePictureControlsInOrder() throws {
     var edited = Grade()
     edited.picture.exposure = 1
     let firstEdit = try AutomationStep.capture(before: Grade(), after: edited, title: "Lighten")
@@ -27,7 +27,7 @@ import Testing
     #expect(try AutomationStep.capture(before: target, after: target, title: "No change") == nil)
 }
 
-@Test func automationKeepsIndependentStyleAndOverlayFields() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func automationKeepsIndependentStyleAndOverlayFields() throws {
     let first = StyleLayerDecision(name: "Warm", styleKey: "warm")
     let second = StyleLayerDecision(name: "Cool", styleKey: "cool")
     let unrelated = StyleLayerDecision(name: "Mono", styleKey: "mono")
@@ -56,7 +56,7 @@ import Testing
     #expect(output.textOverlays.count == 2)
 }
 
-@Test func automationResolvesTechnicalAndCreativeStylesByFingerprint() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func automationResolvesTechnicalAndCreativeStylesByFingerprint() throws {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -89,7 +89,7 @@ import Testing
     #expect(result.styleLayers.first?.styleKey == moved.path)
 }
 
-@Test func automationRecordsAndReplaysTheLogRendering() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func automationRecordsAndReplaysTheLogRendering() throws {
     var before = Grade()
     before.input = .slog3Cine
     var after = before
@@ -103,7 +103,7 @@ import Testing
     #expect(try AutomationStep.capture(before: after, after: after, title: "Nothing") == nil)
 }
 
-@Test func automationReplaysTimelineOperationsInSourceTime() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func automationReplaysTimelineOperationsInSourceTime() throws {
     let start = Grade()
     var cut = start
     let boundary = cut.timeline.split(at: 2, sourceDuration: 8)
@@ -135,7 +135,7 @@ import Testing
     #expect(sections.map(\.sourceStart) == [2, 3])
     #expect(sections.map(\.sourceEnd) == [3, 10])
 }
-@Test func recordedUndoRemovesOnlyItsCutAndExplicitResetClearsAllCuts() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func recordedUndoRemovesOnlyItsCutAndExplicitResetClearsAllCuts() throws {
     let source = Grade()
     var split = source
     let id = split.timeline.split(at: 2, sourceDuration: 10)
@@ -158,7 +158,7 @@ import Testing
     #expect(!cleared.timeline.hasEdits)
 }
 
-@Test func automationGlowPreservesGrainAndRejectsAnInvalidMergedCaption() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func automationGlowPreservesGrainAndRejectsAnInvalidMergedCaption() throws {
     var source = Grade()
     source.styleLayers = [.init(name: "Warm", styleKey: "warm", texture: .init(glow: 0.1, grain: 0.1))]
     var edited = source

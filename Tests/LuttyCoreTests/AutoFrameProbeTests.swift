@@ -191,19 +191,24 @@ enum ProbeFixture {
 }
 
 /// A bounded sweep: a handful of calls per picture, and it stops at its time limit and writes what it has.
-@Test func autoFrameProbe() throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(4)),
+      .enabled(if: ProcessInfo.processInfo.environment["LUTTY_AUTOFRAME_PROBE"] != nil))
+func autoFrameProbe() throws {
     guard let directory = ProcessInfo.processInfo.environment["LUTTY_AUTOFRAME_PROBE"] else { return }
     let only = ProcessInfo.processInfo.environment["LUTTY_AUTOFRAME_ONLY"]
-    let limit = Double(ProcessInfo.processInfo.environment["LUTTY_AUTOFRAME_LIMIT"] ?? "") ?? 240
-    let began = Date()
+    let requestedLimit = Int(ProcessInfo.processInfo.environment["LUTTY_AUTOFRAME_LIMIT"] ?? "") ?? 180
+    let limit = min(220, max(1, requestedLimit))
+    let started = ContinuousClock.now
+    let deadline = started + .seconds(limit)
     let engine = GradeEngine()
     let tilts: [Double] = [0, 0.5, -2, 5, -12]
     var out = ""
     var overlays = [String]()
     func row(_ name: String, real: Bool, _ make: (Double) -> CIImage) {
-        guard only.map({ name.contains($0) }) ?? true, Date().timeIntervalSince(began) < limit else { return }
+        guard only.map({ name.contains($0) }) ?? true, ContinuousClock.now < deadline else { return }
         var cells = [String]()
         for tilt in tilts {
+            guard ContinuousClock.now < deadline else { break }
             let level = engine.suggestFrame(for: make(tilt), grade: Grade(), mode: .level)
             cells.append(level.map { String(format: "%+5.2f", $0.geometry.straighten + tilt) } ?? "  -- ")
         }
@@ -213,10 +218,12 @@ enum ProbeFixture {
             return String(format: "%@ s=%+.1f v=%+.1f h=%+.1f rect=(%.3f %.3f %.3f %.3f)", advice.summary, s.geometry.straighten,
                           s.geometry.vertical, s.geometry.horizontal, s.rectangle.minX, s.rectangle.minY, s.rectangle.width, s.rectangle.height)
         }
+        guard ContinuousClock.now < deadline else { return }
         let start = Date()
         let auto = engine.frameAdvice(for: make(0), grade: Grade(), mode: .auto)
         let ms = Date().timeIntervalSince(start) * 1000
         out += "    auto@0 (\(Int(ms)) ms): \(text(auto))\n"
+        guard ContinuousClock.now < deadline else { return }
         let compose = engine.frameAdvice(for: make(0), grade: Grade(), mode: .compose)
         out += "    compose@0: \(text(compose))\n"
         if real {
@@ -233,10 +240,12 @@ enum ProbeFixture {
     }
     let files = (try? FileManager.default.contentsOfDirectory(atPath: directory))?.filter { $0.hasSuffix(".jpg") }.sorted() ?? []
     for file in files {
+        guard ContinuousClock.now < deadline else { break }
         guard let image = CIImage(contentsOf: URL(fileURLWithPath: directory).appendingPathComponent(file)) else { continue }
         row(file, real: true) { ProbeFixture.rotated(image, degrees: $0) }
     }
-    if Date().timeIntervalSince(began) >= limit { out += "stopped at the \(Int(limit)) s limit\n" }
+    if ContinuousClock.now >= deadline { out += "stopped at the \(limit) s limit\n" }
+    print(out)
     try out.write(toFile: directory + "/probe.txt", atomically: true, encoding: .utf8)
     try ("{" + overlays.joined(separator: ",\n") + "}").write(toFile: directory + "/overlays.json", atomically: true, encoding: .utf8)
 }

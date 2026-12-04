@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Test func rec709ExportMatchesGradedFrame() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func rec709ExportMatchesGradedFrame() async throws {
     let samples = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appending(path: "Samples")
@@ -38,14 +38,12 @@ import Testing
     }
 }
 
-@Test func exportVideoRefusesToOverwriteExistingDestination() async throws {
-    let samples = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Samples")
-    let chart = samples.appending(path: "Media/SLog3-Cine-MovingChart.mp4")
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func exportVideoRefusesToOverwriteExistingDestination() async throws {
     let scratch = FileManager.default.temporaryDirectory.appending(path: "Lutty-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: scratch) }
+    let source = scratch.appending(path: "source.mp4")
+    try await writeTestVideo(to: source)
     let output = scratch.appending(path: "existing.mp4")
     let original = Data("existing-export".utf8)
     try original.write(to: output)
@@ -53,7 +51,7 @@ import Testing
     let engine = GradeEngine()
     var caught: NSError?
     do {
-        try await engine.exportVideo(from: chart, with: Grade(), to: output, maximumDuration: 0.25)
+        try await engine.exportVideo(from: source, with: Grade(), to: output, maximumDuration: 0.25)
     } catch {
         caught = error as NSError
     }

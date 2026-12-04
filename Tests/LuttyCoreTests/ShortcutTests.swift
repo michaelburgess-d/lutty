@@ -3,7 +3,7 @@ import Foundation
 import LuttyCore
 import Testing
 
-@Test func shortcutProfilesRoundTripDisabledAndScopedBindings() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func shortcutProfilesRoundTripDisabledAndScopedBindings() throws {
     var profile = ShortcutProfile()
     profile.set(nil, for: .playPause)
     profile.set(ShortcutChord("r", .option), for: .disableStyle)
@@ -19,7 +19,7 @@ import Testing
     #expect(profile.matching(.init("space"), in: [.video]) == .playPause)
 }
 
-@Test func shortcutValidationChecksOverlappingScopesAndReservedKeys() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func shortcutValidationChecksOverlappingScopesAndReservedKeys() {
     var profile = ShortcutProfile()
     let arrow = ShortcutChord("left")
     #expect(profile.matching(arrow, in: [.picture, .crop, .asset]) == .cropLeft)
@@ -31,7 +31,7 @@ import Testing
     #expect(profile.validationProblems().count == 2)
 }
 
-@Test func browserSelectionShortcutsConflictWithActionsInEitherBrowser() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func browserSelectionShortcutsConflictWithActionsInEitherBrowser() {
     var profile = ShortcutProfile()
     let chord = ShortcutChord("b", .command)
     profile.set(chord, for: .selectVisible)
@@ -41,7 +41,7 @@ import Testing
     #expect(!profile.conflicts(for: chord, assigning: .resetPicture).contains(.selectVisible))
 }
 
-@Test func newNavigationDefaultsPreserveExistingCustomBindings() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func newNavigationDefaultsPreserveExistingCustomBindings() throws {
     var previous = ShortcutProfile()
     let workflowsDefault = ShortcutChord("9", .command)
     let importDefault = ShortcutChord("i", [.command, .shift])
@@ -55,7 +55,7 @@ import Testing
     #expect(migrated.bindings(for: .importMedia).isEmpty)
 }
 
-@Test func unifyTabDefaultYieldsToExistingCustomBinding() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyTabDefaultYieldsToExistingCustomBinding() throws {
     let unifyDefault = ShortcutChord("u", [.command, .shift])
     #expect(ShortcutAction.unifyTab.defaults == [unifyDefault])
     #expect(ShortcutProfile().conflicts(for: unifyDefault, assigning: .unifyTab).isEmpty)
@@ -67,7 +67,7 @@ import Testing
     #expect(migrated.bindings(for: .unifyTab).isEmpty)
 }
 
-@Test func tooltipStaysLeftOfTabRailAndShrinksOrHidesAtScreenEdge() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func tooltipStaysLeftOfTabRailAndShrinksOrHidesAtScreenEdge() throws {
     let screen = CGRect(x: -1900, y: 12, width: 1800, height: 920)
     let railButton = CGRect(x: -147, y: 500, width: 36, height: 36)
     let width = try #require(TooltipLayout.maxWidth(for: railButton, in: screen, placement: .left))

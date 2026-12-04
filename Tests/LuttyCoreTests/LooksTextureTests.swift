@@ -5,7 +5,7 @@ import Testing
 
 // MARK: - Grain (#1)
 
-@Test func grainAnimatesPerFrameAndIsDeterministicForSameTime() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func grainAnimatesPerFrameAndIsDeterministicForSameTime() {
     let previewEngine = GradeEngine()
     let exportEngine = GradeEngine()
     let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
@@ -34,7 +34,7 @@ import Testing
     #expect(stillA == stillB)
 }
 
-@Test func grainHasNoPixelLatticeIsLuminanceWeightedAndFilmLike() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func grainHasNoPixelLatticeIsLuminanceWeightedAndFilmLike() {
     let engine = GradeEngine()
 
     // 1. Check 1080p scale for absence of integer-grid column repeats (old code repeated columns ~21% of the time).
@@ -92,7 +92,7 @@ import Testing
     #expect(channelDiffs > midSamples.count / 4, "Film grain should have slight per-channel decorrelation")
 }
 
-@Test func grainSoftensWithOutputResolution() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func grainSoftensWithOutputResolution() {
     let engine = GradeEngine()
     let scan = CGRect(x: 96, y: 96, width: 128, height: 64)
     func neighborCorrelation(shortEdge: CGFloat) -> Float {
@@ -116,7 +116,7 @@ import Testing
 
 // MARK: - Skin-Protection Key (#9)
 
-@Test func skinProtectionKeyIncludesDarkSkinAndExcludesFoliage() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func skinProtectionKeyIncludesDarkSkinAndExcludesFoliage() {
     let engine = GradeEngine()
     let rect = CGRect(x: 0, y: 0, width: 1, height: 1)
     var unprotected = CreativePreset(detail: "")
@@ -164,7 +164,7 @@ import Testing
     #expect(abs(pinkKey - skinKey(darker)) < 0.02)
 }
 
-@Test func creativeLookKernelProtectsShadedDarkSkinButNotGrass() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func creativeLookKernelProtectsShadedDarkSkinButNotGrass() throws {
     let engine = GradeEngine()
     let protected = try #require(StockLook.orangeBlue.creativePreset)
     var unprotected = protected
@@ -200,7 +200,7 @@ import Testing
 
 // MARK: - Soft Brush Edges (#10)
 
-@Test func softBrushFalloffIsMonotonicWithManyDistinctLevels() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func softBrushFalloffIsMonotonicWithManyDistinctLevels() throws {
     let engine = GradeEngine()
     let extent = CGRect(x: 0, y: 0, width: 400, height: 400)
     let stroke = StyleBrushStroke(
@@ -246,7 +246,7 @@ import Testing
     #expect(distinctRed > 50, "Blended soft brush should have smooth levels without contour rings, got \(distinctRed)")
 }
 
-@Test func brushPolylineAppliesCoverageOnceAndSupportsSoftErasing() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func brushPolylineAppliesCoverageOnceAndSupportsSoftErasing() throws {
     let engine = GradeEngine()
     let extent = CGRect(x: 12, y: 30, width: 128, height: 128)
     let left = StyleMaskPoint(x: 0.2, y: 0.4)
@@ -278,7 +278,7 @@ import Testing
 
 // MARK: - Highlight Bloom Glow (#11)
 
-@Test func glowBloomsBrightHighlightsWithoutHazingMidtones() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func glowBloomsBrightHighlightsWithoutHazingMidtones() {
     let engine = GradeEngine()
     let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
 
@@ -308,7 +308,7 @@ import Testing
     #expect(farDark < 0.11, "Far dark background should stay dark")
 }
 
-@Test func glowUsesALinearLightSoftKnee() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func glowUsesALinearLightSoftKnee() {
     let engine = GradeEngine()
     let extent = CGRect(x: 0, y: 0, width: 32, height: 32)
     let center = CGRect(x: 16, y: 16, width: 1, height: 1)
@@ -328,7 +328,7 @@ import Testing
 
 // MARK: - Pre-Crop Vignette (#12)
 
-@Test func vignetteIsCenteredAndSizedOnCropRectWhileBrushMaskStaysUncropped() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func vignetteIsCenteredAndSizedOnCropRectWhileBrushMaskStaysUncropped() {
     let engine = GradeEngine()
     let source = CIImage(color: CIColor(red: 0.72, green: 0.72, blue: 0.72, colorSpace: GradeEngine.rec709)!)
         .cropped(to: CGRect(x: 0, y: 0, width: 400, height: 300))

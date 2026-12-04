@@ -4,7 +4,7 @@ import ImageIO
 import Testing
 @testable import LuttyCore
 
-@Suite struct GenerationReferenceTests {
+@Suite(.timeLimit(.minutes(1))) struct GenerationReferenceTests {
     private static let repoRoot = URL(fileURLWithPath: #filePath)
         .absoluteURL
         .deletingLastPathComponent()
@@ -14,7 +14,7 @@ import Testing
     private static let slogClip = repoRoot.appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
     private static let warmCube = repoRoot.appending(path: "Samples/Looks/Warm.cube")
 
-    @Test func legacyVideoFrameJSONDecodesWithDefaults() throws {
+    @Test(.fastTest) func legacyVideoFrameJSONDecodesWithDefaults() throws {
         let legacyWithInput = Data(#"{"seconds":0.5,"input":"slog3Cine"}"#.utf8)
         let decoded = try JSONDecoder().decode(GenerationReference.VideoFrame.self, from: legacyWithInput)
         #expect(decoded.seconds == 0.5)
@@ -34,7 +34,7 @@ import Testing
         #expect(decodedMinimal.warmth == 0)
     }
 
-    @Test func videoFrameEncodeDecodeRoundTripPreservesInputStage() throws {
+    @Test(.fastTest) func videoFrameEncodeDecodeRoundTripPreservesInputStage() throws {
         let defaultFrame = GenerationReference.VideoFrame(seconds: 0.5, input: .slog3Cine)
         let defaultData = try JSONEncoder().encode(defaultFrame)
         let defaultObject = try #require(try JSONSerialization.jsonObject(with: defaultData) as? [String: Any])
@@ -65,7 +65,7 @@ import Testing
         #expect(decoded.references?.first?.videoFrame == fullFrame)
     }
 
-    @Test func punchyAndNeutralReferencesDifferFromStandard() async throws {
+    @Test(.tags(.media), .mediaTest) func punchyAndNeutralReferencesDifferFromStandard() async throws {
         let standardDataURI = try await GenerationMedia.frameReference(
             Self.slogClip,
             frame: .init(seconds: 0.5, input: .slog3Cine, rendering: .standard)
@@ -95,7 +95,7 @@ import Testing
         #expect(neutralDiff.max > 0.04)
     }
 
-    @Test func technicalLUTReferenceMatchesViewerExportAndDiffersFromBuiltIn() async throws {
+    @Test(.tags(.media), .mediaTest) func technicalLUTReferenceMatchesViewerExportAndDiffersFromBuiltIn() async throws {
         let engine = GradeEngine()
         let builtInFrame = GenerationReference.VideoFrame(seconds: 0.5, input: .slog3Cine, rendering: .standard)
         let lutFrame = GenerationReference.VideoFrame(
@@ -128,7 +128,7 @@ import Testing
         #expect(parity.max < 1e-4)
     }
 
-    @Test func inputStageExposureAndWarmthApplyAndMatchViewerExport() async throws {
+    @Test(.tags(.media), .mediaTest) func inputStageExposureAndWarmthApplyAndMatchViewerExport() async throws {
         let engine = GradeEngine()
         let baselineFrame = GenerationReference.VideoFrame(seconds: 0.5, input: .slog3Cine, rendering: .punchy)
         let adjustedFrame = GenerationReference.VideoFrame(
@@ -170,7 +170,7 @@ import Testing
         #expect(parity.max < 1e-4)
     }
 
-    @Test func invalidTechnicalLUTAndNonFiniteValuesAreRejected() throws {
+    @Test(.fastTest) func invalidTechnicalLUTAndNonFiniteValuesAreRejected() throws {
         let remoteLUT = URL(string: "https://example.com/look.cube")!
         #expect(throws: GenerationError.self) {
             _ = try GenerationMedia.grade(for: .init(seconds: 0.5, input: .slog3Cine, technicalLUT: remoteLUT))

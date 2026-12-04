@@ -5,7 +5,7 @@ import Testing
 import simd
 @testable import LuttyCore
 
-@Test func sonyReferencePatches() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func sonyReferencePatches() {
     #expect(abs(SonyColor.decode(95.0 / 1023)) < 0.000001)
     #expect(abs(SonyColor.decode(420.0 / 1023) - 0.18) < 0.000001)
     let gray = SonyColor.toRec709(SIMD3(repeating: 0.18))
@@ -20,13 +20,13 @@ import simd
     }
 }
 
-@Test func incompleteCubeIsRejected() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func incompleteCubeIsRejected() {
     #expect(throws: LuttyError.self) {
         _ = try Cube(text: "LUT_3D_SIZE 2\n0 0 0\n", name: "Incomplete")
     }
 }
 
-@Test func cropHandlesKeepTheSelectedAspectAndAnchor() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func cropHandlesKeepTheSelectedAspectAndAnchor() {
     let start = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.3)
     let crop = CropGeometry.adjust(start, edges: [.top, .right],
                                   delta: CGSize(width: 0.6, height: 0.6),
@@ -64,7 +64,7 @@ private func logGrade(_ rendering: LogRendering = .standard) -> Grade {
     return grade
 }
 
-@Test func sonyHighlightsRollOffToWhite() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func sonyHighlightsRollOffToWhite() {
     let engine = GradeEngine()
     let scene: [Float] = [1.25, 2, 6, 11.6, 30]
     let output = pixels(engine.render(slog3Row(scene.map { SIMD3(repeating: $0) }), with: logGrade()), engine: engine)
@@ -77,7 +77,7 @@ private func logGrade(_ rendering: LogRendering = .standard) -> Grade {
     #expect(abs(output[4].x - 1) < 0.001)
 }
 
-@Test func logRenderingsHoldGrayAndOrderContrast() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func logRenderingsHoldGrayAndOrderContrast() {
     let engine = GradeEngine()
     let scene: [Float] = [0.045, 0.18, 0.72]
     let source = slog3Row(scene.map { SIMD3(repeating: $0) })
@@ -96,7 +96,7 @@ private func logGrade(_ rendering: LogRendering = .standard) -> Grade {
     #expect(punchy[2].x > standard[2].x + 0.01 && standard[2].x > neutral[2].x + 0.01)
 }
 
-@Test func logExposureAndWarmthActOnSceneLight() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func logExposureAndWarmthActOnSceneLight() {
     let engine = GradeEngine()
     var raised = logGrade()
     raised.picture.exposure = 2
@@ -118,7 +118,7 @@ private func logGrade(_ rendering: LogRendering = .standard) -> Grade {
     #expect(!technical.rendersScene)
 }
 
-@Test func gamutCompressionKeepsSaturatedLogColorsInRange() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func gamutCompressionKeepsSaturatedLogColorsInRange() {
     let engine = GradeEngine()
     for input in [InputProfile.slog3Cine, .slog3Gamut3] {
         let gamut = GamutCompression(input)
@@ -152,7 +152,7 @@ private func logGrade(_ rendering: LogRendering = .standard) -> Grade {
     }
 }
 
-@Test func autoMeasuresSceneLightBeforeTheRendering() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoMeasuresSceneLightBeforeTheRendering() {
     let engine = GradeEngine()
     let source = slog3Row([0.02, 0.09, 0.18, 0.5, 3].map { SIMD3(repeating: $0) })
     let neutral = engine.measureAuto(source, with: logGrade(.neutral), mode: .auto, scope: .clip)
@@ -167,7 +167,7 @@ private func logGrade(_ rendering: LogRendering = .standard) -> Grade {
     #expect(output[4].x < 1 && output[4].x > output[3].x)
 }
 
-@Test func previewCacheTracksBytesAndEvictsLeastRecentlyUsedItem() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func previewCacheTracksBytesAndEvictsLeastRecentlyUsedItem() throws {
     let scratch = FileManager.default.temporaryDirectory.appending(path: "LuttyCacheTest-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: scratch) }

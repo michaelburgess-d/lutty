@@ -1,7 +1,7 @@
 import LuttyCore
 import Testing
 
-@Test func choosingOneStyleReplacesTheStackAndKeepsItsSettings() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func choosingOneStyleReplacesTheStackAndKeepsItsSettings() {
     var warm = StyleLayerDecision(name: "Warm", styleKey: "warm", strength: 0.35, enabled: false)
     let cool = StyleLayerDecision(name: "Cool", styleKey: "cool")
     let mask = StyleLayerDecision(name: "Warm Mask", styleKey: "warm", mask: .brush)
@@ -20,7 +20,7 @@ import Testing
     #expect(layers.isEmpty)
 }
 
-@Test func togglingAnUnusedStyleAddsItWithoutTurningOthersOff() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func togglingAnUnusedStyleAddsItWithoutTurningOthersOff() {
     var layers = [StyleLayerDecision(styleKey: "ethereal")]
 
     let appended = StyleTileSelection.toggle.apply(key: "dramatic", name: "Dramatic", to: &layers)

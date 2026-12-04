@@ -68,12 +68,14 @@ private func toneClip(_ url: URL, seconds: Double, pcm: Bool = false, audio: @es
         AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 160_000,
     ], sourceFormatHint: format)
     writer.add(sound)
-    #expect(writer.startWriting())
+    try #require(writer.startWriting())
+    defer { if writer.status == .writing { writer.cancelWriting() } }
     writer.startSession(atSourceTime: .zero)
     let context = CIContext()
     let frames = Int(seconds * 30)
     let samples = Int(seconds * 48_000)
     var (frame, sample) = (0, 0)
+    var lastProgress = ContinuousClock.now
     while frame < frames || sample < samples {
         var progressed = false
         if frame < frames, input.isReadyForMoreMediaData {
@@ -112,7 +114,14 @@ private func toneClip(_ url: URL, seconds: Double, pcm: Bool = false, audio: @es
             if sample == samples { sound.markAsFinished() }
             progressed = true
         }
-        if !progressed { try await Task.sleep(for: .milliseconds(2)) }
+        if progressed {
+            lastProgress = ContinuousClock.now
+        } else {
+            guard ContinuousClock.now - lastProgress < .seconds(5) else {
+                throw writer.error ?? LuttyError.message("Audio/video fixture writer stalled.")
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
     }
     await writer.finishWriting()
     #expect(writer.status == .completed)
@@ -186,7 +195,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
 
 // MARK: Picture parity
 
-@Test func unifyBeforeKeepsEveryAlignmentEditOfTheFinishedGrade() throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeKeepsEveryAlignmentEditOfTheFinishedGrade() throws {
     var grade = Grade()
     grade.input = .slog3Cine
     grade.rendering = .punchy
@@ -213,7 +222,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     #expect(before.cropBounds(in: source) == grade.cropBounds(in: source))
 }
 
-@Test func unifyBeforeAfterStaysAlignedThroughTheWipeOnARotatedPicture() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterStaysAlignedThroughTheWipeOnARotatedPicture() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appending(path: "bands.png")
@@ -239,7 +248,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     }
 }
 
-@Test func unifyDecodesLimitedRangeLogClipsLikeTheirFullRangeTwin() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyDecodesLimitedRangeLogClipsLikeTheirFullRangeTwin() async throws {
     let full = repository.appending(path: "Samples/Media/SLog3-Cine-MovingChart.mp4")
     let limited = repository.appending(path: "Samples/Fixtures/SLog3-Cine-MovingChart-TV.mp4")
     try #require(FileManager.default.isReadableFile(atPath: limited.path))
@@ -273,7 +282,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     }
 }
 
-@Test func unifyNightVibeMakesBrightMediaDarkAndMonochrome() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyNightVibeMakesBrightMediaDarkAndMonochrome() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appending(path: "beach.png")
@@ -293,7 +302,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     #expect(Double(lumas.reduce(0, +)) / 3 < items[0].meanLuma - 0.15, "\(lumas) vs source \(items[0].meanLuma)")
 }
 
-@Test func unifyCardsAppearAtTheirPlannedTimes() async throws {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyCardsAppearAtTheirPlannedTimes() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appending(path: "green.png")
@@ -327,7 +336,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
 
 // MARK: Audio parity
 
-@Test func unifyLayersVibeEQOnTopOfPerChannelOverrides() {
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyLayersVibeEQOnTopOfPerChannelOverrides() {
     var base = AudioEdits()
     base.bassDB = 2
     base.setEQGain(-4, for: .bass, channel: .left)
@@ -344,7 +353,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     #expect(edits.noiseReduction == 0.3 && !edits.normalizeLoudness)
 }
 
-@Test func unifyNormalizesClipsAndKeepsTheUserGainOnTop() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyNormalizesClipsAndKeepsTheUserGainOnTop() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let quiet = directory.appending(path: "quiet.mov")
@@ -366,7 +375,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     #expect(abs(levels[2] / levels[1] - 0.5) < 0.06, "\(levels)")
 }
 
-@Test func unifyKeepsClipAudioSampleAlignedThroughTheClipLimiter() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyKeepsClipAudioSampleAlignedThroughTheClipLimiter() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let clip = directory.appending(path: "click.mov")
@@ -387,7 +396,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     #expect(abs(samples[loudest * 2] - 0.5 * Float(pow(10, 3.0 / 20))) < 0.02)
 }
 
-@Test func unifyBusLimiterHoldsTheCeilingWithoutShiftingTheSoundtrack() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyBusLimiterHoldsTheCeilingWithoutShiftingTheSoundtrack() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let photo = directory.appending(path: "photo.png")
@@ -415,7 +424,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     #expect(abs(loudest - 96_000) <= 1, "click at frame \(loudest)")
 }
 
-@Test func unifyLoopsTheSoundtrackWithoutAClickAtTheJoin() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyLoopsTheSoundtrackWithoutAClickAtTheJoin() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let photo = directory.appending(path: "photo.png")
@@ -438,7 +447,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     #expect(largest < 0.03, "largest step \(largest)")
 }
 
-@Test func unifyAudioTrimStartsTheClipWhereTheSoundStarts() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyAudioTrimStartsTheClipWhereTheSoundStarts() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     let talking = directory.appending(path: "late.mov")
@@ -458,7 +467,7 @@ private func draft(_ style: UnifyStyle) -> UnifyOptions {
     #expect(tone(1_000, in: samples, from: 0.25, to: 0.6) > 0.05)
 }
 
-@Test func unifyBeatSyncFallsBackEndToEndAndStillRenders() async throws {
+@Test(.tags(.media), .mediaTest, .timeLimit(.minutes(1))) func unifyBeatSyncFallsBackEndToEndAndStillRenders() async throws {
     let directory = try scratch()
     defer { try? FileManager.default.removeItem(at: directory) }
     var sources: [UnifySource] = []

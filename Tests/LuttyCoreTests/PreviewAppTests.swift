@@ -4,7 +4,7 @@ import Foundation
 @testable import LuttyCore
 import Testing
 
-@Suite
+@Suite(.timeLimit(.minutes(1)))
 struct PreviewAppTests {
     private let videoURL = URL(fileURLWithPath: "/clips/interview.mp4")
 
@@ -21,7 +21,7 @@ struct PreviewAppTests {
 
     // MARK: - Preview #2: EditHistory Auto preservation on rendering-only undo/redo
 
-    @Test func editHistoryPreservesAutoAcrossRenderingUndoRedoAndInvalidatesOnInputChange() throws {
+    @Test(.fastTest) func editHistoryPreservesAutoAcrossRenderingUndoRedoAndInvalidatesOnInputChange() throws {
         var base = Grade()
         base.input = .slog3Cine
         base.rendering = .standard
@@ -79,7 +79,7 @@ struct PreviewAppTests {
         #expect(autoUndo.grades[videoURL]?.autoAdjustment == nil)
     }
 
-    @Test func rawPreviewCacheReusesDevelopedImageAndInvalidatesOnModification() throws {
+    @Test(.tags(.media), .mediaTest) func rawPreviewCacheReusesDevelopedImageAndInvalidatesOnModification() throws {
         let engine = GradeEngine()
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "lutty-raw-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -120,7 +120,7 @@ struct PreviewAppTests {
 
     // MARK: - Preview #7: Lanczos minification eliminates bilinear moire
 
-    @Test func lanczosDownscaleEliminatesStripeMoireAndPreservesBorders() throws {
+    @Test(.fastTest) func lanczosDownscaleEliminatesStripeMoireAndPreservesBorders() throws {
         let engine = GradeEngine()
         // 3 px period (alternating stripes) reduced 4.3x mirrors preview.md finding #7.
         let sourceWidth = 1290
@@ -156,7 +156,7 @@ struct PreviewAppTests {
 
     // MARK: - Still input defaults
 
-    @Test func stillDefaultInputAlwaysDisplayEvenWithLogFolderDefault() async throws {
+    @Test(.fastTest) func stillDefaultInputAlwaysDisplayEvenWithLogFolderDefault() async throws {
         let stillURLs = [
             URL(fileURLWithPath: "/folder/photo.jpg"),
             URL(fileURLWithPath: "/folder/raw.arw"),
@@ -186,7 +186,7 @@ struct PreviewAppTests {
         #expect(prepared.input == PreviewMedia.defaultInput(for: stillURLs[0], inherited: .slog3Cine))
     }
 
-    @Test func pinnedLRUCacheProtectsVisibleTilesAndEvictsOldestUnpinned() {
+    @Test(.fastTest) func pinnedLRUCacheProtectsVisibleTilesAndEvictsOldestUnpinned() {
         var cache = PinnedLRUCache<Int>(capacity: 2)
         #expect(cache.insert(0).isEmpty)
         #expect(cache.insert(1).isEmpty)
@@ -213,8 +213,12 @@ struct PreviewAppTests {
         #expect(cache.contains(3))
     }
 
-    @Test func rippleDeletePreservesTheExactViewerSeekTime() async throws {
-        let source = Self.repoRoot.appending(path: "Samples/Extra/Lavender-Rec709.mp4")
+    @Test(.tags(.media), .mediaTest) func rippleDeletePreservesTheExactViewerSeekTime() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appending(path: "seek.mp4")
+        try await writeTestVideo(to: source, frameRate: .ntsc29_97, frameCount: 120)
         let frames = try await VideoFrameTimeline.load(from: source)
         let duration = await frames.duration
         let start = CMTime(value: 60_060, timescale: 30_000)
