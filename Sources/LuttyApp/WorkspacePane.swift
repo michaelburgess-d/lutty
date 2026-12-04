@@ -67,8 +67,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
         VStack(spacing: 0) {
             LuttyPaneMasthead(title: inspectorTitle ?? page.rawValue, page: page)
                 .padding(.horizontal, LuttyTheme.paneInset)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
+                .padding(.vertical, LuttyPaneMasthead.verticalPadding)
             Rectangle().fill(LuttyTheme.divider).frame(height: 1)
                 .padding(.horizontal, LuttyTheme.paneInset)
             ScrollViewReader { proxy in

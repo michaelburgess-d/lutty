@@ -56,7 +56,7 @@ struct PicturePanel: View {
     }
 
     var body: some View {
-        InspectorSection(title: "Crop & Framing", symbol: "crop", expanded: Binding(
+        LuttyDisclosure("Crop & Framing", id: "picture.crop", systemImage: "crop", expanded: Binding(
             get: {
                 if case .crop = tutorials.expected { return true }
                 return tutorials.expected == .applyCrop || showPresets
@@ -75,7 +75,7 @@ struct PicturePanel: View {
 
         RetouchControls(workspace: workspace)
 
-        InspectorSection(title: "Geometry", symbol: "rotate.right", expanded: $showGeometry) {
+        LuttyDisclosure("Geometry", id: "picture.geometry", systemImage: "rotate.right", expanded: $showGeometry) {
             orientationRow
             geometrySlider("Scale", value: Binding(get: { workspace.cropScale }, set: workspace.setCropScale),
                            range: 1...max(8, workspace.cropScale), step: 0.01, keyStep: 0.05,
@@ -90,21 +90,19 @@ struct PicturePanel: View {
         }
 
         // Tone and colour sliders moved to Styles as Style Controls; Picture keeps framing and the viewer zoom.
-        InspectorSection(title: "Viewer", symbol: "plus.magnifyingglass", expanded: $showAdjustments) {
-            HStack {
-                Text("Zoom")
-                Spacer()
-                Text(workspace.zoom, format: .percent.precision(.fractionLength(0)))
-                    .monospacedDigit().foregroundStyle(.secondary)
+        LuttyDisclosure("Viewer", id: "picture.viewer", systemImage: "plus.magnifyingglass",
+                        expanded: $showAdjustments) {
+            VStack(alignment: .leading, spacing: 2) {
+                LuttySliderHeader(title: "Zoom", value: workspace.zoom.formatted(.percent.precision(.fractionLength(0))))
+                HStack {
+                    Slider(value: $workspace.zoom, in: min(1, workspace.zoom)...8) { Text("Zoom") }
+                        .sliderReset("Zoom", value: $workspace.zoom, to: 1)
+                        .labelsHidden()
+                    LuttyIconButton(title: "Fit Preview", systemImage: "arrow.up.left.and.arrow.down.right",
+                                    shortcut: .zoomFit, action: workspace.fit)
+                }
+                .disabled(workspace.cropEditing || workspace.selection == nil)
             }
-            HStack {
-                Slider(value: $workspace.zoom, in: min(1, workspace.zoom)...8) { Text("Zoom") }
-                    .sliderReset("Zoom", value: $workspace.zoom, to: 1)
-                    .labelsHidden()
-                LuttyIconButton(title: "Fit Preview", systemImage: "arrow.up.left.and.arrow.down.right", shortcut: .zoomFit,
-                                action: workspace.fit)
-            }
-            .disabled(workspace.cropEditing || workspace.selection == nil)
 
             HStack(spacing: 6) {
                 Text("Exposure, color and detail are Style Controls in Styles.")
@@ -233,18 +231,18 @@ struct PicturePanel: View {
         let parsed = FrameCrop.parseRatio(form.customRatioText)
         let entered = !form.customRatioText.trimmingCharacters(in: .whitespaces).isEmpty
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text("Custom Ratio").font(LuttyTheme.secondaryFont)
-                    .accessibilityHidden(true)
-                TextField("W:H", text: $form.customRatioText)
-                    .frame(width: 82)
-                    .accessibilityLabel("Custom ratio, width to height")
-                    .onSubmit(applyCustomRatio)
-                Button("Set", action: applyCustomRatio)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .accessibilityLabel("Set custom ratio")
-                    .disabled(parsed == nil)
-                Spacer(minLength: 0)
+            LuttyFormRow("Custom Ratio", field: true) {
+                HStack(spacing: 6) {
+                    TextField("W:H", text: $form.customRatioText)
+                        .labelsHidden()
+                        .accessibilityLabel("Custom ratio, width to height")
+                        .onSubmit(applyCustomRatio)
+                    Button("Set", action: applyCustomRatio)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .accessibilityLabel("Set custom ratio")
+                        .disabled(parsed == nil)
+                }
+                .frame(width: LuttyTheme.formFieldWidth)
             }
             Text(parsed == nil && entered ? "Enter width:height between 1:5 and 5:1, such as 16:10."
                                           : "Width:height, from 1:5 to 5:1.")
@@ -293,7 +291,6 @@ struct PicturePanel: View {
             }
             LuttyPicker("Overlay Guide", selection: $workspace.cropGuide,
                         choices: CropGuideOverlay.allCases.map { .init($0, $0.rawValue) })
-                .font(LuttyTheme.secondaryFont)
         } else {
             HStack(spacing: 6) {
                 LuttyIconButton(title: "Edit Crop", systemImage: "crop",
@@ -362,31 +359,8 @@ struct PicturePanel: View {
         let geometry = workspace.activeGeometry
         let adjusted = geometry.hasPerspective || geometry.distortion != 0 || geometry.stretch != 1 ||
             geometry.removeVignetting || geometry.removeFringing || !geometry.rawLensCorrection
-        Button { showPerspective.toggle() } label: {
-            HStack(spacing: 6) {
-                Image(systemName: showPerspective ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 12)
-                Text("Perspective & Lens").font(LuttyTheme.secondaryFont.weight(.semibold))
-                Spacer(minLength: 4)
-                if adjusted {
-                    Text("Adjusted")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.accent)
-                }
-            }
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Perspective and Lens")
-        .accessibilityValue((showPerspective ? "Expanded" : "Collapsed") + (adjusted ? ", adjusted" : ""))
-        .accessibilityAddTraits(.isHeader)
-        .optionTooltip("Perspective & Lens",
-                       detail: "Keystone, lens distortion, anamorphic stretch and optical corrections.")
-
-        if showPerspective {
+        LuttyDisclosure("Perspective & Lens", id: "picture.perspective", detail: adjusted ? "Adjusted" : nil,
+                        level: .group, expanded: $showPerspective) {
             VStack(alignment: .leading, spacing: 8) {
                 groupLabel("Perspective")
                 geometrySlider("Vertical", accessibilityTitle: "Vertical Perspective",
@@ -438,7 +412,7 @@ struct PicturePanel: View {
                 .font(LuttyTheme.secondaryFont)
                 .padding(.top, 2)
             }
-            .padding(.leading, 18)
+            .padding(.leading, 19)
             .disabled(workspace.selection == nil)
         }
     }
@@ -515,13 +489,7 @@ struct PicturePanel: View {
             if next != value.wrappedValue { value.wrappedValue = next }
         }
         return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                Text(title).font(LuttyTheme.secondaryFont)
-                Spacer()
-                Text(readout).font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            // The slider itself carries the name and value.
-            .accessibilityHidden(true)
+            LuttySliderHeader(title: title, value: readout)
             Slider(value: position, in: range, label: { Text(name) }, onEditingChanged: { editing in
                 workspace.geometryDragging = editing
                 workspace.automation.sliderEditing(editing)

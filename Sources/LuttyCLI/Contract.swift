@@ -185,7 +185,7 @@ struct Command {
         .init("view lanes on|off|toggle", 1...1),
         .init("view inspector on|off|toggle", 1...1),
         .init("view preview single|multi [--per-page 2|4|6|9] [--page N]", 1...1, values: ["per-page", "page"]),
-        .init("view overlay controls|info [--anchor ANCHOR] [--hidden on|off]", 1...1, values: ["anchor", "hidden"]),
+        .init("view overlay info [--anchor ANCHOR] [--hidden on|off]", 1...1, values: ["anchor", "hidden"]),
         .init("view layout-reset"),
         .init("view layout [--width POINTS] [--height POINTS]", values: ["width", "height"]),
         .init("view zoom fit|actual|toggle|FACTOR", 1...1),

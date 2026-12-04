@@ -153,7 +153,7 @@ struct EnhanceReceipt {
 
 @MainActor
 extension Workspace {
-    /// The editing tabs, where the preview shows one file and its controls overlay offers Enhance.
+    /// The editing tabs, where the preview shows one file and the controls below it offer Enhance.
     static let enhanceTabs: Set<Page> = [.media, .looks, .picture, .audio, .text, .export]
 
     /// Why Enhance cannot run now, shared by the preview's Enhance control, the `E` shortcut and the palette. Nil

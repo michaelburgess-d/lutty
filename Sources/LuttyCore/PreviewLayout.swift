@@ -19,6 +19,10 @@ public enum PreviewGallery: String, Codable, CaseIterable, Sendable {
 /// slot sits directly above it, so the selector keeps the same position on every tab and the transport keeps
 /// its position for the same media. Only the primary content changes height.
 ///
+/// On the tabs that show the shared preview, its controls (Single | Multi, Enhance, Clean Up, Expand Preview and
+/// Full Screen) sit directly below the canvas at the right: at the end of a clip's transport row, or in a row of
+/// their own (`controlsRowHeight`) for a still or no media.
+///
 /// The tray holds no tab-specific controls. The Media tab's photo style carousel belongs to that tab's primary
 /// content: it sits at the bottom of the canvas area, directly above the tray, and is reported here only so the
 /// canvas can give it room.
@@ -26,8 +30,6 @@ public struct PreviewLayout {
     /// Retained for callers that size their own strips. The shared tray uses `mediaSelectorHeight`.
     public static let minimumFilmstripHeight: CGFloat = 88
     public static let mediaSelectorHeight: CGFloat = 112
-    /// The thin bar a hidden (collapsed) selector leaves, so it can always be brought back where it was.
-    public static let collapsedSelectorHeight: CGFloat = 26
     public static let transportHeight: CGFloat = 34
     public static let videoLaneHeight: CGFloat = 40
     public static let momentLaneHeight: CGFloat = 24
@@ -43,18 +45,36 @@ public struct PreviewLayout {
     /// Height of the tray's transport slot: lanes for a clip, one row for the storyboard, zero otherwise.
     public let videoControlsHeight: CGFloat
     public let momentsLaneHeight: CGFloat
-    /// The selector size the layout was made for. `filmstripHeight` is `collapsedSelectorHeight` when the selector
-    /// is hidden, and 0 when there is no media or the preview is full screen.
+    /// The selector size the layout was made for. `filmstripHeight` is 0 when the selector is hidden, when there is
+    /// no media and when the preview is full screen.
     public let selector: SelectorSize
     /// The clip's moments, video and audio lanes show below the transport row. False for every transport but
     /// `.clip`, and for a clip whose lanes the user collapsed.
     public let showsLanes: Bool
+    /// The media selector is hidden by preference while there is media to show. It takes no room; the window's
+    /// status line offers Show Media.
+    public let selectorCollapsed: Bool
+    /// The preview's controls are on screen: in the clip's transport row, or in their own row (`controlsRowHeight`).
+    public let showsPreviewControls: Bool
+    /// Height of the preview's own controls row, directly below the canvas and above any Media style carousel: one
+    /// transport row for a still or no media on a tab that shows the preview, and 0 otherwise. A clip's controls
+    /// share its transport row, which is part of the tray.
+    public let controlsRowHeight: CGFloat
 
     /// Top of the shared tray, measured from the top of the column.
-    public var trayTop: CGFloat { canvasHeight + styleCarouselHeight }
+    public var trayTop: CGFloat { canvasHeight + controlsRowHeight + styleCarouselHeight }
+    /// Top of the Media style carousel, when it shows.
+    public var styleCarouselTop: CGFloat { canvasHeight + controlsRowHeight }
+    /// Top of the row that holds the preview's controls, when they show: the clip's transport row, or their own row.
+    public var previewControlsTop: CGFloat? {
+        showsPreviewControls ? (transport == .clip ? transportTop : canvasHeight) : nil
+    }
+    /// The clip's lanes are hidden by preference. The transport row stays; the status line offers Show Timeline.
+    public var lanesCollapsed: Bool { transport == .clip && !showsLanes }
     /// Height of the shared tray: transport slot plus media selector.
     public var trayHeight: CGFloat { videoControlsHeight + filmstripHeight }
-    /// Top of the lower shelf (transport, or the Media style carousel for a still), from the top of the column.
+    /// Top of whatever sits directly below the canvas (the transport, the preview's controls row or the Media style
+    /// carousel), from the top of the column.
     public var shelfTop: CGFloat { canvasHeight }
     /// Top of the transport slot, from the top of the column.
     public var transportTop: CGFloat { trayTop }
@@ -88,15 +108,17 @@ public struct PreviewLayout {
 
     /// The column for the user's layout preferences.
     ///
-    /// - The selector is a `collapsedSelectorHeight` bar when hidden, `mediaSelectorHeight` for the strip and rows,
-    ///   and `gridFraction` of the
-    ///   column for the grid: at least `minimumGridSelectorHeight`, leaving the canvas (and any Media style shelf)
+    /// - The selector takes no room when hidden, `mediaSelectorHeight` for the strip and rows, and `gridFraction` of
+    ///   the column for the grid: at least `minimumGridSelectorHeight`, leaving the canvas (and any Media style shelf)
     ///   at least `minimumCanvasHeightWithGrid`, and never smaller than the strip would be. The grid keeps its
     ///   place across tabs and media types unless the canvas minimum shrinks it in a short window.
     /// - Lanes off leaves only the transport row for a clip.
     /// - Full-screen preview hides the selector and the style shelf, whatever the preferences.
+    /// - `previewControls` says the tab shows the shared preview (`WorkspaceSurface.showsStage`). A still or no
+    ///   media then gets a controls row below the canvas, in full screen too, so Exit Full Screen stays in reach.
     public init(in bounds: CGSize, preferences: LayoutPreferences, transport: TrayTransport, mode: PreviewMode,
-                hasFilmstrip: Bool, hasPhotoStyles: Bool = false, hasMoments: Bool = false) {
+                hasFilmstrip: Bool, hasPhotoStyles: Bool = false, hasMoments: Bool = false,
+                previewControls: Bool = false) {
         let preferences = preferences.normalized()
         self.transport = transport
         selector = preferences.selector
@@ -104,16 +126,17 @@ public struct PreviewLayout {
         momentsLaneHeight = showsLanes && hasMoments ? Self.momentLaneHeight : 0
         videoControlsHeight = transport == .clip && !showsLanes ? Self.transportHeight
             : transport.height + momentsLaneHeight
-        let usable = max(1, bounds.height - videoControlsHeight)
+        showsPreviewControls = previewControls && transport != .storyboard
+        controlsRowHeight = previewControls && transport == .none ? Self.transportHeight : 0
+        let usable = max(1, bounds.height - videoControlsHeight - controlsRowHeight)
         let showsFilmstrip = mode.showsEditorChrome && hasFilmstrip
+        selectorCollapsed = showsFilmstrip && preferences.selector == .hidden
         let carousel = mode.showsEditorChrome && hasPhotoStyles && transport == .none
         let reserve = carousel ? Self.videoShelfHeight : 0
         let fixed = min(Self.mediaSelectorHeight, max(0, usable - reserve - 1))
         let strip: CGFloat
-        if !showsFilmstrip {
+        if !showsFilmstrip || preferences.selector == .hidden {
             strip = 0
-        } else if preferences.selector == .hidden {
-            strip = min(Self.collapsedSelectorHeight, max(0, usable - reserve - 1))
         } else if preferences.selector == .grid {
             // A share of the whole column, not of the room left by the transport slot, so the grid's top edge
             // stays put between stills and clips and on Unify, as the strip's does.
@@ -128,9 +151,7 @@ public struct PreviewLayout {
     }
 
     /// The media selector's thumbnails are on screen.
-    public var showsSelector: Bool { filmstripHeight > 0 && selector != .hidden }
-    /// The selector is hidden and shows only its thin bar.
-    public var selectorCollapsed: Bool { filmstripHeight > 0 && selector == .hidden }
+    public var showsSelector: Bool { filmstripHeight > 0 }
     /// Top of the clip's lanes (moments, then video, then audio), when they show.
     public var lanesTop: CGFloat? { showsLanes ? transportTop + Self.transportHeight : nil }
 }

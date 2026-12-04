@@ -13,7 +13,8 @@ struct LayoutPreferencesTests {
         let defaults = LayoutPreferences.defaults
         #expect(defaults.selector == .strip && defaults.gridFraction == 0.45)
         #expect(defaults.lanes && defaults.inspector && defaults.arrangement == .single && defaults.multiPerPage == 4)
-        #expect(defaults.placement(for: .controls) == PreviewOverlayPlacement(anchor: .topTrailing))
+        // Info is the only overlay: the preview's controls sit in a row below the preview.
+        #expect(PreviewOverlay.allCases == [.info])
         #expect(defaults.placement(for: .info) == PreviewOverlayPlacement(anchor: .bottomLeading, hidden: true))
         #expect(defaults.normalized() == defaults)
     }
@@ -27,6 +28,13 @@ struct LayoutPreferencesTests {
         """)
         // An invalid anchor keeps the default, and the retired `locked` key is ignored.
         #expect(invalid == .defaults)
+        // Preferences saved while the controls were an overlay still load; the retired `controls` key is ignored.
+        let retired = try decode("""
+        {"selector": "rows", "overlays": {"controls": {"anchor": "bottomLeading", "hidden": true},
+         "info": {"anchor": "top", "hidden": false}}}
+        """)
+        #expect(retired.selector == .rows && retired.overlays.count == 1)
+        #expect(retired.placement(for: .info) == PreviewOverlayPlacement(anchor: .top, hidden: false))
         #expect(try decode(#"{"gridFraction": 3}"#).gridFraction == 0.8)
         #expect(try decode(#"{"gridFraction": 0}"#).gridFraction == 0.2)
         #expect(try decode(#"{"overlays": []}"#) == .defaults)
@@ -41,7 +49,7 @@ struct LayoutPreferencesTests {
         let data = try JSONEncoder().encode(layout)
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let overlays = try #require(object["overlays"] as? [String: [String: Any]])
-        #expect(Set(overlays.keys) == ["controls", "info"])
+        #expect(Set(overlays.keys) == ["info"])
         #expect(overlays["info"]?["anchor"] as? String == "bottom")
         #expect(overlays["info"]?["locked"] == nil)
         #expect(object["selector"] as? String == "grid")
@@ -115,8 +123,10 @@ struct LayoutPreferencesTests {
                     for transport in TrayTransport.allCases {
                         for mode in [PreviewMode.editor, .fullscreen] {
                             for (styles, moments) in [(false, false), (true, false), (false, true)] {
-                                check(size: size, selector: selector, lanes: lanes, transport: transport, mode: mode,
-                                      styles: styles, moments: moments)
+                                for controls in [false, true] {
+                                    check(size: size, selector: selector, lanes: lanes, transport: transport,
+                                          mode: mode, styles: styles, moments: moments, controls: controls)
+                                }
                             }
                         }
                     }
@@ -126,15 +136,26 @@ struct LayoutPreferencesTests {
     }
 
     private func check(size: CGSize, selector: SelectorSize, lanes: Bool, transport: TrayTransport, mode: PreviewMode,
-                       styles: Bool, moments: Bool) {
+                       styles: Bool, moments: Bool, controls: Bool) {
         let preferences = LayoutPreferences(selector: selector, gridFraction: 0.45, lanes: lanes)
         let layout = PreviewLayout(in: size, preferences: preferences, transport: transport, mode: mode,
-                                   hasFilmstrip: true, hasPhotoStyles: styles, hasMoments: moments)
-        let label = "\(size.height) \(selector) lanes:\(lanes) \(transport) \(mode) styles:\(styles) moments:\(moments)"
-        #expect(abs(layout.canvasHeight + layout.styleCarouselHeight + layout.trayHeight - size.height) < 0.001, "\(label)")
+                                   hasFilmstrip: true, hasPhotoStyles: styles, hasMoments: moments,
+                                   previewControls: controls)
+        let label = "\(size.height) \(selector) lanes:\(lanes) \(transport) \(mode) styles:\(styles) "
+            + "moments:\(moments) controls:\(controls)"
+        // A still or no media on a preview tab has its own controls row; a clip's controls share its transport row.
+        let row = controls && transport == .none ? PreviewLayout.transportHeight : 0
+        #expect(layout.controlsRowHeight == row, "\(label)")
+        #expect(layout.showsPreviewControls == (controls && transport != .storyboard), "\(label)")
+        #expect(abs(layout.canvasHeight + row + layout.styleCarouselHeight + layout.trayHeight - size.height) < 0.001,
+                "\(label)")
+        #expect(layout.trayTop == layout.canvasHeight + row + layout.styleCarouselHeight, "\(label)")
+        #expect(layout.styleCarouselTop == layout.canvasHeight + row, "\(label)")
         #expect(abs(layout.mediaSelectorTop + layout.filmstripHeight - size.height) < 0.001, "\(label)")
         #expect(layout.selector == selector)
         #expect(layout.showsLanes == (transport == .clip && lanes), "\(label)")
+        #expect(layout.lanesCollapsed == (transport == .clip && !lanes), "\(label)")
+        #expect(layout.selectorCollapsed == (selector == .hidden && mode == .editor), "\(label)")
         let slot: CGFloat = switch transport {
         case .none: 0
         case .storyboard: PreviewLayout.transportHeight
@@ -147,12 +168,12 @@ struct LayoutPreferencesTests {
             #expect(layout.filmstripHeight == 0 && layout.styleCarouselHeight == 0, "\(label)")
             return
         }
-        let usable = size.height - slot
+        let usable = size.height - slot - row
         switch selector {
         case .hidden:
-            // A thin bar stays, so the selector can be brought back where it was.
-            #expect(layout.filmstripHeight == PreviewLayout.collapsedSelectorHeight, "\(label)")
-            #expect(!layout.showsSelector && layout.selectorCollapsed, "\(label)")
+            // Hidden takes no room: the canvas gets it, and the status line offers Show Media.
+            #expect(layout.filmstripHeight == 0 && !layout.showsSelector, "\(label)")
+            #expect(layout.trayHeight == slot, "\(label)")
         case .strip, .rows:
             #expect(layout.filmstripHeight == PreviewLayout.mediaSelectorHeight, "\(label)")
         case .grid:
@@ -164,6 +185,54 @@ struct LayoutPreferencesTests {
                 #expect(layout.filmstripHeight == min(max(160, 0.45 * size.height), usable - carousel - 120), "\(label)")
             }
         }
+    }
+
+    /// The preview's controls sit directly below the canvas on the tabs that show it: at the end of a clip's
+    /// transport row, or in a row of their own for a still or no media. Other tabs have none.
+    @Test func previewControlsSitBelowTheCanvas() throws {
+        let size = CGSize(width: 840, height: 700)
+        func layout(_ page: String, video: Bool, media: Bool = true, mode: PreviewMode = .editor,
+                    preferences: LayoutPreferences = .defaults) throws -> PreviewLayout {
+            let surface = try #require(WorkspaceSurface(page: page))
+            return PreviewLayout(in: size, preferences: preferences, transport: surface.transport(video: video),
+                                 mode: mode, hasFilmstrip: media, hasPhotoStyles: page == "media" && media && !video,
+                                 previewControls: surface.showsStage)
+        }
+        for page in WorkspaceSurface.previewPages {
+            let clip = try layout(page, video: true)
+            // A clip: the controls join the transport row, so nothing moves.
+            #expect(clip.showsPreviewControls && clip.controlsRowHeight == 0, "\(page)")
+            #expect(clip.previewControlsTop == clip.transportTop && clip.canvasHeight == 700 - 132 - 112, "\(page)")
+            // A still: one row below the canvas, above Media's style carousel and the selector.
+            let still = try layout(page, video: false)
+            #expect(still.showsPreviewControls && still.controlsRowHeight == PreviewLayout.transportHeight, "\(page)")
+            #expect(still.previewControlsTop == still.canvasHeight, "\(page)")
+            #expect(still.mediaSelectorTop == clip.mediaSelectorTop && still.trayHeight == 112, "\(page)")
+            let carousel: CGFloat = page == "media" ? PreviewLayout.videoShelfHeight : 0
+            #expect(still.styleCarouselHeight == carousel, "\(page)")
+            #expect(still.canvasHeight == 700 - 34 - carousel - 112, "\(page)")
+            #expect(still.styleCarouselTop == still.canvasHeight + 34, "\(page)")
+            // No media: the same row, so the controls keep their place.
+            let empty = try layout(page, video: false, media: false)
+            #expect(empty.controlsRowHeight == 34 && empty.canvasHeight == 700 - 34 && empty.trayHeight == 0, "\(page)")
+            // Full screen keeps the row, so Exit Full Screen stays in reach for a still as it does for a clip.
+            let full = try layout(page, video: false, mode: .fullscreen)
+            #expect(full.controlsRowHeight == 34 && full.canvasHeight == 700 - 34 && full.filmstripHeight == 0, "\(page)")
+            // A hidden selector and hidden lanes give their room to the canvas.
+            let bare = try layout(page, video: true, preferences: LayoutPreferences(selector: .hidden, lanes: false))
+            #expect(bare.canvasHeight == 700 - 34 && bare.selectorCollapsed && bare.lanesCollapsed, "\(page)")
+            #expect(bare.previewControlsTop == bare.canvasHeight, "\(page)")
+        }
+        for page in WorkspaceSurface.storyboardPages + WorkspaceSurface.fullPages {
+            for video in [true, false] {
+                let other = try layout(page, video: video)
+                #expect(!other.showsPreviewControls && other.controlsRowHeight == 0, "\(page)")
+                #expect(other.previewControlsTop == nil, "\(page)")
+            }
+        }
+        // The grid still leaves the canvas its minimum above the controls row.
+        let grid = try layout("looks", video: false, preferences: LayoutPreferences(selector: .grid, gridFraction: 0.8))
+        #expect(grid.canvasHeight == 120 && grid.filmstripHeight == 700 - 34 - 120)
     }
 
     @Test func gridFollowsItsFractionAndKeepsTheCanvas() {

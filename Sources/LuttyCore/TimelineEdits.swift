@@ -420,7 +420,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     /// Split a playable section, snapping the cut to the video track's nearest sample timestamp.
     @discardableResult
     public mutating func split(at editedTime: Double, using frames: VideoFrameTimeline) async throws -> (id: UUID, time: CMTime)? {
-        let sourceDuration = await frames.durationTime
+        let sourceDuration = frames.durationTime
         let boundaries = try await snappedSectionBoundaries(using: frames, sourceDuration: sourceDuration)
         let current = segments(sourceDuration: sourceDuration, snappedBoundaries: boundaries)
         guard let segment = TimelineSegment.containing(editedTime, in: current), segment.kind == .clip,
@@ -450,7 +450,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         guard times.count <= 4_096, times.allSatisfy(TimelineTimeMath.isExactTime) else {
             throw LuttyError.message("Choose up to 4096 exact source timestamps for one split edit.")
         }
-        let duration = await frames.durationTime
+        let duration = frames.durationTime
         var next = self
         var boundaries = try await snappedSectionBoundaries(using: frames, sourceDuration: duration)
         var results: [SourceSplit] = []

@@ -8,11 +8,14 @@ import SwiftUI
 /// every tab but Unify a click shows the file and its check badge changes the one selection; on Unify a click adds
 /// or removes a reel source.
 ///
-/// Its size is a layout preference (`LayoutPreferences.selector`), the same on every tab: Hidden (a thin Show Media
-/// bar drawn by `WorkspaceTray`),
-/// Strip (one row), Rows (two compact rows) or Grid (a vertical grid whose top edge drags to resize it). The one
-/// library filter lives here: in the grid's header, or in the strip's filter popover. While the filter hides files,
-/// a "Filtered · Clear" chip says so.
+/// Its size is a layout preference (`LayoutPreferences.selector`), the same on every tab: Hidden (it takes no room,
+/// and the status line offers Show Media), Strip (one row), Rows (two compact rows) or Grid (a vertical grid whose
+/// top edge drags to resize it).
+///
+/// One narrow column at its left edge (`edgeColumn`) holds its controls, all one width and on one axis: a vertical
+/// icon toggle for the size, with Hide at its top where the timeline lanes' hide icon is too, then the library
+/// filter. The filter's fields are in the grid's header, or in a popover in the strip and rows. While the filter
+/// hides files its icon is filled and accented, and its popover and right-click menu clear it.
 struct MediaSelector: View {
     @ObservedObject var workspace: Workspace
     /// The selector's height from `PreviewLayout`, where the grid's resize drag starts.
@@ -151,16 +154,18 @@ struct MediaSelector: View {
 
     private func stripGallery(_ media: [URL], role: TraySelectorRole, index: Int?, rows: [GridItem], height: CGFloat,
                               clearance: CGFloat, thumbnail: CGSize, compact: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            edgeColumn(role, topInset: 3)
+            stripContent(media, role: role, index: index, rows: rows, height: height, clearance: clearance,
+                         thumbnail: thumbnail, compact: compact)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(accessibilityLabel(role))
+    }
+
+    private func stripContent(_ media: [URL], role: TraySelectorRole, index: Int?, rows: [GridItem], height: CGFloat,
+                              clearance: CGFloat, thumbnail: CGSize, compact: Bool) -> some View {
         HStack(spacing: 5) {
-            // The controls and arrows centre on the tiles, not on the tiles plus the scroller band.
-            VStack(spacing: 4) {
-                HStack(spacing: 3) {
-                    sizeMenu
-                    filterButton
-                }
-                if workspace.libraryFiltersActive { filterChip(role) }
-            }
-            .padding(.bottom, clearance)
             if media.isEmpty {
                 // The library has media but the filters match none. The strip keeps its place.
                 Text("No matching media")
@@ -204,52 +209,78 @@ struct MediaSelector: View {
                 .padding(.bottom, clearance)
             }
         }
-        .padding(.horizontal, 9)
+        .padding(.leading, 3)
+        .padding(.trailing, 9)
         .padding(.top, Self.topPadding)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(accessibilityLabel(role))
     }
 
-    /// The strip's filter: search, kind and mark in a popover, so every tab can reach them.
-    private var filterButton: some View {
+    // MARK: - Edge column
+
+    /// The selector's controls, in one column flush with its left edge: the size toggle with Hide at its top, then
+    /// the filter. Every cell is one width, so the icons share one axis with the lanes' hide icon and the
+    /// transport's Play button above (`WorkspaceTray.edgeColumnWidth`). The strip, the rows and the grid all use it.
+    private func edgeColumn(_ role: TraySelectorRole, topInset: CGFloat) -> some View {
+        let current = workspace.layout.selector
+        return VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                sizeButton(.hidden, current: current)
+                    .padding(.bottom, 2)
+                ForEach([SelectorSize.strip, .rows, .grid], id: \.self) { sizeButton($0, current: current) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Media Selector Size")
+            .accessibilityValue(Self.title(current))
+            .accessibilityIdentifier("lutty.tray.selectorSize")
+            Rectangle().fill(LuttyTheme.divider).frame(width: 12, height: 1)
+                .padding(.vertical, 2)
+                .accessibilityHidden(true)
+            filterButton(role)
+        }
+        .padding(.top, topInset)
+        .frame(width: WorkspaceTray.edgeColumnWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    /// One choice of the size toggle. The current size is accented; Hide is the tray's shared hide icon.
+    private func sizeButton(_ size: SelectorSize, current: SelectorSize) -> some View {
+        let selected = size == current
+        return TrayIconButton(title: size == .hidden ? "Hide Media Selector" : "Media Selector: \(Self.title(size))",
+                              systemImage: Self.symbol(size), detail: Self.detail(size),
+                              shortcut: size == .hidden ? .toggleMediaSelector : nil, active: selected,
+                              size: WorkspaceTray.edgeCellSize) {
+            workspace.layout.selector = size
+        }
+        .accessibilityLabel(size == .hidden ? "Hide Media Selector" : Self.title(size))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// The library filter: search, kind and mark, which every tab shares. In the strip and rows it opens them in a
+    /// popover; in the grid it puts the cursor in the header's search field. A filter is never hidden: while it
+    /// hides files the icon is filled and accented, and the popover, the grid's header and a right-click clear it.
+    private func filterButton(_ role: TraySelectorRole) -> some View {
         let active = workspace.libraryFiltersActive
-        return LuttyIconButton(title: "Filter Media",
-                               systemImage: active ? "line.3.horizontal.decrease.circle.fill"
-                                   : "line.3.horizontal.decrease.circle",
-                               detail: "Search by name and show one kind or mark. The filter applies on every tab; "
-                                   + "the selection does not change.",
-                               shortcut: .focusSearch, prominent: active) {
-            interaction.showsFilters.toggle()
+        let hidden = role == .choose ? workspace.hiddenSelectionCount : 0
+        let detail = active
+            ? "The filter hides part of the library on every tab. Click to change it, or right-click to clear it; the "
+                + "selection does not change." + (hidden > 0 ? " \(hidden) selected file\(hidden == 1 ? " is" : "s are") hidden." : "")
+            : "Search by name and show one kind or mark. The filter applies on every tab; the selection does not change."
+        return TrayIconButton(title: active ? "Filter Media · Filtered" : "Filter Media",
+                              systemImage: active ? "line.3.horizontal.decrease.circle.fill"
+                                  : "line.3.horizontal.decrease.circle",
+                              detail: detail, shortcut: .focusSearch, active: active, size: WorkspaceTray.edgeCellSize) {
+            if workspace.layout.selector == .grid { gridSearchFocused = true } else { interaction.showsFilters.toggle() }
         }
         .popover(isPresented: $interaction.showsFilters, arrowEdge: .top) {
             SelectorFilterPopover(workspace: workspace)
         }
-        .accessibilityValue(active ? "Filtered" : "Showing all media")
-        .accessibilityIdentifier("lutty.tray.filter")
-    }
-
-    /// A filter is never hidden: the chip shows it and clears it.
-    private func filterChip(_ role: TraySelectorRole) -> some View {
-        let hidden = role == .choose ? workspace.hiddenSelectionCount : 0
-        let detail = "Filters hide part of the library on every tab. Click to show every file; the selection does not change."
-            + (hidden > 0 ? " \(hidden) selected file\(hidden == 1 ? " is" : "s are") hidden." : "")
-        return Button(action: workspace.clearLibraryFilters) {
-            VStack(spacing: 0) {
-                Text("Filtered")
-                Text("Clear").foregroundStyle(LuttyTheme.accent)
-            }
-            .font(.system(size: 10, weight: .semibold))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 3)
-            .background(LuttyTheme.optionSurface(selected: true))
-            .contentShape(Rectangle())
+        .contextMenu {
+            Button("Clear Filters", action: workspace.clearLibraryFilters).disabled(!active)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Clear Filters")
-        .accessibilityValue(hidden > 0 ? "Library filtered, \(hidden) selected hidden" : "Library filtered")
-        .accessibilityHint("Shows every file. The selection does not change.")
-        .optionTooltip("Filtered · Clear", detail: detail)
-        .accessibilityIdentifier("lutty.tray.filtered")
+        .accessibilityLabel("Filter Media")
+        .accessibilityValue(!active ? "Showing all media"
+                            : hidden > 0 ? "Library filtered, \(hidden) selected hidden" : "Library filtered")
+        .accessibilityAction(named: "Clear Filters") { workspace.clearLibraryFilters() }
+        .accessibilityIdentifier("lutty.tray.filter")
     }
 
     private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
@@ -334,32 +365,36 @@ struct MediaSelector: View {
 
     private func grid(_ media: [URL], role: TraySelectorRole) -> some View {
         GeometryReader { geometry in
-            VStack(spacing: 0) {
-                gridHeader(media, role: role, compact: geometry.size.width < Self.compactHeaderWidth)
-                Rectangle().fill(LuttyTheme.divider).frame(height: 1).accessibilityHidden(true)
-                if media.isEmpty {
-                    noMatches
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
-                                      alignment: .leading, spacing: 10) {
-                                ForEach(media, id: \.self) { url in
-                                    gridTile(url, role: role).id(url)
+            HStack(alignment: .top, spacing: 0) {
+                // The same column as the strip's, below the resize handle on the grid's top edge.
+                edgeColumn(role, topInset: 9)
+                VStack(spacing: 0) {
+                    gridHeader(media, role: role, compact: geometry.size.width < Self.compactHeaderWidth)
+                    Rectangle().fill(LuttyTheme.divider).frame(height: 1).accessibilityHidden(true)
+                    if media.isEmpty {
+                        noMatches
+                    } else {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
+                                          alignment: .leading, spacing: 10) {
+                                    ForEach(media, id: \.self) { url in
+                                        gridTile(url, role: role).id(url)
+                                    }
                                 }
+                                .padding(10)
                             }
-                            .padding(10)
-                        }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .onChange(of: workspace.selection, initial: true) { _, selection in
-                            // No anchor: the grid scrolls only when the current file is out of view.
-                            if let selection, media.contains(selection) { proxy.scrollTo(selection) }
-                        }
-                        .onChange(of: tutorials.expected, initial: true) { _, _ in
-                            revealTutorialSample(in: media, role: role, proxy: proxy, anchor: nil)
-                        }
-                        .onChange(of: role) { _, role in
-                            revealTutorialSample(in: media, role: role, proxy: proxy, anchor: nil)
+                            .scrollBounceBehavior(.basedOnSize)
+                            .onChange(of: workspace.selection, initial: true) { _, selection in
+                                // No anchor: the grid scrolls only when the current file is out of view.
+                                if let selection, media.contains(selection) { proxy.scrollTo(selection) }
+                            }
+                            .onChange(of: tutorials.expected, initial: true) { _, _ in
+                                revealTutorialSample(in: media, role: role, proxy: proxy, anchor: nil)
+                            }
+                            .onChange(of: role) { _, role in
+                                revealTutorialSample(in: media, role: role, proxy: proxy, anchor: nil)
+                            }
                         }
                     }
                 }
@@ -370,7 +405,8 @@ struct MediaSelector: View {
         .accessibilityLabel(accessibilityLabel(role))
     }
 
-    /// The grid's header: the size control, the one library filter, what it shows and the selection commands.
+    /// The grid's header: the one library filter, what it shows and the selection commands. The size toggle is in
+    /// the edge column.
     /// A narrow column puts the filters on their own row so the search field stays usable.
     private func gridHeader(_ media: [URL], role: TraySelectorRole, compact: Bool) -> some View {
         // One layout holds both groups, so the search field keeps its identity and focus when the column narrows.
@@ -379,7 +415,6 @@ struct MediaSelector: View {
         let summary = summary(visible: media, role: role)
         return layout {
             HStack(spacing: 8) {
-                sizeMenu
                 SelectorFilterFields(workspace: workspace, searchFocus: $gridSearchFocused, expands: compact)
             }
             HStack(spacing: 8) {
@@ -406,7 +441,8 @@ struct MediaSelector: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 4)
+        .padding(.trailing, 10)
         .padding(.top, 8)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -576,25 +612,6 @@ struct MediaSelector: View {
 
     // MARK: - Shared parts
 
-    /// Hidden, Strip, Rows or Grid. The same choice applies on every tab.
-    private var sizeMenu: some View {
-        let current = workspace.layout.selector
-        return LuttyIconMenu(title: "Media Selector Size", systemImage: Self.symbol(current),
-                             detail: "Collapse the media selector to a thin Show Media bar, or show one row, two "
-                                 + "compact rows or a grid whose top edge you drag to resize it. Applies on every "
-                                 + "tab.") {
-            ForEach(SelectorSize.allCases, id: \.self) { size in
-                Button {
-                    workspace.layout.selector = size
-                } label: {
-                    if size == current { Label(Self.title(size), systemImage: "checkmark") } else { Text(Self.title(size)) }
-                }
-            }
-        }
-        .accessibilityValue(Self.title(current))
-        .accessibilityIdentifier("lutty.tray.selectorSize")
-    }
-
     static func title(_ size: SelectorSize) -> String {
         switch size {
         case .hidden: "Hidden"
@@ -604,10 +621,21 @@ struct MediaSelector: View {
         }
     }
 
+    /// What each choice of the size toggle does, for its tooltip. The same choice applies on every tab.
+    static func detail(_ size: SelectorSize) -> String {
+        switch size {
+        case .hidden: "Hide the media selector on every tab, so the preview grows. Show Media in the status line "
+            + "brings it back."
+        case .strip: "One row of thumbnails with file names. Applies on every tab."
+        case .rows: "Two compact rows of thumbnails. Applies on every tab."
+        case .grid: "A grid that shows more files at once. Drag its top edge to resize it. Applies on every tab."
+        }
+    }
+
     /// Not the grid or film glyphs: those mean All and Video in the media kind filter.
     static func symbol(_ size: SelectorSize) -> String {
         switch size {
-        case .hidden: "eye.slash"
+        case .hidden: WorkspaceTray.hideSymbol
         case .strip: "rectangle.split.3x1"
         case .rows: "rectangle.grid.1x2"
         case .grid: "rectangle.split.3x3"
@@ -811,7 +839,7 @@ private struct SelectorFilterPopover: View {
     }
 }
 
-/// View ▸ Media Selector: the selector's size, the same choice as its size control, the shortcuts and the CLI's
+/// View ▸ Media Selector: the selector's size, the same choice as its size toggle, the shortcuts and the CLI's
 /// `view selector`. A layout preference, so it is not undoable and Automation does not record it.
 struct MediaSelectorCommands: View {
     @ObservedObject var workspace: Workspace

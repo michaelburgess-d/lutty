@@ -66,8 +66,19 @@ lutty_swift() (
             esac
         done
     fi
-    command /usr/bin/xcrun swift "$1" "${lutty_swift_flags[@]}" "${args[@]:1}"
+    # Swift Build adds $(PLATFORM_DIR)/Developer/Library/Frameworks and $(PLATFORM_DIR)/Developer/usr/lib to
+    # every link. The Command Line Tools have no platform directory (`xcrun --show-sdk-platform-path` fails), so
+    # ld warns on every product that the two paths are missing. They are not Lutty's flags and the package cannot
+    # remove them, so only those two lines are dropped from stderr. Other output and the exit status pass through.
+    exec 3>&1
+    command /usr/bin/xcrun swift "$1" "${lutty_swift_flags[@]}" "${args[@]:1}" 2>&1 1>&3 3>&- |
+        lutty_drop_missing_platform_paths >&2 3>&-
+    return "${PIPESTATUS[0]}"
 )
+
+lutty_drop_missing_platform_paths() {
+    /usr/bin/sed -l -E "\#ld: warning: search path '$lutty_clt/Developer/(Library/Frameworks|usr/lib)' not found\$#d"
+}
 
 lutty_pin_release_toolchain() {
     # Pin the CLT compiler and SDK that produce the release builds.

@@ -1,8 +1,18 @@
 import LuttyCore
 import SwiftUI
 
+/// The clip's transport: Play, the scrub bar, the time and the playback speed. It fills the row up to the frame
+/// actions and the preview's controls at the right (`WorkspaceTray`).
 struct TransportView: View {
     @ObservedObject var workspace: Workspace
+    /// For a narrow column: the time shows the playhead alone and the speed becomes a menu, so the scrub bar and
+    /// the preview's controls keep their room.
+    var compact = false
+
+    /// The Play button's width. With `leadingInset` it centres Play on the tray's edge column
+    /// (`WorkspaceTray.edgeColumnWidth`), above the lanes' and the media selector's hide icons.
+    static let playWidth: CGFloat = 26
+    static let leadingInset = (WorkspaceTray.edgeColumnWidth - playWidth) / 2
 
     var body: some View {
         HStack(spacing: 6) {
@@ -10,26 +20,32 @@ struct TransportView: View {
                    systemImage: workspace.playing ? "pause.fill" : "play.fill", action: workspace.togglePlayback)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
-                .frame(width: 26, height: 26)
+                .frame(width: Self.playWidth, height: 26)
                 .help(workspace.playing ? "Pause" : "Play")
                 .tutorialTarget(.play)
-            TimelineControl(workspace: workspace)
+            TimelineControl(workspace: workspace, minimumWidth: compact ? 44 : 65)
                 .tutorialTarget(.scrub)
                 .sliderReset("Playhead", value: Binding(get: { workspace.playhead },
                     set: { workspace.scrub(to: $0, precise: true) }), to: 0)
-            Text("\(timecode(workspace.playhead)) / \(timecode(workspace.duration))")
+            Text(compact ? timecode(workspace.playhead)
+                 : "\(timecode(workspace.playhead)) / \(timecode(workspace.duration))")
                 .font(.system(size: 11, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .accessibilityLabel("Playhead \(timecode(workspace.playhead)) of \(timecode(workspace.duration))")
-            Divider().frame(height: 16)
-            SpeedControl(speed: $workspace.speed)
-                .sliderReset("Playback Speed", value: $workspace.speed, to: 1)
-                .frame(height: 27)
+            if compact {
+                SpeedMenu(speed: $workspace.speed)
+            } else {
+                Divider().frame(height: 16)
+                SpeedControl(speed: $workspace.speed)
+                    .sliderReset("Playback Speed", value: $workspace.speed, to: 1)
+                    .frame(height: 27)
+            }
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, Self.leadingInset)
+        .padding(.trailing, compact ? 2 : 8)
         .frame(height: PreviewLayout.transportHeight)
     }
 
@@ -41,6 +57,10 @@ struct TransportView: View {
 
 private struct TimelineControl: View {
     @ObservedObject var workspace: Workspace
+    var minimumWidth: CGFloat = 65
+    /// The width the scrub bar asks for when the row chooses how much else to show (`WorkspaceTray`'s
+    /// `ViewThatFits`): the row drops detail before the bar gets shorter than this.
+    static let comfortableWidth: CGFloat = 120
 
     var body: some View {
         GeometryReader { geometry in
@@ -69,7 +89,7 @@ private struct TimelineControl: View {
                 })
 
         }
-        .frame(minWidth: 65, maxWidth: .infinity)
+        .frame(minWidth: minimumWidth, idealWidth: max(minimumWidth, Self.comfortableWidth), maxWidth: .infinity)
         .frame(height: 25)
         .accessibilityLabel("Playhead")
         .accessibilityValue("\(workspace.playhead.formatted(.number.precision(.fractionLength(2)))) seconds")
@@ -83,6 +103,36 @@ private struct TimelineControl: View {
 
     private func seconds(at x: CGFloat, width: CGFloat) -> Double {
         min(1, max(0, (x - 4) / width)) * workspace.duration
+    }
+}
+
+/// The playback speed as a menu of the same rates, for a narrow transport row.
+private struct SpeedMenu: View {
+    @Binding var speed: Double
+
+    var body: some View {
+        let speedText = speed.formatted(.number.precision(.fractionLength(0...2)))
+        Menu {
+            ForEach(PlaybackRates.forward, id: \.self) { rate in
+                let title = rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
+                Button {
+                    speed = rate
+                } label: {
+                    if rate == speed { Label(title, systemImage: "checkmark") } else { Text(title) }
+                }
+            }
+        } label: {
+            Text("\(speedText)×")
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue("\(speedText) times")
+        .help("Playback speed")
     }
 }
 

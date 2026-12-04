@@ -163,8 +163,8 @@ struct CropOverlay: View {
         }
     }
 
-    /// The pointer target around each handle.
-    static let handleSize: CGFloat = 32
+    /// The pointer target around each handle. A constant, so the handles' path builders can read it off the main actor.
+    nonisolated static let handleSize: CGFloat = 32
 
     /// The centre of a handle's pointer target, moved inward where the crop meets the edge of the view so the whole
     /// target stays on the canvas. Otherwise half of it lies under the inspector or the tray when the picture fills the view.

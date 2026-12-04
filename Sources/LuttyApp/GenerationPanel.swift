@@ -36,9 +36,7 @@ struct GenerationPanel: View {
                 GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode),
                                    chooseModels: openModelSettings)
             }
-            Divider()
             accountControls
-            Divider()
             jobControls
         }
         .foregroundStyle(LuttyTheme.primary)
@@ -147,7 +145,7 @@ struct GenerationPanel: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.generation.connectBanner")
     }
@@ -195,7 +193,7 @@ struct GenerationPanel: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
     }
 
     // MARK: Clean Up
@@ -309,8 +307,7 @@ struct GenerationPanel: View {
 
     /// Connection and spending controls.
     private var accountControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Account").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
+        LuttyDisclosure("Account", id: "generation.account") {
             HStack(spacing: 8) {
                 // While disconnected, the banner at the top of the inspector is the one place to connect.
                 if model.hasCredential {
@@ -337,14 +334,7 @@ struct GenerationPanel: View {
         let attention = model.jobs.filter {
             model.waiting.contains($0.id) || [.submitting, .pending, .running, .ready].contains($0.state)
         }
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Jobs").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                LuttyIconButton(title: "Refresh Jobs", systemImage: "arrow.clockwise", showsTitle: true) {
-                    Task { await model.refreshJobs() }
-                }
-            }
+        LuttyDisclosure("Jobs", id: "generation.jobs", detail: attention.isEmpty ? nil : "\(attention.count)") {
             if model.jobs.isEmpty {
                 Text("Generated files and resumable jobs appear here and in the main column.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
@@ -358,6 +348,11 @@ struct GenerationPanel: View {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(attention) { job in jobRow(job) }
                 }
+            }
+        }
+        .accessory {
+            LuttyIconButton(title: "Refresh Jobs", systemImage: "arrow.clockwise") {
+                Task { await model.refreshJobs() }
             }
         }
     }
@@ -395,7 +390,7 @@ struct GenerationPanel: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 7))
+        .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 7) }
     }
 }
 

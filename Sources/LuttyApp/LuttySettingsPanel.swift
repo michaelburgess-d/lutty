@@ -12,22 +12,23 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var id: Self { self }
 
-    var icon: String {
+    /// The short word the section switcher shows: "Keys | UI | Edit | AI".
+    var word: String {
         switch self {
-        case .shortcuts: "keyboard"
-        case .interface: "macwindow"
-        case .editing: "slider.horizontal.3"
-        case .ai: "sparkles"
+        case .shortcuts: "Keys"
+        case .interface: "UI"
+        case .editing: "Edit"
+        case .ai: "AI"
         }
     }
 
-    /// The name the section control reads aloud and shows in its tooltip.
+    /// The full name the section switcher reads aloud and shows in its tooltip.
     var title: String {
         switch self {
         case .shortcuts: "Shortcuts"
-        case .interface: "UI"
+        case .interface: "Interface"
         case .editing: "Editing"
-        case .ai: "AI Models"
+        case .ai: "AI"
         }
     }
 
@@ -81,9 +82,14 @@ struct LuttySettingsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
-                LuttySegments(title: "Settings sections", selection: $section,
-                              choices: SettingsSection.allCases.map { .init($0, $0.title) },
-                              symbol: { $0.icon })
+                // The same words-as-title switcher as a grouped page title, such as "Media | AI".
+                LuttyWordSwitcher(words: SettingsSection.allCases.map { choice in
+                    LuttyWord(choice, title: choice.word, accessibilityTitle: choice.title, detail: choice.detail,
+                              identifier: "lutty.settings.section." + choice.title.lowercased())
+                }, current: section, fit: .pane, currentValue: "Current section") { section = $0 }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Settings sections")
+                    .accessibilityIdentifier("lutty.settings.sections")
                     .paletteAnchor(.settings(section))
                     .paletteScrollContainer(.settingsSections)
                 Text(section.detail)
@@ -216,7 +222,7 @@ struct LuttySettingsPanel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 8))
+                .background { LuttyTheme.optionSurface(selected: false) }
             }
         }
     }
@@ -270,7 +276,7 @@ struct LuttySettingsPanel: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 5))
+                        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -284,15 +290,18 @@ struct LuttySettingsPanel: View {
                     Button("Reset to Default") { resetShortcut(action) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .frame(width: 17, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .menuIndicator(.hidden)
-                .menuStyle(.borderlessButton)
-                .frame(width: 17)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
                 .accessibilityLabel("Shortcut options for \(action.title)")
                 .optionTooltip("Shortcut Options", detail: action.title)
             }
         }
-        .padding(.leading, 19)
         .frame(minHeight: 30)
         .onDisappear {
             if model.recording == action { cancelRecording() }
@@ -431,7 +440,7 @@ struct LuttySettingsPanel: View {
     // MARK: UI
 
     private var interfaceSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             LuttyDisclosure("Appearance", id: "settings.ui.appearance", systemImage: "circle.lefthalf.filled") {
                 appearanceControls
             }
@@ -457,11 +466,10 @@ struct LuttySettingsPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             LuttyPicker("Theme", selection: $settings.appearance,
                         choices: LuttyAppearance.allCases.map { .init($0, $0.title) })
-            .fixedSize()
             HStack(alignment: .top, spacing: 8) {
                 themeSwatch("Canvas", color: LuttyTheme.canvas)
                 themeSwatch("Inspector", color: LuttyTheme.inspector)
-                themeSwatch("Controls", color: LuttyTheme.raised)
+                themeSwatch("Tooltips", color: LuttyTheme.raised)
             }
             Toggle("Tab Artwork", isOn: $settings.showArt)
             LuttyIconButton(title: "Restore Appearance Defaults", systemImage: "arrow.counterclockwise", showsTitle: true) {
@@ -477,13 +485,12 @@ struct LuttySettingsPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             LuttyPicker("Media selector", selection: layoutPreferences.selector,
                         choices: SelectorSize.allCases.map { .init($0, MediaSelector.title($0)) })
-            .fixedSize()
             if layoutPreferences.wrappedValue.selector == .grid {
-                Slider(value: layoutPreferences.gridFraction, in: LayoutPreferences.gridFractionRange, step: 0.05) {
-                    Text("Grid share")
-                } minimumValueLabel: { Text("20%") } maximumValueLabel: { Text("80%") }
-                .accessibilityValue(layoutPreferences.wrappedValue.gridFraction.formatted(.percent.precision(.fractionLength(0))))
-                .sliderReset("Grid Share", value: layoutPreferences.gridFraction, to: LayoutPreferences.defaultGridFraction)
+                LuttySlider(title: "Grid share", value: layoutPreferences.gridFraction,
+                            range: LayoutPreferences.gridFractionRange, step: 0.05,
+                            readout: layoutPreferences.wrappedValue.gridFraction
+                                .formatted(.percent.precision(.fractionLength(0))),
+                            resetTo: LayoutPreferences.defaultGridFraction)
                 Text("The grid takes " + layoutPreferences.wrappedValue.gridFraction.formatted(.percent.precision(.fractionLength(0)))
                      + " of the column. The preview keeps at least 120 points.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
@@ -491,16 +498,14 @@ struct LuttySettingsPanel: View {
             }
             Toggle("Timeline Lanes", isOn: layoutPreferences.lanes)
             Toggle("Inspector", isOn: layoutPreferences.inspector)
-            Text("Hiding the inspector hides these settings too. Bring it back with the button at the top of the "
-                 + "rail, View ▸ Show Inspector or \(shortcutHint(.toggleInspector)).")
+            Text("Hiding the inspector hides these settings too. Bring it back with Expand Preview below the "
+                 + "preview, View ▸ Show Inspector or \(shortcutHint(.toggleInspector)).")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             LuttyPicker("Preview", selection: layoutPreferences.arrangement,
                         choices: [.init(.single, "Single"), .init(.multi, "Multi")])
-            .fixedSize()
             LuttyPicker("Cells per page", selection: layoutPreferences.multiPerPage,
                         choices: LayoutPreferences.multiPerPageChoices.map { .init($0, "\($0)") })
-            .fixedSize()
             ForEach(PreviewOverlay.allCases, id: \.self) { overlay in
                 overlayRow(overlay)
             }
@@ -556,27 +561,18 @@ struct LuttySettingsPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             LuttyPicker("Tooltips", selection: $settings.tooltips.visibility,
                         choices: TooltipPreferences.Visibility.allCases.map { .init($0, $0.title) })
-            .fixedSize()
-            Slider(value: $settings.tooltips.delay, in: 0...2, step: 0.1) {
-                Text("Hover delay")
-            } minimumValueLabel: { Text("0 s") } maximumValueLabel: { Text("2 s") }
-            .accessibilityValue(settings.tooltips.delay.formatted(.number.precision(.fractionLength(1))))
-            .sliderReset("Tooltip Hover Delay", value: $settings.tooltips.delay, to: TooltipPreferences().delay)
-            Text(settings.tooltips.delay.formatted(.number.precision(.fractionLength(1))) + " seconds")
-                .foregroundStyle(LuttyTheme.secondary)
+            LuttySlider(title: "Hover delay", value: $settings.tooltips.delay, range: 0...2, step: 0.1,
+                        readout: Self.seconds(settings.tooltips.delay), resetTo: TooltipPreferences().delay,
+                        accessibilityTitle: "Tooltip Hover Delay")
             if settings.tooltips.visibility == .timed {
-                Slider(value: $settings.tooltips.duration, in: 0.5...5, step: 0.1) {
-                    Text("Time before fading")
-                } minimumValueLabel: { Text("0.5 s") } maximumValueLabel: { Text("5 s") }
-                .accessibilityValue(settings.tooltips.duration.formatted(.number.precision(.fractionLength(1))))
-                .sliderReset("Tooltip Display Time", value: $settings.tooltips.duration, to: TooltipPreferences().duration)
-                Text(settings.tooltips.duration.formatted(.number.precision(.fractionLength(1))) + " seconds")
-                    .foregroundStyle(LuttyTheme.secondary)
+                LuttySlider(title: "Time before fading", value: $settings.tooltips.duration, range: 0.5...5, step: 0.1,
+                            readout: Self.seconds(settings.tooltips.duration), resetTo: TooltipPreferences().duration,
+                            accessibilityTitle: "Tooltip Display Time")
             }
             HStack(spacing: 8) {
                 Label("Hover to preview", systemImage: "cursorarrow")
                     .padding(7)
-                    .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 5))
+                    .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
                     .optionTooltip("Tooltip Preview", detail: "This uses the current timing and appearance.")
                 Spacer(minLength: 0)
                 LuttyIconButton(title: "Restore Tooltip Defaults", systemImage: "arrow.counterclockwise") {
@@ -586,23 +582,21 @@ struct LuttySettingsPanel: View {
         }
     }
 
+    private static func seconds(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(1))) + " s"
+    }
+
     // MARK: Editing
 
     private var editingSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             LuttyDisclosure("Enhance", id: "settings.editing.enhance", systemImage: "wand.and.rays") {
                 EnhanceSettings()
             }
             LuttyDisclosure("Styles", id: "settings.editing.styles", systemImage: Page.looks.icon) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Slider(value: $settings.stylePreviewDelay, in: 0...2, step: 0.1) {
-                        Text("Style preview delay")
-                    } minimumValueLabel: { Text("0 s") } maximumValueLabel: { Text("2 s") }
-                    .sliderReset("Style Preview Delay", value: $settings.stylePreviewDelay,
-                                 to: LuttySettings.defaultStylePreviewDelay)
-                    Text(settings.stylePreviewDelay.formatted(.number.precision(.fractionLength(1))) + " seconds")
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
+                LuttySlider(title: "Style preview delay", value: $settings.stylePreviewDelay, range: 0...2, step: 0.1,
+                            readout: Self.seconds(settings.stylePreviewDelay),
+                            resetTo: LuttySettings.defaultStylePreviewDelay)
             }
             LuttyDisclosure("My Auto", id: "settings.editing.myAuto", systemImage: "wand.and.stars") {
                 PersonalAutoSettings(showsTitle: false)

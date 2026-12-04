@@ -5,12 +5,15 @@ struct PreviewFullscreenButton: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        LuttyIconButton(title: workspace.previewFullscreen ? "Exit Full Screen" : "Full Screen Preview",
-                        systemImage: workspace.previewFullscreen ? "arrow.down.right.and.arrow.up.left" :
-                            "arrow.up.left.and.arrow.down.right",
-                        detail: "Hide the media browser and inspector. Press Escape to return.",
-                        action: workspace.togglePreviewFullscreen)
+        let full = workspace.previewFullscreen
+        // A plain icon, like the other controls below the preview (`PreviewControls`).
+        TrayIconButton(title: full ? "Exit Full Screen" : "Full Screen Preview",
+                       systemImage: full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                       detail: full ? "Show the media selector, inspector and rail again. Escape does the same."
+                           : "Hide the media selector, inspector and rail. Press Escape to return.",
+                       active: full, action: workspace.togglePreviewFullscreen)
             .disabled(workspace.selection == nil)
+            .accessibilityIdentifier("lutty.stage.fullscreen")
     }
 }
 

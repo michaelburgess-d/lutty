@@ -29,11 +29,20 @@ struct BatchPanel: View {
     }
 
     var body: some View {
-        selectionSection
-        Divider()
-        applySection
-        Divider()
-        exportSection
+        LuttyDisclosure("Selection", id: "batch.selection") { selectionSection }
+        // A tutorial step on a control inside a section holds that section open.
+        LuttyDisclosure("Apply", id: "batch.apply", revealed: expects { step in
+            if case .applyKind = step { return true }
+            return step == .apply
+        }) { applySection }
+        LuttyDisclosure("Export", id: "batch.export", revealed: expects { step in
+            if case .batchPreset = step { return true }
+            return step == .batchExport
+        }) { exportSection }
+    }
+
+    private func expects(_ matches: (TutorialTarget) -> Bool) -> Bool {
+        tutorials.expected.map(matches) ?? false
     }
 
     private var count: Int { workspace.batchSelection.count }
@@ -41,10 +50,6 @@ struct BatchPanel: View {
     /// The selection in library order, hidden files included.
     private var targets: [URL] {
         LibrarySelection.ordered(workspace.batchSelection, shown: workspace.visibleMedia, library: workspace.media)
-    }
-
-    private func header(_ title: String) -> some View {
-        Text(title).font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
     }
 
     private func note(_ text: String) -> some View {
@@ -56,7 +61,6 @@ struct BatchPanel: View {
     // MARK: Selection
 
     @ViewBuilder private var selectionSection: some View {
-        header("Selection")
         let shown = workspace.visibleMedia.count
         let hidden = workspace.hiddenSelectionCount
         Text("\(count) selected · \(shown) shown")
@@ -125,7 +129,6 @@ struct BatchPanel: View {
     // MARK: Apply
 
     @ViewBuilder private var applySection: some View {
-        header("Apply")
         // Every click reports its kind to the tutorial, so choosing the kind already shown still counts.
         LuttySegments(title: "What", selection: Binding(get: { workspace.batchApplyKind }, set: { kind in
                           workspace.batchApplyKind = kind
@@ -295,7 +298,6 @@ struct BatchPanel: View {
     // MARK: Export
 
     @ViewBuilder private var exportSection: some View {
-        header("Export")
         // Every choice reports its preset to the tutorial, so choosing the preset already shown still counts.
         LuttyPicker("Preset", selection: Binding(get: { workspace.batchTarget }, set: { target in
                         workspace.batchTarget = target

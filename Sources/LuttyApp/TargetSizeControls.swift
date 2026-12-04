@@ -9,16 +9,17 @@ struct TargetSizeControls: View {
     var body: some View {
         Toggle("Fit to Target Size", isOn: $budget.enabled)
         if budget.enabled {
-            HStack {
-                Text("Target Size")
-                Spacer()
-                TextField("Target Size", text: $budget.megabytes)
-                    .labelsHidden()
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 86)
-                    .accessibilityLabel("Target size in megabytes")
-                Text("MB")
-                    .foregroundStyle(.secondary)
+            LuttyFormRow("Target Size", field: true) {
+                // The field and its unit fill the same column as the pickers around it.
+                HStack(spacing: 6) {
+                    TextField("Target Size", text: $budget.megabytes)
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityLabel("Target size in megabytes")
+                    Text("MB")
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                .frame(width: LuttyTheme.formFieldWidth)
             }
             if budget.targetBytes == nil {
                 Text("Enter a size of at least 0.004096 MB.")
@@ -31,17 +32,17 @@ struct TargetSizeControls: View {
                         .foregroundStyle(loss == .severe || loss == .extreme ? Color.orange : .secondary)
                     let ratioText = ratio < 0.1 ? "<0.1:1" :
                         "\(ratio.formatted(.number.precision(.fractionLength(0...1)))):1"
-                    LabeledContent("Source-to-target ratio", value: ratioText)
+                    LuttyValueRow("Source-to-target ratio", value: ratioText)
                     if let videoBitrate = plan.videoBitrate, let fps = plan.framesPerSecond {
-                        LabeledContent("Video",
+                        LuttyValueRow("Video",
                             value: "\(plan.codec.uppercased()) · \(fps.formatted(.number.precision(.fractionLength(0...2)))) fps")
-                        LabeledContent("Video bitrate",
+                        LuttyValueRow("Video bitrate",
                             value: "\((Double(videoBitrate) / 1000).formatted(.number.precision(.fractionLength(0)))) kbps")
                     } else {
-                        LabeledContent("Format", value: "JPEG")
+                        LuttyValueRow("Format", value: "JPEG")
                     }
                     if isVideo {
-                        LabeledContent("Planned audio", value: audioDescription(plan))
+                        LuttyValueRow("Planned audio", value: audioDescription(plan))
                     }
                 }
                 .font(LuttyTheme.secondaryFont)

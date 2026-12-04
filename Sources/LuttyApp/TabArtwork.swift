@@ -1,46 +1,81 @@
 import AppKit
 import ImageIO
+import LuttyCore
 import SwiftUI
 
-/// The inspector's one-row header: the tab's title on the left and, when Tab Artwork is on, its art on the right.
-/// Every tab uses this same row at the same height, so the title never moves when switching tabs and the pane's
-/// content always starts at the same place. A grouped page's title is the group itself ("Media | AI"), whose
-/// words open its pages. The title keeps its full size; the art gives way when the title needs the room.
+/// The inspector's header: the Lutty wordmark over the tab's title on the left and, when Tab Artwork is on, the
+/// tab's art on the right at the header's full height. Every tab uses this same layout at the same height, so the
+/// title never moves when switching tabs and the pane's content always starts at the same place. A grouped page's
+/// title is the group itself ("Media | AI"), whose words open its pages. The title keeps its full size; the art
+/// gives way when the title needs the room.
 struct LuttyPaneMasthead: View {
-    static let height: CGFloat = 34
+    /// One and a half times the earlier one-row header, with the padding `LuttyWorkspaceSplit` adds around it.
+    static let height: CGFloat = 60
+    /// Padding above and below the header. The art reaches most of the way into it.
+    static let verticalPadding: CGFloat = 10
+    private static let wordmarkSize = CGSize(width: 84, height: 28)
+    private static let titleHeight: CGFloat = 28
+    private static let artBleed: CGFloat = 8
+    private static let artWidth: CGFloat = 124
 
     let title: String
     let page: Page
     @EnvironmentObject private var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
 
+    private static let wordmark = Bundle.main.url(forResource: "LuttyWordmark", withExtension: "png")
+        .flatMap(NSImage.init(contentsOf:))
+
     var body: some View {
         let sections = page.sectionPages
         HStack(alignment: .center, spacing: 10) {
-            Group {
-                if sections.isEmpty {
-                    Text(title)
-                        .font(LuttyTheme.titleFont)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .accessibilityAddTraits(.isHeader)
-                } else {
-                    sectionTitle(sections)
+            VStack(alignment: .leading, spacing: Self.height - Self.wordmarkSize.height - Self.titleHeight) {
+                wordmarkView
+                Group {
+                    if sections.isEmpty {
+                        Text(title)
+                            .font(LuttyTheme.titleFont)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .accessibilityAddTraits(.isHeader)
+                    } else {
+                        sectionTitle(sections)
+                    }
                 }
+                .frame(height: Self.titleHeight, alignment: .leading)
             }
             .layoutPriority(1)
-            Spacer(minLength: 0)
             if settings.showArt {
-                TabArtwork(page: page).frame(minWidth: 0, maxWidth: 92)
+                // The art is taller than the row by the bleed on each side, which the row's padding absorbs. It
+                // takes all the width the title leaves, up to its full size, at the trailing edge.
+                TabArtwork(page: page)
+                    .frame(minWidth: 0, maxWidth: Self.artWidth)
+                    .frame(height: Self.height + 2 * Self.artBleed)
+                    .padding(.vertical, -Self.artBleed)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+            } else {
+                Spacer(minLength: 0)
             }
         }
         .frame(height: Self.height)
     }
 
+    private var wordmarkView: some View {
+        Group {
+            if let wordmark = Self.wordmark {
+                Image(nsImage: wordmark).resizable().scaledToFit()
+            } else {
+                Text("Lutty").font(.custom("SnellRoundhand", size: 22)).lineLimit(1)
+            }
+        }
+        .frame(width: Self.wordmarkSize.width, height: Self.wordmarkSize.height, alignment: .leading)
+        .accessibilityHidden(true)
+    }
+
     /// Type size, width and word gap for a grouped title, widest first. Both groups fit at the normal title size:
     /// "Batch | Workflows" lays out well inside the 304pt a 340pt pane leaves. Later entries are a safety net only.
-    private static let titleFits: [SectionTitleFit] = [
-        .init(size: 23, width: .standard, gap: 8), .init(size: 20, width: .standard, gap: 7),
+    private static let titleFits: [LuttyWordFit] = [
+        .title, .init(size: 20, width: .standard, gap: 7),
         .init(size: 17, width: .standard, gap: 6), .init(size: 17, width: .condensed, gap: 5),
     ]
 
@@ -60,45 +95,93 @@ struct LuttyPaneMasthead: View {
         .accessibilityIdentifier("lutty.sections." + page.railPage.automationName)
     }
 
-    private func sectionTitle(_ sections: [Page], fit: SectionTitleFit) -> some View {
+    private func sectionTitle(_ sections: [Page], fit: LuttyWordFit) -> some View {
+        LuttyWordSwitcher(words: sections.map { section in
+            LuttyWord(section, title: section.sectionTitle, accessibilityTitle: section.accessibilityTitle,
+                      detail: section.detail, shortcut: section.shortcut,
+                      identifier: "lutty.section." + section.automationName)
+        }, current: page, fit: fit, currentValue: "Current page") { section in
+            guard workspace.page != section else { return }
+            workspace.page = section
+            workspace.tutorials.perform(.tab(section))
+        }
+    }
+}
+
+/// One word of a `LuttyWordSwitcher`: what it shows, reads aloud and opens.
+struct LuttyWord<Value: Hashable>: Identifiable {
+    let id: Value
+    let title: String
+    let accessibilityTitle: String
+    let detail: String
+    var shortcut: ShortcutAction?
+    let identifier: String
+
+    init(_ id: Value, title: String, accessibilityTitle: String? = nil, detail: String,
+         shortcut: ShortcutAction? = nil, identifier: String) {
+        self.id = id
+        self.title = title
+        self.accessibilityTitle = accessibilityTitle ?? title
+        self.detail = detail
+        self.shortcut = shortcut
+        self.identifier = identifier
+    }
+}
+
+/// Type size, width and word gap for a `LuttyWordSwitcher`.
+struct LuttyWordFit: Hashable {
+    let size: CGFloat
+    let width: Font.Width
+    let gap: CGFloat
+
+    /// A grouped page title, at the pane title's size.
+    static let title = LuttyWordFit(size: 23, width: .standard, gap: 8)
+    /// A switcher inside a pane, one step below its title.
+    static let pane = LuttyWordFit(size: 18, width: .standard, gap: 7)
+}
+
+/// Choices written as plain words with light "|" separators, such as "Media | AI" or "Keys | UI | Edit | AI". Each
+/// word is a button that reads as title text: no background, border or pill. Every word keeps the same weight, so
+/// the row does not shift as the choice changes. The current word is the brightest and the others are dimmer. The
+/// grouped page titles and the Settings sections both use it.
+struct LuttyWordSwitcher<Value: Hashable>: View {
+    let words: [LuttyWord<Value>]
+    let current: Value
+    var fit = LuttyWordFit.title
+    /// What VoiceOver reads as the current word's value.
+    var currentValue = "Current"
+    let select: (Value) -> Void
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-            ForEach(sections, id: \.self) { section in
-                if section != sections.first {
+            ForEach(words) { word in
+                if word.id != words.first?.id {
                     Text("|")
                         .font(.system(size: fit.size, weight: .light).width(fit.width))
                         .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
                         .accessibilityHidden(true)
                 }
-                SectionTitleWord(section: section, current: section == page, fit: fit) {
-                    guard workspace.page != section else { return }
-                    workspace.page = section
-                    workspace.tutorials.perform(.tab(section))
+                LuttySwitcherWord(word: word, current: word.id == current, fit: fit, currentValue: currentValue) {
+                    select(word.id)
                 }
             }
         }
         .fixedSize()
         // Each word's click area reaches the separators and 5pt above and below the text. The outer edge of that
-        // area is taken back here, so the title still starts at the pane inset and keeps its text height.
+        // area is taken back here, so the row still starts at the pane inset and keeps its text height.
         .padding(.horizontal, -fit.gap)
-        .padding(.vertical, -SectionTitleWord.reach)
+        .padding(.vertical, -LuttySwitcherWord<Value>.reach)
     }
 }
 
-private struct SectionTitleFit: Hashable {
-    let size: CGFloat
-    let width: Font.Width
-    let gap: CGFloat
-}
+/// One word of a switcher. The pointer shows the word's tooltip; there is no hover state.
+private struct LuttySwitcherWord<Value: Hashable>: View {
+    static var reach: CGFloat { 5 }
 
-/// One word of a grouped page title. It is a button, but reads as title text: no background, border or pill.
-/// Every word keeps the same weight, so the title does not shift as the current page changes. The current word is
-/// the brightest and the others are dimmer. The pointer shows each word's tooltip; there is no hover state.
-private struct SectionTitleWord: View {
-    static let reach: CGFloat = 5
-
-    let section: Page
+    let word: LuttyWord<Value>
     let current: Bool
-    let fit: SectionTitleFit
+    let fit: LuttyWordFit
+    let currentValue: String
     let open: () -> Void
 
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
@@ -107,7 +190,7 @@ private struct SectionTitleWord: View {
     var body: some View {
         let emphasise = differentiateWithoutColor || contrast == .increased
         Button(action: open) {
-            Text(section.sectionTitle)
+            Text(word.title)
                 .font(.system(size: fit.size, weight: .semibold).width(fit.width))
                 .underline(current && emphasise)
                 .foregroundStyle(current ? LuttyTheme.primary
@@ -118,11 +201,11 @@ private struct SectionTitleWord: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .optionTooltip(section.sectionTitle, detail: section.detail, action: section.shortcut)
-        .accessibilityLabel(section.accessibilityTitle)
-        .accessibilityValue(current ? "Current page" : "")
+        .optionTooltip(word.title, detail: word.detail, action: word.shortcut)
+        .accessibilityLabel(word.accessibilityTitle)
+        .accessibilityValue(current ? currentValue : "")
         .accessibilityAddTraits(current ? [.isSelected, .isHeader] : [])
-        .accessibilityIdentifier("lutty.section." + section.automationName)
+        .accessibilityIdentifier(word.identifier)
     }
 }
 
@@ -136,14 +219,19 @@ struct TabArtwork: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .trailing) {
             if let loaded = artwork.loaded, loaded.page == page {
+                // The art is faint line work. Drawing it twice strengthens its lines without changing its colours.
                 Image(decorative: loaded.image, scale: 1)
                     .resizable()
                     .scaledToFit()
+                Image(decorative: loaded.image, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .opacity(0.8)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         .accessibilityHidden(true)
         .allowsHitTesting(false)
         .task(id: page) {

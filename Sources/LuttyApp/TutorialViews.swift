@@ -135,29 +135,30 @@ struct TutorialPanel: View {
                 }
             }
         } inspector: {
-            Text("Choose a tutorial").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
-                ForEach(TutorialGuide.allCases) { guide in
-                    Button {
-                        OptionTooltips.dismissAll()
-                        workspace.beginTutorial(guide)
-                    } label: {
-                        VStack(spacing: 5) {
-                            Image(systemName: guide.symbol)
-                                .font(.system(size: 22, weight: .medium))
-                                .foregroundStyle(LuttyTheme.accent)
-                            LuttyOptionLabel(title: guide.title, subtitle: guide.subtitle)
+            LuttyDisclosure("Choose a tutorial", id: "help.tutorials") {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+                    ForEach(TutorialGuide.allCases) { guide in
+                        Button {
+                            OptionTooltips.dismissAll()
+                            workspace.beginTutorial(guide)
+                        } label: {
+                            VStack(spacing: 5) {
+                                Image(systemName: guide.symbol)
+                                    .font(.system(size: 22, weight: .medium))
+                                    .foregroundStyle(LuttyTheme.accent)
+                                LuttyOptionLabel(title: guide.title, subtitle: guide.subtitle)
+                            }
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 94)
+                            .background { LuttyTheme.optionSurface(selected: tutorials.run?.guide == guide) }
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 6)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 94)
-                        .background { LuttyTheme.optionSurface(selected: tutorials.run?.guide == guide) }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .optionTooltip(guide.title, detail: "\(guide.steps.count) steps · \(guide.subtitle)")
+                        .accessibilityLabel(guide.title)
+                        .accessibilityHint(guide.subtitle)
                     }
-                    .buttonStyle(.plain)
-                    .optionTooltip(guide.title, detail: "\(guide.steps.count) steps · \(guide.subtitle)")
-                    .accessibilityLabel(guide.title)
-                    .accessibilityHint(guide.subtitle)
                 }
             }
         }

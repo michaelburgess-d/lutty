@@ -59,7 +59,7 @@ struct LuttyApp: App {
                 // The media selector's size: Hidden, Strip, Rows or Grid, plus the cycle and hide shortcuts' commands.
                 MediaSelectorCommands(workspace: workspace)
                 Divider()
-                // Inspector, timeline lanes, Single | Multi, preview overlays and Reset Layout (PreviewOverlays.swift).
+                // Inspector, timeline lanes, Single | Multi, the Info overlay and Reset Layout (PreviewOverlays.swift).
                 LayoutCommands(workspace: workspace)
             }
             CommandGroup(replacing: .help) {

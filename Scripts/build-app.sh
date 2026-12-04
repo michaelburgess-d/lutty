@@ -118,6 +118,11 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+# The linker signs the executable ad hoc and an earlier run leaves its bundle signature. Clear both, so signing
+# starts from an unsigned bundle instead of reporting that it replaced a signature.
+rm -rf "$bundle/Contents/_CodeSignature"
+/usr/bin/codesign --remove-signature "$bundle/Contents/MacOS/Lutty"
 codesign --force --sign - "$bundle"
+codesign --verify --strict "$bundle"
 touch "$bundle"
 printf '%s\n' "$bundle"

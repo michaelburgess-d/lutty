@@ -22,7 +22,7 @@ struct StylesPanel: View {
         // Style Layers comes first and stays short: its rows, then the selected layer's settings only when opened
         // or while painting. The stack, its order and any brush layer stay in view at 1280x820 and in compact
         // windows while the library below is browsed or a layer is painted.
-        InspectorSection(title: "Style Layers", symbol: "square.3.layers.3d", expanded: Binding(
+        LuttyDisclosure("Style Layers", id: "styles.layers", systemImage: "square.3.layers.3d", expanded: Binding(
             get: { showLayers || workspace.styleBrush.enabled },
             set: { showLayers = $0 }
         )) {
@@ -35,7 +35,7 @@ struct StylesPanel: View {
                 .disabled(workspace.selection == nil)
         }
 
-        InspectorSection(title: "Style Library", symbol: "camera.filters", expanded: Binding(
+        LuttyDisclosure("Style Library", id: "styles.library", systemImage: "camera.filters", expanded: Binding(
             get: { tutorialStyle != nil || showPresets },
             set: { showPresets = $0 }
         )) {
@@ -91,7 +91,8 @@ struct StylesPanel: View {
             DispatchQueue.main.async { searchFocused = true }
         }
 
-        InspectorSection(title: "Style Controls", symbol: "slider.horizontal.3", expanded: $showControls) {
+        LuttyDisclosure("Style Controls", id: "styles.controls", systemImage: "slider.horizontal.3",
+                        expanded: $showControls) {
             HStack(spacing: 8) {
                 autoRow
                 if !showSource { PersonalAutoBadge(workspace: workspace) }
@@ -106,7 +107,7 @@ struct StylesPanel: View {
         // A palette jump opens the section its control sits in before the inspector scrolls to it.
         .onChange(of: paletteJump.request?.id, initial: true) { _, _ in openForPaletteJump() }
 
-        InspectorSection(title: "Source & Recipes", symbol: "gearshape.2", expanded: $showSource) {
+        LuttyDisclosure("Source & Recipes", id: "styles.source", systemImage: "gearshape.2", expanded: $showSource) {
             if workspace.isRawStill {
                 LuttyPicker("RAW Rendering", selection: $workspace.grade.input,
                             choices: [.init(.display, "Camera"), .init(.cameraRaw, "Lutty Scene")])
@@ -134,17 +135,17 @@ struct StylesPanel: View {
                     }
                 }
             }
-            HStack {
-                LuttyPicker("Source Auto", selection: Binding(get: { workspace.grade.autoMode },
-                                                              set: { workspace.setSourceAutoMode($0) }),
-                            choices: AutoMode.allCases.map { .init($0, $0.title) })
-                    .optionTooltip("Source Auto", detail: "Normalize the source's exposure and white balance before "
-                        + "the Style Controls. Style Controls Auto sets editable slider values instead.")
-                    .paletteTarget(.sourceAuto)
-                if workspace.currentFolder != nil {
-                    LuttyIconButton(title: "Use Settings for New Media", systemImage: "folder.badge.gearshape",
-                                    action: workspace.saveFolderDefaults)
-                }
+            // On its own row, so its value lines up with the pickers above it.
+            LuttyPicker("Source Auto", selection: Binding(get: { workspace.grade.autoMode },
+                                                          set: { workspace.setSourceAutoMode($0) }),
+                        choices: AutoMode.allCases.map { .init($0, $0.title) })
+                .optionTooltip("Source Auto", detail: "Normalize the source's exposure and white balance before "
+                    + "the Style Controls. Style Controls Auto sets editable slider values instead.")
+                .paletteTarget(.sourceAuto)
+            if workspace.currentFolder != nil {
+                LuttyIconButton(title: "Use Settings for New Media", systemImage: "folder.badge.gearshape",
+                                detail: "Use these source settings for media added to this folder later.",
+                                showsTitle: true, action: workspace.saveFolderDefaults)
             }
             PersonalAutoControls(workspace: workspace)
                 .paletteTarget(.personalAuto)
@@ -220,7 +221,7 @@ struct StylesPanel: View {
     private var autoNotes: some View {
         if let report = currentReport, !report.notes.isEmpty {
             LuttyDisclosure("Why Auto Chose These Values", id: "styles.autoNotes",
-                            detail: report.estimate.method.title, defaultExpanded: false) {
+                            detail: report.estimate.method.title, level: .group, defaultExpanded: false) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(report.notes, id: \.control) { note in
                         Text("\(note.control.title) \(Self.format(note)): \(note.reason)")

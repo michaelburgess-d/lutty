@@ -303,7 +303,7 @@ struct TextOverlayEditor: View {
             ColorPicker("Text color", selection: colorBinding(overlay, \.color), supportsOpacity: false)
             editSlider("Horizontal", value: position(overlay, axis: \.x), in: 0...1, defaultValue: defaults.position.x)
             editSlider("Vertical", value: position(overlay, axis: \.y), in: 0...1, defaultValue: defaults.position.y)
-            LuttyDisclosure("Canvas Scale", id: "text.canvasScale", defaultExpanded: false) {
+            LuttyDisclosure("Canvas Scale", id: "text.canvasScale", level: .group, defaultExpanded: false) {
                 VStack(alignment: .leading, spacing: 8) {
                     editSlider("Width", value: axisScale(overlay, key: \.scaleX), in: TextOverlay.canvasScaleRange,
                                defaultValue: 1)

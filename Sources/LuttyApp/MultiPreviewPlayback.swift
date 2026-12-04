@@ -32,7 +32,7 @@ extension Workspace {
                                        currentIsSelected: currentIsSelected)
     }
 
-    /// Why Multi, chosen, shows Single: the note under the Controls overlay's Single | Multi.
+    /// Why Multi, chosen, shows Single: the note in the preview's controls row, and the Multi icon's tooltip.
     var multiPreviewSingleReason: String {
         if batchSelection.count < 2 { return "Select two or more files for Multi" }
         if page == .picture && selection != nil { return "Picture edits one file at a time" }

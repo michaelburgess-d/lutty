@@ -10,6 +10,14 @@ struct AutomationPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var automation: AutomationWorkspace
     let paneWidth: CGFloat
+    @ObservedObject private var tutorials: GuidedTutorials
+
+    init(workspace: Workspace, automation: AutomationWorkspace, paneWidth: CGFloat) {
+        self.workspace = workspace
+        self.automation = automation
+        self.paneWidth = paneWidth
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
 
     var body: some View {
         LuttyWorkspaceSplit(width: paneWidth, page: .automation) {
@@ -21,13 +29,11 @@ struct AutomationPanel: View {
                 WorkflowRunResults(automation: automation)
             }
         } inspector: {
-            library
-            Divider()
-            recording
-            Divider()
-            saving
-            Divider()
-            runControls
+            // A tutorial step on a control inside a section holds that section open.
+            LuttyDisclosure("Library", id: "workflows.library") { library }
+            LuttyDisclosure("Record", id: "workflows.record", revealed: tutorials.expected == .record) { recording }
+            LuttyDisclosure("Save", id: "workflows.save", revealed: tutorials.expected == .saveWorkflow) { saving }
+            LuttyDisclosure("Run", id: "workflows.run", revealed: tutorials.expected == .runWorkflow) { runControls }
         }
         .foregroundStyle(LuttyTheme.primary)
     }
@@ -47,7 +53,7 @@ struct AutomationPanel: View {
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(LuttyTheme.raised, in: Capsule())
+                        .background { Capsule().strokeBorder(LuttyTheme.divider) }
                 }
                 if automation.processingSteps || automation.saving { ProgressView().controlSize(.small) }
             }
@@ -214,7 +220,6 @@ struct AutomationPanel: View {
     // Library: the saved workflows, New and Import.
 
     @ViewBuilder private var library: some View {
-        inspectorHeading("Library")
         if !automation.loaded {
             ProgressView("Loading workflows…").controlSize(.small)
         } else {
@@ -298,7 +303,6 @@ struct AutomationPanel: View {
     private var canRecordFile: Bool { workspace.selection != nil && automation.canEdit && !automation.running }
 
     @ViewBuilder private var recording: some View {
-        inspectorHeading("Record")
         if isRecording {
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Pause Recording", systemImage: "pause.fill",
@@ -342,7 +346,6 @@ struct AutomationPanel: View {
     // Save: Save, with Export, Revert and Remove under Manage.
 
     @ViewBuilder private var saving: some View {
-        inspectorHeading("Save")
         HStack(spacing: 8) {
             LuttyIconButton(title: "Save", systemImage: "checkmark", detail: "Save this workflow to the library.",
                             prominent: true, showsTitle: true, action: workspace.saveWorkflow)
@@ -375,7 +378,6 @@ struct AutomationPanel: View {
     // Run: Preview and Apply on the current file, the selection or the Unify reel, and Use in Batch.
 
     @ViewBuilder private var runControls: some View {
-        inspectorHeading("Run")
         HStack(spacing: 8) {
             runMenu("Preview Workflow", symbol: "eye", purpose: .preview,
                     detail: "Check which files this workflow can run on: the current file, the selected files or the "
@@ -445,8 +447,11 @@ struct AutomationPanel: View {
             .padding(.horizontal, 8)
             .frame(minHeight: 32)
             .background { LuttyTheme.optionSurface(selected: prominent) }
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
+        // The button menu style with the plain button style draws the label as given.
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel(title)
@@ -476,10 +481,6 @@ struct AutomationPanel: View {
         if savedDraftID == nil || automation.unsaved { return "Save this workflow to use it in Batch." }
         if automation.running { return "Wait for the running workflow to finish." }
         return nil
-    }
-
-    private func inspectorHeading(_ title: String) -> some View {
-        Text(title).font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
     }
 
     private func note(_ text: String) -> some View {
@@ -570,7 +571,7 @@ struct AutomationRunReport: View {
         }
         if !automation.report.isEmpty {
             LuttyDisclosure("Results", id: "workflows.results", detail: "\(automation.report.count)",
-                            defaultExpanded: false) {
+                            level: .group, defaultExpanded: false) {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(automation.report) { item in
                         HStack {

@@ -163,7 +163,7 @@ final class Workspace: ObservableObject {
     func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
         LuttyCore.PreviewLayout(in: size, preferences: layout, transport: trayTransport, mode: previewMode,
                                 hasFilmstrip: showsTraySelector, hasPhotoStyles: hasPhotoStyles,
-                                hasMoments: hasMomentLane)
+                                hasMoments: hasMomentLane, previewControls: page.surface.showsStage)
     }
 
     /// What the shared tray's transport controls on the current tab.

@@ -66,25 +66,13 @@ struct StyleLayerControls: View {
             }
 
             if let selectedID, let layer = layers.first(where: { $0.id == selectedID }) {
-                Divider()
-                let open = settingsExpanded || brush.enabled
-                Button { settingsExpanded.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: open ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                        Text("Settings for \(layer.name)").lineLimit(1)
-                        Spacer(minLength: 4)
-                    }
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
                 // Painting needs the brush size and mask controls, so they stay open until the brush is off.
-                .disabled(brush.enabled)
-                .accessibilityValue(open ? "Expanded" : "Collapsed")
-                .accessibilityIdentifier("lutty.styleLayers.settings")
-                if open { controls(for: layer) }
+                LuttyDisclosure("Settings for \(layer.name)", id: "styleLayers.settings", level: .group,
+                                expanded: Binding(get: { settingsExpanded || brush.enabled },
+                                                  set: { settingsExpanded = $0 }),
+                                locked: brush.enabled) {
+                    controls(for: layer)
+                }
             }
         }
     }
@@ -111,7 +99,8 @@ struct StyleLayerControls: View {
             // Keyboard focus, Return and Space, and the VoiceOver button and actions are kept.
             HStack(spacing: 6) {
                 Text(layer.name).lineLimit(1)
-                    .foregroundStyle(selected ? Color.accentColor : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                    .foregroundStyle(selected ? LuttyTheme.accent : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
+                    .fontWeight(selected ? .semibold : .regular)
                     .italic(!layer.enabled)
                 Spacer(minLength: 4)
                 if layer.mask.usesBrush {
@@ -126,8 +115,7 @@ struct StyleLayerControls: View {
             .font(LuttyTheme.secondaryFont)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 6).padding(.vertical, 4)
-            .background(selected ? Color.accentColor.opacity(0.15) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 4))
+            .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: 5) } }
             .contentShape(Rectangle())
             .overlay {
                 StyleTilePointer(single: { _ in select(layer.id) }, double: nil)
@@ -174,25 +162,16 @@ struct StyleLayerControls: View {
 
             LuttyPicker("Style", selection: styleBinding(layer), choices: styleChoices(for: layer))
 
-            HStack {
-                Text("Strength")
-                Slider(value: binding(layer, \.strength), in: 0...1, label: { Text("Layer Strength") },
-                       onEditingChanged: onEditingChanged)
-                    .labelsHidden()
-                    .sliderReset("Layer Strength", value: binding(layer, \.strength), to: StyleLayerDecision().strength,
-                                 onReset: { onEditingChanged(false) })
-                Text(layer.strength, format: .percent.precision(.fractionLength(0)))
-                    .monospacedDigit().foregroundStyle(.secondary)
-            }
-            .font(LuttyTheme.secondaryFont)
+            LuttySlider(title: "Strength", value: binding(layer, \.strength), range: 0...1,
+                        readout: layer.strength.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: StyleLayerDecision().strength, accessibilityTitle: "Layer Strength",
+                        onEditingChanged: onEditingChanged)
 
             if layer.styleKey != nil {
-                LuttyDisclosure("Texture", id: "styles.layer.texture", defaultExpanded: false) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        brushSlider("Glow", value: texture(layer, \.glow), range: 0...1)
-                        brushSlider("Halation", value: texture(layer, \.halation), range: 0...1)
-                        brushSlider("Film Grain", value: texture(layer, \.grain), range: 0...1)
-                    }
+                LuttyDisclosure("Texture", id: "styles.layer.texture", level: .group, defaultExpanded: false) {
+                    brushSlider("Glow", value: texture(layer, \.glow), range: 0...1)
+                    brushSlider("Halation", value: texture(layer, \.halation), range: 0...1)
+                    brushSlider("Film Grain", value: texture(layer, \.grain), range: 0...1)
                 }
             }
 
@@ -226,14 +205,9 @@ struct StyleLayerControls: View {
 
     private func brushSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
                              defaultValue: Double = 0) -> some View {
-        HStack {
-            Text(title)
-            Slider(value: value, in: range, label: { Text(title) }, onEditingChanged: onEditingChanged).labelsHidden()
-                .sliderReset(title, value: value, to: defaultValue, onReset: { onEditingChanged(false) })
-            Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
-                .monospacedDigit().foregroundStyle(.secondary)
-        }
-        .font(LuttyTheme.secondaryFont)
+        LuttySlider(title: title, value: value, range: range,
+                    readout: value.wrappedValue.formatted(.percent.precision(.fractionLength(0))),
+                    resetTo: defaultValue, onEditingChanged: onEditingChanged)
     }
 
     private func layerButton(_ title: String, icon: String, detail: String,

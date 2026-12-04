@@ -7,13 +7,16 @@ import SwiftUI
 /// view in the same place, switching between them keeps the Viewer, selection and playhead.
 ///
 /// Batch shows the same full preview as the editing tabs: its files are chosen in the tray's media selector, which
-/// grows into a grid with the library filter in its header (`MediaSelector`). The Media tab's photo style carousel
-/// for stills sits below the canvas. `WorkspaceSurface` lists which tabs use the stage.
+/// grows into a grid with the library filter in its header (`MediaSelector`). Directly below the canvas sit the
+/// preview's controls: in a row drawn here for a still or no media (`PreviewControlsRow`), or at the end of the
+/// tray's transport row for a clip. The Media tab's photo style carousel for stills sits below that row.
+/// `WorkspaceSurface` lists which tabs use the stage.
 @MainActor
 struct WorkspaceStage: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
     @Environment(\.workspaceStyleShelfHeight) private var styleShelfHeight
+    @Environment(\.workspacePreviewControlsHeight) private var controlsRowHeight
 
     var body: some View {
         GeometryReader { geometry in
@@ -22,6 +25,13 @@ struct WorkspaceStage: View {
                 previewCanvas
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityIdentifier("lutty.stage.preview")
+                if controlsRowHeight > 0 {
+                    // A still or no media has no transport row, so the preview's controls get this row instead and
+                    // keep their place below the preview, at its right.
+                    PreviewControlsRow(workspace: workspace)
+                        .frame(height: controlsRowHeight)
+                        .devLabel("PreviewControlsRow")
+                }
                 if styleShelfHeight > 0 {
                     // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
                     PhotoStyleCarousel(workspace: workspace)
@@ -82,8 +92,8 @@ struct WorkspaceStage: View {
                 }
             }
         }
-        // Controls (Single | Multi, Clean Up, Full Screen, Show Media and Multi's pages) and Info, each at the
-        // anchor the person chose. Both hide while cropping, so they never cover the crop's corner handles.
+        // The Info overlay, at the anchor the person chose. It hides while cropping, so it never covers the crop's
+        // corner handles. The preview's controls are below the canvas, not over it.
         .previewOverlays(workspace)
     }
 
@@ -118,7 +128,8 @@ struct WorkspaceStage: View {
                 }
                 if !nothingOpen && workspace.layout.selector == .hidden {
                     LuttyIconButton(title: "Show Media Selector", systemImage: MediaSelector.symbol(.strip),
-                                    detail: "Show the media selector in the tray. Applies on every tab.",
+                                    detail: "Show the media selector in the tray, as Show Media in the status line "
+                                        + "does. Applies on every tab.",
                                     shortcut: .toggleMediaSelector, showsTitle: true) {
                         workspace.layout.selector = .strip
                     }
@@ -138,4 +149,18 @@ struct WorkspaceStage: View {
 
     private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")
         .flatMap(NSImage.init(contentsOf:))
+}
+
+/// Height of the preview's own controls row (`PreviewLayout.controlsRowHeight`): one transport row for a still or
+/// no media on a tab that shows the preview, and 0 for a clip, whose transport row holds the controls.
+/// `WorkspaceView` sets it from the same layout that sizes the tray.
+private struct WorkspacePreviewControlsKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var workspacePreviewControlsHeight: CGFloat {
+        get { self[WorkspacePreviewControlsKey.self] }
+        set { self[WorkspacePreviewControlsKey.self] = newValue }
+    }
 }

@@ -10,7 +10,7 @@ The autos exist but are spread out: Auto colour and tone in Styles, Auto Frame i
 
 ### Where it lives
 
-- **Enhance control.** A labelled **Enhance** button with an arrow in the preview's Controls overlay, on every editing tab (Media, Styles, Picture, Audio, Text and Export). The arrow opens a popover that says what Enhance does and holds the results and step ticks. (Revised 2026-12-04, owner: the earlier Enhance bar at the top of four inspectors moved each tab's title and content and was unclear, so it was removed.)
+- **Enhance control.** A small labelled **Enhance** button with an arrow in the preview controls below the preview, on every editing tab (Media, Styles, Picture, Audio, Text and Export). The arrow opens a popover that says what Enhance does and holds the results and step ticks. (Revised 2026-12-04, owner: the earlier Enhance bar at the top of four inspectors moved each tab's title and content and was unclear, so it was removed.)
 - **Shortcut.** `E`, which is unbound today (`⌘E` is Quick Export).
 - **Batch.** An **Enhance** button for the selection.
 - **Media.** An optional per-folder **Enhance on open** setting, beside the existing folder Auto default.
@@ -72,7 +72,7 @@ The first three exist today and make up stage 1. The others join as their plans 
 | File | Change |
 |---|---|
 | `Sources/LuttyApp/WorkflowActions.swift` | `enhanceCurrent()`, `enhanceSelection()`, chip toggles. |
-| `Sources/LuttyApp/PreviewOverlays.swift` | Mount `EnhanceControl` in the Controls overlay. |
+| `Sources/LuttyApp/PreviewOverlays.swift` | Mount `EnhanceControl` in the preview controls. |
 | `Sources/LuttyApp/BatchPanel.swift` | The Enhance button. |
 | `Sources/LuttyCore/Shortcuts.swift` | `.enhance` with default `E`, scope `.asset`. |
 | `Sources/LuttyApp/LuttySettings.swift`, `LibraryStore.swift` | The step preference; `enhance` on `FolderSettings` for Enhance on open. |

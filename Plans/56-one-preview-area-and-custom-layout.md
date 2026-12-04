@@ -66,7 +66,7 @@ Layout is a **setting, not an edit**. It is not undoable, not recorded by Automa
 
 The tray's selector has four sizes, chosen from a size control at its left edge, the View menu, shortcuts and the CLI:
 
-- **Hidden.** A thin **Show Media** bar with the file count, at the bottom of the tray. A click or the shortcut brings the strip back. (Revised 2026-12-04: Hidden used to draw nothing and put an icon-only Show Media button in the controls overlay, which was too hard to find.)
+- **Hidden.** No selector. **Show Media · N files** at the right of the status line, or the shortcut, brings the strip back. The lanes hide and come back the same way, with **Show Timeline**. (Revised 2026-12-04, owner: first a separate Show Media bar, then moved into the status line so there is one status bar. The selector's size, hide and filter controls are one vertical icon column at its left edge, not a menu.)
 - **Strip.** One row (today's filmstrip).
 - **Rows.** Two compact rows (today's "grid").
 - **Grid.** A vertical grid that takes `gridFraction` of the column. Drag its top edge to resize it. The preview shrinks but keeps at least 120 pt.
@@ -101,7 +101,7 @@ Multi is a view. It changes no edits and records nothing in Automation.
 
 Overlays are preview chrome, not content:
 
-- **Controls:** Single | Multi, Enhance ([plan 90](90-one-press-enhance.md)), Clean Up, Full Screen and Multi paging. The default anchor is top trailing.
+- **Controls:** no longer an overlay (owner, 2026-12-04). Single | Multi, Enhance ([plan 90](90-one-press-enhance.md)), Clean Up, Expand Preview (the inspector toggle, moved off the rail) and Full Screen sit as plain icons in a row below the preview, on the right: in a clip's transport row, or in their own 34 pt row.
 - **Info:** the current file's name, size, time code and style. Hidden by default.
 
 Text overlays and crop handles are edits and are not affected. Scopes ([plan 60](60-scopes.md)) will join this list.

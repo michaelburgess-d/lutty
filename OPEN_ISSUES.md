@@ -229,25 +229,49 @@ A read-only review found ten issues, and nine were fixed. The tenth, a repeated 
 - Media's inspector catalogue still duplicates the selector grid. Removing it waits for the grid to group by day, event and camera.
 - For the Unify thread: Unify's browser lost its own search and kind fields. `unify.browserQuery` and `browserKind` remain in `UnifyWorkspace` but nothing uses them. The reel browser now follows the shared filter, including mark and metadata filters, and the library's sort order. The storyboard preview could become a Single or Multi preview of the reel's sources.
 
-### Inspector header, Enhance placement and layout clean-up (2026-12-04)
+### Inspector, preview controls and hide/show pass (2026-12-04)
 
-Owner decisions on 2026-12-04:
-- Every tab uses a one-row inspector header with the title on the left and optional art on the right. The wordmark is gone.
-- Enhance moved from the top of four inspectors to a labelled button in the preview's Controls overlay, on every editing tab.
-- The overlay grip and Lock were removed; overlays move from a right-click menu.
-- Hidden collapses the media selector to a thin Show Media bar.
-- Enhance's corrections are chosen in Settings › Editing › Enhance. Level & Frame, which crops, is off by default in the app and the CLI.
+Owner decisions on 2026-12-04, in two rounds:
+- **Inspector header.** Every tab uses one 60 pt header: the wordmark above the title on the left, and larger tab art on the right. The title is at the same place on every tab.
+- **Settings sections.** Settings switches sections with the words "Keys | UI | Edit | AI", in the same style as "Media | AI".
+- **Forms.** Labels sit at the leading edge and values in one trailing column.
+- **Subtitles.** Every subtitle is a collapsible section with a hairline under it, never above.
+- **Surfaces.** Option surfaces are flat and dark: a hairline when unselected, an accent outline when selected.
+- **Preview controls.** The controls left the overlay system. Single | Multi, Enhance, Clean Up, Expand Preview (the inspector toggle, moved off the rail) and Full Screen sit as plain icons below the preview, on the right.
+- **Lock.** The overlay grip and Lock are gone. The Info overlay moves from its right-click menu.
+- **Hide and show.** The media selector's size, hide and filter controls are one vertical icon column at its left edge. The lanes hide with the same icon at the top of their own column. Hidden regions take no room and come back from the status line: Show Media, Show Timeline, and Show Inspector where there are no preview controls.
+- **Enhance.** Its corrections are chosen in Settings › Editing › Enhance. Level & Frame, which crops, is off by default in the app and the CLI.
+- **Build output.** The build shows no compiler or linker warnings. The deprecated Core Image kernel language is kept on purpose and silenced with `CI_SILENCE_GL_DEPRECATION` for LuttyCore only. The build wrapper drops only the two linker lines about missing `$(PLATFORM_DIR)/Developer` search paths, which the Command Line Tools cause.
 
-**Verified.** The debug core, app and CLI build. `LayoutPreferencesTests`, `EnhanceTests` (including the new `framingIsOptIn`), `ShortcutTests` and the palette suites pass. `Scripts/test_cli.py --suite full` passed 142 scenarios, including the updated `custom_layout` and `one_press_enhance`.
+**Verified.**
+- The debug core, app and CLI build, and the release build prints no warnings.
+- The fast tier passed 908 tests.
+- `Scripts/test_cli.py --suite full` passed 142 scenarios, including `custom_layout`, `media_preview_layout` and `one_press_enhance`.
 
 **Needs hands-on checks** (the GUI was not launched):
-- The header's title sits at the same place on Media, Styles, Picture, Audio, Text, Export, Unify, Batch and Settings, with art on and off. Check "Batch | Workflows" at 340 pt.
-- The Enhance button, its popover after a click, the accent icon after `E`, the chips and Enhance Settings… opening Settings › Editing.
-- Right-click on the Controls overlay, including over its buttons: Move To, Hide and Reset Position.
-- The Show Media bar when Hidden: its file count, the "shown by the filter" text, and that a click restores Strip.
-- The one-time migration that removes Level & Frame from step choices saved before this change.
-- Clean Up's new `sparkles` icon in the preview and in AI Generation.
-
+- **Header.**
+  - Proportions and art strength on every tab, in both themes.
+  - "Batch | Workflows" at 340 pt, where the art narrows.
+  - The Settings words switching sections.
+- **Forms and sections.**
+  - Value columns line up in Media, Unify, Export and Settings.
+  - Pickers and icon menus open, including keyboard focus and VoiceOver.
+  - Run a tutorial through Unify, Batch and Workflows with their sections collapsed first.
+  - A palette jump to Audio Gain with Level collapsed.
+- **Surfaces.** Selected and disabled states on export preset tiles and segments, with Increase Contrast and Differentiate Without Color.
+- **Preview controls.**
+  - The clip row at window widths 820, 1120 and wider, with Multi paging. At 820 it may be about 50 pt too tight.
+  - The still row on Media above the style carousel, on Batch and Settings, with no media, and in full screen.
+  - Enhance: its borderless look, spinner, popover and chips.
+  - Expand Preview's state.
+- **Hide and show.**
+  - The selector's icon column fits in 112 pt and lines up with Play and the lanes' hide icon.
+  - The Grid resize handle.
+  - The filter popover, Clear from the right-click menu, and Grid's filter icon focusing search.
+  - The lanes' 28 pt gutter with and without moments.
+  - Show Timeline, Show Media and Show Inspector in the status line.
+- **Info overlay.** Its right-click menu.
+- **Enhance steps.** The one-time migration that removes Level & Frame from step choices saved before this change.
 
 ## v0.3.0 execution record
 

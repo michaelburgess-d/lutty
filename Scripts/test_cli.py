@@ -423,6 +423,9 @@ def media_preview_layout(cli, root):
     video = cli.call("view", "layout", "--width", 840, "--height", 700)
     assert video["filmstripHeight"] >= 88 and not video["showsStyleCarousel"]
     assert video["timelineTop"] - video["transportTop"] == 34
+    # The preview's controls sit below the canvas, at the end of a clip's transport row.
+    assert video["showsPreviewControls"] and video["previewControlsHeight"] == 0
+    assert video["previewControlsTop"] == video["transportTop"] == video["canvasHeight"]
     assert video["audioLaneTop"] - video["timelineTop"] == 40
     click = {"action": "preview-double-click", "value": None}
     play = {"action": "key", "value": {"key": "space"}}
@@ -448,7 +451,11 @@ def media_preview_layout(cli, root):
     assert layout["styleCarouselTop"] == video["transportTop"]
     assert layout["filmstripHeight"] == video["filmstripHeight"]
     assert layout["styleCarouselHeight"] == 132
-    assert abs(layout["canvasHeight"] + layout["styleCarouselHeight"] + layout["filmstripHeight"] - 700) < 0.01
+    # A still has no transport row, so the controls get a row of their own between the canvas and the style shelf.
+    assert layout["showsPreviewControls"] and layout["previewControlsHeight"] == 34
+    assert layout["previewControlsTop"] == layout["canvasHeight"] == layout["styleCarouselTop"] - 34
+    assert abs(layout["canvasHeight"] + layout["previewControlsHeight"] + layout["styleCarouselHeight"]
+               + layout["filmstripHeight"] - 700) < 0.01
     before = digest(cli.workspace)
     hover = cli.call("ui", "action", "hover-look", "--value", '"warm"')["state"]
     assert hover["previewLook"] == "warm" and not hover["lookCommitted"]
@@ -492,6 +499,9 @@ def media_preview_layout(cli, root):
         assert tab["traySelector"] == "choose", page
         assert tab["surface"] == ("page" if page in ("generation", "automation", "help")
                                   else "stage"), page
+        # Only the tabs that show the preview have its controls; the transport row is the same either way.
+        assert tab["showsPreviewControls"] == (tab["surface"] == "stage"), page
+        assert tab.get("previewControlsTop") == (tab["transportTop"] if tab["surface"] == "stage" else None), page
         for key in tray_keys:
             assert tab[key] == video_grid[key], (page, key)
     assert cli.call("view", "page", "unify")["page"] == "unify"
@@ -500,6 +510,7 @@ def media_preview_layout(cli, root):
     assert unify["traySelector"] == "storyboardMembership" and "timelineTop" not in unify
     assert unify["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
     assert unify["transportTop"] == unify["mediaSelectorTop"] - 34
+    assert not unify["showsPreviewControls"] and "previewControlsTop" not in unify
     cli.call("media", "select", photo)
     for page in other_tabs:
         cli.call("view", "page", page)
@@ -508,8 +519,14 @@ def media_preview_layout(cli, root):
         assert tab["mediaSelectorTop"] == video_grid["mediaSelectorTop"], page
         assert tab["trayTop"] == tab["mediaSelectorTop"] and tab["trayHeight"] == tab["filmstripHeight"], page
         assert tab["showsStyleCarousel"] == (page == "media"), page
+        # The full pages have no preview, so they have no controls row and keep its 34 points.
+        full_page = page in ("generation", "automation", "help")
+        assert tab["showsPreviewControls"] == (not full_page), page
+        assert tab["previewControlsHeight"] == (0 if full_page else 34), page
+        assert tab.get("previewControlsTop") == (None if full_page else tab["canvasHeight"]), page
         if page != "media":
-            assert tab["canvasHeight"] == layout["canvasHeight"] + layout["styleCarouselHeight"], page
+            assert tab["canvasHeight"] == (layout["canvasHeight"] + layout["styleCarouselHeight"]
+                                           + (34 if full_page else 0)), page
     cli.call("view", "page", "unify")
     assert cli.call("view", "layout", "--width", 840, "--height", 700)["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
     # The selector toggle belongs to the shared tray, so it works away from the editing tabs too.
@@ -519,15 +536,18 @@ def media_preview_layout(cli, root):
     cli.call("media", "select", photo)
     cli.call("view", "fullscreen", "on")
     focused = cli.call("view", "layout", "--height", 700)
-    assert focused["canvasHeight"] == 700 and not focused["showsStyleCarousel"] and not focused["showsFilmstrip"]
+    # Full screen keeps the controls row, so Exit Full Screen stays in reach for a still as it does for a clip.
+    assert focused["canvasHeight"] == 700 - 34 and focused["previewControlsTop"] == 700 - 34
+    assert not focused["showsStyleCarousel"] and not focused["showsFilmstrip"]
 
 
 def custom_layout(cli, root):
-    """Layout preferences: selector sizes, lanes, inspector, Single and Multi, overlays, reset and the gallery alias."""
+    """Layout preferences: selector sizes, lanes, inspector, Single and Multi, the Info overlay, reset and the gallery
+    alias."""
     pages = ("media", "looks", "picture", "audio", "text", "export", "unify", "batch", "generation", "automation",
              "settings", "help")
-    default_overlays = {"controls": {"anchor": "topTrailing", "hidden": False},
-                        "info": {"anchor": "bottomLeading", "hidden": True}}
+    # Info is the only overlay: the preview's controls sit in a row below the preview and do not move.
+    default_overlays = {"info": {"anchor": "bottomLeading", "hidden": True}}
 
     def layout():
         return cli.call("view", "layout", "--width", 840, "--height", 700)
@@ -557,6 +577,8 @@ def custom_layout(cli, root):
     assert default["multiPerPage"] == 4 and default["overlays"] == default_overlays
     assert default["showsInspector"] and "gridFraction" not in default and "multiColumns" not in default
     assert default["filmstripHeight"] == 112 and default["timelineTop"] - default["transportTop"] == 34
+    assert not default["selectorCollapsed"] and not default["lanesCollapsed"]
+    assert default["showsPreviewControls"] and default["previewControlsTop"] == default["transportTop"]
 
     # The selector keeps its place on every tab, at every size. The grid takes its share of the column and the
     # canvas keeps at least 120 points.
@@ -567,12 +589,14 @@ def custom_layout(cli, root):
             cli.call("view", "page", page)
             tab = layout()
             assert tab["selector"] == size, (size, page)
-            # Hidden collapses to a thin bar at the bottom of the tray, so the selector can be brought back.
-            assert tab["mediaSelectorTop"] + tab["filmstripHeight"] == 700, (size, page)
+            # Hidden takes no room. `selectorCollapsed` says the status line offers Show Media to bring it back.
             assert tab["selectorCollapsed"] == (size == "hidden"), (size, page)
             if size == "hidden":
-                assert not tab["showsFilmstrip"] and tab["filmstripHeight"] == 26, page
+                assert not tab["showsFilmstrip"] and tab["filmstripHeight"] == 0, page
+                assert "mediaSelectorTop" not in tab, page
                 assert "galleryRows" not in tab and "galleryThumbnailScale" not in tab, page
+            else:
+                assert tab["mediaSelectorTop"] + tab["filmstripHeight"] == 700, (size, page)
             if size in ("strip", "rows"):
                 assert tab["filmstripHeight"] == 112 and tab["galleryRows"] == (1 if size == "strip" else 2), page
             if size == "grid":
@@ -588,7 +612,7 @@ def custom_layout(cli, root):
     hidden_selector = cli.call("view", "selector", "hidden")
     assert hidden_selector["layout"]["selector"] == "hidden"
     hidden = layout()
-    assert hidden["canvasHeight"] == 700 - 132 - 26 and hidden["trayHeight"] == 132 + 26
+    assert hidden["canvasHeight"] == 700 - 132 and hidden["trayHeight"] == 132 and hidden["selectorCollapsed"]
     tall = cli.call("view", "selector", "grid", "--fraction", 0.8)
     assert tall["layout"]["gridFraction"] == 0.8
     squeezed = layout()
@@ -601,15 +625,20 @@ def custom_layout(cli, root):
     assert not cli.call("view", "lanes", "off")["layout"]["lanes"]
     lanes_off = layout()
     assert not lanes_off["lanes"] and lanes_off["showsTransport"] and lanes_off["trayHeight"] == 34 + 112
+    # The transport row stays, with the preview's controls; `lanesCollapsed` says the status line offers Show Timeline.
+    assert lanes_off["lanesCollapsed"] and lanes_off["previewControlsTop"] == lanes_off["transportTop"]
     assert lanes_off["transportTop"] == lanes_off["mediaSelectorTop"] - 34
     assert lanes_off["mediaSelectorTop"] == default["mediaSelectorTop"]
     for key in ("timelineTop", "audioLaneTop", "momentsLaneTop"):
         assert key not in lanes_off, key
     cli.call("view", "page", "unify")
-    assert layout()["transportTop"] == lanes_off["transportTop"]
+    storyboard = layout()
+    # Unify's transport has no lanes to hide.
+    assert storyboard["transportTop"] == lanes_off["transportTop"] and not storyboard["lanesCollapsed"]
     cli.call("view", "page", "media")
     assert cli.call("view", "lanes", "toggle")["layout"]["lanes"]
-    assert layout()["timelineTop"] == default["timelineTop"]
+    restored_lanes = layout()
+    assert restored_lanes["timelineTop"] == default["timelineTop"] and not restored_lanes["lanesCollapsed"]
     cli.call("view", "lanes", "maybe", expected=("E_USAGE", 2))
 
     # The inspector hides; the rail stays.
@@ -693,14 +722,13 @@ def custom_layout(cli, root):
     assert not cli.call("ui", "action", "toggle-inspector")["state"]["inspector"]
     assert digest(cli.workspace) == before
 
-    # Overlays: anchor and hidden round-trip. Lock was retired: overlays move only when asked.
+    # The Info overlay: anchor and hidden round-trip. Lock was retired: overlays move only when asked. The preview's
+    # controls are no longer an overlay, so `controls` is a usage error.
     info = {"anchor": "top", "hidden": False}
     placed = cli.call("view", "overlay", "info", "--anchor", "top", "--hidden", "off")
-    assert placed["layout"]["overlays"]["info"] == info
-    cli.call("view", "overlay", "controls", "--anchor", "bottomLeading", "--hidden", "on")
-    overlays = layout()["overlays"]
-    assert overlays["info"] == info
-    assert overlays["controls"] == {"anchor": "bottomLeading", "hidden": True}
+    assert placed["layout"]["overlays"] == {"info": info}
+    cli.call("view", "overlay", "controls", "--anchor", "bottomLeading", "--hidden", "on", expected=("E_USAGE", 2))
+    assert layout()["overlays"] == {"info": info}
     cli.call("view", "overlay", "info", "--anchor", "nowhere", expected=("E_USAGE", 2))
     cli.call("view", "overlay", "scopes", expected=("E_USAGE", 2))
     cli.call("view", "overlay", "info", "--hidden", "maybe", expected=("E_USAGE", 2))
@@ -731,11 +759,13 @@ def custom_layout(cli, root):
     # A workspace from before layout preferences keeps its gallery; invalid stored values fall back to defaults.
     rewrite_view(lambda view: (view.pop("layout", None), view.update(previewGallery="grid")))
     assert layout()["selector"] == "rows"
+    # A layout saved while the controls were an overlay still loads; its `controls` entry is ignored.
     rewrite_view(lambda view: view.update(layout={"selector": "huge", "gridFraction": 5, "lanes": "no",
-                                                  "overlays": {"info": {"anchor": "top"}}}))
+                                                  "overlays": {"info": {"anchor": "top"},
+                                                               "controls": {"anchor": "bottom", "hidden": True}}}))
     tolerant = layout()
     assert tolerant["selector"] == "strip" and tolerant["lanes"]
-    assert tolerant["overlays"]["info"] == {"anchor": "top", "hidden": True}
+    assert tolerant["overlays"] == {"info": {"anchor": "top", "hidden": True}}
     assert stored_view()["layout"]["selector"] == "huge"
 
 

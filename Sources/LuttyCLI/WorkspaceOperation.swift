@@ -1011,8 +1011,10 @@ struct WorkspaceOperation {
                 state.view.multiPage = nil
             }
         case "view overlay":
+            // Only Info is an overlay. The preview's controls sit in a row below the preview and do not move, so the
+            // retired `controls` name is a usage error like any other unknown overlay.
             let name = try command.choice(args[0], from: PreviewOverlay.allCases.map(\.rawValue), label: "overlay")
-            let overlay = PreviewOverlay(rawValue: name) ?? .controls
+            let overlay = PreviewOverlay(rawValue: name) ?? .info
             let anchor = try command["anchor"].map {
                 OverlayAnchor(rawValue: try command.choice($0, from: OverlayAnchor.allCases.map(\.rawValue), label: "anchor"))!
             }
@@ -1059,7 +1061,8 @@ struct WorkspaceOperation {
         let hasMoments = state.current.map { state.moments(for: $0).moments.contains { $0.state != .dismissed } } ?? false
         let preview = PreviewLayout(in: CGSize(width: width, height: height), preferences: preferences,
                                     transport: transport, mode: mode, hasFilmstrip: filmstrip,
-                                    hasPhotoStyles: photoStyles, hasMoments: hasMoments)
+                                    hasPhotoStyles: photoStyles, hasMoments: hasMoments,
+                                    previewControls: surface.showsStage)
         var layout: [String: Any] = [
             "page": state.view.page, "surface": surface.rawValue, "previewMode": mode.rawValue,
             "showsInspector": mode.showsEditorChrome && preferences.inspector,
@@ -1073,7 +1076,12 @@ struct WorkspaceOperation {
             "canvasHeight": preview.canvasHeight, "filmstripHeight": preview.filmstripHeight,
             "styleCarouselHeight": preview.styleCarouselHeight,
             "trayTop": preview.trayTop, "trayHeight": preview.trayHeight,
+            // The preview's controls (Single | Multi, Enhance, Clean Up, Expand Preview and Full Screen) sit below
+            // the canvas on the tabs that show it: in a clip's transport row, or in a row of their own for a still
+            // or no media. `previewControlsHeight` is that own row's height, and 0 when the transport row holds them.
+            "showsPreviewControls": preview.showsPreviewControls, "previewControlsHeight": preview.controlsRowHeight,
         ]
+        if let top = preview.previewControlsTop { layout["previewControlsTop"] = top }
         layout["selector"] = preferences.selector.rawValue
         if preferences.selector == .grid { layout["gridFraction"] = preferences.gridFraction }
         layout["lanes"] = preferences.lanes
@@ -1083,9 +1091,11 @@ struct WorkspaceOperation {
             let placement = preferences.placement(for: overlay)
             return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden] as [String: Any])
         })
-        // A hidden selector leaves a thin bar that brings it back, so it still has a top.
         if preview.filmstripHeight > 0 { layout["mediaSelectorTop"] = preview.mediaSelectorTop }
+        // Hidden regions take no room and come back from the status line (Show Media, Show Timeline), which stays
+        // on screen while either is hidden.
         layout["selectorCollapsed"] = preview.selectorCollapsed
+        layout["lanesCollapsed"] = preview.lanesCollapsed
         if preview.showsSelector {
             if let rows = preferences.selector.rowCount {
                 layout["galleryRows"] = rows
@@ -1101,7 +1111,7 @@ struct WorkspaceOperation {
             layout["multiPages"] = multi.pageCount
             layout["multiFiles"] = files
         }
-        if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.canvasHeight }
+        if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.styleCarouselTop }
         if transport != .none { layout["transportTop"] = preview.transportTop }
         if transport == .clip, let lanesTop = preview.lanesTop {
             if preview.momentsLaneHeight > 0 {

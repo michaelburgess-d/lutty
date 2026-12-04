@@ -6,6 +6,13 @@ import UniformTypeIdentifiers
 struct UnifyPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject private var tutorials: GuidedTutorials
+
+    init(workspace: Workspace, unify: UnifyWorkspace) {
+        self.workspace = workspace
+        self.unify = unify
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
 
     private var recipe: UnifyRecipe { unify.options.recipe }
 
@@ -13,13 +20,12 @@ struct UnifyPanel: View {
         UnifyWorkflowControls(workspace: workspace, unify: unify, automation: workspace.automation)
         actions
         styleGrid
-        comparisonAndBeats
-        section("Pacing") { pacing }
-        section("Transitions and Motion") { transitions }
-        section("Look") { look }
-        section("Titles and Captions") { cards }
-        section("Audio") { audio }
-        section("Format") { format }
+        section("Pacing", id: "unify.pacing") { pacing }
+        section("Transitions and Motion", id: "unify.transitions") { transitions }
+        section("Look", id: "unify.look") { look }
+        section("Titles and Captions", id: "unify.cards") { cards }
+        section("Audio", id: "unify.audio") { audio }
+        section("Format", id: "unify.format") { format }
         if !unify.usesStyleDefaults {
             LuttyIconButton(title: "Use \(unify.options.style.title) Defaults", systemImage: "arrow.counterclockwise",
                             detail: "Return pacing, transitions, motion, Before / After, Beat Sync and clip audio to the style’s settings.",
@@ -154,7 +160,7 @@ struct UnifyPanel: View {
             }
         }
         .padding(8)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 7))
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 7) }
     }
 
     private func exportSymbol(_ state: UnifyWorkspace.Export.State) -> String {
@@ -176,9 +182,11 @@ struct UnifyPanel: View {
 
     // MARK: Styles
 
+    /// The style tiles, then the two choices that work with any style. A tutorial step that chooses a style
+    /// holds the section open.
     private var styleGrid: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Style").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
+        let choosing: Bool = if case .reelStyle = tutorials.expected { true } else { false }
+        return LuttyDisclosure("Style", id: "unify.style", revealed: choosing) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
                 ForEach(UnifyStyle.allCases) { style in
                     let selected = unify.options.style == style
@@ -205,6 +213,7 @@ struct UnifyPanel: View {
             }
             Text(unify.options.style.detail).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            comparisonAndBeats
         }
     }
 
@@ -330,8 +339,9 @@ struct UnifyPanel: View {
             .init(.vibe, "Apply the style’s look"), .init(.keepEdits, "Keep each file’s edits"),
         ])
         if unify.options.styling == .vibe {
-            Slider(value: $unify.options.vibeStrength, in: 0...1) { Text("Strength") }
-                .sliderReset("Style Strength", value: $unify.options.vibeStrength, to: 1)
+            LuttySlider(title: "Strength", value: $unify.options.vibeStrength, range: 0...1,
+                        readout: unify.options.vibeStrength.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: 1, accessibilityTitle: "Style Strength")
             note("Crops, timeline cuts and other saved edits are kept; the style’s look replaces each file’s look.")
         } else {
             note("Each file keeps its saved look and adjustments. The style only sets pacing, transitions and audio.")
@@ -382,14 +392,22 @@ struct UnifyPanel: View {
             .init(.keep, "Keep"), .init(.mute, "Mute"),
         ])
         Toggle("Even out loudness", isOn: $unify.options.audio.normalize)
-        Slider(value: Binding(get: { recipe.noiseReduction }, set: { unify.options.audio.noiseReduction = $0 }), in: 0...1) {
-            Text("Noise reduction")
+        VStack(alignment: .leading, spacing: 2) {
+            let reading = recipe.noiseReduction.formatted(.percent.precision(.fractionLength(0)))
+            LuttySliderHeader(title: "Noise reduction", value: reading)
+            Slider(value: Binding(get: { recipe.noiseReduction }, set: { unify.options.audio.noiseReduction = $0 }),
+                   in: 0...1) {
+                Text("Noise reduction")
+            }
+            .labelsHidden()
+            .accessibilityValue(reading)
+            .sliderReset("Noise Reduction", value: $unify.options.audio.noiseReduction, to: nil)
         }
-        .sliderReset("Noise Reduction", value: $unify.options.audio.noiseReduction, to: nil)
         soundtrackRow(showsIssue: !recipe.beatSync)
         if unify.options.audio.soundtrack != nil {
-            Slider(value: $unify.options.audio.soundtrackVolume, in: 0...1) { Text("Music volume") }
-                .sliderReset("Music Volume", value: $unify.options.audio.soundtrackVolume, to: 0.8)
+            LuttySlider(title: "Music volume", value: $unify.options.audio.soundtrackVolume, range: 0...1,
+                        readout: unify.options.audio.soundtrackVolume.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: 0.8)
             Toggle("Lower music under clip sound", isOn: $unify.options.audio.duck)
             secondsSlider("Music fade-out", value: unify.options.audio.fadeOutSeconds, range: 0...10,
                           set: { unify.options.audio.fadeOutSeconds = $0 }, reset: unify.options.audio.fadeOutSeconds == 2) {
@@ -417,7 +435,7 @@ struct UnifyPanel: View {
     @ViewBuilder
     private func soundtrackRow(showsIssue: Bool) -> some View {
         let soundtrack = unify.options.audio.soundtrack
-        LabeledContent("Soundtrack") {
+        LuttyFormRow("Soundtrack") {
             HStack(spacing: 6) {
                 Text(soundtrack?.lastPathComponent ?? "None").lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(unify.soundtrackIssue == nil ? LuttyTheme.secondary : Color.yellow)
@@ -446,12 +464,9 @@ struct UnifyPanel: View {
         }
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
-            content()
-        }
-        .padding(.top, 4)
+    private func section<Content: View>(_ title: String, id: String,
+                                        @ViewBuilder content: @escaping () -> Content) -> some View {
+        LuttyDisclosure(title, id: id, content: content)
     }
 
     private func note(_ text: String) -> some View {
@@ -464,16 +479,13 @@ struct UnifyPanel: View {
                                onReset: @escaping () -> Void) -> some View {
         let bounded = min(max(value, range.lowerBound), range.upperBound)
         return VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(step >= 1 ? UnifyFormat.duration(value) : UnifyFormat.seconds(value))
-                    .monospacedDigit().foregroundStyle(LuttyTheme.secondary)
-            }
+            let reading = step >= 1 ? UnifyFormat.duration(value) : UnifyFormat.seconds(value)
+            LuttySliderHeader(title: title, value: reading)
             Slider(value: Binding(get: { bounded }, set: { set(($0 / step).rounded() * step) }), in: range) {
                 Text(title)
             }
             .labelsHidden()
+            .accessibilityValue(reading)
             .sliderReset(title, value: .constant(0), to: 0, isAtDefault: isDefault, onReset: onReset)
         }
     }

@@ -115,7 +115,6 @@ struct MediaPanel: View {
                                   guidedKind: guidedExample?.url == file ? guidedExample?.kind : nil)
                     }
                 }
-                .padding(.top, 5)
             }
         }
         let exampleSet = Set(workspace.examples)
@@ -124,38 +123,40 @@ struct MediaPanel: View {
         // While filtering, a folder can show nothing until its info is read, so keep the heading and status.
         let filteredOut = folderMedia.isEmpty && filtering && workspace.media.contains { !exampleSet.contains($0) }
         if !folderMedia.isEmpty || filteredOut {
-            Text(workspace.currentFolder?.lastPathComponent ?? "Opened media").font(LuttyTheme.bodyFont.weight(.semibold))
-            if workspace.mediaCatalogNeeded {
-                MediaCatalogStatus(catalog: workspace.mediaCatalog,
-                                   files: filtering ? workspace.media.filter { !exampleSet.contains($0) } : folderMedia,
-                                   filtering: filtering)
-            }
-            if filteredOut {
-                MediaFilterEmptyStatus(catalog: workspace.mediaCatalog)
-            }
-            if let sections = workspace.mediaSections(folderMedia) {
-                ForEach(sections) { section in
-                    MediaSectionHeader(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
-                                       unreadable: section.urls.filter { workspace.mediaCatalog.unreadable.contains($0) }.count)
-                    MediaSectionGrid(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section)
+            LuttyDisclosure(workspace.currentFolder?.lastPathComponent ?? "Opened media", id: "media.folder",
+                            detail: "\(folderMedia.count)") {
+                if workspace.mediaCatalogNeeded {
+                    MediaCatalogStatus(catalog: workspace.mediaCatalog,
+                                       files: filtering ? workspace.media.filter { !exampleSet.contains($0) } : folderMedia,
+                                       filtering: filtering)
                 }
-            } else {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    ForEach(folderMedia, id: \.self) { file in
-                        MediaTile(workspace: workspace, url: file)
+                if filteredOut {
+                    MediaFilterEmptyStatus(catalog: workspace.mediaCatalog)
+                }
+                if let sections = workspace.mediaSections(folderMedia) {
+                    ForEach(sections) { section in
+                        MediaSectionHeader(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
+                                           unreadable: section.urls.filter { workspace.mediaCatalog.unreadable.contains($0) }.count)
+                        MediaSectionGrid(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section)
+                    }
+                } else {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(folderMedia, id: \.self) { file in
+                            MediaTile(workspace: workspace, url: file)
+                        }
                     }
                 }
             }
         }
         if !workspace.missingFiles.isEmpty {
-            Divider()
-            Text("Missing Media").font(LuttyTheme.sectionFont)
-            ForEach(workspace.missingFiles, id: \.self) { url in
-                HStack {
-                    Text(url.lastPathComponent).lineLimit(1)
-                    Spacer()
-                    LuttyIconButton(title: "Relink \(url.lastPathComponent)", systemImage: "link",
-                                    detail: "Locate a replacement for this missing file.") { workspace.relink(url) }
+            LuttyDisclosure("Missing Media", id: "media.missing", detail: "\(workspace.missingFiles.count)") {
+                ForEach(workspace.missingFiles, id: \.self) { url in
+                    HStack {
+                        Text(url.lastPathComponent).lineLimit(1)
+                        Spacer()
+                        LuttyIconButton(title: "Relink \(url.lastPathComponent)", systemImage: "link",
+                                        detail: "Locate a replacement for this missing file.") { workspace.relink(url) }
+                    }
                 }
             }
         }

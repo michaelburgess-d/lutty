@@ -20,7 +20,10 @@ struct PictureAdjustmentControls: View {
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Tone and Detail").font(LuttyTheme.sectionFont)
+                // A label inside the Style Controls section, not a section of its own.
+                Text("Tone and Detail").font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 LuttyIconButton(title: "Reset Style Controls", systemImage: "arrow.counterclockwise") {
                     adjustments = PictureAdjustments()

@@ -58,7 +58,8 @@ struct GenerationModelOptions: View {
     var body: some View {
         // Directly below the model grid, so opening it never needs a scroll to find it.
         if let details = draft.details, Self.available(for: draft) {
-            InspectorSection(title: "Model Options", symbol: "slider.horizontal.3", expanded: $draft.optionsExpanded) {
+            LuttyDisclosure("Model Options", id: "generation.options", systemImage: "slider.horizontal.3",
+                            expanded: $draft.optionsExpanded) {
                 options(details)
             }
             .accessibilityIdentifier("lutty.generation.modelOptions")
@@ -78,8 +79,8 @@ struct GenerationModelOptions: View {
             if details.providers.count > 1 {
                 picker("Provider", selection: $draft.provider, values: details.providers)
             }
-            // One column in the inspector; two when it is wide enough.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading, spacing: 9) {
+            // One column on the form grid, so every option's value lines up.
+            VStack(alignment: .leading, spacing: 9) {
                 if !details.resolutions.isEmpty { picker("Resolution", selection: $draft.resolution, values: details.resolutions) }
                 if !details.aspectRatios.isEmpty { picker("Aspect ratio", selection: $draft.aspectRatio, values: details.aspectRatios) }
                 if !details.qualities.isEmpty { picker("Quality", selection: $draft.quality, values: details.qualities) }
@@ -114,8 +115,9 @@ struct GenerationPromptField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
+            // The prompt's caption, not a section: the prompt is never collapsed.
             Text(title ?? (draft.cleanup ? "Changes to Make" : "Prompt"))
-                .font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
+                .font(LuttyTheme.bodyFont.weight(.semibold)).accessibilityAddTraits(.isHeader)
             TextEditor(text: $draft.prompt)
                 .font(LuttyTheme.bodyFont)
                 .scrollContentBackground(.hidden)
@@ -192,35 +194,10 @@ struct GenerationReferences: View {
             let useSelectedBlocker = EditorLabels.selectedReferenceBlocker(
                 selection: selected?.lastPathComponent, isStill: selected.map(GradeEngine.isStill) == true,
                 count: draft.references.count, limit: details.maximumReferences, output: draft.kind.title)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    // Each output keeps its own references; the title says which output these belong to.
-                    Text(draft.cleanup ? "References" : "\(draft.kind.title) References").font(LuttyTheme.sectionFont)
-                        .lineLimit(1)
-                        .accessibilityAddTraits(.isHeader)
-                    if details.maximumReferences > 0 {
-                        Text("\(draft.references.count) of \(details.maximumReferences)")
-                            .font(LuttyTheme.secondaryFont.monospacedDigit())
-                            .foregroundStyle(draft.references.count > details.maximumReferences ? .orange : LuttyTheme.secondary)
-                            .fixedSize()
-                            .accessibilityLabel("\(draft.references.count) of \(details.maximumReferences) references")
-                    }
-                    Spacer(minLength: 4)
-                    if details.maximumReferences > 0 {
-                        LuttyIconButton(title: "Choose Reference Files", systemImage: "paperclip") {
-                            model.activate(draft)
-                            draft.choosingReferences = true
-                        }
-                        .disabled(draft.references.count >= details.maximumReferences)
-                        LuttyIconButton(title: "Use Selected Media", systemImage: "photo.badge.plus",
-                                        detail: useSelectedBlocker ?? "Add the selected photo as a reference.",
-                                        shortcut: .addGenerationReference) {
-                            if let selected = workspace.selection { model.addReferences([selected], to: draft) }
-                        }
-                        .disabled(useSelectedBlocker != nil)
-                        .accessibilityHint(useSelectedBlocker ?? "")
-                    }
-                }
+            // Each output keeps its own references; the title says which output these belong to.
+            LuttyDisclosure(draft.cleanup ? "References" : "\(draft.kind.title) References", id: "generation.references",
+                            detail: details.maximumReferences > 0
+                                ? "\(draft.references.count) of \(details.maximumReferences)" : nil) {
                 // The count already shows a full strip; a selected clip or no selection says why here.
                 if details.maximumReferences > 0, let useSelectedBlocker,
                    draft.references.count < details.maximumReferences {
@@ -258,6 +235,22 @@ struct GenerationReferences: View {
                         .optionTooltip("Strip Metadata", detail: "Remove location, camera and other metadata from reference files before upload.")
                 }
             }
+            .accessory {
+                if details.maximumReferences > 0 {
+                    LuttyIconButton(title: "Choose Reference Files", systemImage: "paperclip") {
+                        model.activate(draft)
+                        draft.choosingReferences = true
+                    }
+                    .disabled(draft.references.count >= details.maximumReferences)
+                    LuttyIconButton(title: "Use Selected Media", systemImage: "photo.badge.plus",
+                                    detail: useSelectedBlocker ?? "Add the selected photo as a reference.",
+                                    shortcut: .addGenerationReference) {
+                        if let selected = workspace.selection { model.addReferences([selected], to: draft) }
+                    }
+                    .disabled(useSelectedBlocker != nil)
+                    .accessibilityHint(useSelectedBlocker ?? "")
+                }
+            }
         }
     }
 
@@ -279,7 +272,7 @@ struct GenerationReferences: View {
         .font(LuttyTheme.secondaryFont)
         .padding(.leading, 7)
         .padding(.vertical, 2)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
         .optionTooltip(file.lastPathComponent, detail: file.deletingLastPathComponent().path)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(file.lastPathComponent)

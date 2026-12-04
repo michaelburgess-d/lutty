@@ -38,7 +38,7 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
 
     /// The shared tray is part of every tab's left-hand column.
     public var showsTray: Bool { true }
-    /// The shared preview canvas is on screen.
+    /// The shared preview canvas is on screen, with its controls below it (`PreviewLayout.showsPreviewControls`).
     public var showsStage: Bool { self == .stage }
     /// The tray's transport drives the selected clip everywhere except Unify, where it drives the storyboard.
     /// Clip playback therefore continues across every other tab.
@@ -65,7 +65,8 @@ public enum HistoryDocument: String, Codable, CaseIterable, Sendable {
 
 /// What the shared tray's transport slot controls.
 public enum TrayTransport: String, Codable, CaseIterable, Sendable {
-    /// A still or no media: the slot is empty and the canvas or page takes the room.
+    /// A still or no media: the slot is empty and the canvas or page takes the room. On the tabs that show the
+    /// preview, its controls take a row of their own below the canvas (`PreviewLayout.controlsRowHeight`).
     case none
     /// The selected clip: transport row, video lane and audio lane.
     case clip

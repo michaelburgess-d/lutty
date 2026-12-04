@@ -282,16 +282,11 @@ struct PersonalAutoSettings: View {
             Text(PersonalAutoText.summary(entry.offset))
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Slider(value: strength, in: 0...1, step: 0.05) {
-                Text("Strength")
-            } minimumValueLabel: { Text("0%") } maximumValueLabel: { Text("100%") }
-            .accessibilityLabel("Strength for \(title)")
-            .accessibilityValue(strength.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
-            .sliderReset("My Auto Strength", value: strength, to: 1)
-            Text(strength.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
-                .foregroundStyle(LuttyTheme.secondary)
+            LuttySlider(title: "Strength", value: strength, range: 0...1, step: 0.05,
+                        readout: strength.wrappedValue.formatted(.percent.precision(.fractionLength(0))),
+                        resetTo: 1, accessibilityTitle: "Strength for \(title)")
         }
         .padding(8)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 5))
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
     }
 }

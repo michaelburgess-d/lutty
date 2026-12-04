@@ -46,14 +46,14 @@ struct TextPanel: View {
 
     var body: some View {
         let selected = workspace.grade.textOverlays.first { $0.id == workspace.selectedTextOverlay }
-        InspectorSection(title: "Text Presets", symbol: "textformat", expanded: $showPresets) {
+        LuttyDisclosure("Text Presets", id: "text.presets", systemImage: "textformat", expanded: $showPresets) {
             fontChoices(selected)
             if let selected { placementChoices(selected) }
             VStack(alignment: .leading, spacing: 9) {
                 ForEach(TextOverlay.Kind.allCases, id: \.self) { kind in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(rowTitle(kind))
-                            .font(LuttyTheme.sectionFont)
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
                             .accessibilityAddTraits(.isHeader)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 6)], spacing: 6) {
@@ -66,7 +66,7 @@ struct TextPanel: View {
             }
             .disabled(workspace.selection == nil)
         }
-        InspectorSection(title: "Text Layers", symbol: "square.3.layers.3d", expanded: $showLayers) {
+        LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d", expanded: $showLayers) {
             if workspace.grade.textOverlays.isEmpty {
                 Text("Add a preset to create a text layer.")
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
@@ -162,7 +162,8 @@ struct TextPanel: View {
     private func fontChoices(_ overlay: TextOverlay?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Font").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
+                Text("Font").font(LuttyTheme.secondaryFont.weight(.semibold)).foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if let overlay {
                     LuttyIconMenu(title: "More Fonts", systemImage: "textformat.size",

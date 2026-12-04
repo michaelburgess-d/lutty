@@ -530,7 +530,10 @@ final class GenerationWorkspace: ObservableObject {
             let job = try await service.wait(id)
             if job.state == .ready {
                 self.jobMonitor.run(id, detail: "Downloading result")
-                self.jobMonitor.setCancellation(id, label: "Stop Download") { [weak self] in self?.stopWaiting(id) }
+                // The monitor keeps this handler, so it holds the workspace weakly.
+                self.jobMonitor.setCancellation(id, label: "Stop Download") { [weak self = self] in
+                    self?.stopWaiting(id)
+                }
                 return try await service.download(id)
             }
             return job

@@ -148,7 +148,7 @@ struct ExportPanel: View {
     }
 
     var body: some View {
-        InspectorSection(title: "Export Presets", symbol: "square.grid.2x2", expanded: Binding(
+        LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2", expanded: Binding(
             get: {
                 if case .preset = tutorials.expected { return true }
                 return showPresets
@@ -161,24 +161,20 @@ struct ExportPanel: View {
                 }
             }
         }
-        InspectorSection(title: "Output Settings", symbol: "slider.horizontal.3", expanded: Binding(
+        LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3", expanded: Binding(
             get: { tutorials.expected == .exportScope || showSettings },
             set: { showSettings = $0 }
         )) {
             if let plan = workspace.exportPreviewPlan {
-                HStack {
-                    Text("Output frame")
-                    Spacer()
-                    Text("\(plan.width) × \(plan.height)").monospacedDigit()
+                VStack(alignment: .leading, spacing: 4) {
+                    LuttyValueRow("Output frame", value: "\(plan.width) × \(plan.height)").monospacedDigit()
+                    LuttyValueRow("Output format", value: plan.container.uppercased()
+                                  + (plan.preservesAlpha ? " · Transparency" : "") + colorDetail(plan))
+                    if let bytes = plan.estimatedBytes {
+                        LuttyValueRow("Estimated size", value: bytes.formatted(.byteCount(style: .file)))
+                    }
                 }
-                .font(LuttyTheme.bodyFont.weight(.medium))
-                LabeledContent("Output format", value: plan.container.uppercased() + (plan.preservesAlpha ? " · Transparency" : "")
-                               + colorDetail(plan))
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                if let bytes = plan.estimatedBytes {
-                    LabeledContent("Estimated size", value: bytes.formatted(.byteCount(style: .file)))
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                }
+                .font(LuttyTheme.secondaryFont)
                 ForEach(plan.warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
@@ -217,23 +213,25 @@ struct ExportPanel: View {
                             choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
                 Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 if workspace.exportFill == .color, workspace.exportPreviewPlan?.preservesAlpha != true {
-                    ColorPicker("Fill color", selection: fillColor, supportsOpacity: false)
-                        .help("The color around the picture when its shape differs from the output frame.")
+                    LuttyFormRow("Fill color") {
+                        ColorPicker("Fill color", selection: fillColor, supportsOpacity: false).labelsHidden()
+                    }
+                    .help("The color around the picture when its shape differs from the output frame.")
                 }
                 if workspace.exportFill == .matte {
-                    HStack {
-                        Text("Matte border").font(LuttyTheme.secondaryFont)
-                        Spacer()
-                        Text(workspace.exportMatteWidth, format: .percent.precision(.fractionLength(0)))
-                            .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        LuttySliderHeader(title: "Matte border",
+                                          value: workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
+                        Slider(value: matteWidth, in: 0...0.2) { Text("Matte border") }
+                            .labelsHidden()
+                            .accessibilityValue(workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
+                            .sliderReset("Matte border", value: $workspace.exportMatteWidth,
+                                         to: ProductionExport.defaultMatteWidth)
                     }
-                    Slider(value: matteWidth, in: 0...0.2) { Text("Matte border") }
-                        .labelsHidden()
-                        .accessibilityValue(workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
-                        .sliderReset("Matte border", value: $workspace.exportMatteWidth,
-                                     to: ProductionExport.defaultMatteWidth)
-                    ColorPicker("Matte color", selection: matteColor, supportsOpacity: false)
-                        .help("The color of the border around the picture.")
+                    LuttyFormRow("Matte color") {
+                        ColorPicker("Matte color", selection: matteColor, supportsOpacity: false).labelsHidden()
+                    }
+                    .help("The color of the border around the picture.")
                 }
             }
             LuttyPicker("Media scope", selection: Binding(
@@ -251,11 +249,12 @@ struct ExportPanel: View {
         }
         deliveryActions
         if !workspace.exportJobs.isEmpty {
-            Divider()
-            Text("Export Queue").font(LuttyTheme.sectionFont)
-            LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(workspace.exportJobs) { job in
-                    exportJobRow(job)
+            LuttyDisclosure("Export Queue", id: "export.queue", systemImage: "tray.full",
+                            detail: "\(workspace.exportJobs.count)") {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(workspace.exportJobs) { job in
+                        exportJobRow(job)
+                    }
                 }
             }
         }
@@ -328,7 +327,7 @@ struct ExportPanel: View {
 
     private var destinationControls: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Destination").fontWeight(.medium)
+            Text("Destination")
             if workspace.exportDirectory == nil && workspace.exportScope != .current {
                 Text("Each source’s export folder")
                     .font(LuttyTheme.secondaryFont)

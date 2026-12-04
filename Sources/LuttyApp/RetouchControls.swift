@@ -19,7 +19,7 @@ struct RetouchControls: View {
     }
 
     var body: some View {
-        InspectorSection(title: "Retouch", symbol: "bandage", expanded: Binding(
+        LuttyDisclosure("Retouch", id: "picture.retouch", systemImage: "bandage", expanded: Binding(
             get: { workspace.retouchEditing || disclosure.showsUnavailable },
             set: { open in
                 if open {
@@ -211,12 +211,7 @@ struct RetouchControls: View {
             if !session.sliderActive { workspace.commitRetouchBrushToSelection(label) }
         }
         return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                Text(title).font(LuttyTheme.secondaryFont)
-                Spacer()
-                Text(readout).font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            .accessibilityHidden(true)
+            LuttySliderHeader(title: title, value: readout)
             Slider(value: position, in: range, label: { Text("Retouch \(title)") }, onEditingChanged: { editing in
                 session.sliderActive = editing
                 if !editing { workspace.commitRetouchBrushToSelection(label) }

@@ -118,21 +118,7 @@ struct GenerationModelShelfGrid: View {
 
     var body: some View {
         let shown = model.displayedModels(for: draft)
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Text(draft.cleanup ? "Editing Model" : "\(draft.kind.title) Model")
-                    .font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                if let chooseModels {
-                    LuttyIconButton(title: "Choose Models", systemImage: "square.grid.2x2",
-                                    detail: "Pick up to six \(GenerationShelf.forDraft(draft).title) models in Settings.",
-                                    action: chooseModels)
-                }
-                LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise") {
-                    Task { await model.loadModels(for: draft, refresh: true) }
-                }
-                .disabled(draft.loading)
-            }
+        LuttyDisclosure(draft.cleanup ? "Editing Model" : "\(draft.kind.title) Model", id: "generation.models") {
             if draft.loading && shown.isEmpty {
                 // The catalog is public, so it loads with or without a key; say what the spinner is doing.
                 HStack(spacing: 8) {
@@ -153,6 +139,17 @@ struct GenerationModelShelfGrid: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("\(draft.cleanup ? "Editing" : draft.kind.title) models")
             }
+        }
+        .accessory {
+            if let chooseModels {
+                LuttyIconButton(title: "Choose Models", systemImage: "square.grid.2x2",
+                                detail: "Pick up to six \(GenerationShelf.forDraft(draft).title) models in Settings.",
+                                action: chooseModels)
+            }
+            LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise") {
+                Task { await model.loadModels(for: draft, refresh: true) }
+            }
+            .disabled(draft.loading)
         }
         .task(id: model.catalogRevision) { if !workspace.isCaptureSession { await model.loadModels(for: draft) } }
     }

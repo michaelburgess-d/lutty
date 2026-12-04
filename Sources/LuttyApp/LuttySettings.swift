@@ -176,13 +176,18 @@ enum LuttyTheme {
     static let secondary = rgb(0xB6BAC3)
     static let accent = rgb(0x72A6FF)
 
-    static func optionSurface(selected: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8)
-        return ZStack {
-            shape.fill(raised)
-            if selected { shape.fill(accent.opacity(0.13)) }
-            shape.strokeBorder(selected ? accent.opacity(0.85) : divider)
-        }
+    /// Height of a labelled control row and of the control in it, so every form row in the inspector is the same.
+    static let formRowHeight: CGFloat = 30
+    static let formControlHeight: CGFloat = 30
+    /// Least width of the value control in a labelled row. The controls end at the pane's trailing edge and most
+    /// are this wide, so their leading edges line up too; a long value grows toward the label.
+    static let formFieldWidth: CGFloat = 150
+
+    /// The surface behind an option, a button or a row. It is flat and dark: an unselected surface is a hairline
+    /// on the pane's own background, and a selected one is an accent outline over a faint tint. `raised` is for
+    /// surfaces that float over other content, such as tooltips, and is not used for controls.
+    static func optionSurface(selected: Bool, cornerRadius: CGFloat = 8) -> some View {
+        LuttyOptionSurface(selected: selected, cornerRadius: cornerRadius)
     }
 
     private static func color(_ nearBlack: Int, _ graphite: Int) -> Color {
@@ -192,6 +197,29 @@ enum LuttyTheme {
     private static func rgb(_ value: Int) -> Color {
         Color(.sRGB, red: Double((value >> 16) & 255) / 255,
               green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
+    }
+}
+
+/// Draws `LuttyTheme.optionSurface`. With Increase Contrast or Differentiate Without Color, a selected surface has
+/// a heavier outline in the text colour, so it does not rely on the accent hue.
+struct LuttyOptionSurface: View {
+    let selected: Bool
+    var cornerRadius: CGFloat = 8
+
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        let emphasise = differentiateWithoutColor || contrast == .increased
+        ZStack {
+            if selected {
+                shape.fill(LuttyTheme.accent.opacity(0.07))
+                shape.strokeBorder(emphasise ? LuttyTheme.primary : LuttyTheme.accent, lineWidth: emphasise ? 2.5 : 1.5)
+            } else {
+                shape.strokeBorder(LuttyTheme.divider, lineWidth: 1)
+            }
+        }
     }
 }
 

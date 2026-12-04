@@ -1,13 +1,16 @@
 import LuttyCore
 import SwiftUI
 
-/// One-press Enhance in the preview's controls overlay, on every editing tab (plan 90). The button runs the automatic
-/// corrections chosen in Settings › Editing › Enhance on the current file; its arrow opens a popover that says what
-/// Enhance does and which corrections it runs, and shows each step's result as a chip. A click on the button opens the results when the run ends;
-/// `E` runs it without opening anything, and the button's icon turns the accent colour once a correction is on.
-/// See WorkspaceEnhance.swift and Plans/90-one-press-enhance.md.
+/// One-press Enhance among the preview's controls below the preview (`PreviewControls`), on every editing tab
+/// (plan 90). The button runs the automatic corrections chosen in Settings › Editing › Enhance on the current file;
+/// its arrow opens a popover that says what Enhance does and which corrections it runs, and shows each step's result
+/// as a chip. A click on the button opens the results when the run ends; `E` runs it without opening anything, and
+/// the button's icon turns the accent colour once a correction is on. It is a plain labelled button with no surface,
+/// like the other controls in its row. See WorkspaceEnhance.swift and Plans/90-one-press-enhance.md.
 struct EnhanceControl: View {
     @ObservedObject var workspace: Workspace
+    /// Show the icon without the "Enhance" label, for a narrow column.
+    var compact = false
     // Read here so the button and popover redraw when Settings changes the steps; WorkspaceEnhance reads the same
     // keys through EnhancePreferences.
     @AppStorage("LuttyEnhanceStepsStill") private var stillSteps: String?
@@ -25,20 +28,22 @@ struct EnhanceControl: View {
                 popover.showWhenDone = true
                 workspace.enhanceCurrent()
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     if running && workspace.enhanceSpinner {
-                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        ProgressView().controlSize(.small).scaleEffect(0.8).frame(width: 14, height: 14)
+                            .accessibilityHidden(true)
                     } else {
                         Image(systemName: "wand.and.rays")
                             .foregroundStyle(engaged ? LuttyTheme.accent : LuttyTheme.primary)
+                            .frame(width: 14)
                     }
-                    Text(running ? "Enhancing…" : "Enhance")
+                    if !compact { Text(running ? "Enhancing…" : "Enhance") }
                 }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(LuttyTheme.primary)
-                .padding(.leading, 9)
-                .padding(.trailing, 7)
-                .frame(height: 32)
+                .padding(.leading, 5)
+                .padding(.trailing, 1)
+                .frame(height: TrayIconButton.rowSize.height)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -47,14 +52,13 @@ struct EnhanceControl: View {
             .accessibilityLabel("Enhance")
             .accessibilityValue(running ? "Enhancing" : engaged ? "Corrections on" : "")
             .optionTooltip("Enhance", detail: reason ?? Self.summary, action: .enhance)
-            Rectangle().fill(LuttyTheme.divider).frame(width: 1, height: 16).accessibilityHidden(true)
             Button {
                 popover.shown.toggle()
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .frame(width: 24, height: 32)
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .frame(width: 14, height: TrayIconButton.rowSize.height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -67,7 +71,6 @@ struct EnhanceControl: View {
                 }
             }
         }
-        .background { LuttyTheme.optionSurface(selected: false) }
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.stage.enhance")

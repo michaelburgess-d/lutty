@@ -61,7 +61,6 @@ struct MediaInfoSection: View {
             }
             .font(LuttyTheme.secondaryFont)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 5)
         }
         .task(id: key) { await load(key) }
     }
@@ -91,7 +90,10 @@ private struct MediaInfoRows: View {
             Text("No details available for this file.").foregroundStyle(.secondary)
         } else {
             ForEach(rows, id: \.title) { row in
-                LabeledContent {
+                // The form grid: the title at the leading edge, the value at the trailing edge.
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(row.title).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(row.value).textSelection(.enabled)
                         if let note = row.note {
@@ -99,8 +101,6 @@ private struct MediaInfoRows: View {
                         }
                     }
                     .multilineTextAlignment(.trailing)
-                } label: {
-                    Text(row.title).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(row.title)

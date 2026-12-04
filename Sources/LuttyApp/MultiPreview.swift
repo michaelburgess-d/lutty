@@ -56,7 +56,7 @@ struct MultiPreview: View {
             .focused($focused)
             .onKeyPress(.pageUp) { turnPage(by: -1, of: grid) }
             .onKeyPress(.pageDown) { turnPage(by: 1, of: grid) }
-            // The page arrows and Play Page are in the preview's controls overlay (`PreviewControlsOverlay`).
+            // The page arrows and Play Page are with the preview's controls below it (`PreviewControls`).
             .onAppear { model.update(files: shown, cellSize: cellSize) }
             .onChange(of: PageKey(files: shown, size: cellSize)) { _, key in
                 model.update(files: key.files, cellSize: key.size)

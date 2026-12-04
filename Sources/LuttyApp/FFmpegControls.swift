@@ -13,7 +13,7 @@ struct FFmpegControls: View {
     var body: some View {
         let capabilities = MediaFormats.capabilities
         Text("FFmpeg for MKV")
-            .font(LuttyTheme.sectionFont)
+            .font(LuttyTheme.bodyFont.weight(.semibold))
         Label(capabilities.ffmpegAvailable ? "MKV import and export available" : "FFmpeg and FFprobe are required for MKV",
               systemImage: capabilities.ffmpegAvailable ? "checkmark.circle" : "exclamationmark.circle")
             .font(LuttyTheme.secondaryFont)

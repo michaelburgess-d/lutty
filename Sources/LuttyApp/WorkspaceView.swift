@@ -57,10 +57,13 @@ struct WorkspaceView: View {
             }
             let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
                             workspace.libraryWriteError].compactMap { $0 }
-            if !workspace.previewFullscreen && (!recovery.isEmpty || workspace.exporting ||
+            // Hidden parts of the layout come back from the status line, so it stays while any is hidden.
+            let restores = workspace.statusRestores
+            if !workspace.previewFullscreen && (!recovery.isEmpty || workspace.exporting || !restores.isEmpty ||
                                                 workspace.status != workspace.selection?.lastPathComponent) {
                 Divider()
-                StatusLine(status: workspace.status, recovery: recovery, exporting: workspace.exporting)
+                StatusLine(status: workspace.status, recovery: recovery, exporting: workspace.exporting,
+                           restores: restores)
                     .devLabel("StatusLine")
             }
         }
@@ -103,8 +106,9 @@ struct WorkspaceView: View {
     /// Every tab has the same left-hand column: its own content on top and one shared tray at the bottom. The tray
     /// is created here, once, outside the per-tab content, so it is the same view on every tab and keeps its
     /// place, scroll position and the playhead. Each tab's `LuttyWorkspaceSplit` leaves the tray's space empty
-    /// under its content; the inspector keeps the full height. Hiding the inspector (`LayoutPreferences.inspector`)
-    /// gives its width to the column on every tab, the full pages included; the rail stays.
+    /// under its content; the inspector keeps the full height. Hiding the inspector (`LayoutPreferences.inspector`,
+    /// Expand Preview below the preview) gives its width to the column on every tab, the full pages included; the
+    /// rail stays.
     private func workspaceContent(inspectorWidth: CGFloat) -> some View {
         GeometryReader { geometry in
             let showsInspector = !workspace.previewFullscreen && workspace.layout.inspector
@@ -115,6 +119,7 @@ struct WorkspaceView: View {
                     .environment(\.workspaceTrayInset, layout.trayHeight)
                     .environment(\.workspaceShowsInspector, showsInspector)
                     .environment(\.workspaceStyleShelfHeight, layout.styleCarouselHeight)
+                    .environment(\.workspacePreviewControlsHeight, layout.controlsRowHeight)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 if layout.trayHeight > 0 {
                     WorkspaceTray(workspace: workspace, layout: layout)
@@ -216,7 +221,8 @@ struct WorkspaceView: View {
 }
 
 /// The column of tab buttons at the window's right edge, with background jobs and edit history at its foot. The
-/// rail never hides; it is how every tab is reached.
+/// rail never hides; it is how every tab is reached. It holds navigation only: the inspector hides and shows from
+/// Expand Preview below the preview (`PreviewControls`), the View menu and the Hide or Show Inspector shortcut.
 @MainActor
 struct NavigationRail: View {
     @ObservedObject var workspace: Workspace
@@ -225,8 +231,6 @@ struct NavigationRail: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            inspectorButton
-            Divider().padding(.horizontal, 5)
             GeometryReader { geometry in
                 ScrollViewReader { scroll in
                     ScrollView {
@@ -266,25 +270,6 @@ struct NavigationRail: View {
         .background(LuttyTheme.rail)
     }
 
-    /// Hides or shows the inspector on every tab (`LayoutPreferences.inspector`), as View ▸ Hide Inspector and
-    /// the Hide or Show Inspector shortcut do.
-    private var inspectorButton: some View {
-        let shown = workspace.layout.inspector
-        let title = shown ? "Hide Inspector" : "Show Inspector"
-        return Button {
-            workspace.layout.inspector.toggle()
-        } label: {
-            RailIcon(symbol: "sidebar.right", selected: false, compact: true)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.plain)
-        .optionTooltip(title, detail: shown ? "Give the preview the inspector's width. The rail stays."
-                       : "Show the current tab's controls beside the preview.", placement: .left,
-                       action: .toggleInspector)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("lutty.rail.inspectorToggle")
-    }
-
     private var backgroundJobsButton: some View {
         BackgroundJobsButton(jobs: workspace.jobs) { kind in
             switch kind {
@@ -313,15 +298,65 @@ struct NavigationRail: View {
     }
 }
 
+/// Something hidden by a layout preference that the status line brings back: the timeline lanes, the media
+/// selector or, on the tabs with no preview controls, the inspector.
+struct StatusRestore: Identifiable {
+    let id: String
+    let title: String
+    /// What comes back, such as the selector's file count. Shown after the title.
+    var note = ""
+    let detail: String
+    let shortcut: ShortcutAction
+    let action: () -> Void
+}
+
+extension Workspace {
+    /// What the status line offers to show again. The timeline lanes and the media selector hide from the same
+    /// place (the hide icon at the top of each one's edge column in the tray) and both come back from here, so
+    /// there is one way to hide and one way to show. A hidden region takes no room of its own.
+    ///
+    /// The inspector comes back from Expand Preview below the preview. Unify and the full pages have no preview
+    /// controls, so there the status line offers Show Inspector as well.
+    var statusRestores: [StatusRestore] {
+        guard !previewFullscreen else { return [] }
+        var restores: [StatusRestore] = []
+        if trayTransport == .clip, !layout.lanes {
+            restores.append(StatusRestore(id: "showTimeline", title: "Show Timeline",
+                                          detail: "Show the clip's moments, video and audio lanes under the "
+                                              + "transport row again.",
+                                          shortcut: .toggleTimelineLanes) { [weak self] in self?.layout.lanes = true })
+        }
+        if layout.selector == .hidden, showsTraySelector {
+            let count = trayMedia.count
+            let files = count == 1 ? "1 file" : "\(count.formatted()) files"
+            restores.append(StatusRestore(id: "showMedia", title: "Show Media",
+                                          note: files + (libraryFiltersActive ? ", filtered" : ""),
+                                          detail: "Bring back the media selector as one row of thumbnails. Its size "
+                                              + "toggle also offers two rows or a grid. Applies on every tab.",
+                                          shortcut: .toggleMediaSelector) { [weak self] in
+                self?.layout.selector = .strip
+            })
+        }
+        if !layout.inspector, !page.surface.showsStage {
+            restores.append(StatusRestore(id: "showInspector", title: "Show Inspector",
+                                          detail: "Show this tab's controls beside its content again.",
+                                          shortcut: .toggleInspector) { [weak self] in self?.layout.inspector = true })
+        }
+        return restores
+    }
+}
+
 /// The line under the window that reports what the workspace is doing, any recovery messages and export progress.
-/// It shows only when there is something to say beyond the selected file's name.
+/// It shows when there is something to say beyond the selected file's name, and while part of the layout is hidden:
+/// its trailing end then offers Show Timeline and Show Media (`Workspace.statusRestores`), each in the same style.
 struct StatusLine: View {
     let status: String
     let recovery: [String]
     let exporting: Bool
+    var restores: [StatusRestore] = []
 
     var body: some View {
-        HStack {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(status).lineLimit(2)
                 ForEach(recovery, id: \.self) { message in
@@ -329,8 +364,28 @@ struct StatusLine: View {
                 }
             }
             .textSelection(.enabled)
-            Spacer()
+            Spacer(minLength: 0)
             if exporting { ProgressView().controlSize(.small) }
+            ForEach(restores) { restore in
+                Button(action: restore.action) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "eye").font(.system(size: 11, weight: .medium))
+                        Text(restore.title).fontWeight(.medium)
+                        if !restore.note.isEmpty {
+                            Text("· " + restore.note).foregroundStyle(LuttyTheme.secondary)
+                        }
+                    }
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .optionTooltip(restore.title, detail: restore.detail, action: restore.shortcut)
+                .accessibilityLabel(restore.title)
+                .accessibilityValue(restore.note)
+                .accessibilityIdentifier("lutty.status.\(restore.id)")
+            }
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(.secondary)

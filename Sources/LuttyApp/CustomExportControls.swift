@@ -68,8 +68,10 @@ struct CustomExportControls: View {
             LuttyPicker("Image format", selection: $settings.imageFormat,
                         choices: MediaFormats.StillFormat.allCases.map { .init($0, $0.rawValue.uppercased()) })
             if settings.imageFormat == .jpeg || (targetSize && settings.imageFormat == .tiff) {
-                ColorPicker("JPEG background", selection: jpegBackground, supportsOpacity: false)
-                    .help("Fills transparent pixels and any padding in a JPEG.")
+                LuttyFormRow("JPEG background") {
+                    ColorPicker("JPEG background", selection: jpegBackground, supportsOpacity: false).labelsHidden()
+                }
+                .help("Fills transparent pixels and any padding in a JPEG.")
                 if !targetSize { numberField("JPEG quality (0–1)", value: $settings.jpegQuality) }
             }
             if settings.imageFormat == .png {
@@ -112,7 +114,7 @@ struct CustomExportControls: View {
                     }
                 }
             } else {
-                LabeledContent("Container", value: "MOV")
+                LuttyValueRow("Container", value: "MOV")
             }
         }
         numberField("Long edge (pixels)", value: $settings.longEdge, prompt: "Source size")
@@ -121,10 +123,12 @@ struct CustomExportControls: View {
     }
 
     private func numberField(_ title: String, value: Binding<String>, prompt: String? = nil) -> some View {
-        LabeledContent(title) {
+        LuttyFormRow(title, field: true) {
             TextField(title, text: value, prompt: prompt.map { Text($0) })
+                .labelsHidden()
                 .multilineTextAlignment(.trailing)
-                .frame(width: 108)
+                .accessibilityLabel(title)
+                .frame(width: LuttyTheme.formFieldWidth)
         }
     }
 

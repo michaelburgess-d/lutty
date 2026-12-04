@@ -3,8 +3,8 @@ import Foundation
 
 /// How much of the left-hand column the tray's media selector takes.
 public enum SelectorSize: String, Codable, CaseIterable, Sendable {
-    /// Collapsed to a thin bar at the bottom of the tray (`PreviewLayout.collapsedSelectorHeight`) that says how many
-    /// files there are and brings the selector back with one click.
+    /// Not shown: the tray gives its height to the preview. The window's status line offers Show Media while it is
+    /// hidden (`PreviewLayout.selectorCollapsed`).
     case hidden
     /// One row of thumbnails (the former `PreviewGallery.filmstrip`).
     case strip
@@ -76,15 +76,16 @@ public enum OverlayAnchor: String, Codable, CaseIterable, Sendable {
 }
 
 /// Preview chrome that the user can move and hide. Text overlays and crop handles are edits, not these.
+///
+/// The preview's controls (Single | Multi, Enhance, Clean Up, Expand Preview and Full Screen) are not an overlay:
+/// they sit in a row below the preview (`PreviewLayout.showsPreviewControls`). Preferences saved while they were the
+/// `controls` overlay still decode; that key is ignored.
 public enum PreviewOverlay: String, Codable, CaseIterable, Sendable {
-    /// Single | Multi, Enhance, Clean Up, Full Screen and Multi paging.
-    case controls
     /// The current file's name, size, time code and style.
     case info
 
     public var defaultPlacement: PreviewOverlayPlacement {
         switch self {
-        case .controls: PreviewOverlayPlacement(anchor: .topTrailing)
         case .info: PreviewOverlayPlacement(anchor: .bottomLeading, hidden: true)
         }
     }
@@ -120,9 +121,10 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public var selector: SelectorSize
     /// The grid selector's share of the column, 0.2–0.8.
     public var gridFraction: Double
-    /// Show the clip's moments, video and audio lanes below the transport row.
+    /// Show the clip's moments, video and audio lanes below the transport row. While they are hidden the status line
+    /// offers Show Timeline (`PreviewLayout.lanesCollapsed`).
     public var lanes: Bool
-    /// Show the inspector. The rail always shows.
+    /// Show the inspector. The rail always shows. Expand Preview, below the preview, turns it off and on.
     public var inspector: Bool
     public var arrangement: PreviewArrangement
     /// Cells per Multi page: 2, 4, 6 or 9.

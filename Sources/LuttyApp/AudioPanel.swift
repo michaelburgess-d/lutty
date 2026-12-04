@@ -3,26 +3,33 @@ import SwiftUI
 
 struct AudioPanel: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var paletteJump: PaletteJumpModel
     @StateObject private var controls = Controls()
+
+    private static let levelSection = "audio.level"
 
     private final class Controls: ObservableObject {
         @Published var channel = AudioEdits.EQChannel.both
     }
 
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _paletteJump = ObservedObject(wrappedValue: workspace.paletteJump)
+    }
+
     var body: some View {
         if workspace.audioChannelCount > 0 {
-            trackHeader
-            if workspace.grade.audio.removed {
-                LuttyIconButton(title: "Restore Audio Track", systemImage: "arrow.uturn.backward", showsTitle: true) {
-                    workspace.grade.audio.removed = false
-                }
-            } else {
-                channels
-                Divider()
+            track
+            if !workspace.grade.audio.removed {
                 equalizer
-                Divider()
                 levels
-                Divider()
+                    // A palette jump to Audio Gain or Normalize Loudness opens Level before the inspector scrolls.
+                    .onChange(of: paletteJump.request?.id, initial: true) { _, _ in
+                        let destination = paletteJump.request?.destination
+                        if destination == .audioGain || destination == .normalizeLoudness {
+                            LuttySettings.shared.setSections([Self.levelSection], expanded: true)
+                        }
+                    }
                 cleanup
                 AudioVisualizer(workspace: workspace)
             }
@@ -32,10 +39,18 @@ struct AudioPanel: View {
         }
     }
 
-    private var trackHeader: some View {
-        HStack(spacing: 8) {
-            Text(trackStatus).font(LuttyTheme.sectionFont)
-            Spacer()
+    /// The track and its mutes, or Restore when the track is removed. Reset sits in the section's title row.
+    private var track: some View {
+        LuttyDisclosure(trackStatus, id: "audio.track") {
+            if workspace.grade.audio.removed {
+                LuttyIconButton(title: "Restore Audio Track", systemImage: "arrow.uturn.backward", showsTitle: true) {
+                    workspace.grade.audio.removed = false
+                }
+            } else {
+                channels
+            }
+        }
+        .accessory {
             LuttyIconButton(title: "Reset Audio", systemImage: "arrow.counterclockwise",
                             detail: "Restore the track and reset its audio adjustments.") {
                 workspace.grade.audio = AudioEdits()
@@ -69,8 +84,7 @@ struct AudioPanel: View {
     }
 
     private var equalizer: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("Equalizer").font(LuttyTheme.sectionFont)
+        LuttyDisclosure("Equalizer", id: "audio.equalizer") {
             if workspace.audioChannelCount > 1 {
                 HStack(spacing: 4) {
                     ForEach(AudioEdits.EQChannel.allCases) { channel in
@@ -154,8 +168,7 @@ struct AudioPanel: View {
     }
 
     private var levels: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Level").font(LuttyTheme.sectionFont)
+        LuttyDisclosure("Level", id: Self.levelSection) {
             adjustment("Gain", value: $workspace.grade.audio.gainDB, range: AudioEdits.gainRange)
                 .paletteTarget(.audioGain)
             Toggle("Normalize Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
@@ -228,8 +241,7 @@ struct AudioPanel: View {
     }
 
     private var cleanup: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Cleanup").font(LuttyTheme.sectionFont)
+        LuttyDisclosure("Cleanup", id: "audio.cleanup") {
             adjustment("Denoise", value: $workspace.grade.audio.noiseReduction, range: AudioEdits.noiseRange, percent: true)
             LuttySegments(title: "Voice", selection: $workspace.grade.audio.voiceMode,
                           choices: AudioEdits.VoiceMode.allCases.map { LuttyChoice($0, $0 == .off ? "Voice Off" : $0.title) },
