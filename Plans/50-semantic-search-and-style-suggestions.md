@@ -177,7 +177,8 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs media.e
   - Vision FeaturePrint fallback for `findSimilar` when OpenCLIP is not downloaded (`VNGenerateImageFeaturePrintRequestRevision2`).
 - `StyleSuggestionEngine.swift` — Ranks styles for a target image embedding:
   - Ships a small bundled resource `StyleScenePrototypes.json` (~60 KB, generated offline by the conversion script using the exact OpenCLIP text encoder) containing 24 scene prototype vectors (e.g., `golden_hour_sunset`, `ocean_beach`, `portrait_studio`, `night_neon`, `monochrome_architecture`, `forest_botanical`, `snow_overcast`, `warm_interior`, `high_contrast_street`, `pastel_floral`, etc.) and an explicit weight matrix mapping each scene to `StockLook` cases from `Sources/LuttyCore/CreativeLooks.swift`.
-  - Reads `StyleUsageHistory` (stored in `LibrarySnapshot` / `library.sqlite`, capped at 5,000 entries of `(embedding: [Float16], styleToken: String, timestamp: TimeInterval)` — ~5 MB max at cap).
+  - Reads `StyleUsageHistory` (stored in `LibrarySnapshot` / `library.sqlite`, capped at 5,000 entries of `(embeddingSpaceID: String, embedding: [Float16], styleToken: String, timestamp: TimeInterval)` — ~5 MB max at cap).
+  - Tag history and prototypes with the same model, preprocessing and normalization version as the active encoder. Ignore incompatible vectors even if their dimensions match. Test switching between two 512-dimensional encoders.
   - Computes `sceneScore` (dot product with prototypes → top-3 softmax → style affinity) and `historyScore` (top-12 k-NN with cosine ≥ 0.65, exponential recency decay half-life 90 days), blending `score = (1 - α) * sceneScore + α * historyScore` where `α = min(0.75, Double(similarCount) / 6.0 * 0.75)`.
   - Returns top 5 `StyleSuggestion(styleToken, title, score, reason: String)` filtered to currently available stock + imported styles (excluding styles already active at top of stack if desired, or marking active ones normally via `StyleTile`).
 
@@ -203,7 +204,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs media.e
 
 - **Data model & persistence:**
   - Embeddings payloads live in `AnalysisCache`. The SQLite search index is a rebuildable projection, cleared with the associated analysis cache/model and never synced.
-  - Style preference history: `style_history` table in `~/Library/Application Support/Lutty/library.sqlite` (schema v2 migration; stores only 512-dim `Float16` embedding + `style_token` + `timestamp`, never raw image pixels or paths).
+  - Style preference history: `style_history` table in `~/Library/Application Support/Lutty/library.sqlite` (schema v2 migration; stores the model and preprocessing version with each 512-dim `Float16` embedding + `style_token` + `timestamp`, never raw image pixels or paths).
   - `EditHistory`, `AutomationStep`, `PortableEditRecipe`: unchanged — applying a suggested style produces a normal style transaction.
 - **Concurrency:**
   - `SemanticIndexer` is a dedicated Swift actor; decodes thumbnails in bounded `TaskGroup` (max concurrency 1–2), yields when `Task.isCancelled` or paused by playback/export.

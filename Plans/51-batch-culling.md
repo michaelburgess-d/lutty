@@ -31,7 +31,7 @@ Cull is a Media mode and uses the shared search field from plan 50. Switching to
 - **Burst side-by-side comparison:** While viewing a frame in a burst group, pressing `⌥Space` (or clicking the **Compare Best** chip on the viewer HUD) toggles a 2-up split view comparing the current candidate against the group's `★ Best` frame at synchronized zoom/pan so the user can override the automatic pick with `P`.
 - **Video take culling:** For clips in a folder, Lutty samples 5 representative frames (10%–90% of duration, applying S-Log3 base rendering for log footage) and scores sharpness, exposure, aesthetics, and face quality across the take; repeated takes of the same framing cluster into a burst stack so the user can pick the best take before cutting.
 - **Batch-first review:** User opens **Batch** (`⌘6`), filters `Mark: Pick` (or clicks **Cull Folder…** to triage first), applies a saved recipe or automation workflow to the picks, and runs `Export Batch`.
-- **CLI-driven automated cull:** A script runs `lutty-cli --workspace session.json media cull analyze` followed by `lutty-cli --workspace session.json media cull auto-pick --reject-blurry --reject-utility` and `lutty-cli --workspace session.json export batch --scope picked`.
+- **CLI-driven automated cull:** A script runs `lutty-cli --workspace session.json media cull analyze` followed by `lutty-cli --workspace session.json media cull auto-pick`, then `lutty-cli --workspace session.json media cull reject-flagged --blurry --utility` and `lutty-cli --workspace session.json export batch --scope picked`.
 
 ### Exact controls, states, shortcuts, and mockups
 

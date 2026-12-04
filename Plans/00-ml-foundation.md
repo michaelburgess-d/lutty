@@ -460,9 +460,9 @@ Supported `artifact.format` values:
    - Acquire per-model `flock` (`<Models>/<id>/.lock`).
    - Atomically `rename(2)` staging directory into `<Models>/<id>/<version>/` and atomically write `active.json` (`.tmp` + `rename`).
    - If an older version directory exists and `pruneOldModelVersions` is `true` (default), remove the older directory once no active `ModelLease` references it (deferred cleanup on `ModelRuntime` release if currently in use) and call `AnalysisCache.invalidate(modelID: id, exceptVersion: version)`.
-   - If the app upgrades its manifest to version `N+1` while version `N` is already installed on disk, `ModelStore` reports status `.installedWithUpdateAvailable(installed: N, available: N+1)` and continues serving version `N` so offline/existing users never break until they opt to update.
+   - If the app upgrades its manifest to version `N+1` while version `N` is already installed on disk, `ModelStore` reports status `.installedWithUpdateAvailable(installed: N, available: N+1)` and retains a trusted descriptor for each supported installed version, including its component digests. It continues serving version `N` so offline/existing users never break until they opt to update.
 7. **Verification (`verify`)**:
-   - Recomputes the `treeDigest` over `<id>/<version>/compiled/` and `assets/`, compares against `receipt.json`, and checks that `receipt.json`'s `archiveDigests` match the current `ModelManifest`. Detects partial writes, manual tampering, or disk corruption.
+   - Recomputes the `treeDigest` over `<id>/<version>/compiled/` and `assets/`, compares against `receipt.json`, and checks that `receipt.json`'s `archiveDigests` match the trusted, release-bundled descriptor for the installed version. Detects partial writes, manual tampering, or disk corruption.
 
 ---
 
@@ -589,7 +589,7 @@ CREATE INDEX IF NOT EXISTS idx_entries_feature ON entries(feature_id);
 **Operations & multi-process sharing (App + CLI)**:
 - Both `Lutty.app` and `lutty-cli` open `index.sqlite` with `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;` and `sqlite3_busy_timeout(connection, 5000)`.
 - **Read (`get(_ key:)`)**: look up `digest` in `entries`; verify blob exists and open with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC` (same symlink protection as `PreviewCache.readRegularFile`); update `last_accessed_at` asynchronously (coalesced) and return `Data?`. If the SQLite row exists but the blob file is missing (e.g., OS cache purge), delete the stale row and return `nil`.
-- **Write (`put(_ data: Data, for key: AnalysisCacheKey)`)**: reject single payloads exceeding `byteLimit`; write blob atomically via `.tmp-<uuid>` + `rename(2)`; upsert row inside a `BEGIN IMMEDIATE` transaction; if total accounted bytes exceed `byteLimit`, evict least-recently-accessed rows (excluding currently pinned digests in this process) and unlink their blobs after committing the delete.
+- **Publish and reclaim.** Give each published generation an immutable blob path. Serialize writers and eviction per key across processes. A reader acquires a shared lease and revalidates the indexed generation before opening any component. Queued exports keep the lease through completion. Eviction takes an exclusive lease, deletes the matching index generation transactionally, then unlinks only its owned generation. If the budget cannot admit a write while readers hold leases, leave the active payloads intact and report the space requirement.
 - **Typed convenience helpers**: `get<T: Decodable>(_ type: T.Type, for key:)` and `put<T: Encodable>(_ value: T, for key:)` using binary property list or compressed JSON (`NSData.CompressionAlgorithm.lzfse`) for structured payloads (transcripts, shot lists, embeddings), plus raw `Data` for binary masks/depth float16 buffers.
 - **Invalidation**:
   - Source edited externally → `SourceFingerprint` changes → automatic cache miss (no stale data ever returned).
@@ -902,7 +902,7 @@ Omitted IDs verify all installed models. Exits `0` if all pass (`"valid": true`)
    - Touching or modifying source file changes `SourceFingerprint` → cache miss.
    - Bumping `modelVersion` or changing parameters → cache miss.
    - `invalidate(modelID:exceptVersion:)` removes only superseded version rows and unlinks their blob files.
-   - LRU eviction: writing payloads past `byteLimit` evicts oldest accessed entries while preserving pinned keys and staying `≤ byteLimit`.
+   - LRU eviction: writing payloads past `byteLimit` evicts oldest accessed entries while preserving pinned keys and staying `≤ byteLimit`. In a second process, prune between two reads of a leased three-part payload. Both reads must succeed. Pause reclamation after the index delete, republish the key and verify the replacement is still readable. Verify and open v1 offline after installing the v2 manifest, then change a v1 component and require a verification error.
    - Multi-connection WAL concurrency: two separate `AnalysisCache` instances (simulating `Lutty.app` + `lutty-cli`) read/write concurrently without `SQLITE_BUSY` failures.
 5. **`AnalysisSchedulerTests.swift`**:
    - Priority ordering: `.interactive` job submitted after 5 queued `.background` jobs runs next; `boost(sourceURL:)` promotes a queued job ahead of others.
@@ -913,7 +913,7 @@ Omitted IDs verify all installed models. Exits `0` if all pass (`"valid": true`)
 
 - **CLI suite (`Scripts/test_cli.py`)**: Add an `ml-foundation` test group using temp `LUTTY_MODELS_DIR` and `LUTTY_ANALYSIS_CACHE_DIR` plus a local fixture server/transport:
   - `lutty-cli models list` returns valid JSON schema with bundled `rnnoise` and Apple frameworks.
-  - `lutty-cli models fetch` with `LUTTY_OFFLINE=1` returns exit `1` and `E_MODEL_OFFLINE`.
+  - `lutty-cli models fetch sam2.1-small` for an uninstalled catalog entry with `LUTTY_OFFLINE=1` returns exit `1` and `E_MODEL_OFFLINE`.
   - `lutty-cli models fetch nonexistent` returns exit `1` and `E_MODEL_NOT_FOUND`.
   - `lutty-cli models remove rnnoise` returns exit `1` and `E_MODEL_NOT_REMOVABLE`.
   - `lutty-cli analysis status` and `lutty-cli analysis clear` return zeroed/accurate counts and reflect entries written by another process.

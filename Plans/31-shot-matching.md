@@ -216,7 +216,7 @@ lutty-cli match apply <target-path>... \
 
 # Inspect or tweak an existing Match Layer
 lutty-cli match inspect <target-path> [--target-shot <index-or-uuid>] [--workspace <path>] [--json]
-lutty-cli match update <target-path> \
+lutty-cli match update <target-path> [--target-shot <index-or-uuid>] \
   [--strength <0..1.5>] [--tone-strength <0..1>] [--color-strength <0..1>] \
   [--exposure <ev>] [--warmth <v>] [--tint <v>] [--contrast <v>] \
   [--skin-protection <0..1>] [--enabled true|false] \

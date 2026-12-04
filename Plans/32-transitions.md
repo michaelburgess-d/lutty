@@ -162,9 +162,7 @@ Let frame duration be $\Delta = \text{frameDuration}$ (rational `CMTime`), and t
 1. **Dip to Black / Dip to White (non-overlapping, duration-preserving):**
    - No handle pull and zero timeline shortening: edited join time $t_{\text{join}} = t_A + (e_A - s_A)$ stays unchanged.
    - Transition active window in edited time: $[t_{\text{join}} - D_{\text{out}},\, t_{\text{join}} + D_{\text{in}}]$.
-   - Progress $p \in [0, 1]$ across $[0, D]$:
-     - First half ($p \in [0, 0.5]$): fade Frame A from `1.0` → `0.0` into dip colour (`black = (0,0,0)` or `white = (1,1,1)` linear) with smoothstep / S-curve $u = \text{smoothstep}(0, 1, 2p)$.
-     - Second half ($p \in (0.5, 1.0]$): fade dip colour → Frame B with $u = \text{smoothstep}(0, 1, 2p - 1)$.
+   - Normalize elapsed time separately over each leg. Fade A into the dip colour with smoothstep over the outgoing leg. At the exact join draw the dip colour. Fade from that colour into B over the incoming leg. For a 15-frame dip, the join is after seven frames. Audio reaches silence at that same rational time.
    - Audio (when `audioFadeEnabled`): equal-power fade-out on A across $[t_{\text{join}} - D_{\text{out}}, t_{\text{join}}]$ and equal-power fade-in on B across $[t_{\text{join}}, t_{\text{join}} + D_{\text{in}}]$.
 2. **Crossfade (handle-first, overlap-fallback, zero duplicated source frames):**
    - Available removed source between $A$ and $B$: $H = s_B - e_A \ge 0$.
@@ -279,8 +277,9 @@ lutty-cli ui action remove-transition
     - Non-ripple deleting a segment removes transitions on both adjacent joins.
     - Ripple deleting a middle segment removes old transitions and leaves a clean kept-to-kept join.
     - Two transitions on opposite ends of a `1.0 s` segment clamp cleanly so their half-durations never overlap inside the segment.
-  - **Linear-light blend & per-shot grade test:** Synthetic red Shot A (`(1, 0, 0)` linear) and green Shot B (`(0, 1, 0)` linear) at `progress = 0.5` produce linear `(0.5, 0.5, 0)` (no dark sRGB gamma dip), and Dip to Black at `progress = 0.5` produces exact `(0, 0, 0)` while Dip to White produces exact `(1, 1, 1)`.
-  - **Audio crossfade energy test:** Using `Samples/Extra/Lavender-Stereo-Demo.mp4`, verify equal-power audio crossfade maintains constant RMS within `±0.5 dB` across the midpoint on correlated/uncorrelated noise and produces zero clicks (no sample jump `> 0.05`) at transition start/end; verify Dip to Black with `audioFadeEnabled = true` drops RMS below `-60 dBFS` at the exact midpoint.
+  - **Linear-light blend & per-shot grade test:** Synthetic red Shot A (`(1, 0, 0)` linear) and green Shot B (`(0, 1, 0)` linear) at `progress = 0.5` produce linear `(0.5, 0.5, 0)` (no dark sRGB gamma dip), and Dip to Black at the cut produces exact `(0, 0, 0)` while Dip to White produces exact `(1, 1, 1)`.
+  - **Audio crossfade energy test:** Using `Samples/Extra/Lavender-Stereo-Demo.mp4`, verify equal-power audio crossfade maintains constant RMS within `±0.5 dB` across the midpoint for decorrelated equal-level signals and produces zero clicks (no sample jump `> 0.05`) at transition start/end; verify Dip to Black with `audioFadeEnabled = true` drops RMS below `-60 dBFS` at the exact midpoint.
+  - Test identical and opposite-polarity low-level signals before limiting. Equal-power gains produce +3.01 dB and cancellation respectively at midpoint. Check the sampled join colour, audio nadir and unchanged duration on three-frame and 15-frame dips.
   - **Preview vs Export parity:** Export `Samples/Extra/Lavender-Rec709.mp4` split with a `0.5 s` Crossfade and a `0.5 s` Dip to Black via `VideoExport`; verify decoded midpoint frames match `GradeEngine.renderTransition` within `<= 1/255` mean channel delta and exact expected output frame count.
   - **Persistence & History:** `LibrarySnapshot.Edit` backward compatibility (decoding snapshots with no `transitions` key) + full undo/redo across add, resize, kind change, ripple delete, and remove.
 

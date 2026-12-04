@@ -178,7 +178,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs masks.f
   - Compositing order for a `.smart` layer:
     1. Fetch raw soft matte from `maskResolver` (cached still matte or nearest-timestamp video frame matte at `sourceTime`).
     2. Apply `SmartMaskRefinement` (`fineEdges` guided filter → `expand` → `feather` → `invert`).
-    3. If `layer.strokes` is non-empty, rasterize strokes via `StyleMaskCache.shared.mask(for:extent:)` separating additive (`!erases`) and subtractive (`erases`) strokes and combine with the smart matte: `matte = clamp(matte + addStroke * (1 - matte), 0, 1) * (1 - eraseStroke)`.
+    3. Replay brush strokes in authoring order over the smart matte. With coverage c and current value m, paint gives m + c × (1 − m) and erase gives m × (1 − c). Undo restores the matte before the last stroke.
     4. Blend via existing `CIBlendWithMask`.
 - **`Sources/LuttyCore/Grade.swift`**:
   - Add optional `maskContext: SmartMaskContext? = nil` (non-Codable runtime handle holding cache lookups, ignored by `Equatable` history comparisons or tracked via revision counter) or pass through `GradeEngine.render(_:with:at:includeText:maskProvider:)`.
@@ -265,7 +265,7 @@ Example `mask track` JSON result:
 - **Unit tests (`Tests/LuttyCoreTests/SmartMaskTests.swift`)**:
   - Codable round-trip of `StyleLayerDecision` with and without `smartMask` (verifies backward compatibility with legacy workspace/recipe JSON).
   - Refinement pipeline math: `invert` flips `0 ↔ 1` within `±1/255`; `expand > 0` strictly increases mask area, `expand < 0` strictly decreases area; `feather > 0` produces smooth intermediate alphas `(0, 1)` along edges.
-  - Brush add/subtract compositing over a smart matte preserves untouched matte pixels within `±1/255`.
+  - Brush add/subtract compositing over a smart matte preserves untouched matte pixels within `±1/255`. Erase then repaint an interior pixel, reverse the order, and check the two different results and single-stroke Undo.
   - `MaskTrackStore` LZ4 round-trip exactness (byte-identical `L8` frame decode), LRU eviction keeps RAM ≤ 64 MB under a 1,000-frame synthetic stream.
   - Visual cut detector triggers on synthetic hard cut (frame switch between two distinct scenes) and does not false-trigger on smooth panning in `Samples/Extra/Lavender-Rec709.mp4`.
   - `EditHistory` undo/redo, `AutomationWorkflow` capture/replay, and `PortableEditRecipe` round-trip.

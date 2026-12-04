@@ -20,7 +20,7 @@ Detect, track, and redact faces and manually selected regions across photos and 
    - A horizontal **Face Review Strip** appears inside **Privacy** showing one square crop thumbnail per clustered person (`Person 1`, `Person 2`, `Person 3`…), sorted by screen time / size.
    - Each thumbnail carries a clear status badge: `Blur` (accent/redacted, default) or `Keep` (dimmed border with green checkmark).
    - **Hovering** a thumbnail highlights that person in the viewer (or jumps preview hover indicator if on screen).
-   - **Clicking** a thumbnail toggles that person between `Blur` and `Keep` across the entire clip (with instant viewer update).
+   - **Clicking** a thumbnail toggles the reviewed continuous track between `Blur` and `Keep`. Across cuts, a suggested identity match requires separate confirmation for each track before Keep applies (with instant viewer update).
    - **Double-clicking** a thumbnail seeks the video playhead to the frame where that person is largest and clearest.
    - **Right-clicking** a thumbnail offers quick actions: `Keep Only This Person` (one-click "keep my subject, blur all bystanders"), `Redact Everyone Else`, `Jump to First Appearance`, `Jump to Low-Confidence Frames`, and `Split Track at Playhead` (in case Vision merged two people across a cut).
 3. **Style & Manual Regions**:
@@ -29,7 +29,7 @@ Detect, track, and redact faces and manually selected regions across photos and 
 4. **Sharing Preset / Export**:
    - User switches to **Export** (`⌘5`), selects e.g. `Instagram Story` or `WhatsApp`.
    - `Output Settings` shows `Blur faces on export` enabled (reflecting the clip's privacy edits, or auto-detecting if turned on directly in Export), plus a gentle reminder if `Include Location` is still on (`"Location metadata is still enabled"` with a one-click `Turn Off` link).
-   - Clicking `Export` renders redaction directly into the exported image/video frames (never as reversible metadata), ensuring unblurred pixels never reach the encoder.
+   - Clicking `Export` renders redaction directly into the exported image/video frames (never as reversible metadata), so the encoder receives the reviewed masked pixels.
 
 ### Secondary workflows
 - **One-click "Share safely" straight from Export (no Picture detour)**: User opens a clip, goes straight to **Export** (`⌘5`), picks `WhatsApp` or `Instagram Feed`, toggles `Blur faces on export` on, and clicks `Export`. Lutty detects and tracks all faces during export preparation and blurs them automatically; `Export Queue` confirms `"Exported · 4 faces blurred"`.
@@ -155,7 +155,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs privacy
 ```
 
 ### Video tracking & anti-leak design (`FacePrivacyTracker.swift`)
-A single missed frame in a 30 fps clip creates a visible flash of an unblurred face. Tracking uses four defensive layers:
+A single missed frame in a 30 fps clip creates a visible flash of an unblurred face. Sampling can miss an appearance entirely between detections. Show which spans were sampled. Before unattended privacy export, run detection on every delivered frame and flag coverage errors for review. Successful detection can still miss faces. Tracking uses four layers:
 1. **Bidirectional keyframe detection + tracking**:
    - Run `VNDetectFaceRectanglesRequest` (Rev 3) on keyframes every 5 frames (and on every detected shot-cut boundary from `TimelineEdits` / histogram cut detector) + `VNDetectFaceLandmarksRequest` (Rev 3) on detected faces for `faceContour` ovals.
    - Run `VNTrackObjectRequest` (Rev 2, `.accurate`) forward and backward between keyframes; fuse forward/backward boxes by confidence-weighted average, taking the **union bounding box** when forward and backward diverge slightly so the face stays covered.
@@ -302,6 +302,7 @@ Example `privacy status` JSON result:
   - `PrivacyEdits` Codable round-trip, backwards-compatible decoding of existing `LibrarySnapshot.Edit` JSON without `privacy`, `EditHistory` diff/undo labels, `AutomationStep` and `PortableEditRecipe` stripping of source-specific entity IDs.
   - SDF redaction kernel tests: verify `Blur`, `Pixelate`, and `Solid Fill` modify pixels inside the padded oval/box, leave pixels outside `padding + feather` untouched (`maxDelta < 1e-4`), and reduce high-frequency detail (Laplacian variance) inside a redacted synthetic checkerboard face region by **≥ 95%** for `Blur` (`strength = 0.75`) and produce ≤ 8 discrete luminance clusters across width for `Pixelate`.
   - Pipeline order test: verify a `TextOverlay` placed over a blurred region stays 100% sharp (`PSNR ≥ 50 dB` on text strokes vs unblurred control) while the face underneath is blurred, and that applying a high-contrast `StyleLayer` cannot recover detail inside a redacted face.
+  - Insert a face only on the middle frame of a five-frame gap. Verify the decoded export redacts that ROI or the job explicitly stops for review. Mark one of two similar people on opposite sides of a cut Keep and verify the second stays blurred until reviewed.
   - Fail-closed export test: inject a mock failing detector while `blurFaces = true` and verify `ProductionExport` aborts with an error instead of writing an unblurred file.
 - **Real media & fixture tests**:
   - Note: Existing bundled `Samples/` (`Sony-a7IV.ARW`, `SLog3-Cine-MovingChart.mp4`, `Sony-RX100V-Flower.ARW`, `Lavender-*.mp4`, `Pacific-Arena-Cove-Stereo.mp4`) contain zero human faces or vehicle licence plates.

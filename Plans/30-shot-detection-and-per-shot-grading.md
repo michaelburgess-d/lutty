@@ -41,7 +41,7 @@ On-device badge: Every shot-detection entry point displays a subtle lock/device 
 - **Manual splits + per-shot grading without ML detection:** User manually splits a clip with `B`, switches the inspector scope pill to `Shot 2`, and overrides exposure or look without ever running shot detection.
 - **Per-shot Auto across a batch (`BatchPanel`):** User selects multiple multi-shot clips in `Batch`, opens `Automation` or clicks `Detect & Auto Shots` in Batch actions, queueing shot detection + accept-all + per-shot Auto across the selection in `BackgroundJobs`.
 - **Re-applying a base look across all shots:** User keeps `Clip` scope selected and swaps the clip's base creative `Style` from `Warm` to `Rich Contrast`. Every shot inherits the new base look automatically while retaining its own per-shot exposure/WB deltas and shot-specific Auto.
-- **CLI-driven cut sheet and per-shot grading:** A script runs `lutty-cli shots detect clip.mp4 --json`, filters boundaries by confidence, calls `lutty-cli shots apply-splits clip.mp4 --min-confidence 0.55`, and runs `lutty-cli shots auto clip.mp4 --mode balanced` before headless export.
+- **CLI-driven cut sheet and per-shot grading:** A script runs `lutty-cli shots detect clip.mp4 --json`, filters boundaries by confidence, passes the chosen timestamps to `lutty-cli shots split clip.mp4 --at 1.25,3.75`, and runs `lutty-cli shots auto clip.mp4 --mode balanced` before headless export.
 
 ### Exact controls, states, shortcuts, and mockups
 
