@@ -687,9 +687,10 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "dist/cli-visual")
     options = parser.parse_args()
     if options.cli is None:
-        subprocess.run(["swift", "build", "--product", "lutty-cli"], cwd=ROOT, check=True)
-        status = subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=ROOT, text=True)
-        options.cli = Path(status.strip()) / "lutty-cli"
+        binary = subprocess.check_output(
+            [ROOT / "Scripts/build.sh", "cli", "--print-bin-path"], cwd=ROOT, text=True
+        )
+        options.cli = Path(binary.rstrip("\n"))
     if not PHOTO.is_file():
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     if not shutil.which("ffprobe") or (options.suite == "full" and not shutil.which("ffmpeg")):
