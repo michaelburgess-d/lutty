@@ -57,6 +57,10 @@ public struct EditHistoryChange: Sendable {
         case .auto: return "Change Auto"
         case .autoBias: return "Change Personal Auto"
         case .picture: return "Adjust Style Controls"
+        case .retouch:
+            if before.retouch.count < after.retouch.count { return "Add Retouch Spot" }
+            if before.retouch.count > after.retouch.count { return "Remove Retouch Spot" }
+            return "Adjust Retouch"
         case .crop:
             let old = before.geometry.normalized, new = after.geometry.normalized
             if old == new { return "Change Crop" }
@@ -403,13 +407,13 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, styles, picture, crop, text, timeline, audio
+    case input, auto, autoBias, styles, picture, retouch, crop, text, timeline, audio
 
     var scope: EditScope {
         switch self {
         // Style Controls (the tone and colour sliders) live on the Styles tab; crop and geometry stay on Picture.
         case .input, .auto, .autoBias, .styles, .picture: .styles
-        case .crop: .picture
+        case .crop, .retouch: .picture
         case .text: .text
         case .timeline: .timeline
         case .audio: .audio
@@ -423,6 +427,7 @@ private enum Field: CaseIterable, Sendable {
         case .autoBias: return .autoBias(grade.autoBias)
         case .styles: return .styles(grade.look, grade.unresolvedCreativeStyle, grade.strength, grade.styleLayers)
         case .picture: return .picture(grade.picture)
+        case .retouch: return .retouch(grade.retouch)
         case .crop: return .crop(grade.crop, grade.cropRectangle, grade.customCropRatio, grade.cropVariants, grade.geometry.normalized)
         case .text: return .text(grade.textOverlays)
         case .audio: return .audio(grade.audio)
@@ -440,6 +445,7 @@ private enum Value: Sendable, Equatable {
     case autoBias(AutoBias?)
     case styles(Cube?, String?, Double, [StyleLayerDecision])
     case picture(PictureAdjustments)
+    case retouch([RetouchSpot])
     case crop(FrameCrop, CGRect?, Double?, [String: CGRect], PictureGeometry)
     case text([TextOverlay])
     case timeline(TimelineEdits)
@@ -460,6 +466,7 @@ private enum Value: Sendable, Equatable {
         case let (.autoBias(a), .autoBias(b)): a == b
         case let (.styles(a, s, x, i), .styles(b, t, y, j)): sameLook(a, b) && s == t && x == y && i == j
         case let (.picture(a), .picture(b)): a == b
+        case let (.retouch(a), .retouch(b)): a == b
         case let (.crop(a, x, r, v, i), .crop(b, y, s, w, j)): a == b && x == y && r == s && v == w && i == j
         case let (.text(a), .text(b)): a == b
         case let (.timeline(a), .timeline(b)): a == b
@@ -488,6 +495,7 @@ private enum Value: Sendable, Equatable {
             grade.strength = strength
             grade.styleLayers = layers
         case .picture(let picture): grade.picture = picture
+        case .retouch(let spots): grade.retouch = spots
         case .crop(let crop, let rectangle, let customRatio, let variants, let geometry):
             grade.crop = crop
             grade.cropRectangle = rectangle

@@ -23,6 +23,8 @@ enum PaletteCommand: Sendable {
     case media(URL)
     /// `openFolder(_:)`, as Recent Folders on the Media tab.
     case recentFolder(URL)
+    /// Opens the control's tab or Settings section and highlights it (PaletteJump.swift). Changes no edits.
+    case control(PaletteDestination)
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -336,8 +338,9 @@ extension Workspace {
         switch command {
         case .action(let action):
             return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
-                    .focusGenerationPrompt, .reviewGeneration, .commandPalette].contains(action)
-        case .recentFolder:
+                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch].contains(action)
+        case .recentFolder, .control:
+            // A jump needs the palette gone to show the control it highlights.
             return true
         case .tab, .style, .recipe, .exportPreset, .textPreset, .unifyStyle, .media:
             return false
@@ -376,6 +379,32 @@ extension Workspace {
             chooseMedia(url, modifiers: [])
         case .recentFolder(let url):
             openFolder(url)
+        case .control(let destination):
+            return jumpToPaletteDestination(destination)
+        }
+        return nil
+    }
+
+    /// Opens the destination's tab, or Settings at its section, and starts the scroll and highlight. It does not
+    /// advance a tutorial or change an edit; the panel that owns the control opens the section it sits in.
+    private func jumpToPaletteDestination(_ destination: PaletteDestination) -> String? {
+        guard let target = destination.page else { return "\(destination.title) cannot be found." }
+        OptionTooltips.dismissAll()
+        if page != target { page = target } else { leavePreviewFullscreen() }
+        paletteJump.begin(destination, page: target, selection: selection)
+        return nil
+    }
+
+    /// The shared availability rule, plus controls this window only draws for some media.
+    private func paletteControlUnavailableReason(_ destination: PaletteDestination) -> String? {
+        if let reason = destination.unavailableReason(hasSelection: selection != nil, isVideo: isVideo) { return reason }
+        switch destination {
+        case .audioGain, .normalizeLoudness:
+            // Audio draws Level only for a video with an audio track that has not been removed.
+            if audioChannelCount == 0 { return "Needs a video with audio" }
+            if grade.audio.removed { return "The audio track is removed" }
+        default:
+            break
         }
         return nil
     }
@@ -410,6 +439,8 @@ extension Workspace {
         case .recentFolder(let url):
             if currentFolder?.standardizedFileURL == url.standardizedFileURL { return "Open now" }
             return FileManager.default.fileExists(atPath: url.path) ? nil : "The folder cannot be found"
+        case .control(let destination):
+            return paletteControlUnavailableReason(destination)
         }
     }
 
@@ -432,6 +463,9 @@ extension Workspace {
                              keywords: [target.sectionTitle, "tab", "page"],
                              shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "), suggestedAction: "Open"),
                 .tab(target))
+        }
+        for destination in PaletteDestination.allCases {
+            add(destination.entry(hasSelection: selection != nil, isVideo: isVideo), .control(destination))
         }
         for look in stockStyles + looks {
             guard let token = styleToken(look) else { continue }

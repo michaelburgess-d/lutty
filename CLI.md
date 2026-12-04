@@ -50,12 +50,14 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 | Media | `media open/add/drop/list/filter/select/move/info/poster` opens folders, handles mixed drops, scopes selection, and writes embedded still previews or video posters. |
 | Styles | `look import/list/inspect/remove/select/preview/compare/thumbnails/apply` supports built-in looks, 1D and 3D cubes, 3DL, Hald PNG, and the supported XMP, PP3, and darktable fields. Use `style` or the compatible `look` command group. |
 | Grades | `grade show/input/auto/analyze` handles Display, either S-Log3 gamut, Auto, Auto Color, and Auto Tone. Import a technical LUT with `look import PATH --role input --gamut PROFILE`, then apply it with `grade input PROFILE --lut LOOK`. `grade input PROFILE --rendering neutral\|standard\|punchy` sets the base contrast of the built-in S-Log3 rendering. It defaults to `standard` and is kept when the option is omitted. |
+| Style Controls | `picture show [--file PATH]` returns the current values. `picture set '{"warmth":0.2}'` changes the supplied controls. `picture reset` clears the controls while preserving other edits. Set and reset accept an optional `--file PATH` or `--scope SCOPE` and support `--dry-run`. |
 | Crop | `picture crop --aspect W:H` locks a ratio. `--rect X,Y,W,H` places a rectangle in normalized lower-left canvas coordinates. `picture nudge` moves an edge. |
 | Geometry | `picture rotate`, `flip`, `straighten`, `perspective`, `stretch`, `distortion`, `lens` and `swap-orientation` edit framing. `picture geometry reset` clears the corrections. |
 | Style Controls | `style methods` lists the automatic methods. `style auto --method balanced --controls exposure,warmth,tint --dry-run` measures the current frame and reports reasons. Omit `--dry-run` to commit. Use `--time SECONDS` on video or `--scope` for multiple files. Subtle applies half the Balanced estimate. Levels uses the median, tonal extremes and brightest unclipped colours. |
+| Retouch | `picture retouch list`, `add`, `set ID`, `remove ID` and `clear` edit circular spots on stills. Use `--file PATH` to target another workspace item. |
 | Auto Frame | `picture auto-frame --dry-run` returns a proposed decision and its reason. When Auto Frame declines, `summary` gives the reason from the analysis. Omit the flag to save the edit. Use `--mode level`, `frame` or `compose` to select a heuristic. Video analysis samples retained footage and requires agreement across samples. In simulated UI actions an Auto Frame suggestion stays in the crop draft until Return applies it or Escape discards it. Recording an unchanged suggestion preserves its mode and shape so each replay target gets its own analysis. |
 | Recipes | `recipe save NAME OUTPUT` captures portable edit groups. Add `--groups crop --auto-frame` to analyze each target when applying the recipe. `edit recipe` applies either the portable file or a legacy JSON edit object. `edit reset` clears edits while preserving the capture's default input interpretation and leaving Auto off. |
-| Timeline | `timeline list/split/delete/reset` uses edited seconds. Delete a section by ID. Add `--keep-gap` to retain black video and silence. |
+| Timeline | `timeline list/split/speed/freeze/delete/reset` uses edited seconds. Delete a section by ID. Add `--keep-gap` to retain black video and silence. |
 | Viewer | `view page/status/zoom/pan/render`. Use `unify` for the Unify tab, `styles` or the compatible `looks` identifier for Styles, `workflows` for saved workflows, or `help` for tutorials. `view fullscreen on|off|toggle` changes the preview presentation. `view layout --width POINTS --height POINTS` reports the canvas and transport positions for the supplied preview area. Zoom accepts fit, actual, toggle, or a factor from 1 to 8. Pan is in viewport pixels, with positive Y up. |
 | Transport | `transport status/seek/scrub/step/speed/play/pause`. Seek and scrub report the decoded timestamp and scrub can write an image. Step uses track sample timestamps. Playback returns observed times for a bounded interval. Positive rates include 0.1× and 0.33×. Reverse and 4×/8× use stepped playback when the player cannot deliver frames directly. |
 | Unify | `unify styles/plan/frame/run` packages ordered photos and videos into one MP4 with a style ("vibe"), pacing, transitions, cards, captions and an audio mix. See [Unify videos](#unify-videos). |
@@ -89,6 +91,8 @@ Use `media versions` to inspect candidate stacks across native videos in the wor
 
 Use `media moments add SECONDS [--start S] [--end S] [--label TEXT]` to add a moment to the current video. Times are on the edited timeline. If you omit the bounds, the range starts two seconds before the point and ends three seconds after it, clipped to continuous visible footage. `media moments list [--file PATH] [--state suggested|kept|dismissed|all]` reports both original source times and the fragments still visible after cuts. Use `media moments set ID` with `--start`, `--end` or `--state kept|dismissed` to update a moment, and `media moments remove ID` to delete it.
 
+Moments retain their source timestamps through speed changes. A hold divides a crossing moment into two visible fragments. Add or adjust a range within playing footage. Use `history undo --scope timeline` and `history redo` for direct moment commands.
+
 Production preset settings accept `fill` values `color`, `blur`, and `matte`. For a matte, `matteWidth` is a fraction of the shorter output edge from 0 to 0.2 (default 0.04). `matteColor` is a six-digit RGB colour (default white). For example, pass `--settings '{"fill":"matte","matteWidth":0.05,"matteColor":"242424"}'`.
 
 Timeline splits snap to the nearest video sample timestamp. Video plans preserve rational preset frame rates. Check plan warnings for crop trimming to even dimensions and text font substitutions.
@@ -102,6 +106,16 @@ For scene rendering of a Sony RAW still, use `grade input camera-raw`. Video gen
 Export settings accept `fillColor` for colour fill and `matteColor` and `matteWidth` for borders. A matte sets `padding` even when source and output aspects match. Supported plans accept `dynamicRange=hlg` for HDR video, `colorSpace=display-p3` for stills, `bitDepth=16` for PNG, and `viewing=bt1886` for still viewing. Set `codec=h264` to select eight-bit SDR on YouTube presets.
 
 ### Edit and batch examples
+
+Use `timeline speed ID|INDEX RATE` with a segment UUID or its zero-based index in `timeline list`. Rates accept decimals and fractions from 0.1× to 16×. A rate of `1` restores normal speed. Use `timeline freeze SECONDS [--duration SECONDS]` to hold a source frame at an edited time. The default hold is two seconds. The result includes `freezeID`, which you can pass to `timeline delete`. The list reports `kind`, `rate`, and the source and edited bounds of each section. Transport steps retimed clips on the output frame grid.
+
+Retimed MOV and MP4 exports use pitch-preserved audio and silence during holds. Timed text stays at its edited timestamp. Target-size delivery and MKV input or output are unavailable for retimed export.
+
+`shots detect PATH` scans a native video locally for hard cuts. It can run without a workspace. Each boundary includes the source timestamp as seconds and as an integer value and timescale. The confidence is a heuristic score. Use `--sensitivity low|balanced|high` and `--min-shot-seconds N` to filter findings. The reusable scores are stored in the local `shots.heuristic` analysis cache. Pass `--no-cache` to skip cache reads and writes.
+
+`shots split PATH --from-detect` applies the detected source timestamps in one workspace edit. Use `--at SECONDS,...` instead to snap specified source times to nearby frames. Existing cuts and times outside playing footage are reported as skips. The split preserves the edited clock, rates, and holds. Use `history undo --scope timeline` to undo the group.
+
+In a headless `ui action sequence`, run `detect-shots` and `accept-shot-splits` to inspect the same steps as the Timeline menu. Pass `"value":null` for these actions in a sequence. A Shift-B key event also runs detection.
 
 ```sh
 "$cli" --workspace "$session" timeline split 1.2
@@ -154,7 +168,15 @@ For existing items, `edit enhance --off frame,audio` saves steps to skip on late
 
 `ui action key --profile PATH --value '{"key":"p","command":true}'` resolves a binding with the app’s shortcut registry. A `sequence` action runs a JSON array of `{"action":"…","value":…}` objects on one headless session. It supports style clicks, reset, overlay deletion, timeline cuts and deletions, and undo or redo. Read the result’s `history` sequence numbers to select an entry. These simulations return the resulting state to the caller and leave the workspace file untouched.
 
-`palette search QUERY [--limit N]` ranks commands with their shortcuts and availability. Use `--workspace FILE` to include media, imported styles and recent folders. `ui action palette --value '{"query":"Go to Picture","run":0}'` runs the result at a zero-based index within the headless session. An unavailable result returns its reason as `E_UI`. Use `export run` to write a preset export to disk.
+`picture retouch add --x 0.35 --y 0.5 --radius 0.01` heals a spot from a nearby patch. Coordinates are fractions of the oriented source from the lower left. Radius is 0.0015–0.075 of the long edge. Use `--mode clone` to copy the source directly, `--source-x` and `--source-y` together to specify its centre, and `--feather` or `--opacity` in 0–1 to change the blend. `picture retouch set ID` accepts the same options and keeps the existing settings you omit. Spots are stored with the edit and rendered before Auto and framing.
+
+Use `text list`, `text add`, `text set ID JSON` and `text remove ID` for saved overlays. Each accepts `--file PATH`. Add can start from a `text presets` ID and override content, normalized lower-left position and timing. A video title with no explicit range starts at the current playhead and runs for up to three seconds. Set merges the supplied fields, keeping the overlay ID and stack order. Use `null` for `start` or `end` to clear that bound. Video times are edited seconds.
+
+Use `style layers list`, `style layers add LOOK`, `style layers set ID JSON`, `style layers move ID INDEX` and `style layers remove ID` to edit the saved style stack for the current or specified `--file PATH`. Add accepts `--strength` and `--at`, and layer indices start at zero. Set merges supplied fields, including strength, enablement, texture, mask mode and brush strokes. A base look set through `look select` remains in place and is reported as `baseLook`.
+
+Use `history list` to read the workspace journal and its sequence numbers. The journal records direct Picture control, Retouch, Text, style-layer, Audio and Timeline commands, including one entry for a scoped change across multiple files. Use `history undo`, optionally with `--scope styles|picture|text|audio|timeline` or `--to SEQUENCE`, and `history redo`. An affected field must still match the saved edit before the transaction applies. The journal retains the latest 100 applied entries. `workspace relink` moves both undo and redo references to the replacement path.
+
+`palette search QUERY [--limit N]` ranks commands with their shortcuts and availability. Use `--workspace FILE` to include media, imported styles and recent folders. `ui action palette --value '{"query":"Go to Picture","run":0}'` runs the result at a zero-based index within the headless session. An unavailable result returns its reason as `E_UI`. Control and Settings results return a `paletteDestination` and the destination page without setting a value. Use `export run` to write a preset export to disk.
 
 ### OpenRouter generation
 
@@ -204,6 +226,8 @@ Use these commands with a workspace that has a video selected.
 "$cli" --workspace "$session" audio waveform --bins 128
 ```
 
+Waveform bins use edited time. For stored speed changes and holds, the waveform reads the retimed PCM and keeps holds and gaps flat.
+
 With Normalize enabled, `loudnessTarget` accepts `social` (−14 LUFS), `podcast` (−16 LUFS) and `broadcast` (−23 LUFS). Set it to `automatic` or `null` to follow the export preset. Automatic chooses Social for YouTube, Instagram and WhatsApp, and Podcast elsewhere. The production export plan includes the resolved `loudnessTarget` when normalization is enabled.
 
 The EQ bands are `bassDB`, `lowMidDB`, `midDB`, `highMidDB`, and `trebleDB`. A top-level band writes to both channels. Nested `leftEQ` and `rightEQ` values override individual channels. Set an override to `null` to inherit the shared gain. Audio edits also travel with portable recipes through the `audio` group. Audio cleanup runs locally.
@@ -232,7 +256,9 @@ Workflows that record the external LUTs used by a preset use version 3. Replay c
 
 Workflows with moment operations use version 4. Each step applies its timeline edits first, then adds, updates or removes moments by ID. Range operations require the point to be on visible footage and clip the ends to the surrounding continuous footage. Repeated adds and updates or removals of absent IDs count as skips. Preview and apply report the resulting moments and `skippedMomentOperations` for each compatible clip. Export and Unify render commands evaluate those operations for the current run and report `unsavedMomentSteps`. Applying a workflow saves its grade and moment changes together.
 
-Workflows that change a Personal Auto offset use version 5. In a step, an omitted `autoBias` preserves the item's offset, `null` clears it, and an object of Picture offsets replaces it. Version 4 recipes use the same field semantics in the Auto group. Version 6 workflows can include an `enhance` request with `steps` and an optional `automaticLoudnessTarget`. The step reruns those analyses for each source and honours saved opt-outs. When omitted, the target for the Automatic check is Podcast.
+Workflows that change a Personal Auto offset use version 5. In a step, an omitted `autoBias` preserves the item's offset, `null` clears it, and an object of Picture offsets replaces it. Version 4 recipes use the same field semantics in the Auto group. Version 6 workflows can include an `enhance` request with `steps` and an optional `automaticLoudnessTarget`. The step reruns those analyses for each source and honours saved opt-outs. When omitted, the target for the Automatic check is Podcast. Version 7 records a retouch step with the spot arrays before and after the edit. Replay requires a still with the recorded starting spots or the completed result. Portable recipes preserve the target’s spots.
+
+Version 8 records timeline speed changes, freeze frames and cut timestamps that require precision beyond the legacy clock. The workflow applies cuts first, then updates speed and hold fields on matching source intervals. An interval ending at the original clip's end extends to the target clip's end. Cut-only workflows on the legacy clock retain their existing format.
 
 ### Unify videos
 

@@ -5,6 +5,8 @@ import SwiftUI
 enum TutorialMarker: Hashable {
     case target(TutorialTarget)
     case viewport(TutorialArea)
+    /// A control the command palette can jump to (PaletteJump.swift). Never a tutorial step.
+    case control(PaletteDestination)
 }
 
 struct TutorialTargetPreference: PreferenceKey {

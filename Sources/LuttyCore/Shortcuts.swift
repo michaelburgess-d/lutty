@@ -1,12 +1,12 @@
 import Foundation
 
 public enum ShortcutScope: String, Codable, Hashable, Sendable {
-    case global, asset, media, browser, picture, crop, styles, audio, text, batch, export, video, timelineSelection, overlaySelection, momentSelection, generation
+    case global, asset, media, browser, picture, crop, retouch, styles, audio, text, batch, export, video, timelineSelection, overlaySelection, momentSelection, generation
 
     private var page: Self? {
         switch self {
         case .media, .picture, .styles, .audio, .text, .batch, .export, .generation: self
-        case .crop: .picture
+        case .crop, .retouch: .picture
         case .overlaySelection: .text
         default: nil
         }
@@ -17,6 +17,9 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
             return other.page.map { $0 == .media || $0 == .batch } ?? true
         }
         if other == .browser { return other.canOverlap(self) }
+        let outsideRetouch: Set<Self> = [.crop, .video, .timelineSelection, .momentSelection]
+        if self == .retouch, outsideRetouch.contains(other) { return false }
+        if other == .retouch, outsideRetouch.contains(self) { return false }
         let selectionScopes: Set<Self> = [.timelineSelection, .overlaySelection, .momentSelection]
         if self != other, selectionScopes.contains(self), selectionScopes.contains(other) { return false }
         guard let first = page, let second = other.page else { return true }
@@ -102,8 +105,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case markPick, markReject, clearMark
     case playPause, stop, previousFrame, nextFrame, slower, faster, shuttleReverse, shuttleForward, fastReverse, fastForward
     case zoomFit, zoomActual, toggleZoom, compareCreative, compareNormalized
-    case split, deleteSection, rippleDelete, resetCuts
+    case split, freezeFrame, detectShots, deleteSection, rippleDelete, resetCuts
     case crop, commitCrop, cancelCrop, cropLeft, cropRight, cropUp, cropDown, nudgeLeft, nudgeRight, nudgeUp, nudgeDown
+    case retouch, nextRetouchSource, smallerRetouchBrush, largerRetouchBrush
     case rotateLeft, rotateRight, flipHorizontal, flipVertical, resetGeometry, autoFrame
     case resetPicture, disableStyle, toggleBrush, undoStroke, moveStyleUp, moveStyleDown
     case addTitle, addText, addWatermark, deleteOverlay
@@ -149,11 +153,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized:
             .viewer
-        case .split, .deleteSection, .rippleDelete, .resetCuts, .addMoment, .previousMoment, .nextMoment, .dismissMoment:
+        case .split, .freezeFrame, .detectShots, .deleteSection, .rippleDelete, .resetCuts,
+             .addMoment, .previousMoment, .nextMoment, .dismissMoment:
             .timeline
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
              .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
-             .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture:
+             .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture,
+             .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush:
             .picture
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
             .styles
@@ -212,10 +218,16 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .compareCreative: "Compare Styles"
         case .compareNormalized: "Compare Input"
         case .split: "Split at Playhead"
+        case .freezeFrame: "Freeze Frame"
+        case .detectShots: "Detect Shots"
         case .deleteSection: "Delete Section"
         case .rippleDelete: "Toggle Ripple Delete"
         case .resetCuts: "Reset Cuts"
         case .crop: "Edit Crop"
+        case .retouch: "Toggle Retouch"
+        case .nextRetouchSource: "Next Retouch Source"
+        case .smallerRetouchBrush: "Decrease Retouch Size"
+        case .largerRetouchBrush: "Increase Retouch Size"
         case .commitCrop: "Apply Crop"
         case .cancelCrop: "Cancel Crop"
         case .cropLeft: "Move Crop Left"
@@ -277,13 +289,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .compareNormalized, .quickExport, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .enhance:
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
-             .fastReverse, .fastForward, .split, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
+             .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
              .addMoment, .previousMoment, .nextMoment:
             .video
         case .deleteSection: .timelineSelection
         case .dismissMoment: .momentSelection
-        case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture:
+        case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture, .retouch:
             .picture
+        case .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush: .retouch
         case .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft,
              .nudgeRight, .nudgeUp, .nudgeDown:
             .crop
@@ -349,8 +362,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .compareCreative: [.init("`")]
         case .compareNormalized: [.init("`", .shift)]
         case .split: [.init("b")]
+        case .freezeFrame: [.init("f", .shift)]
+        case .detectShots: [.init("b", .shift)]
         case .deleteSection, .deleteOverlay, .dismissMoment: [.init("delete"), .init("forward-delete")]
         case .crop: [.init("c")]
+        case .retouch: [.init("h")]
+        case .nextRetouchSource: [.init("/")]
+        case .smallerRetouchBrush: [.init("[")]
+        case .largerRetouchBrush: [.init("]")]
         case .autoFrame: [.init("c", .shift)]
         case .rotateLeft: [.init("r", .command)]
         case .rotateRight: [.init("r", [.command, .option])]
@@ -405,7 +424,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         // win when they already use one of the newly introduced defaults.
         for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab,
                        .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .commandPalette,
-                       .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance]
+                       .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance,
+                       .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .freezeFrame, .detectShots]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

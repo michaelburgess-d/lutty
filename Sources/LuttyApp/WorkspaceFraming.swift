@@ -11,6 +11,8 @@ import UniformTypeIdentifiers
 @MainActor
 extension Workspace {
     func beginCrop() {
+        // Retouch and crop editing share the viewer. An explicit crop request leaves Retouch, keeping its spots.
+        if retouchEditing { endRetouch(resumeCrop: false) }
         guard !cropEditing, sourceSize.width > 0, sourceSize.height > 0 else { return }
         let rectangle = grade.normalizedCrop(for: sourceSize)
         if cropPreset != grade.crop { cropPreset = grade.crop }

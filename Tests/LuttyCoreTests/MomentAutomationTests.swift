@@ -160,14 +160,13 @@ struct MomentAutomationTests {
         let remove = try step(clip(point), empty)
         #expect(try prepare(remove).apply(to: target, moments: updated.moments, isVideo: true).moments == empty)
         let add = try step(empty, clip(point))
-        #expect(throws: LuttyError.self) {
-            try prepare(add).apply(to: target, moments: empty, isVideo: true, sourceDuration: seconds(10))
-        }
         let expanded = try stored(id: point.id, at: seconds(2), end: seconds(4))
         let range = try step(clip(point), clip(expanded))
-        #expect(throws: LuttyError.self) {
-            try prepare(range).apply(to: target, moments: clip(point), isVideo: true, sourceDuration: seconds(10))
-        }
+        let replayed = try prepare(add, range).apply(to: target, moments: empty, isVideo: true, sourceDuration: seconds(10))
+        #expect(replayed.moments == (try clip(expanded)))
+        let projection = try expanded.projection(timeline: replayed.grade.timeline, sourceDuration: seconds(10))
+        #expect(projection.time == seconds(1))
+        #expect(projection.fragments.last?.upperBound == seconds(2))
     }
 
     @Test func versionFourIsOnlyWrittenForMomentsAndShapesAreStrict() throws {
@@ -199,7 +198,7 @@ struct MomentAutomationTests {
         func decode(_ object: [String: Any]) throws -> AutomationWorkflow {
             try JSONDecoder().decode(AutomationWorkflow.self, from: JSONSerialization.data(withJSONObject: object))
         }
-        for version in [1, 2, 3, 7] {
+        for version in [1, 2, 3, 9] {
             root["version"] = version
             let mislabelled = try decode(root)
             #expect(throws: LuttyError.self) { try mislabelled.validate() }

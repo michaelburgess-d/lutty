@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import LuttyCore
 
-struct Decision: Codable {
+struct Decision: Codable, Equatable {
     var input: String
     var look: String?
     var strength = 1.0
@@ -18,6 +18,7 @@ struct Decision: Codable {
     var inputLut: String?
     var rendering: String?
     var picture: PictureAdjustments?
+    var retouch: [RetouchSpot]?
     var styleLayers: [StyleLayerDecision]?
     var textOverlays: [TextOverlay]?
     var timeline: TimelineEdits?
@@ -48,6 +49,7 @@ struct Decision: Codable {
         }
         grade.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
         grade.autoBias = autoBias
+        grade.retouch = retouch ?? []
         grade.input = InputProfile(rawValue: input) ?? .display
         grade.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         grade.strength = strength
@@ -114,6 +116,7 @@ struct WorkspaceState: Codable {
     var current: String?
     var looks: [Look] = []
     var decisions: [String: Decision] = [:]
+    var history: WorkspaceHistory?
     var momentsByFile: [String: ClipMoments]?
     var enhanceByFile: [String: EnhanceRecord]?
     var marks: [String: MediaMark]?
@@ -124,7 +127,7 @@ struct WorkspaceState: Codable {
     var pausedExportVolumes: Set<String>?
 
     enum CodingKeys: String, CodingKey {
-        case folder, files, dropped, selected, current, looks, decisions, momentsByFile, filter, view, transport, jobs
+        case folder, files, dropped, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile
     }
 

@@ -215,6 +215,11 @@ public struct Grade: Sendable {
     public var cropVariants: [String: CGRect] = [:]
     public var geometry = PictureGeometry()
     public var picture = PictureAdjustments()
+    public var retouch: [RetouchSpot] = [] {
+        didSet {
+            if retouch != oldValue { autoAdjustment = nil }
+        }
+    }
     public var styleLayers: [StyleLayerDecision] = []
     public var layerStyles: [String: Cube] = [:]
     public var textOverlays: [TextOverlay] = []
@@ -381,8 +386,9 @@ public struct GradeEngine: Sendable {
 
     /// The graded, cropped picture before film grain and text. Grain is returned as a separate amount map in
     /// the picture's coordinates, so an export can place it like the picture and add it at output resolution.
-    func renderPicture(_ image: CIImage, with sourceGrade: Grade, at time: Double? = nil,
+    func renderPicture(_ sourceImage: CIImage, with sourceGrade: Grade, at time: Double? = nil,
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1) -> RenderedPicture {
+        let image = retouched(sourceImage, spots: sourceGrade.retouch)
         var grade = sourceGrade
         var result: CIImage
         var auto: AutoAdjustment?

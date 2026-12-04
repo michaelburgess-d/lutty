@@ -79,6 +79,21 @@ import Testing
     #expect(migrated.bindings(for: .commandPalette).isEmpty)
 }
 
+@Test(.fastTest, .timeLimit(.minutes(1))) func retouchShortcutsKeepExistingProfilesAndVideoSpeed() throws {
+    let open = ShortcutChord("h")
+    let smaller = ShortcutChord("[")
+    var profile = ShortcutProfile()
+    #expect(profile.matching(open, in: [.picture, .asset]) == .retouch)
+    #expect(profile.matching(smaller, in: [.picture, .retouch, .asset]) == .smallerRetouchBrush)
+    #expect(profile.matching(smaller, in: [.picture, .video, .asset]) == .slower)
+    #expect(profile.conflicts(for: smaller, assigning: .smallerRetouchBrush).isEmpty)
+    profile.set(open, for: .resetGeometry)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(profile))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .retouch).isEmpty)
+    #expect(migrated.matching(open, in: [.picture, .asset]) == .resetGeometry)
+}
+
 @Test(.fastTest, .timeLimit(.minutes(1))) func tooltipStaysLeftOfTabRailAndShrinksOrHidesAtScreenEdge() throws {
     let screen = CGRect(x: -1900, y: 12, width: 1800, height: 920)
     let railButton = CGRect(x: -147, y: 500, width: 36, height: 36)
@@ -101,4 +116,14 @@ import Testing
     #expect(TooltipLayout.maxWidth(for: nearEdge, in: screen, placement: .left) == nil)
     #expect(TooltipLayout.frame(size: CGSize(width: 124, height: 40),
           for: nearEdge, in: screen, placement: .left) == nil)
+}
+@Test(.fastTest, .timeLimit(.minutes(1))) func detectShotsUsesTheVideoScopeAndPreservesCustomBindings() throws {
+    let profile = ShortcutProfile()
+    let chord = ShortcutChord("b", .shift)
+    #expect(profile.matching(chord, in: [.video]) == .detectShots)
+    #expect(profile.matching(chord, in: [.picture, .asset]) == nil)
+    let legacy = try JSONEncoder().encode(ShortcutProfile(overrides: ["split": .init(chord: chord)]))
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: legacy)
+    #expect(migrated.bindings(for: .detectShots).isEmpty)
+    #expect(migrated.matching(chord, in: [.video]) == .split)
 }

@@ -22,22 +22,25 @@ if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
     fail "Release $tag already exists."
 fi
 
+umask 022
+mkdir -p dist/releases
+output=$(mktemp -d "$PWD/dist/releases/$tag.XXXXXX")
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-umask 022
 LUTTY_VERSION="${tag#v}" LUTTY_BUILD_NUMBER="$(git rev-list --count "$commit")" \
-    LUTTY_RELEASE_COMMIT="$commit" LUTTY_OUTPUT_DIR="$scratch" ./Scripts/build-app.sh
+    LUTTY_RELEASE_COMMIT="$commit" LUTTY_OUTPUT_DIR="$output" ./Scripts/build-app.sh
 
-bundle="$scratch/Lutty.app"
+bundle="$output/Lutty.app"
 [[ $(/usr/bin/lipo -archs "$bundle/Contents/MacOS/Lutty") == arm64 ]] ||
     fail 'Expected an arm64-only Lutty executable.'
 /usr/bin/codesign --verify --deep --strict "$bundle"
+printf 'Local app: %s\nOpen it with: open %q\n' "$bundle" "$bundle"
 (
-    cd "$scratch"
+    cd "$output"
     /usr/bin/ditto -c -k --norsrc --keepParent Lutty.app Lutty.app.zip
     /usr/bin/shasum -a 256 Lutty.app.zip > Lutty.app.zip.sha256
-    /usr/bin/ditto -x -k Lutty.app.zip unpacked
-    /usr/bin/codesign --verify --deep --strict unpacked/Lutty.app
+    /usr/bin/ditto -x -k Lutty.app.zip "$scratch/unpacked"
+    /usr/bin/codesign --verify --deep --strict "$scratch/unpacked/Lutty.app"
 )
 
 {
@@ -49,9 +52,9 @@ bundle="$scratch/Lutty.app"
     printf '%s %s %s\n' 'The installer checks for Apple silicon and macOS 14 or later.' \
         'It verifies the archive SHA-256 checksum and requires an executable Lutty file, the expected bundle identifier, and an app version matching the release tag.' \
         'It signs Lutty ad hoc and verifies the staged signature before installing it in `/Applications`.'
-} > "$scratch/release-notes.md"
+} > "$output/release-notes.md"
 
 git push "https://github.com/$repo.git" "$commit:refs/tags/$tag"
 gh release create "$tag" --repo "$repo" --verify-tag --latest \
-    --title "Lutty $tag" --notes-file "$scratch/release-notes.md" \
-    "$scratch/Lutty.app.zip" "$scratch/Lutty.app.zip.sha256" install.sh
+    --title "Lutty $tag" --notes-file "$output/release-notes.md" \
+    "$output/Lutty.app.zip" "$output/Lutty.app.zip.sha256" install.sh

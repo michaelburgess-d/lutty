@@ -680,6 +680,11 @@ def command_palette(cli, root):
     assert actions == [{"id": "action:pictureTab", "kind": "action", "title": "Go to Picture",
                         "action": "Run", "enabled": True, "shortcut": "⌘3"}]
     assert cli.call("palette", "search", "", "--limit", "0", without_workspace=True) == []
+    controls = cli.call("palette", "search", "warmth", "--limit", "1", without_workspace=True)
+    assert controls[0]["id"] == "control:warmth" and not controls[0]["enabled"]
+    settings = cli.call("ui", "action", "palette", "--value", '{"query":"keyboard shortcuts","run":0}',
+                        without_workspace=True)["state"]
+    assert settings["page"] == "settings" and settings["paletteDestination"] == "setting:keyboardSettings"
     disabled = cli.call("palette", "search", "Split at Playhead", "--limit", "1", without_workspace=True)[0]
     assert disabled["id"] == "action:split" and not disabled["enabled"] and disabled["disabledReason"]
     cli.call("ui", "action", "palette", "--value", '{"query":"Split at Playhead","run":0}',
@@ -696,6 +701,10 @@ def command_palette(cli, root):
     palette = cli.call("ui", "action", "palette", "--value", '{"query":"Go to Picture","run":0}')["state"]
     shortcut = cli.call("ui", "action", "key", "--value", '{"key":"3","command":true}')["state"]
     assert palette == shortcut and palette["page"] == "picture"
+    control = cli.call("ui", "action", "palette", "--value", '{"query":"warmth","run":0}')["state"]
+    assert control["page"] == "looks" and control["paletteDestination"] == "control:warmth"
+    assert control["current"] == str(photo) and not control["history"]
+    cli.call("ui", "action", "palette", "--value", '{"query":"normalize loudness","run":0}', expected=("E_UI", 1))
     style = cli.call("ui", "action", "palette", "--value", '{"query":"Warm","run":0}')["state"]
     assert style["lookCommitted"] and style["committedLook"] == "warm" and style["history"]
     results = cli.call("palette", "search", "Palette Test Photo", "--limit", "1")
@@ -724,6 +733,11 @@ def manual_moments(cli, root):
     assert moment["fragments"] == [{"start": 0.25, "end": 1.25}]
     assert (moment["state"], moment["origin"], moment["label"]) == ("kept", "user", "Opening")
     assert str(clip) not in cli.call("workspace", "status")["decisions"]
+    cli.call("history", "undo", "--scope", "timeline")
+    assert cli.call("media", "moments", "list")["moments"] == []
+    cli.call("history", "redo")
+    assert cli.call("media", "moments", "list")["moments"] == [moment]
+    assert str(clip) not in cli.call("workspace", "status")["decisions"]
     before = digest(cli.workspace)
     listed = cli.call("media", "moments", "list", "--file", clip, "--state", "kept")["moments"]
     assert listed == [moment]
@@ -746,6 +760,9 @@ def manual_moments(cli, root):
     assert cli.call("media", "moments", "list")["moments"] == [adjusted]
     assert cli.call("media", "moments", "remove", moment_id)["removed"] == moment_id
     assert cli.call("media", "moments", "list")["moments"] == []
+    cli.call("history", "undo", "--scope", "timeline")
+    assert cli.call("media", "moments", "list")["moments"] == [adjusted]
+    cli.call("history", "redo")
     cli.call("media", "moments", "remove", moment_id, expected=("E_MOMENT", 1))
 
 

@@ -187,23 +187,30 @@ struct ClipMomentsTests {
         #expect(try stored.projection(timeline: timeline, sourceDuration: duration) == before)
     }
 
-    @Test func manualEntryAndProjectionRejectUnqualifiedRetimeAndHolds() throws {
-        let stored = try moment()
-        for fields in [
-            #""rateNumerator":2,"rateDenominator":1"#,
-            #""holdID":"00000000-0000-0000-0000-000000000001","holdDurationValue":1,"holdDurationTimeScale":1"#,
-        ] {
-            let data = Data("""
-            {"rippleDelete":true,"sections":[{"id":"00000000-0000-0000-0000-000000000000","start":0,"disposition":"keep",\(fields)}]}
-            """.utf8)
-            let timeline = try JSONDecoder().decode(TimelineEdits.self, from: data)
-            #expect(timeline.changesPlayback)
-            #expect(throws: LuttyError.self) {
-                try Moment.manual(at: seconds(2), timeline: timeline, sourceDuration: duration)
-            }
-            #expect(throws: LuttyError.self) {
-                try stored.projection(timeline: timeline, sourceDuration: duration)
-            }
+    @Test func retimedMomentsKeepSourceRangesAndSkipTheHold() throws {
+        var timeline = TimelineEdits()
+        let owner = try #require(timeline.segments(sourceDuration: duration).first).id
+        let halfSpeed = try #require(RationalRate(numerator: 1, denominator: 2))
+        try #require(timeline.setSpeed(segmentID: owner, rate: halfSpeed, sourceDuration: duration) == true)
+        try #require(timeline.insertFreezeFrame(at: seconds(4), duration: seconds(1), sourceDuration: duration) != nil)
+
+        let stored = try moment(at: seconds(5), start: seconds(3), end: seconds(6))
+        let projected = try stored.projection(timeline: timeline, sourceDuration: duration)
+        #expect(projected.time == seconds(11))
+        #expect(projected.fragments == [seconds(6)..<seconds(8), seconds(9)..<seconds(13)])
+        #expect(projected.editableBounds == seconds(9)..<seconds(25))
+        let manual = try Moment.manual(at: seconds(11), timeline: timeline, sourceDuration: duration)
+        #expect(manual.sourceTime == seconds(5) && manual.sourceStart == seconds(4))
+        #expect(manual.sourceEnd == CMTime(value: 13, timescale: 2))
+        let adjusted = try stored.adjusted(start: seconds(10), end: seconds(13),
+                                           timeline: timeline, sourceDuration: duration)
+        #expect(adjusted.id == stored.id && adjusted.sourceTime == stored.sourceTime)
+        #expect(adjusted.sourceStart == CMTime(value: 9, timescale: 2) && adjusted.sourceEnd == seconds(6))
+        #expect(throws: LuttyError.self) {
+            try Moment.manual(at: seconds(8), timeline: timeline, sourceDuration: duration)
+        }
+        #expect(throws: LuttyError.self) {
+            try stored.adjusted(start: seconds(7), end: seconds(13), timeline: timeline, sourceDuration: duration)
         }
     }
 

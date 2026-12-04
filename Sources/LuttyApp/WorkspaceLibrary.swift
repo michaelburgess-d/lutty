@@ -118,6 +118,7 @@ extension Workspace {
         restored.autoMode = AutoMode(rawValue: edit.auto) ?? .folderDefault
         restored.autoBias = edit.autoBias
         restored.picture = edit.picture ?? PictureAdjustments()
+        restored.retouch = edit.retouch ?? []
         restored.styleLayers = edit.styleLayers ?? []
         restored.textOverlays = edit.textOverlays ?? []
         restored.timeline = edit.timeline ?? TimelineEdits()
@@ -231,6 +232,7 @@ extension Workspace {
             cropVariants: decision.cropVariants.isEmpty ? nil : decision.cropVariants,
             geometry: decision.geometry.isIdentity ? nil : decision.geometry.normalized,
             auto: decision.autoMode.rawValue, autoBias: decision.autoBias, picture: decision.picture,
+            retouch: decision.retouch.isEmpty ? nil : decision.retouch,
             styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
             audio: decision.audio.isNeutral ? nil : decision.audio,
             rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue)

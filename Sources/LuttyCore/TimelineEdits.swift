@@ -17,10 +17,11 @@ public struct TimelineSegment: Identifiable, Equatable, Sendable {
     public let sourceEndTime: CMTime
     let sectionID: UUID
     let kind: Kind
-    let rationalRate: RationalRate?
+    public let rationalRate: RationalRate?
     private let usesRetimeMath: Bool
 
     public var isGap: Bool { kind == .gap }
+    public var isFreeze: Bool { kind == .freeze }
     var rate: Double { kind == .freeze ? 0 : rationalRate?.value ?? 1 }
 
     init(id: UUID, sectionID: UUID, kind: Kind, rationalRate: RationalRate?,
@@ -63,7 +64,7 @@ public struct TimelineSegment: Identifiable, Equatable, Sendable {
         return start + (sourceTime - sourceStart) / rate
     }
 
-    func editedTime(forSourceTime sourceTime: CMTime) -> CMTime {
+    package func editedTime(forSourceTime sourceTime: CMTime) -> CMTime {
         guard usesRetimeMath else { return startTime + (sourceTime - sourceStartTime) }
         if kind == .freeze || sourceTime == sourceStartTime { return startTime }
         if sourceTime == sourceEndTime { return endTime }
@@ -119,7 +120,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         let startValue: Int64?
         let startTimeScale: Int32?
         private(set) var disposition: Disposition
-        private(set) var rate: RationalRate?
+        var rate: RationalRate?
         var hold: Hold?
 
         private enum CodingKeys: String, CodingKey {
@@ -154,7 +155,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
             // These fields were added after the original library format. An
             // unusable optional field must not prevent unrelated edits from loading.
-            guard disposition == .keep else { return }
+            guard disposition != .remove else { return }
             if let numerator = try? fields.decode(Int32.self, forKey: .rateNumerator),
                let denominator = try? fields.decode(Int32.self, forKey: .rateDenominator),
                let decoded = RationalRate(numerator: numerator, denominator: denominator), !decoded.isUnit {
@@ -185,7 +186,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
 
         mutating func setDisposition(_ disposition: Disposition) {
             self.disposition = disposition
-            if disposition != .keep {
+            if disposition == .remove {
                 rate = nil
                 hold = nil
             }
@@ -237,7 +238,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         }
     }
 
-    private var hasRetimeEdits: Bool { sections.contains(where: \.isRetimed) }
+    package var hasRetimeEdits: Bool { sections.contains(where: \.isRetimed) }
 
     public var hasEdits: Bool { sections.count > 1 || hasRetimeEdits }
 
@@ -313,7 +314,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         // Otherwise keep the Double caller's source coordinates, including its unrounded duration.
         let projectStart = projectExactTimes || (retimed && start == startTime.seconds
             && sourceStart.seconds == sourceStart.time.seconds)
-        if let hold = section.hold {
+        let gapHold = section.disposition == .gap ? section.hold?.duration : nil
+        if let hold = section.hold, gapHold == nil {
             let endTime = TimelineTimeMath.add(startTime, hold.duration)
             let end = projectStart ? endTime.seconds : start + hold.duration.seconds
             guard endTime.isNumeric, endTime > startTime, end.isFinite,
@@ -326,16 +328,18 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             start = end
             startTime = endTime
         }
-        let endTime: CMTime
+        let playbackEnd: CMTime
         if retimed {
-            endTime = section.rate?.editedTime(at: sourceEnd.time, sourceStart: sourceStart.time, editedStart: startTime)
+            playbackEnd = section.rate?.editedTime(at: sourceEnd.time, sourceStart: sourceStart.time, editedStart: startTime)
                 ?? TimelineTimeMath.offset(startTime, from: sourceStart.time, to: sourceEnd.time)
         } else {
             let sourceSpan = max(.zero, sourceEnd.time - sourceStart.time)
-            endTime = startTime + sourceSpan
+            playbackEnd = startTime + sourceSpan
         }
+        let endTime = gapHold.map { TimelineTimeMath.add(playbackEnd, $0) } ?? playbackEnd
         let projectEnd = projectExactTimes || (projectStart && sourceEnd.seconds == sourceEnd.time.seconds)
-        let end = projectEnd ? endTime.seconds : start + (sourceEnd.seconds - sourceStart.seconds) / (section.rate?.value ?? 1)
+        let end = projectEnd ? endTime.seconds
+            : start + (sourceEnd.seconds - sourceStart.seconds) / (section.rate?.value ?? 1) + (gapHold?.seconds ?? 0)
         guard !retimed || (endTime.isNumeric && endTime > startTime && end.isFinite
                            && (projectExactTimes || end > start)) else { return false }
         segments.append(TimelineSegment(id: section.id, sectionID: section.id,
@@ -400,7 +404,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         let sourceSeconds = segment.sourceTime(at: editedTime)
         let sourceTime = frameRate.map { Self.frameTime(near: sourceSeconds, rate: $0) }
             ?? Self.roundedTime(sourceSeconds)
-        return insertCut(at: sourceTime, in: segment)
+        return insertCut(at: sourceTime, in: segment, sourceDuration: Self.roundedTime(sourceDuration))
     }
 
     /// Split a playable section at an exact rational edited time already on a frame boundary.
@@ -410,32 +414,94 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
               let segment = TimelineSegment.containing(editedTime, in: segments(sourceDuration: sourceDuration)),
               segment.kind == .clip else { return nil }
         let sourceTime = segment.sourceTime(at: editedTime)
-        return insertCut(at: sourceTime, in: segment)
+        return insertCut(at: sourceTime, in: segment, sourceDuration: sourceDuration)
     }
 
     /// Split a playable section, snapping the cut to the video track's nearest sample timestamp.
     @discardableResult
     public mutating func split(at editedTime: Double, using frames: VideoFrameTimeline) async throws -> (id: UUID, time: CMTime)? {
-        let sourceDuration = Self.roundedTime(frames.duration)
+        let sourceDuration = await frames.durationTime
         let boundaries = try await snappedSectionBoundaries(using: frames, sourceDuration: sourceDuration)
         let current = segments(sourceDuration: sourceDuration, snappedBoundaries: boundaries)
         guard let segment = TimelineSegment.containing(editedTime, in: current), segment.kind == .clip,
               !hasRetimeEdits || (editedTime > segment.start && editedTime < segment.end) else { return nil }
         let rawSource = segment.sourceTime(at: editedTime)
         let snapped = try await Self.nearestSampleTime(to: rawSource, in: frames)
-        guard let id = insertCut(at: snapped, in: segment) else { return nil }
+        try Task.checkCancellation()
+        guard let id = insertCut(at: snapped, in: segment, sourceDuration: sourceDuration,
+                                 snappedBoundaries: boundaries) else { return nil }
         return (id, segment.editedTime(forSourceTime: snapped))
     }
 
-    private mutating func insertCut(at sourceTime: CMTime, in segment: TimelineSegment) -> UUID? {
+    package struct SourceSplit: Sendable {
+        package enum Skip: String, Sendable {
+            case outsideClip, existingBoundary, outsidePlayingFootage, inexactTimeline
+        }
+
+        package let sourceTime: CMTime
+        package let sectionID: UUID?
+        package let skip: Skip?
+    }
+
+    /// Apply cuts on known source sample timestamps while keeping the edited clock and other edits intact.
+    /// Cancellation leaves the original timeline unchanged.
+    package mutating func applySplits(atSourceTimes times: [CMTime], using frames: VideoFrameTimeline)
+        async throws -> [SourceSplit] {
+        guard times.count <= 4_096, times.allSatisfy(TimelineTimeMath.isExactTime) else {
+            throw LuttyError.message("Choose up to 4096 exact source timestamps for one split edit.")
+        }
+        let duration = await frames.durationTime
+        var next = self
+        var boundaries = try await snappedSectionBoundaries(using: frames, sourceDuration: duration)
+        var results: [SourceSplit] = []
+        for time in times.sorted() {
+            try Task.checkCancellation()
+            let skip: SourceSplit.Skip
+            if time <= .zero || time >= duration {
+                skip = .outsideClip
+            } else if boundaries.contains(time) {
+                skip = .existingBoundary
+            } else if let section = next.segments(sourceDuration: duration, snappedBoundaries: boundaries).first(where: {
+                $0.kind == .clip && $0.sourceStartTime < time && time < $0.sourceEndTime
+            }) {
+                if let id = next.insertCut(at: time, in: section, sourceDuration: duration,
+                                           snappedBoundaries: boundaries),
+                   let index = next.sections.firstIndex(where: { $0.id == id }) {
+                    boundaries.insert(time, at: index)
+                    results.append(SourceSplit(sourceTime: time, sectionID: id, skip: nil))
+                    continue
+                }
+                skip = .inexactTimeline
+            } else {
+                skip = .outsidePlayingFootage
+            }
+            results.append(SourceSplit(sourceTime: time, sectionID: nil, skip: skip))
+        }
+        try Task.checkCancellation()
+        self = next
+        return results
+    }
+
+    private mutating func insertCut(at sourceTime: CMTime, in segment: TimelineSegment,
+                                    sourceDuration: CMTime? = nil, snappedBoundaries: [CMTime]? = nil) -> UUID? {
         guard TimelineTimeMath.isTimelineTime(sourceTime),
               sourceTime > segment.sourceStartTime, sourceTime < segment.sourceEndTime,
               let index = sections.firstIndex(where: { $0.id == segment.sectionID }),
               isNewBoundary(sourceTime, after: index) else { return nil }
-        let id = UUID()
+        let id = unusedDisplayID()
         let rate = sections[index].rate
         sections.insert(Section(id: id, start: sourceTime.seconds, startTime: sourceTime, disposition: .keep,
                                 rate: rate), at: index + 1)
+        if let sourceDuration, hasRetimeEdits {
+            var boundaries = snappedBoundaries
+            boundaries?.insert(sourceTime, at: index + 1)
+            let resolved = boundaries.map { segments(sourceDuration: sourceDuration, snappedBoundaries: $0) }
+                ?? segments(sourceDuration: sourceDuration)
+            if !hasExactSegments(resolved) {
+                sections.remove(at: index + 1)
+                return nil
+            }
+        }
         return id
     }
 
@@ -445,10 +511,114 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         return !sections.indices.contains(following) || time < sections[following].time()
     }
 
-    /// Steps across the edited timeline by an exact number of frames, hopping over removed sections.
+    private func unusedDisplayID() -> UUID {
+        var id = UUID()
+        while sections.contains(where: { $0.id == id || $0.hold?.id == id }) { id = UUID() }
+        return id
+    }
+
+    /// Sets the rate of a visible clip section. A unit rate clears its stored override.
+    @discardableResult
+    public mutating func setSpeed(segmentID: UUID, rate: RationalRate, sourceDuration: CMTime) -> Bool {
+        let playable = segments(sourceDuration: sourceDuration)
+        guard playable.contains(where: { $0.kind == .clip && $0.id == segmentID }),
+              let index = sections.firstIndex(where: { $0.id == segmentID }) else { return false }
+        var next = self
+        next.sections[index].rate = rate.isUnit ? nil : rate
+        guard next.hasExactSegments(next.segments(sourceDuration: sourceDuration)) else { return false }
+        self = next
+        return true
+    }
+
+    /// Inserts a hold at a source sample timestamp on the timeline's resolved source grid.
+    /// The returned ID identifies the displayed freeze. Its owning clip retains its rate.
+    @discardableResult
+    public mutating func insertFreezeFrame(at sourceSampleTime: CMTime, duration: CMTime,
+                                           sourceDuration: CMTime) -> UUID? {
+        insertFreezeFrame(at: sourceSampleTime, duration: duration, sourceDuration: sourceDuration,
+                          boundaries: nil)
+    }
+
+    /// Holds the displayed video sample, reusing a cut already on that sample.
+    @discardableResult
+    public mutating func insertFreezeFrame(atEditedTime editedTime: CMTime, duration: CMTime,
+                                           sourceDuration: CMTime, using frames: VideoFrameTimeline) async throws -> UUID? {
+        guard TimelineTimeMath.isExactTime(sourceDuration), sourceDuration > .zero,
+              TimelineTimeMath.isExactTime(duration), duration > .zero else { return nil }
+        let boundaries = try await snappedSectionBoundaries(using: frames, sourceDuration: sourceDuration)
+        let resolved = segments(sourceDuration: sourceDuration, snappedBoundaries: boundaries)
+        guard let end = resolved.last?.endTime, editedTime >= .zero, editedTime < end else { return nil }
+        let displayedTime: CMTime
+        if hasRetimeEdits {
+            guard let tick = await frames.retimedTime(from: editedTime, by: 0, end: end) else { return nil }
+            displayedTime = tick
+        } else {
+            displayedTime = editedTime
+        }
+        guard let clip = TimelineSegment.containing(displayedTime, in: resolved), clip.kind == .clip,
+              let sample = try await frames.displayedSample(at: clip.sourceTime(at: displayedTime)),
+              clip.sourceStartTime <= sample, sample < clip.sourceEndTime else { return nil }
+        try Task.checkCancellation()
+        return insertFreezeFrame(at: sample, duration: duration, sourceDuration: sourceDuration, boundaries: boundaries)
+    }
+
+    private mutating func insertFreezeFrame(at sample: CMTime, duration: CMTime,
+                                            sourceDuration: CMTime, boundaries: [CMTime]?) -> UUID? {
+        guard TimelineTimeMath.isExactTime(sample), TimelineTimeMath.isExactTime(duration),
+              duration > .zero else { return nil }
+        let resolved = boundaries.map { segments(sourceDuration: sourceDuration, snappedBoundaries: $0) }
+            ?? segments(sourceDuration: sourceDuration)
+        guard let clip = resolved.first(where: {
+            $0.kind == .clip && $0.sourceStartTime <= sample && sample < $0.sourceEndTime
+        }), let owner = sections.firstIndex(where: { $0.id == clip.id }) else { return nil }
+
+        var next = self
+        let index: Int
+        var updatedBoundaries = boundaries
+        if sample == clip.sourceStartTime {
+            guard sections[owner].hold == nil else { return nil }
+            index = owner
+        } else {
+            guard next.insertCut(at: sample, in: clip) != nil else { return nil }
+            index = owner + 1
+            updatedBoundaries?.insert(sample, at: index)
+        }
+
+        let id = next.unusedDisplayID()
+        next.sections[index].hold = Hold(id: id, duration: duration)
+        let updated = updatedBoundaries.map { next.segments(sourceDuration: sourceDuration, snappedBoundaries: $0) }
+            ?? next.segments(sourceDuration: sourceDuration)
+        guard next.hasExactSegments(updated) else { return nil }
+        self = next
+        return id
+    }
+
+    /// Removes a displayed freeze without changing its owning cut or clip rate.
+    @discardableResult
+    public mutating func removeFreezeFrame(segmentID: UUID) -> Bool {
+        guard let index = sections.firstIndex(where: { $0.disposition == .keep && $0.hold?.id == segmentID }) else {
+            return false
+        }
+        sections[index].hold = nil
+        return true
+    }
+
+    private func hasExactSegments(_ segments: [TimelineSegment]) -> Bool {
+        !segments.isEmpty && segments.allSatisfy {
+            TimelineTimeMath.isExactTime($0.startTime) && TimelineTimeMath.isExactTime($0.endTime) &&
+                TimelineTimeMath.isExactTime($0.sourceStartTime) && TimelineTimeMath.isExactTime($0.sourceEndTime)
+        }
+    }
+
+    /// Steps across the edited timeline by an exact number of frames.
+    /// Retimed clips use the native output grid. Cut-only clips step through source samples.
     public func steppedEditedTime(from editedTime: CMTime, by frames: Int,
                                   using timeline: VideoFrameTimeline) async throws -> CMTime? {
-        try requireUnretimedPlayback()
+        if hasRetimeEdits {
+            let segments = try await timeline.retimedSegments(for: self)
+            guard let end = segments.last?.endTime else { return nil }
+            return await timeline.retimedTime(from: editedTime, by: frames, end: end)
+        }
         guard TimelineTimeMath.isTimelineTime(editedTime) else { return nil }
         let sourceDuration = Self.roundedTime(timeline.duration)
         guard sourceDuration > .zero else { return nil }
@@ -585,6 +755,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     /// Delete a section, or close an existing gap with ripple deletion. Keep one playable section.
     @discardableResult
     public mutating func delete(segmentID: UUID, sourceDuration: Double) -> Bool {
+        if removeFreezeFrame(segmentID: segmentID) { return true }
         let visible = segments(sourceDuration: sourceDuration)
         guard let segment = visible.first(where: { $0.id == segmentID }),
               let index = sections.firstIndex(where: { $0.id == segmentID }) else { return false }
@@ -611,14 +782,83 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
             let after: Disposition
         }
 
+        fileprivate struct RecordedTime: Codable, Sendable {
+            let value: Int64
+            let timescale: Int32
+
+            init(_ time: CMTime) {
+                self.value = time.value
+                self.timescale = time.timescale
+            }
+
+            var time: CMTime { CMTime(value: value, timescale: timescale) }
+            var isValid: Bool { value >= 0 && timescale > 0 }
+        }
+
+        fileprivate struct RecordedRate: Codable, Sendable {
+            let numerator: Int32
+            let denominator: Int32
+
+            init(_ rate: RationalRate?) {
+                numerator = rate?.numerator ?? 1
+                denominator = rate?.denominator ?? 1
+            }
+
+            var rate: RationalRate? { RationalRate(numerator: numerator, denominator: denominator) }
+        }
+
+        fileprivate enum HoldChange: Codable, Sendable {
+            case remove
+            case set(duration: RecordedTime)
+
+            var isValid: Bool {
+                if case let .set(duration) = self { return duration.isValid && duration.value > 0 }
+                return true
+            }
+        }
+
+        fileprivate struct RetimeChange: Codable, Sendable {
+            let start: RecordedTime
+            // Absence identifies the trailing section, which extends to the target's duration.
+            let end: RecordedTime?
+            let rate: RecordedRate?
+            let hold: HoldChange?
+        }
+
+        fileprivate struct MergeRetime: Codable, Sendable {
+            let start: RecordedTime
+            let end: RecordedTime?
+            let rate: RecordedRate
+            let holdDuration: RecordedTime?
+        }
+
+        fileprivate struct BoundaryTime: Codable, Sendable {
+            let seconds: Double
+            let exact: RecordedTime
+
+            var isValid: Bool {
+                exact.isValid && (exact.time.seconds == seconds || exact.time == TimelineEdits.roundedTime(seconds))
+            }
+        }
+
+        fileprivate struct RetimeEdits: Codable, Sendable {
+            let sections: [RetimeChange]
+            let merges: [MergeRetime]
+            // Legacy structural fields still use seconds. Keep their exact timestamps in v8 steps.
+            let boundaryTimes: [BoundaryTime]
+        }
+
         fileprivate let reset: Bool
         fileprivate let rippleDelete: Bool?
         fileprivate let addedBoundaries: [Double]
         fileprivate let removedBoundaries: [Double]
         fileprivate let dispositions: [DispositionChange]
+        fileprivate let retime: RetimeEdits?
+
+        var usesExactTimes: Bool { retime != nil }
 
         var requiresSourceDuration: Bool {
-            !addedBoundaries.isEmpty || !removedBoundaries.isEmpty || !dispositions.isEmpty
+            usesExactTimes || !addedBoundaries.isEmpty || !removedBoundaries.isEmpty || !dispositions.isEmpty
         }
 
         fileprivate var isEmpty: Bool { !reset && rippleDelete == nil && !requiresSourceDuration }
@@ -634,30 +874,108 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                   Set(dispositions.map(\.start)).count == dispositions.count, !isEmpty else {
                 throw LuttyError.message("Invalid timeline change in the workflow.")
             }
+            guard let retime else { return }
+            let structuralTimes = Set(boundaries + dispositions.compactMap(\.end))
+            let removed = Set(removedBoundaries)
+            let exactRemovals = Set(retime.boundaryTimes.filter { removed.contains($0.seconds) }
+                .map { $0.exact.time.seconds })
+            func validInterval(_ start: RecordedTime, _ end: RecordedTime?) -> Bool {
+                start.isValid && (end.map { $0.isValid && $0.time > start.time } ?? true)
+            }
+            guard boundaries.count + retime.sections.count <= 4_096,
+                  retime.merges.count <= removedBoundaries.count,
+                  removed.isDisjoint(with: addedBoundaries),
+                  retime.boundaryTimes.count == structuralTimes.count,
+                  retime.boundaryTimes.allSatisfy(\.isValid),
+                  Set(retime.boundaryTimes.map(\.seconds)) == structuralTimes,
+                  Set(retime.sections.map { $0.start.time.seconds }).count == retime.sections.count,
+                  Set(retime.merges.map { $0.start.time.seconds }).count == retime.merges.count,
+                  !retime.sections.isEmpty || !retime.merges.isEmpty || !retime.boundaryTimes.isEmpty || reset,
+                  retime.sections.allSatisfy({ change in
+                      validInterval(change.start, change.end) && (change.rate != nil || change.hold != nil) &&
+                          (change.rate.map { $0.rate != nil } ?? true) && (change.hold?.isValid ?? true)
+                  }),
+                  retime.merges.allSatisfy({ merge in
+                      validInterval(merge.start, merge.end) && exactRemovals.contains(merge.start.time.seconds) &&
+                          merge.rate.rate != nil && (merge.holdDuration.map { $0.isValid && $0.value > 0 } ?? true)
+                  }) else {
+                throw LuttyError.message("Invalid timeline speed or hold change in the workflow.")
+            }
         }
     }
 
     func automationChange(from original: Self, resetCuts: Bool) -> AutomationChange? {
-        let resetsCuts = resetCuts && !hasEdits && original.hasEdits
+        let resetsCuts = resetCuts && !hasEdits && original.sections.count > 1
         let startingSections = resetsCuts ? Self().sections : original.sections
-        let earlier = Dictionary(startingSections.map { ($0.start, $0.disposition) }, uniquingKeysWith: { left, _ in left })
+        let earlier = Dictionary(startingSections.map { ($0.start, $0) }, uniquingKeysWith: { left, _ in left })
         let later = Set(sections.map(\.start))
-        let patch = AutomationChange(
-            reset: resetsCuts, rippleDelete: original.rippleDelete != rippleDelete ? rippleDelete : nil,
-            addedBoundaries: sections.compactMap { earlier[$0.start] == nil ? $0.start : nil },
-            removedBoundaries: startingSections.compactMap { later.contains($0.start) ? nil : $0.start },
-            dispositions: sections.enumerated().compactMap { index, section in
-                let previous = earlier[section.start] ?? .keep
-                let next = index + 1
-                let end = sections.indices.contains(next) ? sections[next].start : nil
-                return previous == section.disposition ? nil
-                    : .init(start: section.start, end: end, before: previous, after: section.disposition)
+        let added = sections.filter { earlier[$0.start] == nil }.map(\.start)
+        let removed = startingSections.filter { !later.contains($0.start) }.map(\.start)
+        let dispositions: [AutomationChange.DispositionChange] = sections.enumerated().compactMap { index, section in
+            let previous = earlier[section.start]?.disposition ?? .keep
+            let next = index + 1
+            let end = sections.indices.contains(next) ? sections[next].start : nil
+            return previous == section.disposition ? nil
+                : .init(start: section.start, end: end, before: previous, after: section.disposition)
+        }
+
+        var inheritedRate: RationalRate?
+        var originalIndex = startingSections.startIndex
+        let retimes: [AutomationChange.RetimeChange] = sections.enumerated().compactMap { index, section in
+            // Apply cuts first. New trailing sections inherit their original owner's rate, with no hold.
+            while originalIndex < startingSections.endIndex, startingSections[originalIndex].start <= section.start {
+                inheritedRate = startingSections[originalIndex].rate
+                originalIndex += 1
             }
-        )
+            guard section.disposition != .remove else { return nil }
+            let addsRetimedGap = section.disposition == .gap && section.isRetimed
+                && earlier[section.start]?.disposition != .gap
+            let previousHold = earlier[section.start]?.hold?.duration
+            let rate = inheritedRate == section.rate && !addsRetimedGap ? nil : AutomationChange.RecordedRate(section.rate)
+            let hold: AutomationChange.HoldChange?
+            if previousHold == section.hold?.duration, !addsRetimedGap { hold = nil }
+            else if let duration = section.hold?.duration { hold = .set(duration: .init(duration)) }
+            else { hold = .remove }
+            guard rate != nil || hold != nil else { return nil }
+            let end = sections.indices.contains(index + 1) ? sections[index + 1].time() : nil
+            return .init(start: .init(section.time()), end: end.map { .init($0) }, rate: rate, hold: hold)
+        }
+        var precedingKeptBoundary: Section?
+        let merges: [AutomationChange.MergeRetime] = startingSections.enumerated().compactMap { index, section in
+            if later.contains(section.start) {
+                precedingKeptBoundary = section
+                return nil
+            }
+            guard let precedingKeptBoundary, section.disposition == .keep,
+                  section.rate != precedingKeptBoundary.rate || section.hold != nil else { return nil }
+            let end = startingSections.indices.contains(index + 1) ? startingSections[index + 1].time() : nil
+            return .init(start: .init(section.time()), end: end.map { .init($0) },
+                         rate: .init(section.rate), holdDuration: section.hold.map { .init($0.duration) })
+        }
+        let dropsRetime = dispositions.contains { earlier[$0.start]?.isRetimed == true && $0.after != .keep }
+        let structural = Set(added + removed + dispositions.map(\.start) + dispositions.compactMap(\.end))
+        let exactTimes = Dictionary((sections + startingSections).map { ($0.start, $0.time()) },
+                                    uniquingKeysWith: { current, _ in current })
+        let needsExactBoundary = structural.contains {
+            exactTimes[$0].map { time in time != Self.roundedTime(time.seconds) } ?? false
+        }
+        let retime: AutomationChange.RetimeEdits?
+        if !retimes.isEmpty || !merges.isEmpty || dropsRetime || needsExactBoundary || (resetsCuts && original.hasRetimeEdits) {
+            let times = structural.sorted().compactMap { start in
+                exactTimes[start].map { AutomationChange.BoundaryTime(seconds: start, exact: .init($0)) }
+            }
+            retime = .init(sections: retimes, merges: merges, boundaryTimes: times)
+        } else {
+            retime = nil
+        }
+        let patch = AutomationChange(reset: resetsCuts, rippleDelete: original.rippleDelete != rippleDelete ? rippleDelete : nil,
+                                     addedBoundaries: added, removedBoundaries: removed, dispositions: dispositions,
+                                     retime: retime)
         return patch.isEmpty ? nil : patch
     }
 
     mutating func applyAutomationChange(_ change: AutomationChange, sourceDuration: Double?) throws {
+        if change.usesExactTimes { try change.validate() }
         var next = self
         if change.reset { next.reset() }
         if let ripple = change.rippleDelete { next.rippleDelete = ripple }
@@ -666,53 +984,121 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
                 throw LuttyError.message("The clip's duration is needed to replay its timeline edits.")
             }
             let epsilon = 1 / Double(Self.timeScale)
-            func index(near time: Double, in sections: [Section]) -> Int? {
-                sections.firstIndex { abs($0.start - time) < epsilon }
+            let exactBoundaries = Dictionary(uniqueKeysWithValues:
+                (change.retime?.boundaryTimes ?? []).map { ($0.seconds, $0.exact.time) })
+            func sameBoundary(_ actual: CMTime, as recorded: CMTime) -> Bool {
+                // Older, cut-only workflow steps store seconds and replay them at the legacy scale.
+                actual == recorded || actual == Self.roundedTime(recorded.seconds)
+            }
+            func exactIndex(at time: CMTime) -> Int? {
+                next.sections.firstIndex { $0.time() == time }
+                    ?? next.sections.firstIndex { sameBoundary($0.time(), as: time) }
+            }
+            func index(near time: Double) -> Int? {
+                if let exact = exactBoundaries[time] { return exactIndex(at: exact) }
+                return next.sections.firstIndex { abs($0.start - time) < epsilon }
+            }
+            func matchesEnd(_ end: CMTime?, after index: Int) -> Bool {
+                guard let end else { return index + 1 == next.sections.count }
+                return end.seconds <= sourceDuration && next.sections.indices.contains(index + 1) &&
+                    sameBoundary(next.sections[index + 1].time(), as: end)
             }
             for time in change.addedBoundaries {
                 try Task.checkCancellation()
-                if index(near: time, in: next.sections) != nil { continue }
-                guard time >= epsilon, time <= sourceDuration - epsilon,
-                      let previous = next.sections.lastIndex(where: { $0.start < time }),
-                      next.sections[previous].disposition == .keep else {
+                if index(near: time) != nil { continue }
+                let exact = exactBoundaries[time]
+                let validRange = exact.map { $0 > .zero && $0.seconds < sourceDuration }
+                    ?? (time >= epsilon && time <= sourceDuration - epsilon)
+                guard validRange,
+                      let previous = next.sections.lastIndex(where: { section in
+                          exact.map { section.time() < $0 } ?? (section.start < time)
+                      }), next.sections[previous].disposition == .keep else {
                     throw LuttyError.message("The recorded cut at \(time) s is outside a playable section.")
                 }
-                let snapped = Self.roundedTime(time)
+                let snapped = exact ?? Self.roundedTime(time)
                 guard next.isNewBoundary(snapped, after: previous) else {
                     throw LuttyError.message("The recorded cut cannot be stored as a source time.")
                 }
                 let rate = next.sections[previous].rate
-                next.sections.insert(Section(id: UUID(), start: snapped.seconds, startTime: snapped,
+                next.sections.insert(Section(id: next.unusedDisplayID(), start: snapped.seconds, startTime: snapped,
                                              disposition: .keep, rate: rate), at: previous + 1)
             }
-            for change in change.dispositions {
+            for disposition in change.dispositions {
                 try Task.checkCancellation()
-                guard change.start < sourceDuration, let match = index(near: change.start, in: next.sections) else {
-                    throw LuttyError.message("The recorded section at \(change.start) s is missing. Check the step order and the clip length.")
+                guard disposition.start < sourceDuration, let match = index(near: disposition.start) else {
+                    throw LuttyError.message("The recorded section at \(disposition.start) s is missing. Check the step order and the clip length.")
                 }
                 let following = match + 1
                 let actualEnd = next.sections.indices.contains(following) ? next.sections[following].start : nil
-                guard let actual = actualEnd ?? (change.end == nil ? sourceDuration : nil),
-                      abs(actual - (change.end ?? sourceDuration)) < epsilon else {
-                    throw LuttyError.message("The recorded section at \(change.start) s has a different end on this clip.")
+                let endMatches: Bool
+                if change.usesExactTimes {
+                    endMatches = matchesEnd(disposition.end.flatMap { exactBoundaries[$0] }, after: match)
+                } else {
+                    let actual = actualEnd ?? (disposition.end == nil ? sourceDuration : nil)
+                    endMatches = actual.map { abs($0 - (disposition.end ?? sourceDuration)) < epsilon } ?? false
+                }
+                guard endMatches else {
+                    throw LuttyError.message("The recorded section at \(disposition.start) s has a different end on this clip.")
                 }
                 let current = next.sections[match].disposition
-                guard current == change.before || current == change.after else {
-                    throw LuttyError.message("The section at \(change.start) s has a conflicting edit.")
+                guard current == disposition.before || current == disposition.after else {
+                    throw LuttyError.message("The section at \(disposition.start) s has a conflicting edit.")
                 }
-                next.sections[match].setDisposition(change.after)
+                next.sections[match].setDisposition(disposition.after)
             }
             for time in change.removedBoundaries {
                 try Task.checkCancellation()
-                guard let cut = index(near: time, in: next.sections) else { continue }
-                guard cut > 0, next.sections[cut].disposition == next.sections[cut - 1].disposition,
-                      next.sections[cut].rate == next.sections[cut - 1].rate, next.sections[cut].hold == nil else {
+                guard let cut = index(near: time) else { continue }
+                guard cut > 0, next.sections[cut].disposition == next.sections[cut - 1].disposition else {
                     throw LuttyError.message("The recorded merge at \(time) s would discard a section edit.")
+                }
+                let trailing = next.sections[cut]
+                let discardsRetime = trailing.rate != next.sections[cut - 1].rate || trailing.hold != nil
+                let recordedMerge = change.retime?.merges.first { $0.start.time == exactBoundaries[time] }
+                if let recordedMerge, !matchesEnd(recordedMerge.end?.time, after: cut) {
+                    throw LuttyError.message("The recorded merge at \(time) s has a different source interval on this clip.")
+                }
+                if discardsRetime {
+                    guard let recordedMerge,
+                          AutomationChange.RecordedRate(trailing.rate).rate == recordedMerge.rate.rate,
+                          trailing.hold?.duration == recordedMerge.holdDuration?.time else {
+                        throw LuttyError.message("The recorded merge at \(time) s would discard a section edit.")
+                    }
                 }
                 next.sections.remove(at: cut)
             }
-            guard next.segments(sourceDuration: sourceDuration).contains(where: { $0.kind == .clip }) else {
+            for retime in change.retime?.sections ?? [] {
+                try Task.checkCancellation()
+                let time = retime.start.time
+                guard time.seconds < sourceDuration, let match = exactIndex(at: time),
+                      next.sections[match].disposition != .remove,
+                      matchesEnd(retime.end?.time, after: match) else {
+                    throw LuttyError.message("The recorded speed or hold at \(time.seconds) s needs a matching playable source interval.")
+                }
+                if let rate = retime.rate?.rate {
+                    next.sections[match].rate = rate.isUnit ? nil : rate
+                }
+                switch retime.hold {
+                case .none: break
+                case .remove: next.sections[match].hold = nil
+                case let .set(duration):
+                    let id = next.sections[match].hold?.id ?? next.unusedDisplayID()
+                    next.sections[match].hold = Hold(id: id, duration: duration.time)
+                }
+            }
+            let resolved = next.segments(sourceDuration: sourceDuration)
+            guard resolved.contains(where: { $0.kind == .clip }) else {
                 throw LuttyError.message("The workflow must leave at least one playable section.")
+            }
+            if change.usesExactTimes, next.hasRetimeEdits {
+                let hasExactJoins = resolved.allSatisfy { TimelineTimeMath.isExactTime($0.startTime) }
+                // The public workflow input can be seconds only. When it lands on the standard clock,
+                // validate the final endpoint too. Every internal join has stored rational coordinates.
+                let hasExactEnd = Self.roundedTime(sourceDuration).seconds != sourceDuration
+                    || resolved.last.map { TimelineTimeMath.isExactTime($0.endTime) } == true
+                guard hasExactJoins && hasExactEnd else {
+                    throw LuttyError.message("The resulting timeline speed or hold cannot be represented exactly.")
+                }
             }
         }
         self = next
@@ -784,7 +1170,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     }
 
     /// Resolves source cuts on one video sample grid for the composition and retimed renderers.
-    func snappedSegments(sourceDuration: CMTime, track: AVAssetTrack) async throws -> [TimelineSegment] {
+    package func snappedSegments(sourceDuration: CMTime, track: AVAssetTrack) async throws -> [TimelineSegment] {
         let (videoScale, nominalRate, videoSegments) = try await track.load(
             .naturalTimeScale, .nominalFrameRate, .segments)
         let videoEdits = videoSegments.filter { !$0.isEmpty }.map(\.timeMapping)
@@ -826,7 +1212,7 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         (time.seconds + 1e-9).nextUp
     }
 
-    private static func nearestSampleTime(to sourceSeconds: Double, in timeline: VideoFrameTimeline) async throws -> CMTime {
+    package static func nearestSampleTime(to sourceSeconds: Double, in timeline: VideoFrameTimeline) async throws -> CMTime {
         let earlier = try await timeline.steppedTimestamp(from: sourceSeconds, by: 0)
         let later = try await timeline.steppedTimestamp(from: Self.sampleProbe(earlier), by: 1)
         return abs(earlier.seconds - sourceSeconds) <= abs(later.seconds - sourceSeconds) ? earlier : later

@@ -25,6 +25,7 @@ extension FrameCrop {
 struct PicturePanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var paletteJump: PaletteJumpModel
     @AppStorage("LuttyPictureShowPresets") private var showPresets = true
     @AppStorage("LuttyPictureShowGeometry") private var showGeometry = true
     @AppStorage("LuttyPictureShowPerspective") private var showPerspective = false
@@ -51,6 +52,7 @@ struct PicturePanel: View {
     init(workspace: Workspace) {
         self.workspace = workspace
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _paletteJump = ObservedObject(wrappedValue: workspace.paletteJump)
     }
 
     var body: some View {
@@ -67,6 +69,12 @@ struct PicturePanel: View {
             cropActions
             savedCrops
         }
+        // A palette jump to Crop Presets or Auto Frame opens Crop & Framing before the inspector scrolls.
+        .onChange(of: paletteJump.request?.id, initial: true) { _, _ in
+            if paletteJump.request?.destination.disclosure == .pictureCrop, !showPresets { showPresets = true }
+        }
+
+        RetouchControls(workspace: workspace)
 
         InspectorSection(title: "Geometry", symbol: "rotate.right", expanded: $showGeometry) {
             orientationRow
@@ -136,6 +144,7 @@ struct PicturePanel: View {
             Spacer(minLength: 0)
         }
         .disabled(workspace.sourceSize == .zero)
+        .paletteTarget(.autoFrame)
     }
 
     @ViewBuilder
@@ -166,6 +175,7 @@ struct PicturePanel: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Aspect ratio")
         .disabled(workspace.selection == nil)
+        .paletteTarget(.cropPresets)
 
         if active == .custom {
             customRatioRow

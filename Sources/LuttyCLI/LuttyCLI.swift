@@ -189,6 +189,7 @@ struct LuttyCLI {
         case "models list": return try ModelCommands.list(command)
         case "models verify": return try ModelCommands.verify(command)
         case "analysis status", "analysis clear": return try AnalysisCommands.run(command)
+        case "shots detect": return try await ShotCommands.detect(command)
         case "export formats": return try json(MediaFormats.capabilities)
         case "auto bias list", "auto bias set", "auto bias remove":
             return try AutoBiasCommands.preferences(command)
@@ -231,8 +232,9 @@ struct LuttyCLI {
             return ["jobs": try json(jobs), "failures": jobs.filter { $0.status == "failed" }.count]
         }
         let path = WorkspaceState.path(workspace)
-        if id == "media versions" || id == "media moments list" || id == "auto bias save-from" ||
-            (["edit copy-from", "edit enhance"].contains(id) && command["dry-run"] != nil) {
+        if id == "media versions" || id == "media moments list" || id == "picture retouch list" ||
+            id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "history list" ||
+            (["edit copy-from", "edit enhance", "picture set", "picture reset"].contains(id) && command["dry-run"] != nil) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot).run().0
         }
@@ -262,7 +264,12 @@ struct LuttyCLI {
             let state = try lock.load()
             let operation = WorkspaceOperation(command: command, state: state, manifestFiles: manifest)
             let (output, update) = try await operation.run()
-            if let update { try lock.save(update) }
+            if var update {
+                if !id.hasPrefix("history ") {
+                    try WorkspaceHistory.recording(command: id, before: state, after: &update)
+                }
+                try lock.save(update)
+            }
             result = output
         }
         if id == "export retry" { try ExportQueue.kick(path) }

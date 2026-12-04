@@ -72,6 +72,8 @@ struct LuttySettingsPanel: View {
                 LuttySegments(title: "Settings sections", selection: $section,
                               choices: SettingsSection.allCases.map { .init($0, $0.rawValue) },
                               symbol: { $0.icon })
+                    .paletteAnchor(.settings(section))
+                    .paletteScrollContainer(.settingsSections)
 
                 switch section {
                 case .keyboard:

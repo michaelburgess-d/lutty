@@ -4,6 +4,7 @@ import SwiftUI
 struct StylesPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var paletteJump: PaletteJumpModel
     @AppStorage("LuttyStylesShowPresets") private var showPresets = true
     @AppStorage("LuttyStylesShowControls") private var showControls = true
     @AppStorage("LuttyStylesShowLayers") private var showLayers = true
@@ -14,6 +15,7 @@ struct StylesPanel: View {
     init(workspace: Workspace) {
         self.workspace = workspace
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _paletteJump = ObservedObject(wrappedValue: workspace.paletteJump)
     }
 
     var body: some View {
@@ -94,9 +96,11 @@ struct StylesPanel: View {
             PictureAdjustmentControls(adjustments: $workspace.grade.picture,
                                       onEditingChanged: workspace.sliderEditing,
                                       onAuto: { workspace.runAutoStyleControls([$0]) },
-                                      autoNotes: currentAutoNotes)
+                                      autoNotes: currentAutoNotes, paletteAnchors: true)
                 .disabled(workspace.selection == nil)
         }
+        // A palette jump opens the section its control sits in before the inspector scrolls to it.
+        .onChange(of: paletteJump.request?.id, initial: true) { _, _ in openForPaletteJump() }
 
         InspectorSection(title: "Source & Recipes", symbol: "gearshape.2", expanded: $showSource) {
             if workspace.isRawStill {
@@ -132,12 +136,14 @@ struct StylesPanel: View {
                             choices: AutoMode.allCases.map { .init($0, $0.title) })
                     .optionTooltip("Source Auto", detail: "Normalize the source's exposure and white balance before "
                         + "the Style Controls. Style Controls Auto sets editable slider values instead.")
+                    .paletteTarget(.sourceAuto)
                 if workspace.currentFolder != nil {
                     LuttyIconButton(title: "Use Settings for New Media", systemImage: "folder.badge.gearshape",
                                     action: workspace.saveFolderDefaults)
                 }
             }
             PersonalAutoControls(workspace: workspace)
+                .paletteTarget(.personalAuto)
             if let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off {
                 let exposure = adjustment.exposureStops.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)))
                 Text("Source exposure \(exposure) EV").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
@@ -146,6 +152,15 @@ struct StylesPanel: View {
                     }.joined(separator: " / "))
             }
             RecipeControls(workspace: workspace, batch: false)
+        }
+    }
+
+    private func openForPaletteJump() {
+        guard let disclosure = paletteJump.request?.destination.disclosure else { return }
+        switch disclosure {
+        case .styleControls: if !showControls { showControls = true }
+        case .styleSource: if !showSource { showSource = true }
+        case .pictureCrop: break
         }
     }
 

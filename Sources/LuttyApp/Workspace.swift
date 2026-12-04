@@ -32,6 +32,8 @@ final class Workspace: ObservableObject {
     let tutorials = GuidedTutorials()
     /// The ⌘K palette's search, results and local usage counts (CommandPalette.swift).
     let commandPalette = CommandPaletteModel()
+    /// The palette's jump to a control or Settings section in progress (PaletteJump.swift).
+    let paletteJump = PaletteJumpModel()
     @Published private(set) var nativeFullscreen = false
     @Published var previewMode = PreviewMode.editor
     @Published var previewGallery = UserDefaults.standard.string(forKey: "LuttyPreviewGallery")
@@ -168,7 +170,13 @@ final class Workspace: ObservableObject {
     }
     @Published var selection: URL? {
         // Enhance: a run for the previous file is cancelled and never lands (WorkspaceEnhance.swift).
-        didSet { if oldValue != selection { enhanceSelectionChanged() } }
+        didSet {
+            if oldValue != selection {
+                enhanceSelectionChanged()
+                retouchSelectionChanged()
+                shotSelectionChanged()
+            }
+        }
     }
     @Published var media: [URL] = [] {
         didSet {
@@ -398,6 +406,28 @@ final class Workspace: ObservableObject {
         let input: InputProfile
         let mode: AutoMode
         let technical: UUID?
+        let rawLensCorrection: Bool
+        let retouch: [RetouchSpot]
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(source)
+            hasher.combine(modified)
+            hasher.combine(input)
+            hasher.combine(mode)
+            hasher.combine(technical)
+            hasher.combine(rawLensCorrection)
+            for spot in retouch {
+                hasher.combine(spot.id)
+                hasher.combine(spot.mode)
+                hasher.combine(spot.center.x)
+                hasher.combine(spot.center.y)
+                hasher.combine(spot.radius)
+                hasher.combine(spot.feather)
+                hasher.combine(spot.opacity)
+                hasher.combine(spot.sourceOffset.x)
+                hasher.combine(spot.sourceOffset.y)
+            }
+        }
     }
     struct AutoTaskKey: Equatable {
         let analysis: AutoAnalysisKey
@@ -546,7 +576,9 @@ final class Workspace: ObservableObject {
     var autoKey: AutoAnalysisKey {
         AutoAnalysisKey(source: selection, modified: selection.flatMap { mediaDates[$0] },
                         input: selection.map { grade.input.supported(for: $0) } ?? .display, mode: grade.autoMode,
-                        technical: isVideo ? grade.technicalLook?.id : nil)
+                        technical: isVideo ? grade.technicalLook?.id : nil,
+                        rawLensCorrection: !isRawStill || grade.geometry.rawLensCorrection,
+                        retouch: grade.retouch)
     }
     private var hasCurrentAuto: Bool { loadedAutoKey == autoKey }
     var currentAutoAdjustment: AutoAdjustment? {
@@ -649,9 +681,15 @@ final class Workspace: ObservableObject {
     @Published var audioEngines: AudioCleanupEngines?
     @Published var audioPlaybackSession: AudioEditing.PlaybackSession?
     weak var audioPlaybackItem: AVPlayerItem?
+    var retimedCarrier: RetimedPlaybackCarrier?
 
     @Published var selectedTimelineSegment: UUID? {
-        didSet { if selectedTimelineSegment != nil { selectedMomentID = nil } }
+        didSet {
+            if selectedTimelineSegment != nil {
+                selectedMomentID = nil
+                if shots.selected != nil { shots.selected = nil }
+            }
+        }
     }
     @Published var selectedMomentID: UUID?
     var momentMarkerFocused = false
@@ -660,8 +698,14 @@ final class Workspace: ObservableObject {
 
     private(set) var timelineSegments: [TimelineSegment] = []
 
+    // MARK: Shot suggestions (WorkspaceShotDetection.swift). Session-only, in exact source time, never saved.
+    @Published var shots = ShotSuggestionState()
+    var shotTask: Task<Void, Never>?
+    var shotRequest = 0
+    var shotMarkerFocused = false
+
     private func refreshTimelineSegments() {
-        timelineSegments = grade.timeline.segments(sourceDuration: sourceDuration)
+        timelineSegments = retimedCarrier?.snappedSegments ?? grade.timeline.segments(sourceDuration: sourceDuration)
     }
 
     @Published var playing = false
@@ -689,6 +733,7 @@ final class Workspace: ObservableObject {
             shortcuts.cancelHeld()
             OptionTooltips.dismissAll()
             compareMode = nil
+            if oldValue == .picture, retouchEditing { endRetouch(resumeCrop: false) }
             if oldValue == .picture, cropEditing { finishCrop() }
             if oldValue == .looks || oldValue == .media { cancelStylePreview() }
             if page == .picture { beginCrop() }
@@ -704,6 +749,9 @@ final class Workspace: ObservableObject {
     @Published var grade = Grade() {
         didSet {
             if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
+            if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
+                selectRetouchSpot(selectedRetouchSpot)
+            }
             if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
             if !switchingMedia, isRawStill, let selection {
                 if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
@@ -722,7 +770,7 @@ final class Workspace: ObservableObject {
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
                 oldValue.geometry != grade.geometry ||
                 oldValue.autoMode != grade.autoMode || oldValue.autoBias != grade.autoBias ||
-                oldValue.picture != grade.picture ||
+                oldValue.picture != grade.picture || oldValue.retouch != grade.retouch ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio {
                 if !switchingMedia, !applyingEditHistory, let selection {
@@ -756,10 +804,20 @@ final class Workspace: ObservableObject {
     }
     @Published var sourceSize = CGSize.zero {
         didSet {
-            if page == .picture && oldValue == .zero { beginCrop() }
+            // A still loaded while Retouch is open stays in Retouch instead of opening the crop.
+            if page == .picture && oldValue == .zero && !retouchEditing { beginCrop() }
         }
     }
     @Published var cropEditing = false
+    /// Picture › Retouch is open: the viewer shows the delivered picture with spot guides and takes clicks.
+    /// Never true while `cropEditing` is; each mode leaves the other through its normal API.
+    @Published var retouchEditing = false
+    @Published var selectedRetouchSpot: UUID?
+    /// The settings for the next spot, and the selected spot's settings while one is selected.
+    @Published var retouchBrush = RetouchBrush()
+    @Published var showRetouchSpots = true
+    /// Pointer, drag and source-search state for Retouch, published separately from the workspace.
+    let retouchSession = RetouchSession()
     @Published var cropPreset = FrameCrop.original
     @Published var cropGuide = CropGuideOverlay(rawValue: UserDefaults.standard.string(forKey: "LuttyCropGuide") ?? "") ?? .thirds {
         didSet { UserDefaults.standard.set(cropGuide.rawValue, forKey: "LuttyCropGuide") }
@@ -833,7 +891,10 @@ final class Workspace: ObservableObject {
     var needsContentSnapshot: Bool { captureContent != nil }
     var captureTargetTime: Double?
     var lastFrameTime: Double?
-    var overlayTime: Double? { isVideo ? (playing ? lastFrameTime ?? playhead : playhead) : nil }
+    var overlayTime: Double? {
+        guard isVideo else { return nil }
+        return playing || retimedCarrier != nil ? lastFrameTime ?? playhead : playhead
+    }
     var captureState = CaptureState.pending
     @Published var captureImage: NSImage?
     var decisions: [URL: Grade] = [:]
@@ -958,6 +1019,10 @@ final class Workspace: ObservableObject {
         if original.crop != grade.crop || original.cropRectangle != grade.cropRectangle ||
             original.customCropRatio != grade.customCropRatio || original.cropVariants != grade.cropVariants {
             return ("Change Crop", .picture)
+        }
+        if original.retouch != grade.retouch, let selection {
+            let change = EditHistoryChange(media: selection, before: original, after: grade)
+            return (change.inferredLabel, change.inferredScope ?? .picture)
         }
         if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
         if original.input != grade.input, original.input == .cameraRaw || grade.input == .cameraRaw {
