@@ -383,7 +383,7 @@ extension Workspace {
             finish(parsed)
         }
     }
-    private typealias StyleImportOutcome = (URL, UnifyFileFingerprint, Result<Cube, any Error>)
+    private typealias StyleImportOutcome = (URL, UnifyFileFingerprint?, Result<Cube, any Error>)
 
     private func finishAdd(_ ordered: [URL], styles: [URL], parsed: [StyleImportOutcome], messages: [String],
                            replaceMedia: Bool, styleOnly: Bool, dates: [URL: Date]?) {
