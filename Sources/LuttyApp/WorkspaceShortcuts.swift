@@ -315,6 +315,7 @@ extension Workspace {
             performCullShortcut(action)
         case .matchToReference: openMatchPicker()
         case .toggleMatchReference: toggleMatchReferenceComparison()
+        case .toggleSafeZoneGuide: toggleSafeZoneGuide()
         }
     }
 

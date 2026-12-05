@@ -37,7 +37,7 @@ Lutty is the missing folder workflow: open the card or the shoot folder, see the
 - Browse looks as thumbnails of the **current** frame, not as abstract cubes.
 - Apply a look to the current item, the multi-selection, or the filtered folder. The apply is non-destructive.
 - Crop, zoom, pan, scrub, and play at 1×, 1.5×, 2×, and 3×, plus coarser faster and reverse speeds.
-- Export through named presets: Instagram feed, Instagram story/reel, YouTube, WhatsApp, high-def image, high-def video, and Custom.
+- Export through named presets: Instagram Feed 4:5, Instagram Feed 3:4, Instagram Reel, Instagram Story, YouTube, WhatsApp, high-def image, high-def video, and Custom.
 - Ship Auto, Auto Color, Auto Tone, and stock looks so the app is useful with an empty look folder.
 - Keep the S-Log3 normalize step and the creative LUT as separate stages so they are not applied twice by accident.
 
@@ -169,8 +169,10 @@ Preset cards, each named for the use case, with the concrete result under the na
 
 | Preset | Still | Video | Pixels | Other |
 |---|---|---|---|---|
-| Instagram Feed | JPEG q 0.85, sRGB | H.264 High, ~8 Mbps, AAC 160 kbps, source rate up to 30 fps | 1080×1350, default crop 4:5 | MP4 for video |
-| Instagram Story | JPEG q 0.85 | H.264 High, ~10 Mbps, AAC 160 kbps, source rate up to 30 fps | 1080×1920, default crop 9:16 | Warn if duration exceeds 90 s. The whole clip is exported. |
+| Instagram Feed (4:5) | JPEG q 0.85, sRGB (optional `autoFit8MB` 7.8 MB target) | H.264 High, ~8 Mbps, AAC 160 kbps, source rate up to 30 fps | 1080×1350, default crop 4:5 | MP4 for video; local preflight notices in `Plan.preflight`. |
+| Instagram Feed (3:4) | JPEG q 0.85, sRGB (optional `autoFit8MB` 7.8 MB target) | n/a (photo-only) | 1080×1440, default crop 3:4 | Native 3:4 profile-grid still preset; local preflight notices. |
+| Instagram Reel | n/a (video-only) | H.264 High ~10 Mbps (default SDR) or HEVC 10-bit ~12 Mbps (opt-in HLG), AAC 160 kbps, up to 60 fps | 1080×1920, default crop 9:16 | Warn if < 3 s or > 15 min; note > 90 s. The whole clip is exported. |
+| Instagram Story | JPEG q 0.85, sRGB (optional `autoFit8MB` 7.8 MB target) | H.264 High, ~10 Mbps, AAC 160 kbps, source rate up to 30 fps | 1080×1920, default crop 9:16 | Warn if duration exceeds 60 s. The whole clip is exported. |
 | YouTube 1080p | n/a, hidden for stills | H.264 High, yuv420p, AAC 320 kbps, Rec.709 | 1920×1080, default crop 16:9 | Keep the source rate up to 30 fps, including 23.976 and 29.97. Faster sources drop to a whole fraction of their rate. |
 | YouTube 4K | n/a | H.264 High, ~45 Mbps, AAC 320 kbps, Rec.709 | 3840×2160, default crop 16:9 | Keep the source rate up to 60 fps, including NTSC rates. Faster sources drop to a whole fraction of their rate. |
 | WhatsApp | JPEG q 0.75, long edge 1280 | H.264, ~2.5 Mbps, AAC 96 kbps, long edge 1280 | Original aspect | If the estimated video size exceeds 16 MB, drop the video bitrate to 1.2 Mbps once and show the estimate. |
@@ -483,7 +485,7 @@ Rollback of a bad build is the previous Developer ID build. The SQLite schema is
 None that block the PR sequence. Two choices were made here and can be reversed before the export PR if you want them reversed:
 
 - High-def video defaults to ProRes 422 rather than HEVC. HEVC 10-bit is the other radio on that same card.
-- Instagram Story exports the whole clip and only warns past 90 seconds. Trimming is out of v1.
+- Instagram Story exports the whole clip and warns past 60 seconds (while Reels warn below 3 s or past 15 minutes and note > 90 s). Trimming is out of v1. `InstagramPreflight` attaches local preflight notices onto `ProductionExport.Plan.preflight` and reuses `DeliveryBudget` for optional ≤ 8 MB (`7.8 MB` target) still auto-fit.
 
 ## PR plan
 
@@ -613,7 +615,7 @@ All edits remain attached to the workspace or media item. Crop and style masks u
 
 [Plan 56](Plans/56-one-preview-area-and-custom-layout.md) describes the whole design. The left column is content above one tray on every tab. The content is the shared preview on the editing tabs, Batch, Settings and Help, the storyboard on Unify, or a page on AI Generation and Workflows. `WorkspaceView` builds `WorkspaceTray` once, so it keeps its identity and playhead across tabs.
 
-- **Layout preferences.** `LuttyCore.LayoutPreferences` holds the selector size (hidden, strip, rows or grid), the grid's share of the column, lanes, inspector, the Single or Multi arrangement, cells per page and the Info overlay's anchor. The app stores it in `LuttySettings` and the CLI in its view state. `PreviewLayout` computes the column from it. The grid's height is a fraction of the whole column, so the selector never moves between tabs or between a still and a clip. Layout is a preference: it is not undoable and Automation does not record it.
+- **Layout preferences.** `LuttyCore.LayoutPreferences` holds the selector size (hidden, strip, rows or grid), the grid's share of the column, lanes, inspector, the Single or Multi arrangement, cells per page, the Info overlay's anchor, and the Instagram `safeZoneGuide` and `showReelGridCrop` framing guide toggles (`SafeZoneLayout` projects Reel, Story, and 3:4 profile-grid overlays via `PictureFit` and `FrameTransformStack` as view-only overlays excluded from exports and Grab Frame). The app stores it in `LuttySettings` and the CLI in its view state. `PreviewLayout` computes the column from it. The grid's height is a fraction of the whole column, so the selector never moves between tabs or between a still and a clip. Layout is a preference: it is not undoable and Automation does not record it.
 - **Media selector.** `MediaSelector` replaced `Filmstrip`, Batch's thumbnail grid and its toolbar. The library filter lives on the selector, in a popover for Strip and Rows or a header for Grid. Unify uses the same filter.
 - **Multi preview.** `MultiPreview` shows the selection in shown order, then any selected files the filters hide, paged by `MultiPreviewLayout`. Paused cells and stills use the Viewer's own render recipe with the committed grade at cell resolution. A test checks that it matches `ProductionExport.render` within 2/255. While playing, a cell grades a reduced copy of its source. The tray's transport drives every cell through the hooks at the end of `WorkspacePlayback.swift`. The current file's player stays the audio source unless a cell is soloed or mixed in. Crop, brush and Text-tab editing force Single, as do Picture with a current file and a current file that is not selected. Then the Controls overlay says why. A soloed or mixed-in cell plays its file's audio edits through the same mix as the main player. Captures use an in-memory default layout and never save layout changes.
 - **Preview controls.** `PreviewControls` sit below the canvas on the right: at the end of a clip's transport row, or in their own 34 pt row (`PreviewLayout.controlsRowHeight`) for a still or an empty preview. They are plain borderless icons in the transport's style: Single | Multi, `EnhanceControl`, Clean Up, Expand Preview (the inspector toggle) and Full Screen. `PreviewInfoOverlay` is the one overlay. It is anchored at one of nine points, moves from its right-click menu, Settings, the View menu and the CLI, and hides while cropping.

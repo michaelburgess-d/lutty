@@ -1553,6 +1553,20 @@
       "reason": ""
     },
     {
+      "kind": "shortcutAction",
+      "id": "toggleSafeZoneGuide",
+      "where": "Sources/LuttyCore/Shortcuts.swift:145",
+      "cli": [
+        "view safe-zone",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "uiAction",
       "id": "open-cleanup",
       "where": "Sources/LuttyCLI/UIActions.swift:760",
@@ -1638,6 +1652,19 @@
       "where": "Sources/LuttyCLI/UIActions.swift:766",
       "cli": [
         "view layout-reset"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "safe-zone-guide",
+      "where": "Sources/LuttyCLI/UIActions.swift:1280",
+      "cli": [
+        "view safe-zone"
       ],
       "status": "covered",
       "history": "n/a",
@@ -5504,6 +5531,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "view safe-zone",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "view layout-reset",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -5625,6 +5657,11 @@
     },
     {
       "id": "export plan",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export preflight",
       "inCapabilities": true,
       "inCLIdoc": true
     },

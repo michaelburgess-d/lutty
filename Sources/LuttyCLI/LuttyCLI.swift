@@ -251,7 +251,7 @@ struct LuttyCLI {
         if id == "media versions" || (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
             id == "media moments list" || id == "picture retouch list" ||
             id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "mask status" || id == "mask export" || id == "history list" ||
-            id == "audio profile" || id == "grade match show" ||
+            id == "audio profile" || id == "grade match show" || id == "export preflight" ||
             id == "media cull analyze" || id == "media cull list" || id == "media cull groups" ||
             (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match", "export quick",
               "grade match apply", "grade match set", "grade match remove",

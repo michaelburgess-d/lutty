@@ -113,6 +113,16 @@ extension WorkspaceOperation {
                 if let anchor { preferences.moveOverlay(overlay, to: anchor) }
                 if let hidden { preferences.setOverlayHidden(hidden, for: overlay) }
             }
+        case "view safe-zone":
+            let name = try command.choice(args[0], from: SafeZoneGuide.allCases.map(\.rawValue), label: "safe-zone guide")
+            let guide = SafeZoneGuide(rawValue: name) ?? .off
+            let gridCrop = try command["grid-crop"].map {
+                try command.choice($0, from: ["on", "off"], label: "grid crop") == "on"
+            }
+            state.view.updateLayout { preferences in
+                preferences.setSafeZoneGuide(guide)
+                if let gridCrop { preferences.setShowReelGridCrop(gridCrop) }
+            }
         case "view layout-reset":
             state.view.resetLayout()
         case "view zoom":
@@ -191,6 +201,46 @@ extension WorkspaceOperation {
             let placement = preferences.placement(for: overlay)
             return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden] as [String: Any])
         })
+        let explicitPreset = try command["preset"].map { try Preset.named($0).id }
+        let safeZonePreset = explicitPreset ?? (preferences.safeZoneGuide == .followExportPreset ? state.lastExport?.preset : nil)
+        let resolvedSafeZone = preferences.safeZoneGuide.resolved(forExportPreset: safeZonePreset)
+        layout["safeZoneGuide"] = preferences.safeZoneGuide.rawValue
+        layout["safeZoneResolved"] = resolvedSafeZone.rawValue
+        layout["safeZoneActive"] = resolvedSafeZone != .off
+        layout["showReelGridCrop"] = preferences.showReelGridCrop
+        if resolvedSafeZone != .off {
+            let referenceFrame: CGRect = switch safeZonePreset {
+            case "instagram-feed": CGRect(x: 0, y: 0, width: 1080, height: 1350)
+            case "instagram-portrait": CGRect(x: 0, y: 0, width: 1080, height: 1440)
+            default: CGRect(x: 0, y: 0, width: 1080, height: 1920)
+            }
+            if let geometry = SafeZoneLayout.regions(
+                for: preferences.safeZoneGuide,
+                in: referenceFrame,
+                exportPreset: safeZonePreset,
+                showGridCrop: preferences.showReelGridCrop,
+                topLeftOrigin: false
+            ) {
+                func normalized(_ rect: CGRect) -> [Double] {
+                    [
+                        Double(rect.minX / referenceFrame.width),
+                        Double(rect.minY / referenceFrame.height),
+                        Double(rect.width / referenceFrame.width),
+                        Double(rect.height / referenceFrame.height),
+                    ]
+                }
+                layout["safeRect"] = normalized(geometry.safeRect)
+                layout["excludedRects"] = geometry.excludedRects.map { region -> [String: Any] in
+                    ["role": region.role.rawValue, "rect": normalized(region.rect)]
+                }
+                if let gridRect = geometry.gridCropRect {
+                    layout["gridCropRect"] = normalized(gridRect)
+                }
+                if let squareRect = geometry.squareCropRect {
+                    layout["squareCropRect"] = normalized(squareRect)
+                }
+            }
+        }
         if preview.showsSelector { layout["mediaSelectorTop"] = preview.mediaSelectorTop }
         // Hidden regions take no room and come back from the status line (Show Media, Show Timeline), which stays
         // on screen while either is hidden.

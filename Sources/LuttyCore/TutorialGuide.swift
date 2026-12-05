@@ -175,7 +175,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click Square to set a 1:1 frame."),
         .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click the checkmark to keep the new framing."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
-        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed for a shareable JPEG."),
+        .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Media scope and choose Current Media."),
         .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
     ]

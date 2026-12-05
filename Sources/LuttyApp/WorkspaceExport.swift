@@ -51,11 +51,25 @@ extension Workspace {
     }
 
     func exportUnavailableReason(preset: ExportTarget, scope: AppExportScope) -> String? {
-        guard selection != nil else { return "Select media to export." }
+        guard let selection else { return "Select media to export." }
         // Selected Media is the one selection, which a plain click no longer fills.
         if scope == .selected, batchSelection.isEmpty { return "Select files to export, or choose Current Media." }
         if scope == .picked, !media.contains(where: { workflow.mark(for: $0) == .pick }) {
             return "Mark files Pick to export them, or choose another scope."
+        }
+        let scoped: [URL] = switch scope {
+        case .current: [selection]
+        case .selected: media.filter { batchSelection.contains($0) }
+        case .filtered: visibleMedia
+        case .picked: media.filter { workflow.mark(for: $0) == .pick }
+        }
+        if !scoped.isEmpty, exportMediaIncompatibleCount(for: preset, in: scoped) == scoped.count {
+            if preset == .instagramReel {
+                return "Instagram Reel exports video only. Choose Instagram Story or Instagram Feed for photos."
+            }
+            if preset == .instagramPortrait {
+                return "Instagram Feed (3:4) exports photos only. Choose Instagram Feed (4:5) or Instagram Reel for video."
+            }
         }
         guard deliveryBudget.enabled else { return nil }
         guard deliveryBudget.targetBytes != nil else { return "Set a delivery size target." }
@@ -240,6 +254,13 @@ extension Workspace {
         }
         if exportTarget == .highDefImage && !video && highDefColorSpace != .sRGB {
             settings["colorSpace"] = highDefColorSpace.rawValue
+        }
+        if exportTarget == .instagramReel && video && instagramReelDynamicRange == .hlg {
+            settings["dynamicRange"] = DynamicRange.hlg.rawValue
+            settings["codec"] = MediaFormats.VideoCodec.hevc10.rawValue
+        }
+        if isInstagramStillTarget && !video && instagramStillAutoFit && !deliveryBudget.enabled {
+            settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
         }
         guard exportTarget == .custom else { return settings }
         settings.merge(customExport.settings(video: video, targetSize: deliveryBudget.enabled)) { _, custom in custom }

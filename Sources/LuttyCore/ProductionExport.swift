@@ -194,6 +194,7 @@ public enum ProductionExport {
         public let compressionRatio: Double?
         public let qualityLoss: DeliveryBudget.QualityLoss?
         public let warnings: [String]
+        public let preflight: [PreflightNotice]
         /// SDR Rec.709 or HLG BT.2020 for video.
         public let dynamicRange: DynamicRange
         /// The embedded profile of a still.
@@ -222,7 +223,7 @@ public enum ProductionExport {
             case width, height, crop, normalizedCrop, codec, container, backend, preservesAlpha, jpegBackground
             case fill, matteWidth, matteColor, fillColor
             case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, loudnessTarget, jpegQuality
-            case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings
+            case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings, preflight
             case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform, contentComplexity
         }
 
@@ -255,6 +256,7 @@ public enum ProductionExport {
             compressionRatio = try container.decodeIfPresent(Double.self, forKey: .compressionRatio)
             qualityLoss = try container.decodeIfPresent(DeliveryBudget.QualityLoss.self, forKey: .qualityLoss)
             warnings = try container.decode([String].self, forKey: .warnings)
+            preflight = try container.decodeIfPresent([PreflightNotice].self, forKey: .preflight) ?? []
             dynamicRange = try container.decodeIfPresent(DynamicRange.self, forKey: .dynamicRange) ?? .sdr
             stillColorSpace = try container.decodeIfPresent(StillColorSpace.self, forKey: .stillColorSpace) ?? .sRGB
             stillBitDepth = try container.decodeIfPresent(Int.self, forKey: .stillBitDepth)
@@ -270,6 +272,7 @@ public enum ProductionExport {
              jpegQuality: Double?,
              estimatedBytes: Int64?, targetBytes: Int64?, compressionRatio: Double?,
              qualityLoss: DeliveryBudget.QualityLoss?, warnings: [String],
+             preflight: [PreflightNotice] = [],
              dynamicRange: DynamicRange = .sdr, stillColorSpace: StillColorSpace = .sRGB,
              stillBitDepth: Int? = nil, viewingTransform: ViewingTransform = .standard,
              contentComplexity: Double? = nil) {
@@ -300,6 +303,7 @@ public enum ProductionExport {
             self.compressionRatio = compressionRatio
             self.qualityLoss = qualityLoss
             self.warnings = warnings
+            self.preflight = preflight
             self.dynamicRange = dynamicRange
             self.stillColorSpace = stillColorSpace
             self.stillBitDepth = stillBitDepth
@@ -401,10 +405,13 @@ public enum ProductionExport {
                 throw LuttyError.message("Could not plan an export for the primary MKV video track.")
             }
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let mkvTaggedHDR = ["arib-std-b67", "smpte2084"].contains(track.color_transfer?.lowercased() ?? "")
+            let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: mkvTaggedHDR, input: grade.input)
             let result = try configuration.resolve(bounds: bounds, grade: grade, aspect: aspect, ext: ext,
                                                     duration: duration, fps: track.fps ?? 30,
                                                     audioTrackCount: grade.audio.removed ? 0 : clip.acceptedAudio.count,
-                                                    sourceWarnings: clip.warnings)
+                                                    sourceWarnings: clip.warnings,
+                                                    sourceIsHDR: sourceIsHDR)
             try ExportVideoSource.validateWriter(for: result)
             return result
         }
@@ -413,11 +420,12 @@ public enum ProductionExport {
                                                     useNativeRetiming: grade.timeline.hasRetimeEdits)
             let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
             try Task.checkCancellation()
+            let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: video.transfer.isHDR, input: grade.input)
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                     duration: video.duration.seconds, fps: video.fps,
                                                     audioTrackCount: grade.audio.removed ? 0 : video.audio.count,
                                                     sourceWarnings: video.warnings, frameDuration: video.frameDuration,
-                                                    contentComplexity: complexity)
+                                                    contentComplexity: complexity, sourceIsHDR: sourceIsHDR)
             _ = try video.retimedOutputTimeScale(configuration: configuration, plan: result)
             try ExportVideoSource.validateWriter(for: result)
             return result
@@ -479,6 +487,7 @@ public enum ProductionExport {
             let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
             let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
             try Task.checkCancellation()
+            let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: video.transfer.isHDR, input: grade.input)
             var loudness: AudioEditing.LoudnessAnalysis?
             var audioCalibration = AudioCalibrationCache()
             var planningBytes = configuration.delivery.targetBytes
@@ -487,7 +496,7 @@ public enum ProductionExport {
                                                      duration: video.duration.seconds, fps: video.fps,
                                                      audioTrackCount: audioTrackCount, planningBytes: planningBytes,
                                                      sourceWarnings: video.warnings, frameDuration: video.frameDuration,
-                                                     contentComplexity: complexity)
+                                                     contentComplexity: complexity, sourceIsHDR: sourceIsHDR)
                 if !retimed, plan.audioMode != .none, grade.audio.normalizeLoudness, !grade.audio.silencesTrack {
                     // Measure in each track's delivered rate, layout and ceiling; a low-rate AAC retry
                     // lowers the ceiling, which changes the normalisation gain.
@@ -798,7 +807,7 @@ extension ProductionExport {
         let id: String
         let isVideo: Bool
         private(set) var extensions: [String]
-        let delivery: DeliveryBudget.Request
+        private(set) var delivery: DeliveryBudget.Request
         private let source: URL
         var fixedSize: CGSize?
         var longEdge: Int?
@@ -818,12 +827,13 @@ extension ProductionExport {
         var pngBitDepth = 8
         var viewingTransform = ViewingTransform.standard
         var complexityProbe = true
+        var autoFit8MB = false
 
         init(source: URL, preset: String, settings: [String: String]) throws {
             self.source = source
             var settings = settings
             delivery = try DeliveryBudget.Request(reading: &settings)
-            id = preset == "instagram-reel" ? "instagram-story" : preset
+            id = preset
             isVideo = GradeEngine.isVideo(source)
             guard isVideo || GradeEngine.isStill(source) else {
                 throw LuttyError.message("Unsupported export source format.")
@@ -863,13 +873,58 @@ extension ProductionExport {
                 extensions = isVideo ? ["mp4"] : ["jpg"]
                 if isVideo { videoCodec = "h264"; videoBitrate = 8_000_000 }
                 else { jpegQuality = 0.9 }
-            case "instagram-feed", "instagram-story":
-                try Self.checkKeys(settings, allowed: [])
+            case "instagram-feed":
+                try Self.checkKeys(settings, allowed: ["autoFit8MB"])
+                let wantsAutoFit = try Self.parseAutoFit8MB(settings["autoFit8MB"])
+                if wantsAutoFit, !isVideo, delivery.targetBytes == nil {
+                    autoFit8MB = true
+                    delivery = delivery.withTargetBytes(InstagramPreflight.stillAutoFitTargetBytes)
+                }
                 extensions = isVideo ? ["mp4"] : ["jpg"]
-                let story = id == "instagram-story"
-                fixedSize = CGSize(width: 1080, height: story ? 1920 : 1350)
+                fixedSize = CGSize(width: 1080, height: 1350)
                 videoCodec = "h264"
-                videoBitrate = story ? 10_000_000 : 8_000_000
+                videoBitrate = 8_000_000
+                audioBitrate = 160_000
+                jpegQuality = 0.85
+                acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30]
+            case "instagram-portrait":
+                try Self.checkKeys(settings, allowed: ["autoFit8MB"])
+                let wantsAutoFit = try Self.parseAutoFit8MB(settings["autoFit8MB"])
+                if wantsAutoFit, !isVideo, delivery.targetBytes == nil {
+                    autoFit8MB = true
+                    delivery = delivery.withTargetBytes(InstagramPreflight.stillAutoFitTargetBytes)
+                }
+                extensions = isVideo ? [] : ["jpg"]
+                fixedSize = CGSize(width: 1080, height: 1440)
+                jpegQuality = 0.85
+            case "instagram-reel":
+                try Self.checkKeys(settings, allowed: ["codec", "dynamicRange"])
+                extensions = isVideo ? ["mp4"] : []
+                fixedSize = CGSize(width: 1080, height: 1920)
+                dynamicRange = try DynamicRange(setting: settings["dynamicRange"])
+                let defaultCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue : "h264"
+                let codec = try Self.codec(settings["codec"] ?? defaultCodec)
+                guard [.h264, .hevc, .hevc10].contains(codec) else {
+                    throw LuttyError.message("Instagram Reel uses h264, hevc, or hevc-10bit.")
+                }
+                guard dynamicRange == .sdr || codec == .hevc10 else {
+                    throw LuttyError.message("HLG Instagram Reel export requires hevc-10bit.")
+                }
+                videoCodec = codec.rawValue
+                videoBitrate = dynamicRange == .hlg ? 12_000_000 : 10_000_000
+                audioBitrate = 160_000
+                acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30, .rate50, .ntsc59_94, .rate60]
+            case "instagram-story":
+                try Self.checkKeys(settings, allowed: ["autoFit8MB"])
+                let wantsAutoFit = try Self.parseAutoFit8MB(settings["autoFit8MB"])
+                if wantsAutoFit, !isVideo, delivery.targetBytes == nil {
+                    autoFit8MB = true
+                    delivery = delivery.withTargetBytes(InstagramPreflight.stillAutoFitTargetBytes)
+                }
+                extensions = isVideo ? ["mp4"] : ["jpg"]
+                fixedSize = CGSize(width: 1080, height: 1920)
+                videoCodec = "h264"
+                videoBitrate = 10_000_000
                 audioBitrate = 160_000
                 jpegQuality = 0.85
                 acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30]
@@ -1004,7 +1059,7 @@ extension ProductionExport {
                 // Social and messaging formats retain H.264 for compatibility; masters and Custom use HEVC.
                 if isVideo {
                     videoCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue
-                        : ["instagram-feed", "instagram-story", "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p"]
+                        : ["instagram-feed", "instagram-story", "instagram-reel", "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p"]
                             .contains(id) ? "h264" : "hevc"
                     extensions = ["mp4"]
                 } else {
@@ -1056,7 +1111,8 @@ extension ProductionExport {
         func resolve(bounds: CGRect, grade: Grade, aspect: String, ext: String, duration: Double? = nil,
                      fps: Double? = nil, audioTrackCount: Int = 0, planningBytes: Int64? = nil,
                      imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = [],
-                     frameDuration: CMTime? = nil, contentComplexity: Double? = nil) throws -> Plan {
+                     frameDuration: CMTime? = nil, contentComplexity: Double? = nil,
+                     sourceIsHDR: Bool = false, estimatedStillBytesOverride: Int64? = nil) throws -> Plan {
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
             var crop: CGRect
@@ -1151,7 +1207,9 @@ extension ProductionExport {
                 } else if !isVideo {
                     let result = delivery.image(size: size, sourceBytes: sourceBytes, targetBytes: target)
                     size = CGSize(width: max(1, result.size.width * imageScale), height: max(1, result.size.height * imageScale))
-                    stillQuality = min(result.quality, qualityCap)
+                    let presetCap = (autoFit8MB || (InstagramPreflight.isInstagramPreset(id) && target <= InstagramPreflight.stillCeilingBytes))
+                        ? (jpegQuality ?? 1.0) : 1.0
+                    stillQuality = min(result.quality, qualityCap, presetCap)
                     compressionRatio = result.ratio
                     qualityLoss = result.loss
                     warnings += result.warnings
@@ -1218,9 +1276,6 @@ extension ProductionExport {
                 if estimate > limit { warnings.append("Estimated WhatsApp video size still exceeds 16 MB.") }
                 if estimate < Double(Int64.max) { estimatedBytes = Int64(estimate.rounded(.up)) }
             }
-            if id == "instagram-story", let outputDuration, outputDuration > 90 {
-                warnings.append("Instagram Story video exceeds 90 seconds. The whole clip will export.")
-            }
             let pixelBudget = isVideo ? 67_108_864 : 120_000_000
             guard width > 0, height > 0, width <= pixelBudget / height else {
                 throw LuttyError.message("Export dimensions exceed the pixel budget for this format.")
@@ -1231,6 +1286,40 @@ extension ProductionExport {
             // border rather than padding, applies to them.
             let planFill = fill == .color || (keepsAlpha && fill != .matte) ? nil : fill
             let planFillColor = planFill == nil && !keepsAlpha ? fillColor : nil
+            let estimatedStillForPreflight: Int64?
+            if isVideo {
+                estimatedStillForPreflight = nil
+            } else if let override = estimatedStillBytesOverride {
+                estimatedStillForPreflight = override
+            } else if InstagramPreflight.isInstagramPreset(id) {
+                let metadataBytes = InstagramPreflight.retainedStillMetadataBytes(at: source)
+                estimatedStillForPreflight = InstagramPreflight.estimateStillBytes(
+                    width: width,
+                    height: height,
+                    jpegQuality: stillQuality ?? 0.85,
+                    metadataBytes: metadataBytes
+                )
+            } else {
+                estimatedStillForPreflight = nil
+            }
+            let preflight = InstagramPreflight.evaluate(
+                preset: id,
+                isVideo: isVideo,
+                width: width,
+                height: height,
+                crop: crop,
+                aspect: aspect,
+                fill: planFill,
+                duration: outputDuration,
+                dynamicRange: isVideo ? dynamicRange : .sdr,
+                sourceIsHDR: isVideo && sourceIsHDR,
+                hasAudio: hasAudio,
+                loudnessNormalized: grade.audio.normalizeLoudness,
+                audioSilenced: grade.audio.silencesTrack,
+                estimatedStillBytes: estimatedStillForPreflight,
+                targetBytes: delivery.targetBytes
+            )
+            warnings.append(contentsOf: preflight.filter { $0.severity == .warning }.map(\.message))
             let normalizedCrop = CGRect(x: (crop.minX - canvas.minX) / canvas.width,
                                         y: (crop.minY - canvas.minY) / canvas.height,
                                         width: crop.width / canvas.width, height: crop.height / canvas.height)
@@ -1253,6 +1342,7 @@ extension ProductionExport {
                         jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,
                         estimatedBytes: estimatedBytes, targetBytes: delivery.targetBytes,
                         compressionRatio: compressionRatio, qualityLoss: qualityLoss, warnings: warnings,
+                        preflight: preflight,
                         dynamicRange: isVideo ? dynamicRange : .sdr,
                         stillColorSpace: stillColorSpace,
                         stillBitDepth: isVideo ? nil : (stillFormat == .tiff ? 16 : stillFormat == .png ? pngBitDepth : 8),
@@ -1348,6 +1438,15 @@ extension ProductionExport {
                 throw LuttyError.message("Unsupported export codec \(name).")
             }
             return codec
+        }
+
+        private static func parseAutoFit8MB(_ value: String?) throws -> Bool {
+            guard let value else { return false }
+            switch value.lowercased() {
+            case "on", "true", "1": return true
+            case "off", "false", "0": return false
+            default: throw LuttyError.message("autoFit8MB must be on or off.")
+            }
         }
     }
 }

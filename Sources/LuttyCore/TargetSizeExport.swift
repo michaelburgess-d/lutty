@@ -126,6 +126,16 @@ extension DeliveryBudget {
             }
         }
 
+        init(targetBytes: Int64?, audio: Audio, audioKbps: Int?) {
+            self.targetBytes = targetBytes
+            self.audio = audio
+            self.audioKbps = audioKbps
+        }
+
+        func withTargetBytes(_ bytes: Int64) -> Self {
+            Self(targetBytes: bytes, audio: audio, audioKbps: audioKbps)
+        }
+
         var hasOptions: Bool { targetBytes != nil || audio != .automatic || audioKbps != nil }
 
         func video(size: CGSize, frameRate: FrameRate, duration: Double, audioTrackCount: Int,

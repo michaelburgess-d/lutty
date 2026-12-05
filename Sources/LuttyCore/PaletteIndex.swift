@@ -176,6 +176,7 @@ private extension ShortcutAction {
         case .grabFrame: ["still", "snapshot"]
         case .revealOutput: ["Finder", "output folder"]
         case .resetUI: ["reset layout", "default layout", "restore panels", "interface"]
+        case .toggleSafeZoneGuide: ["safe zone", "instagram", "reel", "story", "overlay", "guide", "grid crop"]
         default: []
         }
         return aliases + [rawValue, group.rawValue]

@@ -338,9 +338,10 @@ def exports(cli, root):
     cli.call("look", "apply", "--scope", "selection")
     directory = root / "exports"
     preset_ids = {p["id"] for p in cli.call("export", "presets", without_workspace=True)}
-    assert {"instagram-feed", "instagram-story", "youtube-1080p", "youtube-4k", "whatsapp",
-            "high-def-image", "high-def-video", "custom"} <= preset_ids
+    assert {"instagram-feed", "instagram-portrait", "instagram-reel", "instagram-story", "youtube-1080p", "youtube-4k",
+            "whatsapp", "high-def-image", "high-def-video", "custom"} <= preset_ids
     assert cli.call("export", "preset", "instagram-reel", without_workspace=True)["height"] == 1920
+    assert cli.call("export", "preset", "instagram-portrait", without_workspace=True)["height"] == 1440
     dry = cli.call("export", "plan", directory, "--preset", "high-def-image", "--scope", "selection")
     assert {Path(job["output"]).suffix for job in dry["jobs"]} == {".tiff", ".jpg"}
     assert dry["skipped"] == [str(CHART)] and not directory.exists()
@@ -4749,12 +4750,172 @@ def shot_match(cli, root):
     assert unmatched_key.get("shortcutAction") is None and unmatched_key.get("matchReference") is None
 
 
+def instagram_workflow(cli, root):
+    import struct
+    import zlib
+
+    def write_png(path, width, height, rgb):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        row = b"\x00" + bytes(rgb) * width
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
+
+    # 1. Presets inventory
+    presets = {p["id"]: p for p in cli.call("export", "presets", without_workspace=True)}
+    for pid in ("instagram-feed", "instagram-portrait", "instagram-reel", "instagram-story"):
+        assert pid in presets, pid
+    portrait_meta = cli.call("export", "preset", "instagram-portrait", without_workspace=True)
+    assert portrait_meta["width"] == 1080 and portrait_meta["height"] == 1440
+    assert portrait_meta["still"] == ["jpg"] and portrait_meta["video"] == []
+    reel_meta = cli.call("export", "preset", "instagram-reel", without_workspace=True)
+    assert reel_meta["width"] == 1080 and reel_meta["height"] == 1920
+    assert reel_meta["still"] == [] and reel_meta["video"] == ["mp4"] and 60 in reel_meta["fps"]
+
+    # 2. Tiny generated still + clip
+    media_dir = root / "ig-media"
+    media_dir.mkdir()
+    still = media_dir / "still.png"
+    write_png(still, 64, 86, (180, 110, 70))
+    clip = media_dir / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x446699:s=64x114:r=30:d=1",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)],
+        check=True, capture_output=True,
+    )
+    cli.call("workspace", "init")
+    cli.call("media", "add", still, clip)
+
+    # 3. export plan preflight & export preflight
+    cli.call("media", "select", still)
+    still_plan = cli.call("export", "plan", root / "plan-out", "--preset", "instagram-portrait")
+    assert still_plan["details"][0]["plan"]["width"] == 1080
+    assert still_plan["details"][0]["plan"]["height"] == 1440
+    assert isinstance(still_plan["details"][0]["plan"]["preflight"], list)
+
+    blocked_reel = cli.call("export", "preflight", "--preset", "instagram-reel")
+    assert blocked_reel["blockedCount"] == 1 and blocked_reel["items"][0]["blocked"] is True
+    assert blocked_reel["skipped"] == [str(still)]
+
+    cli.call("media", "select", clip)
+    blocked_portrait = cli.call("export", "preflight", "--preset", "instagram-portrait")
+    assert blocked_portrait["blockedCount"] == 1 and blocked_portrait["items"][0]["blocked"] is True
+
+    hlg_plan = cli.call("export", "plan", root / "hlg-out", "--preset", "instagram-reel",
+                        "--settings", json.dumps({"dynamicRange": "hlg", "codec": "hevc-10bit"}))
+    assert hlg_plan["details"][0]["plan"]["codec"] == "hevc-10bit"
+    assert hlg_plan["details"][0]["plan"]["dynamicRange"] == "hlg"
+
+    # 1s clip triggers reel-duration-short warning in export preflight
+    reel_preflight = cli.call("export", "preflight", "--preset", "instagram-reel")
+    assert reel_preflight["blockedCount"] == 0 and reel_preflight["warningCount"] >= 1
+    codes = {n["code"] for n in reel_preflight["items"][0]["preflight"]}
+    assert "reel-duration-short" in codes
+
+    # 4. Live-state safe-zone parity: safe-zone off vs instagram-reel never alters export run, export frame, or view render
+    def decoded_first_frame_rgb(video_path):
+        return subprocess.check_output(
+            ["ffmpeg", "-v", "error", "-i", str(video_path), "-vframes", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        )
+
+    cli.call("view", "safe-zone", "off")
+    cli.call("media", "select", still)
+    portrait_off = cli.call("export", "run", root / "out-portrait-off", "--preset", "instagram-portrait")
+    assert portrait_off["failures"] == 0 and len(portrait_off["jobs"]) == 1
+    portrait_off_path = Path(portrait_off["jobs"][0]["output"])
+    portrait_info = probe(portrait_off_path)
+    assert portrait_info["width"] == 1080 and portrait_info["height"] == 1440
+    render_off_path = root / "view-render-off.png"
+    cli.call("view", "render", render_off_path)
+
+    cli.call("media", "select", clip)
+    reel_off = cli.call("export", "run", root / "out-reel-off", "--preset", "instagram-reel")
+    assert reel_off["failures"] == 0 and len(reel_off["jobs"]) == 1
+    reel_off_path = Path(reel_off["jobs"][0]["output"])
+    reel_info = probe(reel_off_path)
+    assert reel_info["width"] == 1080 and reel_info["height"] == 1920 and reel_info["codec_name"] == "h264"
+    frame_off_path = root / "export-frame-off.png"
+    cli.call("export", "frame", frame_off_path, "--time", "0.2")
+
+    cli.call("view", "safe-zone", "instagram-reel", "--grid-crop", "on")
+    cli.call("media", "select", still)
+    portrait_on = cli.call("export", "run", root / "out-portrait-on", "--preset", "instagram-portrait")
+    assert portrait_on["failures"] == 0 and len(portrait_on["jobs"]) == 1
+    portrait_on_path = Path(portrait_on["jobs"][0]["output"])
+    render_on_path = root / "view-render-on.png"
+    cli.call("view", "render", render_on_path)
+
+    cli.call("media", "select", clip)
+    reel_on = cli.call("export", "run", root / "out-reel-on", "--preset", "instagram-reel")
+    assert reel_on["failures"] == 0 and len(reel_on["jobs"]) == 1
+    reel_on_path = Path(reel_on["jobs"][0]["output"])
+    frame_on_path = root / "export-frame-on.png"
+    cli.call("export", "frame", frame_on_path, "--time", "0.2")
+
+    assert portrait_off_path.read_bytes() == portrait_on_path.read_bytes(), "Still export differed with safe-zone on"
+    assert render_off_path.read_bytes() == render_on_path.read_bytes(), "view render differed with safe-zone on"
+    assert frame_off_path.read_bytes() == frame_on_path.read_bytes(), "export frame differed with safe-zone on"
+    reel_on_info = probe(reel_on_path)
+    assert reel_on_info["width"] == reel_info["width"] and reel_on_info["height"] == reel_info["height"]
+    assert decoded_first_frame_rgb(reel_off_path) == decoded_first_frame_rgb(reel_on_path), "Decoded video pixels differed with safe-zone on"
+
+    story_run = cli.call("export", "run", root / "out-story", "--preset", "instagram-story")
+    assert story_run["failures"] == 0 and len(story_run["jobs"]) == 1
+    story_info = probe(Path(story_run["jobs"][0]["output"]))
+    assert story_info["width"] == 1080 and story_info["height"] == 1920
+
+    # Mixed-media scope with autoFit8MB=on succeeds cleanly without rejecting video
+    mixed_fit = cli.call("export", "plan", root / "out-mixed-fit", "--preset", "instagram-feed",
+                         "--scope", "filtered", "--settings", json.dumps({"autoFit8MB": "on"}))
+    assert len(mixed_fit["details"]) == 2
+
+    # 5. Safe-zone guides: view safe-zone, view layout, text list safeZoneOverlaps, ui action, Reset UI
+    cli.call("view", "safe-zone", "instagram-reel", "--grid-crop", "on")
+    layout = cli.call("view", "layout")
+    assert layout["safeZoneGuide"] == "instagram-reel"
+    assert layout["safeZoneResolved"] == "instagram-reel"
+    assert layout["safeZoneActive"] is True
+    assert layout["showReelGridCrop"] is True
+    assert len(layout["safeRect"]) == 4 and len(layout["excludedRects"]) == 3 and len(layout["gridCropRect"]) == 4
+
+    # instagram-grid-crop emits both gridCropRect and squareCropRect
+    cli.call("view", "safe-zone", "instagram-grid-crop")
+    grid_layout = cli.call("view", "layout")
+    assert grid_layout["safeZoneResolved"] == "instagram-grid-crop"
+    assert len(grid_layout["gridCropRect"]) == 4 and len(grid_layout["squareCropRect"]) == 4
+
+    cli.call("view", "safe-zone", "follow-export-preset")
+    follow_reel = cli.call("view", "layout", "--preset", "instagram-reel")
+    assert follow_reel["safeZoneResolved"] == "instagram-reel" and follow_reel["safeZoneActive"] is True
+    follow_yt = cli.call("view", "layout", "--preset", "youtube-1080p")
+    assert follow_yt["safeZoneResolved"] == "off" and follow_yt["safeZoneActive"] is False
+    # Invalid --preset fails with usage error
+    cli.call("view", "layout", "--preset", "not-a-preset", expected=("E_USAGE", 2))
+
+    cli.call("view", "safe-zone", "instagram-reel")
+    cli.call("text", "add", "--content", "Bottom Caption", "--x", "0.5", "--y", "0.08")
+    listed = cli.call("text", "list")
+    assert "bottomBar" in listed["resolved"][0].get("safeZoneOverlaps", []), listed
+
+    ui_set = cli.call("ui", "action", "safe-zone-guide", "--value", "instagram-story")["state"]
+    assert ui_set["safeZoneGuide"] == "instagram-story"
+    ui_reset = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "safe-zone-guide", "value": "instagram-reel"},
+        {"action": "reset-ui", "value": None},
+    ]))["state"]
+    assert ui_reset["safeZoneGuide"] == "off"
+
+    cli.call("view", "layout-reset")
+    layout_reset = cli.call("view", "layout")
+    assert layout_reset["safeZoneGuide"] == "off" and layout_reset["safeZoneActive"] is False
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, cli_parity, export_quick,
-             cull, record_cli, models_store, text_tokens, smart_masks]
+             cull, record_cli, models_store, text_tokens, smart_masks, instagram_workflow]
 
 
 def main():
@@ -4789,12 +4950,13 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    self_contained = {"contract", "cull"}
-    if not PHOTO.is_file() and any(name not in self_contained for name, _ in cases):
+    no_samples = {"contract", "cull", "cli_parity", "instagram_workflow"}
+    no_ffmpeg_tools = {"contract", "cull", "cli_parity"}
+    if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
-    if (not shutil.which("ffprobe") and any(name not in self_contained for name, _ in cases)) or (
-        options.suite == "full" and not shutil.which("ffmpeg")
-    ):
+    needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name == "instagram_workflow" for name, _ in cases)
+    if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the full suite fixtures.")
     failures = pending = 0
     for name, case in cases:

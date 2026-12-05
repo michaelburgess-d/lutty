@@ -526,6 +526,8 @@ struct LuttySettingsPanel: View {
             ForEach(PreviewOverlay.allCases, id: \.self) { overlay in
                 overlayRow(overlay)
             }
+            Toggle("Show 3:4 grid crop on Reel guide",
+                   isOn: layout.binding({ $0.showReelGridCrop }, { $0.setShowReelGridCrop($1) }))
             LuttyIconButton(title: "Reset Layout", systemImage: "arrow.counterclockwise",
                             detail: "Restore the default selector, lanes, inspector, preview and overlays.",
                             showsTitle: true) {

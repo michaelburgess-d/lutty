@@ -13,6 +13,11 @@ private final class PlaybackPosition {
 }
 
 @Observable @MainActor
+private final class ViewportPan {
+    var offset = CGSize.zero
+}
+
+@Observable @MainActor
 final class ViewerMetrics {
     @ObservationIgnored private(set) var owner: ObjectIdentifier?
     var pointSize = CGSize.zero
@@ -836,6 +841,8 @@ final class Workspace: ObservableObject {
     @Published var highDefCodec = "prores"
     @Published var highDefDynamicRange = DynamicRange.sdr
     @Published var highDefColorSpace = StillColorSpace.sRGB
+    @Published var instagramReelDynamicRange = DynamicRange.sdr
+    @Published var instagramStillAutoFit = false
     @Published var customExport = CustomExportSettings(longEdge: "1920")
     @Published var exportJobs: [AppExportJob] = []
     var exportTasks: [UUID: Task<Void, Never>] = [:]
@@ -1075,8 +1082,16 @@ final class Workspace: ObservableObject {
     var navigationRevision = 0
     var activeSeek: CMTime?
     var seeking: Bool { activeSeek != nil }
+    private let viewportPan = ViewportPan()
     /// Viewer pan offset in logical view points (y up).
-    var pan = CGSize.zero
+    var pan: CGSize {
+        get { viewportPan.offset }
+        set {
+            if viewportPan.offset != newValue {
+                viewportPan.offset = newValue
+            }
+        }
+    }
 
     let player = AVPlayer()
     let viewerRedraw = PassthroughSubject<Void, Never>()

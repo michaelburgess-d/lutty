@@ -63,13 +63,33 @@ enum TextCommands {
         var result: [String: Any] = ["file": file, "overlays": try json(overlays)]
         if command.command.id == "text list" {
             let context = await tokenContext(for: file, in: state, overlays: overlays, readOnly: true)
+            let safeZoneGuide = state.view.layoutPreferences.safeZoneGuide
+            let exportPreset = safeZoneGuide == .followExportPreset ? state.lastExport?.preset : nil
+            let resolvedGuide = safeZoneGuide.resolved(forExportPreset: exportPreset)
+            let checksSafeZone = resolvedGuide == .instagramReel || resolvedGuide == .instagramStory
+            let safeZoneCanvas: CGRect? = checksSafeZone
+                ? await Self.safeZoneCanvas(for: file, decision: decision)
+                : nil
             result["resolved"] = try overlays.map { overlay -> [String: Any] in
                 let resolution = TextTokens.resolve(overlay.content, in: context)
-                return [
+                var item: [String: Any] = [
                     "id": overlay.id.uuidString,
                     "text": resolution.text,
                     "issues": try json(resolution.issues),
                 ]
+                if let safeZoneCanvas {
+                    let overlaps = SafeZoneLayout.overlappingRegions(
+                        for: overlay,
+                        in: safeZoneCanvas,
+                        context: context,
+                        guide: safeZoneGuide,
+                        exportPreset: exportPreset
+                    )
+                    if !overlaps.isEmpty {
+                        item["safeZoneOverlaps"] = overlaps.map(\.rawValue)
+                    }
+                }
+                return item
             }
         }
         if let changedOverlay { result["overlay"] = try json(changedOverlay) }
@@ -78,6 +98,52 @@ enum TextCommands {
         var next = state
         next.decisions[file] = decision
         return (result, next)
+    }
+
+    private static func safeZoneCanvas(for file: String, decision: Decision) async -> CGRect {
+        let fallback = CGRect(x: 0, y: 0, width: 1080, height: 1920)
+        let url = URL(fileURLWithPath: file)
+        guard FileManager.default.isReadableFile(atPath: file) else { return fallback }
+        let rawBounds: CGRect?
+        if GradeEngine.isVideo(url) {
+            if let probe = try? await MediaFormats.probe(url),
+               let width = probe.width, let height = probe.height, width > 0, height > 0 {
+                rawBounds = CGRect(x: 0, y: 0, width: width, height: height)
+            } else {
+                rawBounds = nil
+            }
+        } else if GradeEngine.isStill(url) {
+            let rawLens = decision.geometry?.rawLensCorrection ?? true
+            rawBounds = try? GradeEngine().openStill(url, lensCorrection: rawLens).extent
+        } else {
+            rawBounds = nil
+        }
+        guard let bounds = rawBounds, !bounds.isEmpty, !bounds.isInfinite else { return fallback }
+        var framingGrade = Grade()
+        if let named = FrameCrop(rawValue: decision.crop == "original" ? "Original" : decision.crop) {
+            framingGrade.crop = named
+        } else if let ratio = FrameCrop.parseRatio(decision.crop) {
+            framingGrade.crop = .custom
+            framingGrade.customCropRatio = ratio
+        } else {
+            framingGrade.crop = .original
+        }
+        if let customCropRatio = decision.customCropRatio {
+            framingGrade.customCropRatio = customCropRatio
+        }
+        if let rectangle = decision.rectangle, rectangle.count == 4 {
+            framingGrade.cropRectangle = CGRect(
+                x: rectangle[0], y: rectangle[1], width: rectangle[2], height: rectangle[3]
+            )
+        }
+        if let geometry = decision.geometry {
+            framingGrade.geometry = geometry
+        }
+        let cropped = framingGrade.cropBounds(in: bounds)
+        if !cropped.isEmpty, !cropped.isInfinite {
+            return CGRect(origin: .zero, size: cropped.size)
+        }
+        return CGRect(origin: .zero, size: bounds.size)
     }
 
     private static func overlayIndex(_ raw: String, in overlays: [TextOverlay]) throws -> Int {

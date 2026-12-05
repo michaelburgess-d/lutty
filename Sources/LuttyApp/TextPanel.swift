@@ -63,6 +63,8 @@ struct TextPanel: View {
             .disabled(workspace.selection == nil)
         }
         LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d") {
+            LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
+                        choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
             if workspace.grade.textOverlays.isEmpty {
                 Text("Add a preset to create a text layer.")
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
@@ -75,8 +77,12 @@ struct TextPanel: View {
                         uniquingKeysWith: { first, _ in first }
                     )
                 } ?? [:]
+                let safeZoneOverlaps = workspace.safeZoneTextOverlaps(names: names)
                 overlayRows(names: names, issuesByID: issuesByID)
                 tokenIssueCallout(names: names, issuesByID: issuesByID)
+                if !safeZoneOverlaps.isEmpty {
+                    tokenIssueLines(safeZoneOverlaps)
+                }
                 Text("Double-click text in the preview, or right-click it or its layer, to adjust it. Drag text to move it, or drag a corner to resize. Hold Shift to scale each axis independently. Press Delete or use the menu to remove the selected layer.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(.secondary)

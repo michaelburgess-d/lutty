@@ -353,9 +353,13 @@ struct Preset: Codable {
 
     static let all: [Preset] = [
         .init("prototype", "Prototype", still: ["jpg"], video: ["mp4"], status: "ready"),
-        .init("instagram-feed", "Instagram Feed", still: ["jpg"], video: ["mp4"], width: 1080, height: 1350,
+        .init("instagram-feed", "Instagram Feed (4:5)", still: ["jpg"], video: ["mp4"], width: 1080, height: 1350,
               aspect: "4:5", fps: [30], audioKbps: 160),
-        .init("instagram-story", "Instagram Story / Reel", still: ["jpg"], video: ["mp4"], width: 1080,
+        .init("instagram-portrait", "Instagram Feed (3:4)", still: ["jpg"], video: [], width: 1080, height: 1440,
+              aspect: "3:4"),
+        .init("instagram-reel", "Instagram Reel", still: [], video: ["mp4"], width: 1080, height: 1920,
+              aspect: "9:16", fps: [24, 25, 30, 50, 60], audioKbps: 160),
+        .init("instagram-story", "Instagram Story", still: ["jpg"], video: ["mp4"], width: 1080,
               height: 1920, aspect: "9:16", fps: [30], audioKbps: 160),
         .init("youtube-1080p", "YouTube 1080p", video: ["mp4"], width: 1920, height: 1080,
               aspect: "16:9", fps: [24, 25, 30], audioKbps: 320),
@@ -369,7 +373,7 @@ struct Preset: Codable {
     ]
 
     static func named(_ id: String?) throws -> Preset {
-        let id = id == "instagram-reel" ? "instagram-story" : id ?? "prototype"
+        let id = id ?? "prototype"
         guard let preset = all.first(where: { $0.id == id }) else { throw CLIError.usage("Unknown preset \(id).") }
         return preset
     }
