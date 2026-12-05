@@ -388,6 +388,21 @@ public struct SmartMatteSet: Equatable, Sendable {
     public var count: Int { entries.count }
     public var keys: [String] { entries.map(\.matte.key) }
 
+    /// Unique active smart-mask identities in layer order, capped to `capacity` so preview and export resolve the same set.
+    public static func activeIdentities(in layers: [StyleLayerDecision]) -> [SmartMaskConfig.Identity] {
+        var seen: Set<SmartMaskConfig.Identity> = []
+        var result: [SmartMaskConfig.Identity] = []
+        for layer in layers where layer.enabled && layer.mask == .smart && layer.styleKey != nil {
+            let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
+            guard strength > 0, let config = layer.smartMask, config.kind.isSupported else { continue }
+            if seen.insert(config.identity).inserted {
+                result.append(config.identity)
+                if result.count == capacity { break }
+            }
+        }
+        return result
+    }
+
     public func matte(for config: SmartMaskConfig) -> SmartMatte? {
         matte(for: config.identity)
     }

@@ -94,19 +94,22 @@ struct UIActionEdits {
             }
             index = found
         }
+        let current = next.styleLayers[index]
         let label: String
         switch choice {
         case .whole, .brush:
             SmartMaskEditing.setChoice(choice, on: &next.styleLayers[index])
             label = "Set Mask to \(choice.title)"
-        case .subject:
-            let config = SmartMaskConfig(kind: .subject)
+        case .subject, .person:
+            let kind: SmartMaskKind = choice == .subject ? .subject : .person
+            let refinement: SmartMaskRefinement = if current.mask == .smart, let existing = current.smartMask {
+                existing.refinement
+            } else {
+                SmartMaskRefinement(invert: current.maskInverted)
+            }
+            let config = SmartMaskConfig(kind: kind, refinement: refinement)
             SmartMaskEditing.apply(config, to: &next.styleLayers[index])
-            label = "Mask Subject"
-        case .person:
-            let config = SmartMaskConfig(kind: .person)
-            SmartMaskEditing.apply(config, to: &next.styleLayers[index])
-            label = "Mask Person"
+            label = "Mask \(kind.title)"
         case .click:
             throw CLIError.pending("mask.click")
         }

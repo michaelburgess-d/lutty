@@ -9,6 +9,7 @@ func writeTestVideo(
     height: Int = 36,
     frameRate: FrameRate = .rate30,
     frameCount: Int = 30,
+    transform: CGAffineTransform = .identity,
     colorForFrame: @Sendable (Int) -> (UInt8, UInt8, UInt8) = { _ in (255, 255, 255) },
     colorForPixel: (@Sendable (Int, Int, Int) -> (UInt8, UInt8, UInt8))? = nil
 ) async throws {
@@ -30,6 +31,7 @@ func writeTestVideo(
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
     input.expectsMediaDataInRealTime = false
     input.mediaTimeScale = CMTimeScale(frameRate.numerator)
+    input.transform = transform
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(
         assetWriterInput: input,
         sourcePixelBufferAttributes: [

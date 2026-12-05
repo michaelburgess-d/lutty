@@ -465,8 +465,11 @@ public enum ProductionExport {
             guard layer.enabled, layer.mask == .smart, layer.styleKey != nil,
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
                   let config = layer.smartMask else { return nil }
+            if !config.kind.isSupported {
+                return "Layer \(index + 1) \(config.kind.title) mask is not supported by this version of Lutty; the layer is not applied."
+            }
             let matte = grade.smartMattes.matte(for: config)
-            guard !config.kind.isSupported || matte == nil || matte?.isEmpty == true else { return nil }
+            guard matte == nil || matte?.isEmpty == true else { return nil }
             return "Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied."
         }
         var warnings: [String] = smartMaskWarnings

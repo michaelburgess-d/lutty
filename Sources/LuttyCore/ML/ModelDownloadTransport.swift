@@ -253,9 +253,7 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
                 return
             }
             var forwarded = request
-            if forwarded.value(forHTTPHeaderField: "Accept-Encoding") == nil {
-                forwarded.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-            }
+            forwarded.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             if requestedOffset > 0, forwarded.value(forHTTPHeaderField: "Range") == nil {
                 forwarded.setValue("bytes=\(requestedOffset)-", forHTTPHeaderField: "Range")
             }

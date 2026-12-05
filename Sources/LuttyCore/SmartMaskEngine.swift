@@ -61,7 +61,13 @@ package struct SmartMatteResult: Sendable {
 package protocol SmartMatteProvider: Sendable {
     func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage) throws -> SmartMatteResult
     func modelID(kind: SmartMaskKind, instances: [Int]?) -> String
-    func modelVersion(kind: SmartMaskKind) -> String
+    func modelVersion(kind: SmartMaskKind, instances: [Int]?) -> String
+}
+
+extension SmartMatteProvider {
+    package func modelVersion(kind: SmartMaskKind) -> String {
+        modelVersion(kind: kind, instances: nil)
+    }
 }
 
 package struct VisionMatteProvider: SmartMatteProvider {
@@ -81,13 +87,17 @@ package struct VisionMatteProvider: SmartMatteProvider {
         }
     }
 
-    package func modelVersion(kind: SmartMaskKind) -> String {
+    package func modelVersion(kind: SmartMaskKind, instances: [Int]? = nil) -> String {
         let revision: Int
         switch kind {
         case .subject:
             revision = VNGenerateForegroundInstanceMaskRequest.currentRevision
         case .person:
-            revision = VNGeneratePersonSegmentationRequest.currentRevision
+            if let instances, !instances.isEmpty {
+                revision = VNGeneratePersonInstanceMaskRequest.currentRevision
+            } else {
+                revision = VNGeneratePersonSegmentationRequest.currentRevision
+            }
         default:
             revision = 0
         }

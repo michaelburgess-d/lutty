@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import os
 import UniformTypeIdentifiers
 
 /// Resolves and caches smart-mask mattes for both preview and export.
@@ -18,10 +19,16 @@ public actor SmartMaskResolver {
     /// Single fixed CIContext for canonical analysis input, minimizing cross-context matte drift.
     private static let analysisContext = CIContext(options: GradeEngine.contextOptions)
 
+    private struct InFlightEntry {
+        let id: UUID
+        let task: Task<SmartMatte, Error>
+        var waiters: Int
+    }
+
     private let provider: any SmartMatteProvider
     private let cache: AnalysisCache?
     private let memoryCache: NSCache<NSString, SmartMatte>
-    private var inFlight: [String: Task<SmartMatte, Error>] = [:]
+    private var inFlight: [String: InFlightEntry] = [:]
 
     package init(provider: any SmartMatteProvider = VisionMatteProvider(), cache: AnalysisCache? = .shared) {
         self.provider = provider
@@ -57,8 +64,11 @@ public actor SmartMaskResolver {
             return (decoded, true)
         }
 
-        if let existing = inFlight[digest] {
-            let matte = try await existing.value
+        if var existing = inFlight[digest] {
+            existing.waiters += 1
+            inFlight[digest] = existing
+            let matte = try await awaitInFlight(digest: digest, entryID: existing.id, task: existing.task)
+            recordComputedMatte(matte, prepared: prepared, source: source, generation: snapshot?.generation)
             return (matte, false)
         }
 
@@ -93,18 +103,63 @@ public actor SmartMaskResolver {
             )
         }
 
-        inFlight[digest] = task
-        defer { inFlight[digest] = nil }
+        let entryID = UUID()
+        inFlight[digest] = InFlightEntry(id: entryID, task: task, waiters: 1)
 
-        let matte = try await task.value
+        let matte = try await awaitInFlight(digest: digest, entryID: entryID, task: task)
+        recordComputedMatte(matte, prepared: prepared, source: source, generation: snapshot?.generation)
+        return (matte, false)
+    }
+
+    private func awaitInFlight(digest: String, entryID: UUID, task: Task<SmartMatte, Error>) async throws -> SmartMatte {
+        let released = OSAllocatedUnfairLock(initialState: false)
+        func claimRelease() -> Bool {
+            released.withLock { already in
+                if already { return false }
+                already = true
+                return true
+            }
+        }
+        do {
+            let matte = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                if claimRelease() {
+                    Task { await self.releaseWaiter(digest: digest, entryID: entryID) }
+                }
+            }
+            if claimRelease() {
+                releaseWaiter(digest: digest, entryID: entryID)
+            }
+            try Task.checkCancellation()
+            return matte
+        } catch {
+            if claimRelease() {
+                releaseWaiter(digest: digest, entryID: entryID)
+            }
+            throw error
+        }
+    }
+
+    private func releaseWaiter(digest: String, entryID: UUID) {
+        guard var entry = inFlight[digest], entry.id == entryID else { return }
+        entry.waiters -= 1
+        if entry.waiters <= 0 {
+            inFlight[digest] = nil
+            entry.task.cancel()
+        } else {
+            inFlight[digest] = entry
+        }
+    }
+
+    private func recordComputedMatte(_ matte: SmartMatte, prepared: PreparedKey, source: URL, generation: String?) {
+        guard memoryCache.object(forKey: matte.key as NSString) == nil else { return }
         storeInMemory(matte)
-
         if let cache, let fingerprint = prepared.fingerprint, SourceFingerprint(source) == fingerprint,
            let payload = try? Self.encodePayload(matte) {
             // If payload exceeds cache limit (e.g. > 2 MiB), keep in memory only.
-            try? cache.put(payload, for: prepared.key, generation: snapshot?.generation)
+            try? cache.put(payload, for: prepared.key, generation: generation)
         }
-        return (matte, false)
     }
 
     /// Read-only lookup: returns a cached matte from memory or `AnalysisCache` without running inference.
@@ -130,15 +185,20 @@ public actor SmartMaskResolver {
     /// Replaces mattes whose key no longer matches (e.g. a grade copied from another file or after source edit).
     public func resolve(_ grade: Grade, source: URL) async throws -> Grade {
         var resolved = grade
+        let active = Set(SmartMatteSet.activeIdentities(in: resolved.styleLayers))
+        guard !active.isEmpty else { return resolved }
+        var resolvedIdentities: Set<SmartMaskConfig.Identity> = []
         for layer in resolved.styleLayers where layer.enabled && layer.mask == .smart && layer.styleKey != nil {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let config = layer.smartMask, config.kind.isSupported else { continue }
+            let identity = config.identity
+            guard active.contains(identity), resolvedIdentities.insert(identity).inserted else { continue }
             let prepared = try await buildCacheKey(for: config, source: source, grade: resolved)
             if let existing = resolved.smartMattes.matte(for: config), existing.key == prepared.key.digest {
                 continue
             }
             let matte = try await matte(for: config, source: source, grade: resolved)
-            resolved.smartMattes.insert(matte, for: config.identity)
+            resolved.smartMattes.insert(matte, for: identity)
         }
         return resolved
     }
@@ -191,7 +251,7 @@ public actor SmartMaskResolver {
 
         let frameMilliseconds: Int64? = frameTime.map { Int64(($0 * 1000.0).rounded()) }
         let modelID = provider.modelID(kind: config.kind, instances: instances)
-        let modelVersion = provider.modelVersion(kind: config.kind)
+        let modelVersion = provider.modelVersion(kind: config.kind, instances: instances)
         let parameters = CacheParameters(
             kind: config.kind.rawValue,
             instances: instances,
@@ -224,7 +284,7 @@ public actor SmartMaskResolver {
     }
 
     package static func cacheKeyDigest(for config: SmartMaskConfig, source: URL, grade: Grade) async throws -> String {
-        try await live.buildCacheKey(for: config, source: source, grade: grade).key.digest
+        try await (Self.override ?? .live).buildCacheKey(for: config, source: source, grade: grade).key.digest
     }
 
     /// Canonical analysis image: oriented, uncropped, neutral display rendering, at most 1024 px long edge,

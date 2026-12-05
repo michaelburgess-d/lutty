@@ -71,6 +71,7 @@ fast_serial_patterns=(
     BatchCullingTests
     ModelStoreTests
     ModelManifestTests
+    SmartMaskTests
     RecordAVCaptureAdapterTests
     RecordLiveCaptureSync
     RecordScreenCaptureAdapterTests

@@ -406,6 +406,17 @@ package actor ModelStore {
         return await Self.runOffActor { Self.directoryByteCount(at: dir) }
     }
 
+    package func partialBytes(for id: String) async -> Int64 {
+        guard let model = descriptor(for: id), case .download(let package) = model.delivery else {
+            return 0
+        }
+        let downloads = downloadsDirectory
+        let version = package.version
+        return await Self.runOffActor {
+            Self.partialBytes(in: downloads, id: id, version: version)
+        }
+    }
+
     package func noticeURL(for id: String) -> URL? {
         guard case .installed = status(for: id),
               let pointer = try? readActivePointer(id: id),
@@ -1007,91 +1018,120 @@ package actor ModelStore {
             throw ModelStoreError.verificationFailed(modelID: id, reason: "Model '\(id)' is not managed by ModelStore.")
         }
 
-        let activeURL = activePointerURL(id: id)
-        guard FileManager.default.fileExists(atPath: activeURL.path) else {
-            throw ModelStoreError.missingModel("Model '\(id)' is not installed. Run: lutty-cli models fetch \(id)")
-        }
-
-        let pointer: ActiveModelPointer
-        let installDir: URL
-        do {
-            pointer = try readActivePointer(id: id)
-            installDir = try resolvedInstallDirectory(id: id, pointer: pointer)
-        } catch let error as ModelStoreError {
-            throw error
-        } catch {
-            throw ModelStoreError.verificationFailed(modelID: id, reason: "Corrupt active.json: \(error.localizedDescription)")
-        }
-
-        let receiptURL = installDir.appending(path: "receipt.json")
-        let receipt: ModelReceipt
-        do {
-            receipt = try readReceipt(at: receiptURL)
-        } catch {
-            throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing or unreadable receipt.json.")
-        }
-
-        guard receipt.modelID == id, receipt.version == pointer.version else {
-            throw ModelStoreError.verificationFailed(
-                modelID: id,
-                reason: "Receipt identifies '\(receipt.modelID)' version '\(receipt.version)', expected '\(id)' version '\(pointer.version)'."
-            )
-        }
-
-        // Verify receipt's file digests match the pinned manifest.
         var expectedDigests: [String: String] = [:]
         for component in package.components {
             for file in component.files {
                 expectedDigests["\(component.packageName)/\(file.relativePath)"] = file.sha256
             }
         }
-        guard receipt.fileDigests.count == expectedDigests.count else {
-            throw ModelStoreError.verificationFailed(modelID: id, reason: "Receipt file list does not match the manifest.")
+
+        let activeURL = activePointerURL(id: id)
+        guard FileManager.default.fileExists(atPath: activeURL.path) else {
+            throw ModelStoreError.missingModel("Model '\(id)' is not installed. Run: lutty-cli models fetch \(id)")
         }
-        for (key, expectedHash) in expectedDigests {
-            guard let recordedHash = receipt.fileDigests[key],
-                  Self.constantTimeEquals(recordedHash, expectedHash) else {
-                throw ModelStoreError.checksumMismatch(
+
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            let pointer: ActiveModelPointer
+            let installDir: URL
+            do {
+                pointer = try readActivePointer(id: id)
+                installDir = try resolvedInstallDirectory(id: id, pointer: pointer)
+            } catch let error as ModelStoreError {
+                throw error
+            } catch {
+                if attempt < 2, FileManager.default.fileExists(atPath: activeURL.path) {
+                    continue
+                }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Corrupt active.json: \(error.localizedDescription)")
+            }
+
+            func pointerChanged() -> Bool {
+                attempt < 2 && ((try? readActivePointer(id: id)).map { $0 != pointer } ?? false)
+            }
+
+            let receiptURL = installDir.appending(path: "receipt.json")
+            let receipt: ModelReceipt
+            do {
+                receipt = try readReceipt(at: receiptURL)
+            } catch {
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing or unreadable receipt.json.")
+            }
+
+            guard receipt.modelID == id, receipt.version == pointer.version else {
+                throw ModelStoreError.verificationFailed(
                     modelID: id,
-                    file: key,
-                    expected: expectedHash,
-                    actual: receipt.fileDigests[key] ?? "<missing>"
+                    reason: "Receipt identifies '\(receipt.modelID)' version '\(receipt.version)', expected '\(id)' version '\(pointer.version)'."
                 )
             }
-        }
 
-        // Verify NOTICE.txt is a non-empty regular file (no symlinks).
-        let noticeURL = installDir.appending(path: "NOTICE.txt")
-        guard let noticeData = try? Self.readRegularFileNoFollow(noticeURL, maxBytes: 1024 * 1024),
-              let noticeText = String(data: noticeData, encoding: .utf8),
-              !noticeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ModelStoreError.verificationFailed(modelID: id, reason: "NOTICE.txt is missing or unreadable.")
-        }
-
-        // Verify all expected compiled components exist.
-        let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
-        for component in package.components {
-            let componentDir = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: componentDir.path, isDirectory: &isDir), isDir.boolValue else {
-                throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled component '\(component.name).mlmodelc'.")
+            // Verify receipt's file digests match the pinned manifest.
+            guard receipt.fileDigests.count == expectedDigests.count else {
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Receipt file list does not match the manifest.")
             }
-        }
+            for (key, expectedHash) in expectedDigests {
+                guard let recordedHash = receipt.fileDigests[key],
+                      Self.constantTimeEquals(recordedHash, expectedHash) else {
+                    throw ModelStoreError.checksumMismatch(
+                        modelID: id,
+                        file: key,
+                        expected: expectedHash,
+                        actual: receipt.fileDigests[key] ?? "<missing>"
+                    )
+                }
+            }
 
-        // Recompute tree digest over compiled/ off-actor and compare against receipt.
-        let actualTreeDigest = try await Self.runOffActor {
-            try Self.computeTreeDigest(at: compiledDir)
-        }
-        guard Self.constantTimeEquals(actualTreeDigest, receipt.treeDigest) else {
-            throw ModelStoreError.checksumMismatch(
-                modelID: id,
-                file: "compiled/",
-                expected: receipt.treeDigest,
-                actual: actualTreeDigest
-            )
-        }
+            // Verify NOTICE.txt is a non-empty regular file (no symlinks).
+            let noticeURL = installDir.appending(path: "NOTICE.txt")
+            guard let noticeData = try? Self.readRegularFileNoFollow(noticeURL, maxBytes: 1024 * 1024),
+                  let noticeText = String(data: noticeData, encoding: .utf8),
+                  !noticeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "NOTICE.txt is missing or unreadable.")
+            }
 
-        return ModelVerificationResult(modelID: id, version: pointer.version, valid: true, reason: nil)
+            // Verify all expected compiled components exist.
+            let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
+            var missingComponent: String?
+            for component in package.components {
+                let componentDir = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
+                var isDir: ObjCBool = false
+                if !FileManager.default.fileExists(atPath: componentDir.path, isDirectory: &isDir) || !isDir.boolValue {
+                    missingComponent = component.name
+                    break
+                }
+            }
+            if let missingComponent {
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled component '\(missingComponent).mlmodelc'.")
+            }
+
+            // Recompute tree digest over compiled/ off-actor and compare against receipt.
+            let actualTreeDigest: String
+            do {
+                actualTreeDigest = try await Self.runOffActor {
+                    try Self.computeTreeDigest(at: compiledDir)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if pointerChanged() { continue }
+                throw error
+            }
+            guard Self.constantTimeEquals(actualTreeDigest, receipt.treeDigest) else {
+                if pointerChanged() { continue }
+                throw ModelStoreError.checksumMismatch(
+                    modelID: id,
+                    file: "compiled/",
+                    expected: receipt.treeDigest,
+                    actual: actualTreeDigest
+                )
+            }
+
+            return ModelVerificationResult(modelID: id, version: pointer.version, valid: true, reason: nil)
+        }
+        throw ModelStoreError.verificationFailed(modelID: id, reason: "Model changed repeatedly during verification.")
     }
 
     // MARK: - Path helpers

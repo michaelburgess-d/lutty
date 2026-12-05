@@ -7,8 +7,8 @@ import UniformTypeIdentifiers
 import simd
 @testable import LuttyCore
 
-/// Deterministic stub provider returning two fixed ellipses in normalized coordinates
-/// (instance 1 on the left half, instance 2 on the right half), counting calls.
+/// Deterministic stub provider returning two fixed vertically asymmetric ellipses in normalized coordinates
+/// (upper half `ny = 0.25`, instance 1 on the left, instance 2 on the right), counting calls.
 private final class StubMatteProvider: SmartMatteProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var _callCount = 0
@@ -45,8 +45,8 @@ private final class StubMatteProvider: SmartMatteProvider, @unchecked Sendable {
         }
     }
 
-    func modelVersion(kind: SmartMaskKind) -> String {
-        "stub-v1"
+    func modelVersion(kind: SmartMaskKind, instances: [Int]? = nil) -> String {
+        (kind == .person && instances?.isEmpty == false) ? "stub-instance-v1" : "stub-v1"
     }
 
     func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage) throws -> SmartMatteResult {
@@ -71,8 +71,8 @@ private final class StubMatteProvider: SmartMatteProvider, @unchecked Sendable {
             let ny = (Double(y) + 0.5) / Double(height)
             for x in 0..<width {
                 let nx = (Double(x) + 0.5) / Double(width)
-                let inLeft = pow((nx - 0.28) / 0.16, 2) + pow((ny - 0.5) / 0.28, 2) <= 1.0
-                let inRight = pow((nx - 0.72) / 0.16, 2) + pow((ny - 0.5) / 0.28, 2) <= 1.0
+                let inLeft = pow((nx - 0.28) / 0.16, 2) + pow((ny - 0.25) / 0.18, 2) <= 1.0
+                let inRight = pow((nx - 0.72) / 0.16, 2) + pow((ny - 0.25) / 0.18, 2) <= 1.0
                 if (chosen.contains(1) && inLeft) || (chosen.contains(2) && inRight) {
                     pixels[y * width + x] = 255
                 }
@@ -96,7 +96,7 @@ private func writeChartPNG(to url: URL, width: Int = 64, height: Int = 36) throw
     try engine.context.writePNGRepresentation(of: chart, to: url, format: .RGBA8, colorSpace: GradeEngine.sRGB)
 }
 
-private func syntheticMatte(width: Int = 64, height: Int = 36, rect: CGRect = CGRect(x: 16, y: 8, width: 32, height: 20),
+private func syntheticMatte(width: Int = 64, height: Int = 36, rect: CGRect = CGRect(x: 16, y: 2, width: 32, height: 14),
                             key: String = "synthetic-matte") throws -> SmartMatte {
     var pixels = [UInt8](repeating: 0, count: width * height)
     for y in 0..<height {
@@ -351,6 +351,14 @@ struct SmartMaskTests {
         #expect(noLensMatte.matte.key != first.matte.key)
         #expect(stub.callCount == 3)
 
+        // cacheKeyDigest honors SmartMaskResolver.$override.
+        let overrideDigest = try await SmartMaskResolver.$override.withValue(resolver) {
+            try await SmartMaskResolver.cacheKeyDigest(for: config, source: imageA, grade: grade)
+        }
+        let liveDigest = try await SmartMaskResolver.cacheKeyDigest(for: config, source: imageA, grade: grade)
+        #expect(overrideDigest == first.matte.key)
+        #expect(overrideDigest != liveDigest)
+
         // Key changes with video time and video input profile.
         let videoURL = dir.appending(path: "clip.mp4")
         try await writeTestVideo(to: videoURL, width: 64, height: 36, frameRate: .rate30, frameCount: 15)
@@ -427,7 +435,7 @@ struct SmartMaskTests {
         let missing = engine.render(source, with: missingGrade)
         #expect(ViewerParityTests.maximumDifference(base, missing, in: source.extent, engine: engine) < 0.0001)
 
-        // Empty matte leaves picture unchanged.
+        // Empty matte leaves picture unchanged, even when invert is true.
         let emptyResult = try SmartMatteResult.empty(width: 64, height: 36)
         let emptyMatte = SmartMatte(key: "empty", image: emptyResult.image, instanceCount: 0, coverage: 0, isEmpty: true)
         var emptyGrade = grade
@@ -435,6 +443,32 @@ struct SmartMaskTests {
         emptyGrade.smartMattes.insert(emptyMatte, for: config.identity)
         let emptyRender = engine.render(source, with: emptyGrade)
         #expect(ViewerParityTests.maximumDifference(base, emptyRender, in: source.extent, engine: engine) < 0.0001)
+
+        var emptyInvertedGrade = emptyGrade
+        SmartMaskEditing.setInverted(true, on: &emptyInvertedGrade.styleLayers[0])
+        if case .none = GradeEngine.coverage(of: emptyInvertedGrade.styleLayers[0], extent: source.extent,
+                                             mattes: emptyInvertedGrade.smartMattes) {
+            // Expected: empty inverted smart matte resolves to .none (never whole-frame).
+        } else {
+            Issue.record("Expected GradeEngine.coverage to return .none for empty inverted smart matte.")
+        }
+        let emptyInvertedRender = engine.render(source, with: emptyInvertedGrade)
+        #expect(ViewerParityTests.maximumDifference(base, emptyInvertedRender, in: source.extent, engine: engine) < 0.0001)
+
+        // Vertically asymmetric matte (top half only in CGImage y: 0..<18): top of CIImage (high y) changes, bottom (low y) stays untouched.
+        let uniformColor = CIImage(color: CIColor(red: 0.15, green: 0.35, blue: 0.90))
+            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
+        let topHalfMatte = try syntheticMatte(width: 64, height: 36, rect: CGRect(x: 0, y: 0, width: 64, height: 18),
+                                              key: "top-half-matte")
+        var verticalGrade = Grade()
+        verticalGrade.styleLayers = [layer]
+        verticalGrade.smartMattes.insert(topHalfMatte, for: config.identity)
+        let verticalBase = engine.render(uniformColor, with: Grade())
+        let verticalRendered = engine.render(uniformColor, with: verticalGrade)
+        let topRect = CGRect(x: 4, y: 22, width: 56, height: 10)
+        let bottomRect = CGRect(x: 4, y: 4, width: 56, height: 10)
+        #expect(ViewerParityTests.maximumDifference(verticalBase, verticalRendered, in: topRect, engine: engine) > 0.1)
+        #expect(ViewerParityTests.maximumDifference(verticalBase, verticalRendered, in: bottomRect, engine: engine) < 0.002)
 
         // Scene-rendered grade with Glow blooms only inside the matte.
         // Build an S-Log3 image with bright highlights on both left and right sides.
@@ -652,6 +686,24 @@ struct SmartMaskTests {
         let plainStep = try #require(capturedPlain)
         let plainWorkflow = AutomationWorkflow(name: "Plain", steps: [plainStep])
         #expect(plainWorkflow.version == 1)
+
+        // Reject partial smart-mask merge where changedFields includes "mask" without "smartMask".
+        var partialRaw = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        if var stepsArr = partialRaw["steps"] as? [[String: Any]],
+           var stylesObj = stepsArr[0]["styles"] as? [String: Any],
+           var changedFields = stylesObj["changedFields"] as? [String: [String]] {
+            changedFields[baseLayer.id.uuidString] = ["mask"]
+            stylesObj["changedFields"] = changedFields
+            stepsArr[0]["styles"] = stylesObj
+            partialRaw["steps"] = stepsArr
+        }
+        let partialWorkflow = try JSONDecoder().decode(
+            AutomationWorkflow.self,
+            from: try JSONSerialization.data(withJSONObject: partialRaw)
+        )
+        #expect(throws: Error.self) {
+            try partialWorkflow.validate()
+        }
     }
 
     // MARK: 11. PortableEditRecipe
@@ -694,15 +746,33 @@ struct SmartMaskTests {
             _ = try mislabelled.prepared(groups: [.styles], availableStyles: [:])
         }
 
-        // Copy-edits keeps smart masks in portable form and flattens brush layers to whole.
-        let copied = try PortableEditRecipe(copyingEditsFrom: source, groups: [.styles])
+        // Copy-edits keeps smart masks in portable form, strips hidden brush strokes on smart layers,
+        // and flattens brush layers to whole.
+        var sourceWithHiddenStrokes = source
+        sourceWithHiddenStrokes.styleLayers[0].strokes = [
+            StyleBrushStroke(points: [StyleMaskPoint(x: 0.2, y: 0.2)], radius: 0.1)
+        ]
+        let copied = try PortableEditRecipe(copyingEditsFrom: sourceWithHiddenStrokes, groups: [.styles])
         #expect(copied.version == 5)
         let appliedCopy = try copied.applying(to: Grade(), groups: [.styles], availableStyles: [:])
         #expect(appliedCopy.styleLayers[0].mask == .smart)
         #expect(appliedCopy.styleLayers[0].smartMask?.kind == .person)
         #expect(appliedCopy.styleLayers[0].smartMask?.instances == nil)
+        #expect(appliedCopy.styleLayers[0].strokes.isEmpty)
         #expect(appliedCopy.styleLayers[1].mask == .whole)
         #expect(appliedCopy.styleLayers[1].strokes.isEmpty)
+
+        // Non-smart layer carrying stray smartMask is rejected by PortableEditRecipe.
+        var strayGrade = Grade()
+        var strayLayer = StyleLayerDecision(name: "Stray", styleKey: "warm", mask: .whole)
+        strayLayer.smartMask = SmartMaskConfig(kind: .subject)
+        strayGrade.styleLayers = [strayLayer]
+        #expect(throws: Error.self) {
+            _ = try PortableEditRecipe(name: "Bad", grade: strayGrade, groups: [.styles])
+        }
+        #expect(throws: Error.self) {
+            _ = try PortableEditRecipe(copyingEditsFrom: strayGrade, groups: [.styles])
+        }
     }
 
     // MARK: 13. Real Vision probe (opt-in)
@@ -808,5 +878,87 @@ struct SmartMaskMediaTests {
             )
         }
         #expect(published.warnings.contains("Layer 1 Subject mask found no subject; the layer is not applied."))
+
+        // Unsupported smart mask kind emits a dedicated unsupported warning during ProductionExport.runVerified.
+        var unsupportedGrade = Grade()
+        unsupportedGrade.autoMode = .off
+        var unsupportedLayer = StyleLayerDecision(name: "Sky", styleKey: "warm", strength: 1.0)
+        SmartMaskEditing.apply(SmartMaskConfig(kind: SmartMaskKind(rawValue: "sky")), to: &unsupportedLayer)
+        unsupportedGrade.styleLayers = [unsupportedLayer]
+        let unsupportedExportURL = dir.appending(path: "exported-unsupported.png")
+        let unsupportedPublished = try await ProductionExport.runVerified(
+            source: stillURL, grade: unsupportedGrade, destination: unsupportedExportURL,
+            preset: "custom", aspect: "keep", includeLocation: false, settings: settings
+        )
+        #expect(unsupportedPublished.warnings.contains(
+            "Layer 1 Sky mask is not supported by this version of Lutty; the layer is not applied."
+        ))
+    }
+
+    @Test func rotatedVideoPreviewAndExportParity() async throws {
+        let dir = try makeTempDir("lutty-smart-mask-rotated-video")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rotatedURL = dir.appending(path: "rotated.mov")
+        // 90° clockwise rotation of 64x36 encoded frames -> 36x64 oriented portrait display.
+        let quarterTurn = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 36, ty: 0)
+        try await writeTestVideo(
+            to: rotatedURL,
+            width: 64,
+            height: 36,
+            frameRate: .rate30,
+            frameCount: 15,
+            transform: quarterTurn,
+            colorForPixel: { _, x, y in
+                // Distinct saturated colors in all four quadrants so X or Y flips produce a large delta.
+                switch (x < 32, y < 18) {
+                case (true, true): (40, 180, 220)
+                case (false, true): (220, 70, 90)
+                case (true, false): (60, 200, 90)
+                case (false, false): (210, 170, 40)
+                }
+            }
+        )
+
+        let stub = StubMatteProvider()
+        let resolver = SmartMaskResolver(provider: stub, cache: AnalysisCache(directory: dir.appending(path: "cache")))
+        let config = SmartMaskConfig(kind: .subject, sourceTime: 0.0)
+        var layer = StyleLayerDecision(name: "Mono Subject", styleKey: "mono", strength: 1.0)
+        SmartMaskEditing.apply(config, to: &layer)
+
+        var grade = Grade()
+        grade.autoMode = .off
+        grade.styleLayers = [layer]
+
+        let engine = GradeEngine()
+        let prepared = try await SmartMaskResolver.$override.withValue(resolver) {
+            try await engine.preparedGrade(for: rotatedURL, with: grade)
+        }
+        let matte = try #require(prepared.smartMattes.matte(for: config))
+        #expect(matte.image.width == 36 && matte.image.height == 64)
+
+        let timeline = try await VideoFrameTimeline.load(from: rotatedURL)
+        let frame = try await timeline.frame(at: 0.0, input: .display).image
+        let exportVideo = try await ExportVideoSource(rotatedURL)
+        #expect(frame.extent == exportVideo.bounds)
+        #expect(frame.extent == CGRect(x: 0, y: 0, width: 36, height: 64))
+
+        let canvas = CGRect(origin: .zero, size: frame.extent.size)
+        let plan = ViewerParityTests.plan(width: Int(canvas.width), height: Int(canvas.height),
+                                          normalizedCrop: CropGeometry.full)
+        let viewer = ViewerRenderFrame(
+            source: frame, grade: prepared, time: 0.0, bounds: canvas,
+            zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil
+        ).image(using: engine)
+        let export = ProductionExport.render(frame, plan: plan, grade: prepared, engine: engine, opaque: true, time: 0.0)
+        let diff = ViewerParityTests.maximumDifference(viewer, export, in: canvas, engine: engine)
+        #expect(diff <= 0.002, "Rotated video viewer vs export diff \(diff)")
+
+        // Verify asymmetric upper-half matte (centered at ny=0.25 in CGImage -> high y in CIImage) affects top, not bottom.
+        let unmasked = engine.render(frame, with: Grade(), at: 0.0)
+        let topRegion = CGRect(x: 4, y: 40, width: 28, height: 18)
+        let bottomRegion = CGRect(x: 4, y: 4, width: 28, height: 18)
+        #expect(ViewerParityTests.maximumDifference(unmasked, viewer, in: topRegion, engine: engine) > 0.1)
+        #expect(ViewerParityTests.maximumDifference(unmasked, viewer, in: bottomRegion, engine: engine) < 0.002)
     }
 }

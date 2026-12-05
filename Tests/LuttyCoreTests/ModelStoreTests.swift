@@ -1224,6 +1224,12 @@ struct ModelStoreTests {
                 #expect(status == .installed(version: "1.0-test"))
                 let compiled = try await readerStore.compiledModelURL(id: "tiny-model", component: "TinyNet")
                 #expect(compiled.lastPathComponent == "TinyNet.mlmodelc")
+                do {
+                    let verified = try await readerStore.verify("tiny-model")
+                    #expect(verified.valid)
+                } catch is CancellationError {
+                    break
+                }
                 observedReads += 1
                 await Task.yield()
             }

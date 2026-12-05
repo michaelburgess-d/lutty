@@ -652,9 +652,14 @@ final class ModelStoreController: ObservableObject {
         }
         if let free {
             availableVolumeBytes = free
+            let partialBytes = await store.partialBytes(for: id)
+            if Task.isCancelled {
+                finishCancelled(id, token: token)
+                return
+            }
             let required = ModelStore.requiredDiskSpace(
                 for: package.downloadBytes,
-                alreadyDownloadedBytes: rows[id]?.partialBytes ?? 0
+                alreadyDownloadedBytes: partialBytes
             )
             if free < required {
                 finish(id, token: token, failure: .lowDisk(required: required, available: free))

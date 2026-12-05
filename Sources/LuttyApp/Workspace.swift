@@ -1474,6 +1474,7 @@ final class Workspace: ObservableObject {
         let trace = profile?.begin("auto.start", page: page.automationName)
         defer { profile?.record("auto.end", trace: trace, since: trace, outcome: Task.isCancelled ? "cancelled" : nil) }
         var settings = grade
+        settings.styleLayers = []
         settings.autoAdjustment = nil
         if grade.autoAdjustment != nil { grade.autoAdjustment = nil }
         let engine = previewEngine

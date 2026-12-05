@@ -795,6 +795,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             }
             for layer in styles.upserts {
                 try SmartMaskEditing.validate(layer)
+                if layer.mask == .smart,
+                   let changed = styles.changedFields?[layer.id.uuidString],
+                   changed.contains("mask"), !changed.contains("smartMask") {
+                    throw LuttyError.message("A smart mask change must include smartMask configuration.")
+                }
             }
         }
         if let text {
@@ -852,8 +857,12 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 }
             }
             grade.styleLayers = layers.applying(to: grade.styleLayers, fields: Self.styleFields)
-            for index in grade.styleLayers.indices where grade.styleLayers[index].mask != .smart {
-                grade.styleLayers[index].smartMask = nil
+            for index in grade.styleLayers.indices {
+                if grade.styleLayers[index].mask != .smart {
+                    grade.styleLayers[index].smartMask = nil
+                } else if grade.styleLayers[index].smartMask == nil {
+                    grade.styleLayers[index].mask = .whole
+                }
             }
         }
         if let crop, let aspect = FrameCrop(rawValue: crop.aspect) {

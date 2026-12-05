@@ -220,7 +220,7 @@ enum MaskCommands {
             let (matte, cacheHit) = try await resolver.matteStatus(for: config, source: source, grade: grade)
             let raw = command["raw"] != nil
             let image: CGImage
-            if raw {
+            if raw || matte.isEmpty {
                 image = matte.image
             } else {
                 guard let refined = SmartMatteRefinement.refined(matte, config.refinement) else {

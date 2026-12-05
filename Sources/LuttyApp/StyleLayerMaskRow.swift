@@ -99,7 +99,7 @@ struct StyleLayerMaskRow: View {
         .menuIndicator(.hidden)
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityLabel("Mask source: \(current.title)")
+        .accessibilityLabel("Mask source")
         .accessibilityValue(current.title)
     }
 
@@ -167,18 +167,30 @@ struct StyleLayerMaskRow: View {
             }
 
         case .failed(let reason):
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .accessibilityHidden(true)
-                Text(reason)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
+                    Text(reason)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Mask error")
+                .accessibilityValue(reason)
+
+                Button {
+                    context.retry(layer.id)
+                } label: {
+                    Text("Retry")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .optionTooltip("Retry Mask", detail: "Run on-device mask analysis again.")
+                .accessibilityLabel("Retry mask")
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Mask error")
-            .accessibilityValue(reason)
         }
     }
 

@@ -202,9 +202,12 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         var layers = grade.styleLayers
         for index in layers.indices {
+            try SmartMaskEditing.validate(layers[index])
             if layers[index].mask == .smart {
-                try SmartMaskEditing.validate(layers[index])
                 layers[index] = SmartMaskEditing.portable(layers[index])
+                if copyingEdits {
+                    layers[index].strokes = []
+                }
             } else if copyingEdits {
                 layers[index].mask = .whole
                 layers[index].strokes = []
