@@ -2602,6 +2602,7 @@ def export_quick(cli, root):
     resaved_state = json.loads(cli.workspace.read_text())["state"]
     assert "lastExport" not in resaved_state, resaved_state
 
+
 def record_cli(cli, root):
     # 1. composite layouts returns all 9 built-in layouts without a workspace
     layouts_res = cli.call("composite", "layouts", without_workspace=True)

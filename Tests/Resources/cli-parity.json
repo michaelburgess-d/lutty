@@ -1376,6 +1376,65 @@
       "reason": "Proposal: purely visual inspector disclosure state stays app-only; layout defaults are covered by view layout-reset."
     },
     {
+      "kind": "shortcutAction",
+      "id": "recordTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:139",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "startRecording",
+      "where": "Sources/LuttyCore/Shortcuts.swift:139",
+      "cli": [
+        "record run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "recordCaptureTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:139",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Switches to the Capture subtab inside the Record tab.",
+      "decision": "exempt",
+      "reason": "Proposal: purely visual Record subtab navigation; CLI runs record devices, record plan, record run and record session show directly."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "recordCompositeTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:139",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Switches to the Composite subtab inside the Record tab.",
+      "decision": "exempt",
+      "reason": "Proposal: purely visual Record subtab navigation; CLI invokes composite commands (currently composite layouts) directly."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "recordStreamTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:139",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Switches to the Stream subtab inside the Record tab.",
+      "decision": "exempt",
+      "reason": "Proposal: purely visual Record subtab navigation; going on air stays an app action per Plan 95 Exemptions expected."
+    },
+    {
       "kind": "uiAction",
       "id": "open-cleanup",
       "where": "Sources/LuttyCLI/UIActions.swift:760",
@@ -4482,24 +4541,31 @@
     {
       "kind": "project",
       "id": "record",
-      "where": "Sources/LuttyCore/Record/RecordSession.swift:701",
-      "cli": [],
-      "status": "none",
+      "where": "Sources/LuttyCore/Record/RecordSession.swift:797",
+      "cli": [
+        "record devices",
+        "record plan",
+        "record run",
+        "record session show"
+      ],
+      "status": "covered",
       "history": "n/a",
-      "missing": "Plan 82 stage 1 core (RecordSession, RecordLiveCaptureCoordinator, device/writer adapters) landed in LuttyCore, but no CLI record commands (e.g. record devices/inspect/run) exist yet.",
-      "decision": "add",
-      "reason": "Proposal: add offline record inspect/devices commands when Plan 82 CLI slice lands; live capture permissions remain caller-owned per Plan 82/95."
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "project",
       "id": "composite",
-      "where": "Plans/80-composite-NEXT.md:1",
-      "cli": [],
-      "status": "none",
+      "where": "Sources/LuttyCore/Composite/CompositeLayout.swift:108",
+      "cli": [
+        "composite layouts"
+      ],
+      "status": "partial",
       "history": "n/a",
-      "missing": "Composite project model (Plans 80 and 81) has not landed in Sources/ yet.",
+      "missing": "Built-in CompositeLayout catalog landed with composite layouts; full Composite project model (Plans 80 and 81) has not landed in Sources/ yet.",
       "decision": "add",
-      "reason": "Proposal: add composite CLI commands alongside Plan 80/81 when Composite lands; parity test will enforce coverage."
+      "reason": "Proposal: add remaining composite CLI commands alongside Plan 80/81 when Composite lands; parity test will enforce coverage."
     },
     {
       "kind": "project",
@@ -5381,6 +5447,31 @@
     },
     {
       "id": "ui action",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "record devices",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "record plan",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "record run",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "record session show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite layouts",
       "inCapabilities": true,
       "inCLIdoc": true
     }

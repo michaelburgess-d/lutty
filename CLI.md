@@ -257,6 +257,24 @@ The EQ bands are `bassDB`, `lowMidDB`, `midDB`, `highMidDB`, and `trebleDB`. A t
 
 `audio profile` and `audio match --dry-run` run read-only without taking the workspace lock. `--track SPEC` accepts a positive integer track ID or a JSON object mapping clip paths or basenames to track IDs when automatic primary-track selection finds ambiguous multi-track audio (selection fails closed rather than guessing). `--keep-reference` requires `--reference` and leaves the reference clip's edits unchanged; when `--reference` points outside the target scope, keeping the reference unchanged is enforced automatically. Applying `audio match` revalidates source revisions and snapshots before committing a single `.audio` history entry (no-op runs leave history unchanged).
 
+### Record and Composite
+
+These commands need no workspace.
+
+```sh
+"$cli" record devices
+"$cli" record plan [--camera ID] [--microphone ID] [--display ID | --window ID | --app BUNDLEID] [--system-audio] [--voice-wav] [--background PATH] [--content PATH,...] [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]
+"$cli" record run [same options as record plan] --duration SECONDS
+"$cli" record session show FOLDER
+"$cli" composite layouts
+```
+
+`record devices` lists cameras with their active size and frame rate, microphones, permission status and, when screen recording is allowed, the displays, windows (in pixels) and apps that can be captured. It never asks for permission; without screen access it reports `screen.unavailable`. `record plan` reports the session folder, the next take, each file with its format and an estimated size per minute, the attachments and any warnings, and writes nothing. Separate several content files with commas. An unknown `--layout` is `E_USAGE`.
+
+`record run` records one take with the permissions already granted to whatever runs the CLI, and prints the finished `session.json`. It fails with `E_PERMISSION` if a chosen source is not allowed. It keeps the Mac awake, stops cleanly on Ctrl-C or SIGTERM, stops when free disk space falls to about one minute of recording, and exits with `E_RECORD` if every source fails. `camera.mov` carries the microphone; `--voice-wav` also writes a lossless `voice.wav`, marked as a duplicate. If the camera stops mid-take without `voice.wav`, the microphone continues in a new `voice.wav`.
+
+`record session show` validates a take folder and prints its manifest (version 2: streams, `layoutID`, `attachments` and `cues`) with a summary. A missing folder is `E_IO`; a malformed manifest is `E_INVALID`. `composite layouts` lists the nine built-in layouts with their numbers and slots as fractions of the canvas.
+
 ### Saved automation workflows
 
 List and inspect workflows saved in Lutty, or export one to a portable JSON file. Saved workflows are read from `~/Library/Application Support/Lutty/Automations/workflows.json` by default. Use `--library PATH` to read a separate library. Select a workflow by its ID or name. Use an ID if multiple workflows share the name.
@@ -358,7 +376,7 @@ fixture="$scratch/unify-fixture"
 
 ## Parity inventory
 
-Plan 95 checks that every committed app edit is also available from the CLI. The full inventory is in `Tests/Resources/cli-parity.json`. It lists 330 app-side items (shortcut actions, `ui action` entries, workspace methods that record history, Automation step kinds, saved-edit fields and project types) against the 168 contract commands. Each row has a status (covered, partial or none), whether the CLI records undo history, and a proposed decision. Exemptions are proposals until the owner confirms them. Summary as of 5 December 2026:
+Plan 95 checks that every committed app edit is also available from the CLI. The full inventory is in `Tests/Resources/cli-parity.json`. It lists 335 app-side items (shortcut actions, `ui action` entries, workspace methods that record history, Automation step kinds, saved-edit fields and project types) against the 173 contract commands. Each row has a status (covered, partial or none), whether the CLI records undo history, and a proposed decision. Exemptions are proposals until the owner confirms them. Summary as of 5 December 2026:
 
 | Area | App action | CLI | Status | Decision |
 |---|---|---|---|---|
@@ -383,7 +401,7 @@ Plan 95 checks that every committed app edit is also available from the CLI. The
 | Jobs | One view across export, generation, Automation, Unify, Photos and media | `export queue/wait/cancel/retry`, `generate jobs/status/wait` | Partial: no view across kinds | Add `jobs list/cancel` |
 | AI Generation | Models, plan, submit, jobs, download, budget | `generate …` | Covered | — |
 | Unify | Styles, plan, frame, run, recipe | `unify …` | Covered | — |
-| Record, Composite, Stream | Record core only so far | None | None | Add when landed; Stream on air exempt |
+| Record, Composite, Stream | Capture devices, plan, record, review; built-in layouts | `record devices/plan/run/session show`, `composite layouts` | Partial: Composite projects and Stream are not built yet; subtab switching is app-only | Add Composite with plan 80; Stream on air exempt |
 | Apple Photos | Import from Photos, Save to Photos | None | None | Exempt (system picker and app permission) |
 
 ## On-device model inventory

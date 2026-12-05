@@ -6,7 +6,7 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 
 - Live interface checks still cover preview overlays, rail alignment and fullscreen chrome, collapsing and revealing inspector sections, tutorial Feedback and Reset UI. The owner approved the AI Generation and Workflows layout and the wider UI refactor on 5 Dec 2026, and workstream F is implementing them. See [Sections, Reset UI and Help](#sections-reset-ui-and-help).
 - Place names now have Media, Settings (`Settings › Editing › Place Names`) and CLI (`media places [--resolve] [--clear]`) wiring verified against stubs/fixtures; live Apple lookups on supported macOS versions, saved names after restart/offline reuse, offline fallback retry, clear flow, and GUI/VoiceOver checks remain open. Personal Auto now has camera-tagged CLI registration (`--camera-make`, `--camera-model`), metadata-backed dispatch (`grade auto`, `auto bias save-from`, `auto bias update`), and camera-tagged fixture coverage verified on `main`; live Styles and Settings checks and Stage 2 suggestions remain open. Per-shot Picture app activation (`ShotPictureScopeHeader`, `.shotDelta` sliders, coalesced drag/reset, Single/Multi retimed & gap parity, timeline override pip) is now verified headlessly on `main`, while live GUI checks and CLI activation remain open.
-- Audio Match now has Batch (`batch.audio` / **Match Audio…**), Audio **Match to…** (`audio.match`), CLI (`audio profile`, `audio match`, `highPassHz` in recipes), and Automation v10 stored-value replay wired and verified with synthetic fast, media, and prototype CLI tests on `main`; real-footage live listening, speech fallback on real footage, non-unit-speed subrange/preroll checks, and live GUI verification remain open. Capture now has its camera/microphone AVFoundation adapter, macOS 14+ ScreenCaptureKit adapter, embedded system audio MOV muxing, and `RecordLiveCaptureCoordinator` multi-stream sync verified with synthetic fast/media tests on `main`; Composite handover, Record UI/CLI, and real-hardware permission/TCC, target closure/disconnect, long-take drift, sleep and abrupt-termination recovery checks remain open.
+- Audio Match now has Batch (`batch.audio` / **Match Audio…**), Audio **Match to…** (`audio.match`), CLI (`audio profile`, `audio match`, `highPassHz` in recipes), and Automation v10 stored-value replay wired and verified with synthetic fast, media, and prototype CLI tests on `main`; real-footage live listening, speech fallback on real footage, non-unit-speed subrange/preroll checks, and live GUI verification remain open. Capture now has its camera/microphone AVFoundation adapter, macOS 14+ ScreenCaptureKit adapter, embedded system audio MOV muxing, and `RecordLiveCaptureCoordinator` multi-stream sync verified with synthetic fast/media tests on `main`; Record UI/CLI (see [Record capture tab](#record-capture-tab)); Composite handover and real-hardware permission/TCC, target closure/disconnect, long-take drift, sleep and abrupt-termination recovery checks remain open.
 - Continue on the Mac mini using the [development handoff](Plans/development-resume.md). Both debug builds/tests and the pinned release toolchain now target `mjb.mini`'s CLT 27.2 / Swift 6.4.2.1.9 / SDK `26B118` setup.
 
 ### Workstream E: CLI parity, probes, settings registry and workflow additions
@@ -33,6 +33,36 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
   3. Burst grouping on real clips (the two Lavender clips should group, Pacific Cove should not) and log rendering for video samples are unverified on footage.
   4. Live GUI checks: P/X/U on Media and Batch (and not on other pages), the status message, ⌘Z/⇧⌘Z and the History panel for single, coalesced and bulk marks, and marks surviving relaunch and relink after the move from UserDefaults.
   5. Stage 3 (Cull mode UI, stacks, HUD, loupe, compare, `AppExportScope.picked`, Batch badges, a `.analysis` job kind) and the `Cull a Shoot` tutorial are not built yet.
+
+### Record capture tab
+
+Workstream D, branch `ws/d-record-composite-stream`, milestone 1: [plan 82](Plans/82-record.md) stage 1 plus the review screen.
+
+- **Verification on `mjb.mini` (CLT 27.2 / Swift 6.4.2 / SDK `26B118`), after rebasing onto local `main` `1c033b7`**:
+  - `LUTTY_NATIVE_DEBUG=1 Scripts/build.sh all`: passed in `60.0s`, 0 errors, 0 Swift warnings in branch files.
+  - `python3 Scripts/test_section_inventory.py` and `--self-test`: `95 registered ids, 95 used, 0 problems`; 7/7 seeded mistakes caught.
+  - Full `LUTTY_NATIVE_DEBUG=1 Scripts/test.sh fast`: `1131` tests in `95` suites passed (`142.9s` test time, `229s` wall clock).
+  - `Scripts/test.sh media --filter 'Record|CompositeLayout'`: `77` tests in `14` suites passed, of which `18` are media tests that ran in this tier.
+  - `Scripts/test_cli.py --suite prototype --match 'contract|record_cli|cli_parity|cull|media_preview_layout|custom_layout|export_quick'`: `8 passed, 0 pending, 0 failed`. In report-only mode, `cli_parity` still lists the five `media cull …` commands from `main` as missing from `cli-parity.json`. That gap was already on `main`, so strict mode would fail until the culling owner adds them. The `markPick`, `markReject` and `clearMark` entries still say `not-recorded`.
+  - 1-minute load stayed between `4.3` and `12.3`; the peak was just after the build, and tests waited for it to drop below 12.
+- **Not done yet**:
+  - Composite hand-over, Quick Export of the composed take and the composed review all need [plan 80](Plans/80-composite-NEXT.md) stage 1. **Continue in Composite** is shown disabled.
+  - Global cue keys and the pointer log (stage 4).
+  - App capture always uses the main display: `RecordScreenChoice.application` has no display ID yet.
+  - Settings › Keys needs a note that ⌃1–⌃3 can clash with Mission Control's Switch to Desktop shortcuts.
+  - The camera and microphone usage strings in `Scripts/build-app.sh` still say "Capture workspace".
+- **Live checks still needed (hardware, TCC, GUI)**:
+  1. Camera, microphone and screen permission prompts on an ad hoc signed build, including Allow… / Open Settings and reopening after granting screen access.
+  2. Each source alone and together: display, window (including a window on a secondary Retina display) and app capture. Check Lutty's windows, the floating strip and the menu-bar item are absent from the recording.
+  3. The camera preview hands the camera to the recording without a "device in use" error and comes back after Record Another Take. The camera-slot message when the camera is in use or disconnected.
+  4. The mic meter moves before recording and stops (system mic indicator off) when leaving Capture or switching apps. The preview pauses when Lutty is inactive or covered.
+  5. Countdown: Esc and Cancel during the permission prompt and the countdown restore the preview. ⌘Return starts and stops. ⌃1–⌃3 switch subtabs. VoiceOver announces the countdown.
+  6. Floating strip: clicks work without activating Lutty, Full Keyboard Access and VoiceOver reach its buttons, and it resizes for faults and mark counts. The menu-bar time updates and Mark / Stop / Show Lutty work.
+  7. Unplug the camera mid-take without `voice.wav`: the microphone continues in a fallback `voice.wav`. Unplug the only source: the take ends with "Every source stopped".
+  8. Low disk: warning at 10 minutes and a clean stop at 1 minute. Save To on an unplugged drive blocks Record.
+  9. Quit while recording ("Stop recording and quit?") and while finishing ("Lutty is finishing the recording…"); files are finalised.
+  10. Attachments copied into `attachments/` when the take finishes, marks in `session.json`, the review lists layout, attachments and marks, and Discard moves the take to the Bin.
+  11. `lutty-cli record run` with granted permissions, including Ctrl-C mid-take and a 30-minute drift check between camera, microphone and screen.
 
 ### Post-v0.7.0 place names and Capture adapter
 
