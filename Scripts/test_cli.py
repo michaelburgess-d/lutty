@@ -40,7 +40,8 @@ class CLI:
         environment = dict(os.environ, LUTTY_CACHE_DIR=str(self.workspace.parent / "previews"),
                            LUTTY_ANALYSIS_CACHE_DIR=str(self.workspace.parent / "analysis"),
                            LUTTY_AUTO_BIAS_DIR=str(self.workspace.parent / "auto-bias"),
-                           LUTTY_SETTINGS_DIR=str(self.workspace.parent / "settings"))
+                           LUTTY_SETTINGS_DIR=str(self.workspace.parent / "settings"),
+                           LUTTY_EXPORT_SETS_DIR=str(self.workspace.parent / "export-sets"))
         if env_overrides:
             environment.update(env_overrides)
         process = subprocess.run([*prefix, *map(str, args)], input=stdin, capture_output=True, text=True, timeout=90, env=environment)
@@ -6076,11 +6077,327 @@ def updates_cli(cli, root):
     cli.call("updates", "show", "v99.0.0", without_workspace=True, expected=("E_USAGE", 2))
 
 
+def export_sets(cli, root):
+    def write_png(path, width, height, rgb):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        row = b"\x00" + bytes(rgb) * width
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
+
+    def sample_center_rgb(media_path):
+        info = probe(media_path)
+        w, h = info["width"], info["height"]
+        raw = subprocess.check_output(
+            ["ffmpeg", "-v", "error", "-i", str(media_path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            timeout=20,
+        )
+        idx = ((h // 2) * w + (w // 2)) * 3
+        return raw[idx], raw[idx + 1], raw[idx + 2]
+
+    # 1. Workspace-free export sets management & validation
+    listed = cli.call("export", "sets", "list", without_workspace=True)
+    names = [entry["name"] for entry in listed["sets"]]
+    assert "Video + Vertical + Poster" in names and "Social Photo Pack" in names, listed
+
+    shown = cli.call("export", "sets", "show", "Video + Vertical + Poster", without_workspace=True)
+    assert shown["isBuiltIn"] is True
+    assert [m["preset"] for m in shown["members"]] == ["youtube-1080p", "instagram-reel", "poster-frame"], shown
+
+    saved = cli.call(
+        "export", "sets", "save", "Delivery Trio",
+        "--preset", "youtube-1080p",
+        "--preset", "instagram-reel",
+        "--preset", "poster-frame",
+        without_workspace=True,
+    )
+    assert saved["name"] == "Delivery Trio" and saved["isBuiltIn"] is False
+    assert [m["preset"] for m in saved["members"]] == ["youtube-1080p", "instagram-reel", "poster-frame"]
+
+    # Updating an existing user set preserves ID and persists --aspect, --location, --settings
+    updated = cli.call(
+        "export", "sets", "save", "Delivery Trio",
+        "--preset", "poster-frame",
+        "--aspect", "keep",
+        "--location", "include",
+        "--settings", json.dumps({"format": "png", "longEdge": 1280}),
+        without_workspace=True,
+    )
+    assert updated["id"] == saved["id"], updated
+    assert updated["members"][0]["aspect"] == "keep" and updated["members"][0]["location"] == "include", updated
+    assert updated["members"][0]["settings"] == {"format": "png", "longEdge": 1280}, updated
+
+    # Validation errors: unknown set, invalid/prototype preset, non-scalar/mismatched settings, removing/overwriting built-in
+    cli.call("export", "sets", "show", "Does Not Exist", without_workspace=True, expected=("E_EXPORT", 1))
+    cli.call("export", "sets", "remove", "Does Not Exist", without_workspace=True, expected=("E_EXPORT", 1))
+    cli.call("export", "sets", "save", "Bad", "--preset", "not-a-preset", without_workspace=True, expected=("E_USAGE", 2))
+    cli.call("export", "sets", "save", "BadProto", "--preset", "prototype", without_workspace=True, expected=("E_USAGE", 2))
+    cli.call(
+        "export", "sets", "save", "BadScalarArray",
+        "--preset", "poster-frame",
+        "--settings", json.dumps({"format": ["png"]}),
+        without_workspace=True,
+        expected=("E_USAGE", 2),
+    )
+    cli.call(
+        "export", "sets", "save", "BadScalarNull",
+        "--preset", "poster-frame",
+        "--settings", json.dumps({"format": None}),
+        without_workspace=True,
+        expected=("E_USAGE", 2),
+    )
+    cli.call(
+        "export", "sets", "save", "BadScalarObject",
+        "--preset", "poster-frame",
+        "--settings", json.dumps({"format": {"nested": True}}),
+        without_workspace=True,
+        expected=("E_USAGE", 2),
+    )
+    cli.call(
+        "export", "sets", "save", "BadMismatch",
+        "--preset", "youtube-1080p",
+        "--preset", "poster-frame",
+        "--settings", json.dumps({"format": "png"}),
+        without_workspace=True,
+        expected=("E_USAGE", 2),
+    )
+    cli.call("export", "sets", "save", "Video + Vertical + Poster", "--preset", "poster-frame", without_workspace=True, expected=("E_USAGE", 2))
+    cli.call("export", "sets", "remove", "Video + Vertical + Poster", without_workspace=True, expected=("E_USAGE", 2))
+
+    removed = cli.call("export", "sets", "remove", "Delivery Trio", without_workspace=True)
+    assert removed["removed"]["name"] == "Delivery Trio"
+    assert "Delivery Trio" not in [s["name"] for s in cli.call("export", "sets", "list", without_workspace=True)["sets"]]
+
+    # 2. Synthetic 3-color clip (top-left green, bottom-left red, right blue) + synthetic stills
+    media_dir = root / "media"
+    media_dir.mkdir()
+    clip = media_dir / "three_color.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "color=c=0x22DD33:s=64x36:r=24:d=1",
+            "-f", "lavfi", "-i", "color=c=0xEE2222:s=64x36:r=24:d=1",
+            "-f", "lavfi", "-i", "color=c=0x2233EE:s=64x72:r=24:d=1",
+            "-filter_complex", "[0:v][1:v]vstack=inputs=2[left];[left][2:v]hstack=inputs=2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip),
+        ],
+        check=True, capture_output=True,
+    )
+    still = media_dir / "photo.png"
+    still2 = media_dir / "photo2.png"
+    write_png(still, 80, 60, (120, 170, 90))
+    write_png(still2, 80, 60, (90, 130, 200))
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip, still, still2)
+    cli.call("media", "select", clip)
+
+    # Conflict between --set and --preset, prototype in multi-preset, and duplicate non-repeatable flags fail cleanly
+    cli.call("export", "plan", "--set", "Video + Vertical + Poster", "--preset", "poster-frame", expected=("E_USAGE", 2))
+    cli.call("export", "plan", "--preset", "prototype", "--preset", "poster-frame", expected=("E_USAGE", 2))
+    cli.call("export", "plan", "--set", "Video + Vertical + Poster", "--set", "Social Photo Pack", expected=("E_USAGE", 2))
+    cli.call("export", "plan", "--aspect", "keep", "--aspect", "set", expected=("E_USAGE", 2))
+    cli.call("export", "preflight", "--preset", "poster-frame", "--preset", "youtube-1080p", expected=("E_USAGE", 2))
+    cli.call("export", "plan", "--set", "No Such Set", expected=("E_EXPORT", 1))
+
+    # Save distinct 16:9 (top-left green) and 9:16 (right blue) cropVariants, plus bottom-left current crop (red fallback)
+    cli.call("picture", "crop", "--rect", "0.0,0.5,0.5,0.5")
+    cli.call("picture", "variant", "save", "16:9")
+    cli.call("picture", "crop", "--rect", "0.65,0.0,0.3164,1.0")
+    cli.call("picture", "variant", "save", "9:16")
+    cli.call("picture", "crop", "--aspect", "original", "--rect", "0.0,0.0,0.5,0.5")
+
+    # 3. Plan & Run 3-output set on clip
+    out_set = root / "out-set"
+    plan = cli.call("export", "plan", out_set, "--set", "Video + Vertical + Poster")
+    assert plan["set"] == "Video + Vertical + Poster", plan
+    assert plan["group"]["total"] == 3 and len(plan["jobs"]) == 3 and len(plan["details"]) == 3, plan
+
+    run = cli.call("export", "run", out_set, "--set", "Video + Vertical + Poster")
+    assert run["failures"] == 0 and run["set"] == "Video + Vertical + Poster", run
+    assert run["group"]["total"] == 3 and run["group"]["completed"] == 3 and run["group"]["failed"] == 0, run
+    group_ids = {job["groupID"] for job in run["jobs"]}
+    assert len(group_ids) == 1 and None not in group_ids, run["jobs"]
+
+    outputs_by_preset = {job["recipe"]["preset"]: Path(job["output"]) for job in run["jobs"]}
+    assert set(outputs_by_preset) == {"youtube-1080p", "instagram-reel", "poster-frame"}, outputs_by_preset
+    assert len(set(outputs_by_preset.values())) == 3
+
+    yt_info = probe(outputs_by_preset["youtube-1080p"])
+    reel_info = probe(outputs_by_preset["instagram-reel"])
+    poster_info = probe(outputs_by_preset["poster-frame"])
+    assert yt_info["width"] == 1920 and yt_info["height"] == 1080, yt_info
+    assert reel_info["width"] == 1080 and reel_info["height"] == 1920, reel_info
+    assert poster_info["width"] == 64 and poster_info["height"] == 36, poster_info
+
+    yt_rgb = sample_center_rgb(outputs_by_preset["youtube-1080p"])
+    reel_rgb = sample_center_rgb(outputs_by_preset["instagram-reel"])
+    poster_rgb = sample_center_rgb(outputs_by_preset["poster-frame"])
+    assert yt_rgb[1] > 160 and yt_rgb[0] < 90 and yt_rgb[2] < 90, f"expected green 16:9 variant, got {yt_rgb}"
+    assert reel_rgb[2] > 160 and reel_rgb[0] < 90 and reel_rgb[1] < 90, f"expected blue 9:16 variant, got {reel_rgb}"
+    assert poster_rgb[0] > 160 and poster_rgb[1] < 90 and poster_rgb[2] < 90, f"expected red fallback poster, got {poster_rgb}"
+
+    # 4. export quick --dry-run and export quick repeat the full Export Set with non-colliding names
+    quick_dry = cli.call("export", "quick", "--dry-run")
+    assert quick_dry["set"] == "Video + Vertical + Poster" and quick_dry["group"]["total"] == 3, quick_dry
+    assert all(not Path(job["output"]).exists() for job in quick_dry["jobs"])
+
+    quick_run = cli.call("export", "quick")
+    assert quick_run["failures"] == 0 and quick_run["group"]["completed"] == 3, quick_run
+    second_paths = {Path(job["output"]) for job in quick_run["jobs"]}
+    assert len(second_paths) == 3 and second_paths.isdisjoint(set(outputs_by_preset.values()))
+    assert all(p.is_file() for p in second_paths)
+
+    # 5. Repeated identical presets + multi-output presets collision avoidance + mixed-media export batch --set
+    cli.call("media", "select", still)
+    dup_out = root / "out-dup-preset"
+    dup_run = cli.call(
+        "export", "run", dup_out,
+        "--preset", "poster-frame",
+        "--preset", "poster-frame",
+    )
+    assert dup_run["failures"] == 0 and dup_run["group"]["total"] == 2 and dup_run["group"]["completed"] == 2, dup_run
+    dup_paths = {job["output"] for job in dup_run["jobs"]}
+    assert len(dup_paths) == 2 and all(Path(p).is_file() for p in dup_paths), dup_run
+
+    cli.call("media", "select", still, still2)
+    multi_out = root / "out-multi-output"
+    multi_run = cli.call(
+        "export", "run", multi_out,
+        "--scope", "selection",
+        "--preset", "high-def-image",
+        "--preset", "poster-frame",
+    )
+    # 2 stills × (high-def-image: tiff + jpg, poster-frame: jpg) = 6 distinct outputs
+    assert multi_run["failures"] == 0 and multi_run["group"]["total"] == 6 and multi_run["group"]["completed"] == 6, multi_run
+    multi_paths = [Path(job["output"]) for job in multi_run["jobs"]]
+    assert len(set(multi_paths)) == 6 and all(p.is_file() for p in multi_paths), multi_run
+
+    cli.call("media", "select", clip, still)
+    batch_out = root / "out-batch-set"
+    batch_res = cli.call("export", "batch", batch_out, "--set", "Video + Vertical + Poster", "--scope", "selection")
+    assert batch_res["failures"] == 0 and batch_res["group"]["total"] == 4 and batch_res["group"]["completed"] == 4, batch_res
+    assert batch_res["skipped"] == []
+
+    # 6. automation run --set
+    cli.call("media", "select", still)
+    wf_path = root / "bump.luttyworkflow"
+    wf_path.write_text(json.dumps({
+        "version": 11,
+        "id": str(uuid4()),
+        "name": "Brighten",
+        "steps": [{
+            "id": str(uuid4()),
+            "title": "Exposure",
+            "dependencyNames": {},
+            "picture": {"exposure": 0.25},
+        }],
+    }))
+    auto_out = root / "out-auto-set"
+    auto_res = cli.call("automation", "run", wf_path, auto_out, "--set", "Social Photo Pack", "--scope", "current")
+    assert auto_res["failures"] == 0 and auto_res["group"]["total"] == 3 and auto_res["group"]["completed"] == 3, auto_res
+
+    # 7. Poster-frame preview matches export run timestamp and pixels on a time-varying clip
+    time_clip = media_dir / "time_varying.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "color=c=0xEE2222:s=64x36:r=24:d=0.5",
+            "-f", "lavfi", "-i", "color=c=0x22DD33:s=64x36:r=24:d=0.5",
+            "-f", "lavfi", "-i", "color=c=0x2233EE:s=64x36:r=24:d=0.5",
+            "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(time_clip),
+        ],
+        check=True, capture_output=True,
+    )
+    cli.call("media", "add", time_clip)
+    cli.call("media", "select", time_clip)
+    # Transport is at 0.0 (red), so default poster-frame preview and export must both pick midpoint (~0.75s, green).
+    mid_preview_path = root / "poster-mid-preview.png"
+    mid_preview = cli.call("export", "preview", mid_preview_path, "--preset", "poster-frame")
+    mid_export_dir = root / "poster-mid-export"
+    mid_export = cli.call("export", "run", mid_export_dir, "--preset", "poster-frame", "--settings", json.dumps({"format": "png"}))
+    assert mid_export["failures"] == 0, mid_export
+    mid_preview_rgb = sample_center_rgb(mid_preview_path)
+    mid_export_rgb = sample_center_rgb(Path(mid_export["jobs"][0]["output"]))
+    assert mid_preview["time"] > 0.5, mid_preview
+    assert mid_preview_rgb[1] > 160 and mid_preview_rgb[0] < 90, f"expected green midpoint preview, got {mid_preview_rgb}"
+    assert mid_export_rgb[1] > 160 and mid_export_rgb[0] < 90, f"expected green midpoint export, got {mid_export_rgb}"
+
+    # Explicit time=1.2s (blue) matches between preview and export.
+    late_preview_path = root / "poster-late-preview.png"
+    late_preview = cli.call("export", "preview", late_preview_path, "--preset", "poster-frame", "--settings", json.dumps({"time": 1.2}))
+    late_export_dir = root / "poster-late-export"
+    late_export = cli.call("export", "run", late_export_dir, "--preset", "poster-frame", "--settings", json.dumps({"format": "png", "time": 1.2}))
+    assert late_export["failures"] == 0, late_export
+    late_preview_rgb = sample_center_rgb(late_preview_path)
+    late_export_rgb = sample_center_rgb(Path(late_export["jobs"][0]["output"]))
+    assert abs(late_preview["time"] - 1.2) < 0.01, late_preview
+    assert late_preview_rgb[2] > 160 and late_preview_rgb[0] < 90, f"expected blue t=1.2 preview, got {late_preview_rgb}"
+    assert late_export_rgb[2] > 160 and late_export_rgb[0] < 90, f"expected blue t=1.2 export, got {late_export_rgb}"
+
+    # 8. One failed output (both encode failure and planning/outputExtensions failure) leaves sibling outputs completing cleanly
+    cli.call("media", "select", clip)
+    sets_dir = cli.workspace.parent / "export-sets"
+    sets_dir.mkdir(parents=True, exist_ok=True)
+    sets_file = sets_dir / "sets.json"
+    sets_file.write_text(json.dumps({
+        "version": 1,
+        "sets": [
+            {
+                "id": str(uuid4()),
+                "name": "Partial Failure Set",
+                "isBuiltIn": False,
+                "members": [
+                    {"id": str(uuid4()), "preset": "youtube-1080p", "aspect": "set", "settings": {"targetBytes": "4096"}},
+                    {"id": str(uuid4()), "preset": "poster-frame", "aspect": "set", "settings": {"format": "png"}},
+                ],
+            },
+            {
+                "id": str(uuid4()),
+                "name": "Bad Member Settings Set",
+                "isBuiltIn": False,
+                "members": [
+                    {"id": str(uuid4()), "preset": "poster-frame", "aspect": "set", "settings": {"format": "tiff"}},
+                    {"id": str(uuid4()), "preset": "youtube-1080p", "aspect": "set", "settings": {}},
+                ],
+            },
+        ],
+    }))
+    partial_out = root / "out-partial"
+    partial = cli.call("export", "run", partial_out, "--set", "Partial Failure Set")
+    assert partial["failures"] == 1, partial
+    assert partial["group"]["total"] == 2 and partial["group"]["completed"] == 1 and partial["group"]["failed"] == 1, partial
+    statuses = {job["recipe"]["preset"]: job["status"] for job in partial["jobs"]}
+    assert statuses == {"youtube-1080p": "failed", "poster-frame": "done"}, statuses
+    poster_ok = Path([job["output"] for job in partial["jobs"] if job["recipe"]["preset"] == "poster-frame"][0])
+    assert poster_ok.is_file()
+
+    isolated_out = root / "out-isolated"
+    isolated = cli.call("export", "run", isolated_out, "--set", "Bad Member Settings Set")
+    assert isolated["failures"] == 1, isolated
+    assert isolated["group"]["total"] == 2 and isolated["group"]["completed"] == 1 and isolated["group"]["failed"] == 1, isolated
+    iso_statuses = {job["recipe"]["preset"]: job["status"] for job in isolated["jobs"]}
+    assert iso_statuses == {"poster-frame": "failed", "youtube-1080p": "done"}, iso_statuses
+    yt_ok = Path([job["output"] for job in isolated["jobs"] if job["recipe"]["preset"] == "youtube-1080p"][0])
+    assert yt_ok.is_file()
+
+    # 9. Corrupt sets.json returns E_EXPORT across set commands without clobbering disk
+    corrupt_bytes = b"{ corrupt sets json"
+    sets_file.write_bytes(corrupt_bytes)
+    cli.call("export", "sets", "list", without_workspace=True, expected=("E_EXPORT", 1))
+    cli.call("export", "sets", "show", "Video + Vertical + Poster", without_workspace=True, expected=("E_EXPORT", 1))
+    cli.call("export", "sets", "save", "Blocked", "--preset", "poster-frame", without_workspace=True, expected=("E_EXPORT", 1))
+    cli.call("export", "sets", "remove", "Blocked", without_workspace=True, expected=("E_EXPORT", 1))
+    cli.call("export", "plan", "--set", "Video + Vertical + Poster", expected=("E_EXPORT", 1))
+    assert sets_file.read_bytes() == corrupt_bytes
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
-             personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick,
+             personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
              adjustment_brushes, updates_cli]
 
@@ -6117,12 +6434,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "updates_cli"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "updates_cli", "export_sets"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "export_sets"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0

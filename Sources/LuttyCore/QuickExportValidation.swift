@@ -33,12 +33,18 @@ public enum QuickExportDestinationError: Error, LocalizedError, Equatable, Senda
 
 public enum QuickExportValidationError: Error, LocalizedError, Equatable, Sendable {
     case invalidAspect(String)
+    case invalidPreset(String)
+    case duplicateMemberID(UUID)
     case invalidDestination(QuickExportDestinationError)
 
     public var errorDescription: String? {
         switch self {
         case let .invalidAspect(aspect):
             "The saved quick export aspect \(aspect) is invalid."
+        case let .invalidPreset(preset):
+            "The saved quick export preset \(preset) is invalid."
+        case .duplicateMemberID:
+            "The saved quick export set contains duplicate preset member IDs."
         case let .invalidDestination(error):
             error.errorDescription
         }
@@ -192,6 +198,7 @@ public enum QuickExportValidation {
         "quality",
         "jpegQuality",
         "matteWidth",
+        "time",
     ]
 
     /// Validates an explicit Quick Export destination directory.
@@ -263,7 +270,7 @@ public enum QuickExportValidation {
         }
     }
 
-    /// Validates shared fields (`aspect` and optional `destination`) of a `QuickExportConfiguration`.
+    /// Validates shared fields (`aspect`, `exportSetMembers`, and optional `destination`) of a `QuickExportConfiguration`.
     public static func validate(
         _ configuration: QuickExportConfiguration,
         allowCreatableParent: Bool = false,
@@ -271,6 +278,20 @@ public enum QuickExportValidation {
     ) throws -> QuickExportDestinationCheck? {
         guard validAspects.contains(configuration.aspect) else {
             throw QuickExportValidationError.invalidAspect(configuration.aspect)
+        }
+        if let members = configuration.exportSetMembers {
+            var seenIDs: Set<UUID> = []
+            for member in members {
+                guard ExportSet.validPresetIDs.contains(member.preset) else {
+                    throw QuickExportValidationError.invalidPreset(member.preset)
+                }
+                guard validAspects.contains(member.aspect) else {
+                    throw QuickExportValidationError.invalidAspect(member.aspect)
+                }
+                guard seenIDs.insert(member.id).inserted else {
+                    throw QuickExportValidationError.duplicateMemberID(member.id)
+                }
+            }
         }
         guard let destination = configuration.destination else {
             return nil

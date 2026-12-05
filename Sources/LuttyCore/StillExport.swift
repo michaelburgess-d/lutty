@@ -6,11 +6,15 @@ import UniformTypeIdentifiers
 
 extension ProductionExport {
     static func writeStill(_ image: CIImage, from source: URL, to destination: URL, plan: Plan,
-                           grade: Grade, engine: GradeEngine, includeLocation: Bool) throws {
+                           grade: Grade, engine: GradeEngine, includeLocation: Bool,
+                           time: Double? = nil, pictureUnavailable: Bool = false,
+                           pictureOwner: UUID? = nil) throws {
         guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
             throw LuttyError.message("This still format is unavailable.")
         }
-        let rendered = renderPreview(image, plan: plan, grade: grade, engine: engine)
+        let rendered = render(image, plan: plan, grade: grade, engine: engine,
+                              opaque: !plan.preservesAlpha, time: time,
+                              pictureUnavailable: pictureUnavailable, pictureOwner: pictureOwner)
         let space = plan.stillColorSpace
         // Viewing transform, then gamut mapping into the output space, then dither for 8-bit output.
         let mapped = StillGamutMapping.apply(plan.viewingTransform.apply(to: rendered), to: space)
@@ -24,8 +28,9 @@ extension ProductionExport {
             throw LuttyError.message("Could not create the export image.")
         }
 
-        let input = CGImageSourceCreateWithURL(source as CFURL, nil)
-            .flatMap { CGImageSourceCopyPropertiesAtIndex($0, CGImageSourceGetPrimaryImageIndex($0), nil) as? [String: Any] } ?? [:]
+        let input: [String: Any] = GradeEngine.isVideo(source) ? [:]
+            : (CGImageSourceCreateWithURL(source as CFURL, nil)
+                .flatMap { CGImageSourceCopyPropertiesAtIndex($0, CGImageSourceGetPrimaryImageIndex($0), nil) as? [String: Any] } ?? [:])
         var metadata: [String: Any] = [kCGImagePropertyOrientation as String: 1]
         let exifKey = kCGImagePropertyExifDictionary as String
         if var exif = input[exifKey] as? [String: Any] {

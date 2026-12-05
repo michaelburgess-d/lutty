@@ -6,15 +6,17 @@ struct Command {
     let nameWords: Int
     let arguments: ClosedRange<Int>
     let options: [String: Bool]
+    let repeatable: Set<String>
     let usage: String
     let status: String
 
     init(_ usage: String, _ arguments: ClosedRange<Int> = 0...0, values: [String] = [],
-         flags: [String] = [], status: String = "ready", nameWords: Int = 2) {
+         flags: [String] = [], repeatable: [String] = [], status: String = "ready", nameWords: Int = 2) {
         self.id = usage.split(separator: " ").prefix(nameWords).joined(separator: " ")
         self.nameWords = nameWords
         self.arguments = arguments
         self.options = Dictionary(uniqueKeysWithValues: values.map { ($0, true) } + flags.map { ($0, false) })
+        self.repeatable = Set(repeatable)
         self.usage = usage
         self.status = status
     }
@@ -152,9 +154,9 @@ struct Command {
               1...1, values: ["library", "scope", "file", "files-from"], flags: ["saved"]),
         .init("automation apply WORKFLOW [--saved] [--library PATH] [--scope SCOPE | --file PATH | --files-from PATH]",
               1...1, values: ["library", "scope", "file", "files-from"], flags: ["saved"]),
-        .init("automation run WORKFLOW [DIRECTORY] [--saved] [--library PATH] [--scope SCOPE | --file PATH | --files-from PATH] [--preset ID] [--aspect keep|set] [--location include|omit] [--settings JSON | --settings-file PATH] [--dry-run | --enqueue]",
-              1...2, values: ["library", "scope", "file", "files-from", "preset", "aspect", "location", "settings", "settings-file"],
-              flags: ["saved", "dry-run", "enqueue"]),
+        .init("automation run WORKFLOW [DIRECTORY] [--saved] [--library PATH] [--scope SCOPE | --file PATH | --files-from PATH] [--preset ID]... [--set NAME] [--aspect keep|set] [--location include|omit] [--settings JSON | --settings-file PATH] [--dry-run | --enqueue]",
+              1...2, values: ["library", "scope", "file", "files-from", "preset", "set", "aspect", "location", "settings", "settings-file"],
+              flags: ["saved", "dry-run", "enqueue"], repeatable: ["preset"]),
         .init("text presets"),
         .init("text list [--file PATH]", values: ["file"]),
         .init("text add [--preset NAME] [--content TEXT] [--x X] [--y Y] [--start S] [--end S] [--file PATH]",
@@ -270,18 +272,23 @@ struct Command {
         .init("export formats"),
         .init("export presets"),
         .init("export preset ID", 1...1),
-        .init("export plan [DIRECTORY] [--preset ID] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--settings JSON]",
-              0...1, values: ["preset", "scope", "aspect", "location", "settings"]),
+        .init("export sets list", nameWords: 3),
+        .init("export sets show NAME", 1...1, nameWords: 3),
+        .init("export sets save NAME --preset ID... [--aspect keep|set] [--location include|omit] [--settings JSON]",
+              1...1, values: ["preset", "aspect", "location", "settings"], repeatable: ["preset"], nameWords: 3),
+        .init("export sets remove NAME", 1...1, nameWords: 3),
+        .init("export plan [DIRECTORY] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--settings JSON]",
+              0...1, values: ["preset", "set", "scope", "aspect", "location", "settings"], repeatable: ["preset"]),
         .init("export preflight [DIRECTORY] [--preset ID] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--settings JSON]",
               0...1, values: ["preset", "scope", "aspect", "location", "settings"]),
-        .init("export run [DIRECTORY] [--preset ID] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--settings JSON] [--enqueue]",
-              0...1, values: ["preset", "scope", "aspect", "location", "settings"], flags: ["enqueue"]),
+        .init("export run [DIRECTORY] [--preset ID]... [--set NAME] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--settings JSON] [--enqueue]",
+              0...1, values: ["preset", "set", "scope", "aspect", "location", "settings"], flags: ["enqueue"], repeatable: ["preset"]),
         .init("export quick [--scope SCOPE] [--dry-run | --enqueue]",
               values: ["scope"], flags: ["dry-run", "enqueue"]),
-        .init("export batch [DIRECTORY] [--preset ID] [--scope SCOPE | --files-from PATH] [--recipe JSON | --recipe-file PATH | --workflow-file PATH | --workflow NAME_OR_ID] [--library PATH] [--groups LIST] [--settings JSON | --settings-file PATH] [--aspect keep|set] [--location include|omit] [--dry-run | --enqueue]",
-              0...1, values: ["preset", "scope", "files-from", "recipe", "recipe-file", "workflow-file", "workflow", "library", "groups",
+        .init("export batch [DIRECTORY] [--preset ID]... [--set NAME] [--scope SCOPE | --files-from PATH] [--recipe JSON | --recipe-file PATH | --workflow-file PATH | --workflow NAME_OR_ID] [--library PATH] [--groups LIST] [--settings JSON | --settings-file PATH] [--aspect keep|set] [--location include|omit] [--dry-run | --enqueue]",
+              0...1, values: ["preset", "set", "scope", "files-from", "recipe", "recipe-file", "workflow-file", "workflow", "library", "groups",
                             "settings", "settings-file", "aspect", "location"],
-              flags: ["dry-run", "enqueue"]),
+              flags: ["dry-run", "enqueue"], repeatable: ["preset"]),
         .init("export frame OUTPUT [--time SECONDS]", 1...1, values: ["time"]),
         .init("export preview OUTPUT [--preset ID] [--aspect keep|set] [--settings JSON]", 1...1, values: ["preset", "aspect", "settings"]),
         .init("export queue"),
@@ -343,24 +350,32 @@ struct Invocation {
     let command: Command
     let arguments: [String]
     let options: [String: String]
+    let multiOptions: [String: [String]]
 
     init(_ command: Command, tokens: ArraySlice<String>) throws {
         self.command = command
         var arguments: [String] = []
         var options: [String: String] = [:]
+        var multiOptions: [String: [String]] = [:]
         var tokens = tokens
         while let token = tokens.popFirst() {
             if token == "--" { arguments.append(contentsOf: tokens); break }
             guard token.hasPrefix("--") else { arguments.append(token); continue }
             let key = String(token.dropFirst(2))
-            guard let hasValue = command.options[key], options[key] == nil else {
+            let isRepeatable = command.repeatable.contains(key)
+            guard let hasValue = command.options[key], isRepeatable || options[key] == nil else {
                 throw CLIError.usage("Unknown or repeated option \(token).")
             }
             if hasValue {
                 guard let value = tokens.popFirst(), !value.hasPrefix("--") else {
                     throw CLIError.usage("Missing value for \(token).")
                 }
-                options[key] = value
+                if isRepeatable {
+                    multiOptions[key, default: []].append(value)
+                }
+                if options[key] == nil {
+                    options[key] = value
+                }
             } else {
                 options[key] = ""
             }
@@ -368,9 +383,15 @@ struct Invocation {
         guard command.arguments.contains(arguments.count) else { throw CLIError.usage(command.usage) }
         self.arguments = arguments
         self.options = options
+        self.multiOptions = multiOptions
     }
 
     subscript(_ key: String) -> String? { options[key] }
+
+    func values(_ key: String) -> [String] {
+        if let list = multiOptions[key] { return list }
+        return options[key].map { [$0] } ?? []
+    }
 
     func number(_ value: String, in range: ClosedRange<Double>, label: String) throws -> Double {
         guard let number = Double(value), number.isFinite, range.contains(number) else {

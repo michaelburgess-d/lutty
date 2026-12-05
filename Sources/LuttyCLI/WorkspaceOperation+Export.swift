@@ -49,12 +49,13 @@ extension WorkspaceOperation {
         var grade = try state.decision(file.path).grade(library: state.styleURLs)
         grade.textTokenContext = await TextCommands.tokenContext(for: file.path, in: state, overlays: grade.textOverlays)
         grade = try await render.prepare(grade, source: file.path)
-        let time = GradeEngine.isVideo(file) ? state.transport.time : nil
-        let frame = try await render.frame(file.path, at: time, grade: grade)
         let output = WorkspaceState.path(args[0])
+        let frame: Render.Frame
         let frameImage: CIImage
         var padding = false
         if preset.id == "prototype" {
+            let time = GradeEngine.isVideo(file) ? state.transport.time : nil
+            frame = try await render.frame(file.path, at: time, grade: grade)
             frameImage = render.graded(frame, with: grade)
         } else {
             let settings = try exportSettings().mapValues { String(describing: $0) }
@@ -63,6 +64,13 @@ extension WorkspaceOperation {
             let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
             let plan = try await ProductionExport.plan(source: file, grade: grade, destination: URL(fileURLWithPath: output).appendingPathExtension(ext),
                                                        preset: preset.id, aspect: aspect, settings: settings)
+            if preset.id == "poster-frame" && GradeEngine.isVideo(file) {
+                let poster = try await ProductionExport.posterVideoFrame(source: file, grade: grade, settings: settings)
+                frame = Render.Frame(image: poster.image, time: poster.time, isGap: poster.isGap, pictureOwner: poster.pictureOwner)
+            } else {
+                let time = GradeEngine.isVideo(file) ? state.transport.time : nil
+                frame = try await render.frame(file.path, at: time, grade: grade)
+            }
             // A matte borders the picture even when the aspects match.
             padding = plan.padsPicture
             var previewGrade = frame.isGap ? Grade() : grade
@@ -70,6 +78,7 @@ extension WorkspaceOperation {
             previewGrade.textTokenContext = grade.textTokenContext
             frameImage = ProductionExport.renderPreview(frame.image, plan: plan, grade: previewGrade,
                                                        engine: render.engine, time: frame.time,
+                                                       pictureUnavailable: frame.isGap,
                                                        pictureOwner: frame.isGap ? nil : frame.pictureOwner)
         }
         try render.write(frameImage, to: output)
@@ -209,45 +218,219 @@ extension WorkspaceOperation {
         guard !planning || command["enqueue"] == nil else {
             throw CLIError.usage("Choose either --dry-run or --enqueue.")
         }
+        let requestedSet = command["set"]
+        let requestedPresets = command.values("preset")
+        guard requestedSet == nil || requestedPresets.isEmpty else {
+            throw CLIError.usage("Use either --set or --preset, not both.")
+        }
+
+        struct ResolvedMember {
+            let preset: Preset
+            let aspect: String
+            let location: String
+            let settings: [String: String]
+            let member: ExportSetMember
+        }
+
         let quickConfiguration: QuickExportConfiguration?
+        let resolvedMembers: [ResolvedMember]
+        let isSetExport: Bool
+        let groupName: String?
         let preset: Preset
         let aspect: String
         let location: String
         let settings: [String: Any]
         let chosenDirectory: URL?
         let stringSettings: [String: String]
+
         if quickExport {
             guard let savedExport = state.lastExport else {
                 throw CLIError.failed("E_EXPORT", "No previous export is saved in this workspace. Run export run first.")
-            }
-            do {
-                preset = try Preset.named(savedExport.preset)
-            } catch {
-                throw CLIError.failed("E_EXPORT", "The saved quick export preset \(savedExport.preset) is unavailable.")
-            }
-            guard ["keep", "set"].contains(savedExport.aspect) else {
-                throw CLIError.failed("E_EXPORT", "The saved quick export aspect \(savedExport.aspect) is invalid.")
             }
             if let destination = savedExport.destination {
                 do { _ = try QuickExportValidation.validateDestination(destination, allowCreatableParent: planning) }
                 catch { throw CLIError.failed("E_EXPORT", error.localizedDescription) }
             }
             quickConfiguration = savedExport
-            aspect = savedExport.aspect
-            location = savedExport.location ? "include" : "omit"
-            settings = QuickExportValidation.jsonSettings(from: savedExport.settings)
             chosenDirectory = savedExport.destination
-            stringSettings = savedExport.settings
+            if savedExport.isExportSet, let savedMembers = savedExport.exportSetMembers, !savedMembers.isEmpty {
+                var members: [ResolvedMember] = []
+                members.reserveCapacity(savedMembers.count)
+                for member in savedMembers {
+                    let memberPreset: Preset
+                    do {
+                        memberPreset = try Preset.named(member.preset)
+                    } catch {
+                        throw CLIError.failed("E_EXPORT", "The saved quick export preset \(member.preset) is unavailable.")
+                    }
+                    guard ExportSet.validPresetIDs.contains(memberPreset.id) else {
+                        throw CLIError.failed("E_EXPORT", "The saved quick export preset \(member.preset) is unavailable.")
+                    }
+                    guard ["keep", "set"].contains(member.aspect) else {
+                        throw CLIError.failed("E_EXPORT", "The saved quick export aspect \(member.aspect) is invalid.")
+                    }
+                    let memberLocation = member.resolvedLocation(defaultLocation: savedExport.location) ? "include" : "omit"
+                    members.append(ResolvedMember(
+                        preset: memberPreset,
+                        aspect: member.aspect,
+                        location: memberLocation,
+                        settings: member.settings,
+                        member: member
+                    ))
+                }
+                resolvedMembers = members
+                isSetExport = true
+                groupName = savedExport.displayTitle
+                preset = members[0].preset
+                aspect = members[0].aspect
+                location = members[0].location
+                settings = QuickExportValidation.jsonSettings(from: savedExport.settings)
+                stringSettings = savedExport.settings
+            } else {
+                do {
+                    preset = try Preset.named(savedExport.preset)
+                } catch {
+                    throw CLIError.failed("E_EXPORT", "The saved quick export preset \(savedExport.preset) is unavailable.")
+                }
+                guard ["keep", "set"].contains(savedExport.aspect) else {
+                    throw CLIError.failed("E_EXPORT", "The saved quick export aspect \(savedExport.aspect) is invalid.")
+                }
+                aspect = savedExport.aspect
+                location = savedExport.location ? "include" : "omit"
+                settings = QuickExportValidation.jsonSettings(from: savedExport.settings)
+                stringSettings = savedExport.settings
+                let singleMember = ExportSetMember(
+                    preset: preset.id,
+                    aspect: aspect,
+                    location: savedExport.location,
+                    settings: stringSettings,
+                    stillSettings: savedExport.stillSettings,
+                    videoSettings: savedExport.videoSettings
+                )
+                resolvedMembers = [ResolvedMember(
+                    preset: preset,
+                    aspect: aspect,
+                    location: location,
+                    settings: stringSettings,
+                    member: singleMember
+                )]
+                isSetExport = false
+                groupName = nil
+            }
+        } else if let requestedSet {
+            quickConfiguration = nil
+            do {
+                try ExportSetStore.shared.checkReadable()
+            } catch {
+                throw CLIError.failed("E_EXPORT", error.localizedDescription)
+            }
+            guard let exportSet = ExportSetStore.shared.set(named: requestedSet) else {
+                throw CLIError.failed("E_EXPORT", "Unknown export set '\(requestedSet)'.")
+            }
+            let overrideAspect = try command["aspect"].map { try command.choice($0, from: ["keep", "set"], label: "aspect") }
+            let overrideLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
+            settings = try exportSettings()
+            stringSettings = settings.mapValues { String(describing: $0) }
+            let directoryArgument = automationRun ? args.dropFirst().first : args.first
+            chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
+            var members: [ResolvedMember] = []
+            members.reserveCapacity(exportSet.members.count)
+            for rawMember in exportSet.members {
+                let memberPreset = try Preset.named(rawMember.preset)
+                let memberAspect = overrideAspect ?? rawMember.aspect
+                let memberLocation = overrideLocation
+                    ?? (rawMember.resolvedLocation(defaultLocation: memberPreset.location == "include") ? "include" : "omit")
+                var updatedMember = rawMember
+                updatedMember.aspect = memberAspect
+                updatedMember.location = memberLocation == "include"
+                if !stringSettings.isEmpty {
+                    updatedMember.settings = rawMember.settings.merging(stringSettings) { _, override in override }
+                    if let still = rawMember.stillSettings {
+                        updatedMember.stillSettings = still.merging(stringSettings) { _, override in override }
+                    }
+                    if let video = rawMember.videoSettings {
+                        updatedMember.videoSettings = video.merging(stringSettings) { _, override in override }
+                    }
+                }
+                members.append(ResolvedMember(
+                    preset: memberPreset,
+                    aspect: memberAspect,
+                    location: memberLocation,
+                    settings: updatedMember.settings,
+                    member: updatedMember
+                ))
+            }
+            guard let first = members.first else {
+                throw CLIError.failed("E_EXPORT", "Export set '\(exportSet.name)' has no presets.")
+            }
+            resolvedMembers = members
+            isSetExport = true
+            groupName = exportSet.name
+            preset = first.preset
+            aspect = first.aspect
+            location = first.location
+        } else if requestedPresets.count > 1 {
+            quickConfiguration = nil
+            let effectiveAspect = try command.choice(command["aspect"] ?? "set", from: ["keep", "set"], label: "aspect")
+            let overrideLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
+            settings = try exportSettings()
+            stringSettings = settings.mapValues { String(describing: $0) }
+            let directoryArgument = automationRun ? args.dropFirst().first : args.first
+            chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
+            var members: [ResolvedMember] = []
+            members.reserveCapacity(requestedPresets.count)
+            for presetID in requestedPresets {
+                let memberPreset = try Preset.named(presetID)
+                guard ExportSet.validPresetIDs.contains(memberPreset.id) else {
+                    throw CLIError.usage("Preset '\(memberPreset.id)' is not supported in export sets.")
+                }
+                let memberLocation = overrideLocation ?? memberPreset.location
+                let member = ExportSetMember(
+                    preset: memberPreset.id,
+                    aspect: effectiveAspect,
+                    location: memberLocation == "include",
+                    settings: stringSettings
+                )
+                members.append(ResolvedMember(
+                    preset: memberPreset,
+                    aspect: effectiveAspect,
+                    location: memberLocation,
+                    settings: stringSettings,
+                    member: member
+                ))
+            }
+            resolvedMembers = members
+            isSetExport = true
+            groupName = requestedPresets.joined(separator: " + ")
+            preset = members[0].preset
+            aspect = effectiveAspect
+            location = members[0].location
         } else {
             quickConfiguration = nil
-            preset = try Preset.named(command["preset"] ?? (batch ? "custom" : nil))
+            preset = try Preset.named(requestedPresets.first ?? (batch ? "custom" : nil))
             aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
             location = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
             settings = try exportSettings()
             let directoryArgument = automationRun ? args.dropFirst().first : args.first
             chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
             stringSettings = settings.mapValues { String(describing: $0) }
+            let singleMember = ExportSetMember(
+                preset: preset.id,
+                aspect: aspect,
+                location: location == "include",
+                settings: stringSettings
+            )
+            resolvedMembers = [ResolvedMember(
+                preset: preset,
+                aspect: aspect,
+                location: location,
+                settings: stringSettings,
+                member: singleMember
+            )]
+            isSetExport = false
+            groupName = nil
         }
+
         let files = try manifestFiles ??
             state.scope(command["scope"] ?? (batch ? "selection" : "current"))
         if let manifestFiles {
@@ -282,12 +465,17 @@ extension WorkspaceOperation {
                 referenceGrade: AutomationCommands.referenceGradeLookup(for: workflow, in: state)
             )
         }
+        struct PreparedOutput {
+            let entry: ResolvedMember
+            let formats: [String]
+            let settings: [String: String]
+            let planningError: String?
+        }
         struct PreparedExportItem {
             let file: String
             let input: URL
             let destination: URL
-            let formats: [String]
-            let settings: [String: String]
+            let outputs: [PreparedOutput]
             var decision: Decision
         }
         let libraryPaths = library.map(\.path)
@@ -309,17 +497,39 @@ extension WorkspaceOperation {
             }
             let destination = chosenDirectory ?? input.deletingLastPathComponent()
                 .appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
-            let itemSettings = quickConfiguration?.settings(for: input) ?? stringSettings
-            let original = state.decision(file)
-            let formats = preset.id == "prototype" ? (GradeEngine.isVideo(input) ? preset.video : preset.still)
-                : try ProductionExport.outputExtensions(source: input, preset: preset.id, settings: itemSettings)
-            guard !formats.isEmpty else {
+            var compatibleOutputs: [PreparedOutput] = []
+            for entry in resolvedMembers {
+                let itemSettings = isSetExport
+                    ? entry.member.resolvedSettings(for: input)
+                    : (quickConfiguration?.settings(for: input) ?? entry.settings)
+                if isSetExport {
+                    do {
+                        let formats = entry.preset.id == "prototype"
+                            ? (GradeEngine.isVideo(input) ? entry.preset.video : entry.preset.still)
+                            : try ProductionExport.outputExtensions(source: input, preset: entry.preset.id, settings: itemSettings)
+                        if !formats.isEmpty {
+                            compatibleOutputs.append(PreparedOutput(entry: entry, formats: formats, settings: itemSettings, planningError: nil))
+                        }
+                    } catch {
+                        compatibleOutputs.append(PreparedOutput(entry: entry, formats: [], settings: itemSettings, planningError: error.localizedDescription))
+                    }
+                } else {
+                    let formats = entry.preset.id == "prototype"
+                        ? (GradeEngine.isVideo(input) ? entry.preset.video : entry.preset.still)
+                        : try ProductionExport.outputExtensions(source: input, preset: entry.preset.id, settings: itemSettings)
+                    if !formats.isEmpty {
+                        compatibleOutputs.append(PreparedOutput(entry: entry, formats: formats, settings: itemSettings, planningError: nil))
+                    }
+                }
+            }
+            guard !compatibleOutputs.isEmpty else {
                 skipped.append(file)
                 if automation != nil {
                     workflowSkipped.append(["file": file, "error": "The export preset does not support this asset."])
                 }
                 continue
             }
+            let original = state.decision(file)
             let decision: Decision
             if let automation {
                 do {
@@ -340,8 +550,7 @@ extension WorkspaceOperation {
                 file: file,
                 input: input,
                 destination: destination,
-                formats: formats,
-                settings: itemSettings,
+                outputs: compatibleOutputs,
                 decision: decision
             ))
         }
@@ -382,33 +591,96 @@ extension WorkspaceOperation {
         let tokenContexts = await TextCommands.tokenContexts(
             for: tokenFiles, in: state, fallbackOrder: manifestFiles, readOnly: planning
         )
+        let groupID = isSetExport ? UUID().uuidString : nil
         for item in preparedItems {
-            for ext in item.formats {
-                let stem = item.input.deletingPathExtension().lastPathComponent + "__" + preset.id
-                let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
-                jobs.append(.init(file: item.file, output: output.path, status: "waiting",
-                                  recipe: ExportRecipe(preset: preset.id, aspect: aspect, location: location,
-                                                       settings: item.settings, decision: item.decision,
-                                                       library: libraryPaths,
-                                                       tokenContext: tokenContexts[item.file])))
+            for outputSpec in item.outputs {
+                if let planningError = outputSpec.planningError {
+                    let fallbackExt = (GradeEngine.isVideo(item.input)
+                        ? outputSpec.entry.preset.video.first
+                        : outputSpec.entry.preset.still.first) ?? "out"
+                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + outputSpec.entry.preset.id
+                    let output = names.allocate(item.destination.appending(path: "\(stem).\(fallbackExt)"))
+                    jobs.append(.init(
+                        file: item.file,
+                        output: output.path,
+                        status: "failed",
+                        error: planningError,
+                        recipe: ExportRecipe(
+                            preset: outputSpec.entry.preset.id,
+                            aspect: outputSpec.entry.aspect,
+                            location: outputSpec.entry.location,
+                            settings: outputSpec.settings,
+                            decision: item.decision,
+                            library: libraryPaths,
+                            tokenContext: tokenContexts[item.file]
+                        ),
+                        groupID: groupID,
+                        groupName: groupName
+                    ))
+                    continue
+                }
+                for ext in outputSpec.formats {
+                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + outputSpec.entry.preset.id
+                    let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
+                    jobs.append(.init(
+                        file: item.file,
+                        output: output.path,
+                        status: "waiting",
+                        recipe: ExportRecipe(
+                            preset: outputSpec.entry.preset.id,
+                            aspect: outputSpec.entry.aspect,
+                            location: outputSpec.entry.location,
+                            settings: outputSpec.settings,
+                            decision: item.decision,
+                            library: libraryPaths,
+                            tokenContext: tokenContexts[item.file]
+                        ),
+                        groupID: groupID,
+                        groupName: groupName
+                    ))
+                }
             }
         }
+        let initialFailures = jobs.filter { $0.status == "failed" }.count
+        let groupPayload: [String: Any]? = if let groupID, let groupName {
+            [
+                "id": groupID,
+                "name": groupName,
+                "total": jobs.count,
+                "completed": 0,
+                "failed": initialFailures,
+                "cancelled": 0,
+            ]
+        } else { nil }
+
         if planning {
             var details: [[String: Any]] = []
-            if preset.id != "prototype" {
-                for job in jobs {
-                    do {
-                        let decision = job.recipe?.decision ?? state.decision(job.file)
-                        let jobSettings = job.recipe?.settings ?? stringSettings
-                        let plan = try await ProductionExport.plan(source: URL(fileURLWithPath: job.file),
-                            grade: decision.grade(library: library), destination: URL(fileURLWithPath: job.output),
-                            preset: preset.id, aspect: aspect, settings: jobSettings)
-                        details.append(["output": job.output, "plan": try json(plan)])
-                    } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
+            for job in jobs {
+                if job.status == "failed", let error = job.error {
+                    details.append(["output": job.output, "error": error])
+                    continue
                 }
+                let jobPreset = job.recipe?.preset ?? preset.id
+                guard jobPreset != "prototype" else { continue }
+                let jobAspect = job.recipe?.aspect ?? aspect
+                let jobSettings = job.recipe?.settings ?? stringSettings
+                do {
+                    let decision = job.recipe?.decision ?? state.decision(job.file)
+                    let plan = try await ProductionExport.plan(
+                        source: URL(fileURLWithPath: job.file),
+                        grade: decision.grade(library: library),
+                        destination: URL(fileURLWithPath: job.output),
+                        preset: jobPreset,
+                        aspect: jobAspect,
+                        settings: jobSettings
+                    )
+                    details.append(["output": job.output, "plan": try json(plan)])
+                } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
             }
             var result: [String: Any] = ["preset": try json(preset), "jobs": try json(jobs), "aspect": aspect,
                                          "location": location, "settings": settings, "skipped": skipped, "details": details]
+            if let groupName { result["set"] = groupName }
+            if let groupPayload { result["group"] = groupPayload }
             if let automation {
                 result["workflow"] = AutomationCommands.describe(automation.workflow)
                 result["workflowSkipped"] = workflowSkipped
@@ -420,23 +692,41 @@ extension WorkspaceOperation {
             }
             return (result, nil)
         }
-        if preset.id == "prototype" && location != "omit" { throw CLIError.pending("export.metadata.location") }
-        if preset.id == "prototype" && (!settings.isEmpty || jobs.contains { $0.recipe?.settings.isEmpty == false }) {
+        if jobs.contains(where: { $0.recipe?.preset == "prototype" && $0.recipe?.location != "omit" })
+            || (!isSetExport && preset.id == "prototype" && location != "omit") {
+            throw CLIError.pending("export.metadata.location")
+        }
+        if jobs.contains(where: { $0.recipe?.preset == "prototype" && $0.recipe?.settings.isEmpty == false })
+            || (!isSetExport && preset.id == "prototype" && !settings.isEmpty) {
             throw CLIError.pending("export.settings")
         }
-        let folders = Set(jobs.map { URL(fileURLWithPath: $0.output).deletingLastPathComponent() })
+        let folders = Set(jobs.filter { $0.status != "failed" }.map { URL(fileURLWithPath: $0.output).deletingLastPathComponent() })
         for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         state.jobs += jobs
-        if !batch && !quickExport && !jobs.isEmpty {
-            state.lastExport = QuickExportConfiguration(
-                preset: preset.id,
-                aspect: aspect,
-                location: location == "include",
-                settings: stringSettings,
-                destination: chosenDirectory
-            )
+        if !batch && !quickExport && jobs.contains(where: { $0.status != "failed" }) {
+            if isSetExport {
+                state.lastExport = QuickExportConfiguration(
+                    preset: preset.id,
+                    aspect: aspect,
+                    location: location == "include",
+                    settings: stringSettings,
+                    destination: chosenDirectory,
+                    exportSetName: groupName,
+                    exportSetMembers: resolvedMembers.map(\.member)
+                )
+            } else {
+                state.lastExport = QuickExportConfiguration(
+                    preset: preset.id,
+                    aspect: aspect,
+                    location: location == "include",
+                    settings: stringSettings,
+                    destination: chosenDirectory
+                )
+            }
         }
-        var result: [String: Any] = ["jobs": try json(jobs), "failures": 0, "skipped": skipped]
+        var result: [String: Any] = ["jobs": try json(jobs), "failures": initialFailures, "skipped": skipped]
+        if let groupName { result["set"] = groupName }
+        if let groupPayload { result["group"] = groupPayload }
         if let automation {
             result["workflow"] = AutomationCommands.describe(automation.workflow)
             result["workflowSkipped"] = workflowSkipped

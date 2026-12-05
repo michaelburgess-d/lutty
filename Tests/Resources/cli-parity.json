@@ -5886,6 +5886,26 @@
       "inCLIdoc": true
     },
     {
+      "id": "export sets list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export sets show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export sets save",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export sets remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "export plan",
       "inCapabilities": true,
       "inCLIdoc": true

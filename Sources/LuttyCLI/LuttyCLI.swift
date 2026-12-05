@@ -167,6 +167,9 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("composite ") {
             return try await CompositeCommands.run(command, workspace: workspace)
         }
+        if command.command.id.hasPrefix("export sets ") {
+            return try ExportSetCommands.run(command)
+        }
         switch command.command.id {
         case "text presets":
             return TextPreset.allCases.map { ["id": $0.rawValue, "name": $0.title, "kind": $0.kind.rawValue] }
@@ -329,6 +332,12 @@ struct LuttyCLI {
                 var complete = response
                 complete["jobs"] = try json(jobs)
                 complete["failures"] = jobs.filter { $0.status == "failed" }.count
+                if var group = complete["group"] as? [String: Any] {
+                    group["completed"] = jobs.filter { $0.status == "done" }.count
+                    group["failed"] = jobs.filter { $0.status == "failed" }.count
+                    group["cancelled"] = jobs.filter { $0.status == "cancelled" }.count
+                    complete["group"] = group
+                }
                 return complete
             }
         }

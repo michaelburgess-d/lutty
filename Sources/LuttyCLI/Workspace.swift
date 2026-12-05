@@ -271,6 +271,8 @@ struct WorkspaceState: Codable {
         var publicationDestination: String?
         // An explicit retry may probe the paused volumes it needs.
         var spaceRetryVolumes: Set<String>?
+        var groupID: String? = nil
+        var groupName: String? = nil
     }
 
     static func path(_ value: String) -> String {
