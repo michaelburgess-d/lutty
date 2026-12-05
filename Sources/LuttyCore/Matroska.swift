@@ -35,8 +35,11 @@ struct FFmpegTools: Sendable {
     static var discovery: Discovery {
         let overrides = paths.withLock { $0 }
         let environment = ProcessInfo.processInfo.environment
-        return Discovery(ffmpeg: locate("ffmpeg", configured: overrides.ffmpeg ?? environment["LUTTY_FFMPEG"]),
-                         ffprobe: locate("ffprobe", configured: overrides.ffprobe ?? environment["LUTTY_FFPROBE"]))
+        let store = SettingsStore.shared
+        return Discovery(
+            ffmpeg: locate("ffmpeg", configured: overrides.ffmpeg ?? environment["LUTTY_FFMPEG"] ?? store.optionalString(for: "tools.ffmpegPath")),
+            ffprobe: locate("ffprobe", configured: overrides.ffprobe ?? environment["LUTTY_FFPROBE"] ?? store.optionalString(for: "tools.ffprobePath"))
+        )
     }
 
     private static func locate(_ name: String, configured: String?) -> URL? {
@@ -201,7 +204,7 @@ enum MatroskaMedia {
             let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                         appropriateFor: nil, create: true)
                 .appending(path: "com.michaelburgess-d.lutty/matroska")
-            diskCache = MatroskaDiskCache(directory: directory)
+            diskCache = MatroskaDiskCache(directory: directory, byteLimit: MatroskaDiskCache.configuredByteLimit)
         }
         let directory = diskCache.directory
         let preparationCache = isolatedCache == nil ? cache : MatroskaPreparationCache()
@@ -396,6 +399,10 @@ private actor MatroskaPreparationCache {
 
 struct MatroskaDiskCache: Sendable {
     static let defaultByteLimit: Int64 = 10 * 1024 * 1024 * 1024
+
+    static var configuredByteLimit: Int64 {
+        Int64(SettingsStore.shared.int(for: "cache.mkv.maxMB")) * 1024 * 1024
+    }
 
     private struct Entry {
         let key: String

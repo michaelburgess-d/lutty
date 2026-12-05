@@ -8,6 +8,10 @@ import Metal
 public struct PreviewCache: Sendable {
     public static let defaultByteLimit: Int64 = 2 * 1024 * 1024 * 1024
 
+    public static var configuredByteLimit: Int64 {
+        Int64(SettingsStore.shared.int(for: "cache.preview.maxMB")) * 1024 * 1024
+    }
+
     public struct Key: Hashable, Sendable {
         fileprivate let filename: String
 
@@ -67,6 +71,12 @@ public struct PreviewCache: Sendable {
                 byteLimit: Int64 = defaultByteLimit) {
         self.directory = directory
         self.byteLimit = max(0, byteLimit)
+    }
+
+    public static func configured(
+        directory: URL = URL.cachesDirectory.appending(path: "Lutty/Previews", directoryHint: .isDirectory)
+    ) -> PreviewCache {
+        PreviewCache(directory: directory, byteLimit: configuredByteLimit)
     }
 
     public func get(_ key: Key) throws -> Data? {

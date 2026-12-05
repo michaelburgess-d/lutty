@@ -208,8 +208,7 @@ extension Workspace {
 
     /// The method Auto uses unless one is chosen for a single run. Chosen in the Auto menu and kept per user.
     var defaultStyleAutoMethod: StyleAutoMethod {
-        UserDefaults.standard.string(forKey: Self.styleAutoMethodKey).flatMap(StyleAutoMethod.init(rawValue:))
-            ?? .standard
+        LuttySettings.shared.styleAutoMethod
     }
 
     static func styleAutoLabel(_ controls: Set<StyleAutoControl>) -> String {

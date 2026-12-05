@@ -85,7 +85,7 @@ extension Workspace {
         if preset.kind == .title, isVideo, duration > 0 {
             let start = min(playhead, max(0, duration - 0.05))
             overlay.start = start
-            overlay.end = min(duration, start + 3)
+            overlay.end = min(duration, start + LuttySettings.shared.titleDefaultDurationSeconds)
         }
         var next = grade
         next.textOverlays.append(overlay)

@@ -131,7 +131,7 @@ extension Workspace {
     }
 
     /// Hold the frame at the playhead. Shift-F is bound to the default length.
-    func insertFreezeFrame() { insertFreezeFrame(seconds: Self.defaultFreezeSeconds) }
+    func insertFreezeFrame() { insertFreezeFrame(seconds: LuttySettings.shared.freezeFrameDefaultSeconds) }
 
     func insertFreezeFrame(seconds: Double) {
         guard let selected = selection else { return }

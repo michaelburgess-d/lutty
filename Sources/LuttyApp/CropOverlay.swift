@@ -11,6 +11,31 @@ enum CropGuideOverlay: String, CaseIterable, Identifiable {
     case off = "Off"
 
     var id: Self { self }
+
+    var settingSlug: String {
+        switch self {
+        case .thirds: "thirds"
+        case .golden: "golden"
+        case .grid: "grid"
+        case .diagonal: "diagonal"
+        case .crosshair: "crosshair"
+        case .safeArea: "safeArea"
+        case .off: "off"
+        }
+    }
+
+    init?(settingSlug: String) {
+        switch SettingsMigration.cropGuideSlug(from: settingSlug) {
+        case "thirds": self = .thirds
+        case "golden": self = .golden
+        case "grid": self = .grid
+        case "diagonal": self = .diagonal
+        case "crosshair": self = .crosshair
+        case "safeArea": self = .safeArea
+        case "off": self = .off
+        default: return nil
+        }
+    }
 }
 
 @Observable @MainActor

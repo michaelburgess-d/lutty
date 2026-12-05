@@ -183,7 +183,7 @@ extension Workspace {
                     currentFolder = folder
                     recentFolders.removeAll { $0 == folder }
                     recentFolders.insert(folder, at: 0)
-                    recentFolders = Array(recentFolders.prefix(10))
+                    recentFolders = Array(recentFolders.prefix(LuttySettings.shared.recentFoldersLimit))
                     if snapshot.recentFolders != recentFolders.map(\.path) {
                         snapshot.recentFolders = recentFolders.map(\.path)
                         scheduleLibraryWrite()
@@ -298,7 +298,7 @@ extension Workspace {
         defer { pendingPosters.remove(url) }
         let engine = previewEngine
         let request = Task.detached(priority: .utility) { () -> CGImage? in
-            let cache = PreviewCache()
+            let cache = PreviewCache.configured()
             let key = try? PreviewCache.Key(source: url, variant: "media-poster-v2", longEdge: 160)
             if let key, let data = try? cache.get(key),
                let source = CGImageSourceCreateWithData(data as CFData, nil),

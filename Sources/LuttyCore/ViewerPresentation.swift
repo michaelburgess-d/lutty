@@ -62,6 +62,16 @@ public struct ViewerSurface: Sendable, Equatable {
     public static let preferenceKey = "LuttyViewerSurface"
     public static let legacy = ViewerSurface(depth: .eightBit, extendedDynamicRange: false)
 
+    /// Reads the viewer surface preference, preferring the registry store once migrated or overridden.
+    public static func preference(defaults: UserDefaults = .standard, store: SettingsStore? = nil) -> String? {
+        let activeStore = store ?? (defaults === UserDefaults.standard ? SettingsStore.shared : nil)
+        if let activeStore,
+           activeStore.hasMigratedLegacyDefaults || activeStore.isOverridden("appearance.viewer.surface") {
+            return activeStore.string(for: "appearance.viewer.surface")
+        }
+        return defaults.string(forKey: preferenceKey)
+    }
+
     public let depth: Depth
     public let extendedDynamicRange: Bool
 
@@ -222,9 +232,17 @@ public extension ViewingTransform {
         return exportPlan.viewingTransform
     }
 
-    /// Reads the viewer setting (`ViewerSurface.viewingTransformKey`); unknown values mean standard.
-    static func viewerSetting(_ defaults: UserDefaults = .standard) -> ViewingTransform {
-        defaults.string(forKey: ViewerSurface.viewingTransformKey).flatMap { ViewingTransform(rawValue: $0.lowercased()) }
+    /// Reads the viewer setting (`ViewerSurface.viewingTransformKey`), preferring the registry store once
+    /// migrated or overridden; unknown values mean standard.
+    static func viewerSetting(_ defaults: UserDefaults = .standard, store: SettingsStore? = nil) -> ViewingTransform {
+        let activeStore = store ?? (defaults === UserDefaults.standard ? SettingsStore.shared : nil)
+        if let activeStore,
+           activeStore.hasMigratedLegacyDefaults || activeStore.isOverridden("appearance.viewer.sdrViewingTransform") {
+            return activeStore.string(for: "appearance.viewer.sdrViewingTransform")
+                .flatMap { ViewingTransform(rawValue: $0.lowercased()) }
+                ?? .standard
+        }
+        return defaults.string(forKey: ViewerSurface.viewingTransformKey).flatMap { ViewingTransform(rawValue: $0.lowercased()) }
             ?? .standard
     }
 }

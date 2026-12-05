@@ -459,7 +459,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // notifications for unrelated defaults do not redraw.
         let viewerSettings = {
             ViewingTransform.viewerSetting().rawValue + "|"
-                + (UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey) ?? "")
+                + (ViewerSurface.preference() ?? "")
         }
         let settings = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .map { _ in viewerSettings() }
@@ -573,7 +573,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             gpuSupportsFloatSurface: device.supportsFamily(.mac2),
             potentialHeadroom: screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1,
             sourceIsHighDynamicRange: isHDRVideo(input: workspace.grade.input) || referenceIsHDR,
-            preference: UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey))
+            preference: ViewerSurface.preference())
         guard !surfaceConfigured || chosen != surface else { return }
         surfaceConfigured = true
         surface = chosen

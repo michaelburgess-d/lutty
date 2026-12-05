@@ -282,6 +282,12 @@ struct Command {
         .init("record session show FOLDER", 1...1, nameWords: 3),
         .init("record session recover FOLDER", 1...1, nameWords: 3),
         .init("composite layouts"),
+        .init("settings list [--section NAME] [--changed] [--search QUERY]", 0...0, values: ["section", "search"], flags: ["changed"]),
+        .init("settings get KEY", 1...1),
+        .init("settings set KEY VALUE", 2...2),
+        .init("settings reset [KEY | --section NAME | --all]", 0...1, values: ["section"], flags: ["all"]),
+        .init("settings export OUTPUT", 1...1),
+        .init("settings import PATH [--dry-run]", 1...1, flags: ["dry-run"]),
     ]
 }
 

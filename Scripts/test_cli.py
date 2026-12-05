@@ -39,7 +39,8 @@ class CLI:
             prefix += ["--workspace", self.workspace]
         environment = dict(os.environ, LUTTY_CACHE_DIR=str(self.workspace.parent / "previews"),
                            LUTTY_ANALYSIS_CACHE_DIR=str(self.workspace.parent / "analysis"),
-                           LUTTY_AUTO_BIAS_DIR=str(self.workspace.parent / "auto-bias"))
+                           LUTTY_AUTO_BIAS_DIR=str(self.workspace.parent / "auto-bias"),
+                           LUTTY_SETTINGS_DIR=str(self.workspace.parent / "settings"))
         if env_overrides:
             environment.update(env_overrides)
         process = subprocess.run([*prefix, *map(str, args)], input=stdin, capture_output=True, text=True, timeout=90, env=environment)
@@ -4749,12 +4750,235 @@ def shot_match(cli, root):
     assert unmatched_key.get("shortcutAction") is None and unmatched_key.get("matchReference") is None
 
 
+def settings(cli, root):
+    listed = cli.call("settings", "list", without_workspace=True)
+    assert listed["count"] >= 35 and listed["overrideCount"] == 0, listed
+    keys = {entry["key"] for entry in listed["settings"]}
+    assert "appearance.theme" in keys and "media.placeNames.enabled" in keys
+
+    editing = cli.call("settings", "list", "--section", "editing", without_workspace=True)
+    assert editing["count"] > 0 and all(e["section"] == "editing" for e in editing["settings"]), editing
+
+    privacy = cli.call("settings", "list", "--section", "privacy", without_workspace=True)
+    assert privacy["count"] >= 2, privacy
+    for entry in privacy["settings"]:
+        assert entry["value"] in (False, "disconnected"), entry
+
+    searched = cli.call("settings", "list", "--search", "tooltip", without_workspace=True)
+    assert searched["count"] >= 3 and all("tooltip" in e["key"] for e in searched["settings"]), searched
+
+    theme = cli.call("settings", "get", "appearance.theme", without_workspace=True)
+    assert theme["value"] == "nearBlack" and theme["default"] == "nearBlack" and theme["isOverridden"] is False
+
+    # Valid sets across types
+    set_theme = cli.call("settings", "set", "appearance.theme", "graphite", without_workspace=True)
+    assert set_theme["oldValue"] == "nearBlack" and set_theme["newValue"] == "graphite"
+    assert set_theme["changed"] is True and set_theme["isOverridden"] is True
+
+    set_delay = cli.call("settings", "set", "editing.stylePreviewDelay", "1.2", without_workspace=True)
+    assert set_delay["newValue"] == 1.2 and set_delay["isOverridden"] is True
+
+    set_multi = cli.call("settings", "set", "appearance.layout.multiPerPage", "6", without_workspace=True)
+    assert set_multi["newValue"] == 6 and set_multi["isOverridden"] is True
+
+    set_steps = cli.call("settings", "set", "editing.enhance.stillSteps", "colour,frame", without_workspace=True)
+    assert set_steps["newValue"] == ["colour", "frame"] and set_steps["isOverridden"] is True
+
+    set_ffmpeg = cli.call("settings", "set", "tools.ffmpegPath", "/opt/homebrew/bin/ffmpeg", without_workspace=True)
+    assert set_ffmpeg["newValue"] == "/opt/homebrew/bin/ffmpeg" and set_ffmpeg["isOverridden"] is True
+
+    # Invalid sets: unknown key, out-of-range, disallowed choice/int
+    cli.call("settings", "set", "unknown.key", "1", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("settings", "set", "editing.stylePreviewDelay", "9.9", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("settings", "set", "appearance.layout.multiPerPage", "5", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("settings", "set", "appearance.theme", "neon", expected=("E_USAGE", 2), without_workspace=True)
+
+    changed = cli.call("settings", "list", "--changed", without_workspace=True)
+    changed_keys = {entry["key"] for entry in changed["settings"]}
+    assert changed_keys == {
+        "appearance.theme",
+        "editing.stylePreviewDelay",
+        "appearance.layout.multiPerPage",
+        "editing.enhance.stillSteps",
+        "tools.ffmpegPath",
+    }, changed_keys
+
+    # Export overrides-only JSON
+    exported_path = root / "settings-export.json"
+    exported = cli.call("settings", "export", exported_path, without_workspace=True)
+    assert exported["version"] == 2 and exported["overrideCount"] == 5 and exported_path.is_file()
+    cli.call("settings", "export", exported_path, expected=("E_EXISTS", 1), without_workspace=True)
+    payload = json.loads(exported_path.read_text())
+    assert payload["version"] == 2 and set(payload["overrides"].keys()) == changed_keys
+
+    # Reset validation + single key + section + all
+    cli.call("settings", "reset", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("settings", "reset", "appearance.theme", "--all", expected=("E_USAGE", 2), without_workspace=True)
+
+    reset_one = cli.call("settings", "reset", "tools.ffmpegPath", without_workspace=True)
+    assert reset_one["scope"] == "key" and reset_one["resetKeys"] == ["tools.ffmpegPath"]
+    assert cli.call("settings", "get", "tools.ffmpegPath", without_workspace=True)["value"] is None
+
+    reset_sec = cli.call("settings", "reset", "--section", "editing", without_workspace=True)
+    assert reset_sec["scope"] == "section" and set(reset_sec["resetKeys"]) == {
+        "editing.stylePreviewDelay", "editing.enhance.stillSteps"
+    }
+
+    reset_all = cli.call("settings", "reset", "--all", without_workspace=True)
+    assert reset_all["scope"] == "all" and set(reset_all["resetKeys"]) == {
+        "appearance.theme", "appearance.layout.multiPerPage"
+    }
+    assert cli.call("settings", "list", "--changed", without_workspace=True)["count"] == 0
+
+    # Import --dry-run with an unknown key must report changes + unknownKeys without mutating
+    with_unknown = root / "settings-import-unknown.json"
+    payload["overrides"]["future.unrecognizedOption"] = "experimental"
+    with_unknown.write_text(json.dumps(payload, indent=2))
+
+    dry = cli.call("settings", "import", with_unknown, "--dry-run", without_workspace=True)
+    assert dry["dryRun"] is True and dry["applied"] is False
+    assert dry["changeCount"] == 5 and dry["unknownKeys"] == ["future.unrecognizedOption"], dry
+    assert cli.call("settings", "list", "--changed", without_workspace=True)["count"] == 0
+
+    # Real import restores all 5 overrides and ignores unknown key
+    applied = cli.call("settings", "import", with_unknown, without_workspace=True)
+    assert applied["dryRun"] is False and applied["applied"] is True
+    assert applied["changeCount"] == 5 and applied["unknownKeys"] == ["future.unrecognizedOption"]
+    assert cli.call("settings", "get", "appearance.theme", without_workspace=True)["value"] == "graphite"
+    assert cli.call("settings", "get", "editing.enhance.stillSteps", without_workspace=True)["value"] == ["colour", "frame"]
+    assert cli.call("settings", "get", "tools.ffmpegPath", without_workspace=True)["value"] == "/opt/homebrew/bin/ffmpeg"
+
+    # Invalid import value fails cleanly without partial writes
+    bad_import = root / "settings-import-bad.json"
+    bad_import.write_text(json.dumps({
+        "version": 2,
+        "overrides": {
+            "appearance.theme": "nearBlack",
+            "appearance.layout.multiPerPage": 7,
+        },
+    }))
+    cli.call("settings", "import", bad_import, expected=("E_USAGE", 2), without_workspace=True)
+    assert cli.call("settings", "get", "appearance.theme", without_workspace=True)["value"] == "graphite"
+
+    # Verify affectsRendering metadata is exposed and false for all current settings
+    assert theme["affectsRendering"] is False
+    assert all(entry.get("affectsRendering") is False for entry in listed["settings"])
+
+    # CLI error-path tests: unknown key, unknown section, missing/dir/FIFO/oversized/corrupt/future imports
+    cli.call("settings", "get", "unknown.key", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("settings", "list", "--section", "bogus", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("settings", "import", root / "does-not-exist.json", expected=("E_USAGE", 2), without_workspace=True)
+    import_dir = root / "settings-import-dir"
+    import_dir.mkdir()
+    cli.call("settings", "import", import_dir, expected=("E_USAGE", 2), without_workspace=True)
+    import_fifo = root / "settings-import.fifo"
+    os.mkfifo(import_fifo)
+    cli.call("settings", "import", import_fifo, expected=("E_USAGE", 2), without_workspace=True)
+    oversized_import = root / "settings-import-oversized.json"
+    oversized_import.write_text('{"version":2,"overrides":{"tools.ffmpegPath":"' + ("a" * (1024 * 1024 + 64)) + '"}}')
+    cli.call("settings", "import", oversized_import, expected=("E_USAGE", 2), without_workspace=True)
+    corrupt_import = root / "settings-import-corrupt.json"
+    corrupt_import.write_text("{corrupt json")
+    cli.call("settings", "import", corrupt_import, expected=("E_USAGE", 2), without_workspace=True)
+    future_import = root / "settings-import-future.json"
+    future_import.write_text(json.dumps({"version": 99, "overrides": {"appearance.theme": "graphite"}}))
+    cli.call("settings", "import", future_import, expected=("E_USAGE", 2), without_workspace=True)
+
+    # Corrupt and future-version overrides.json on disk must fail list/get/set cleanly without clobbering
+    for label, content in (
+        ("future", json.dumps({"version": 99, "overrides": {"appearance.theme": "graphite"}})),
+        ("corrupt", "{truncated"),
+    ):
+        fault_dir = root / f"settings-fault-{label}"
+        fault_dir.mkdir()
+        fault_file = fault_dir / "overrides.json"
+        fault_file.write_text(content)
+        env = {"LUTTY_SETTINGS_DIR": str(fault_dir)}
+        cli.call("settings", "list", expected=("E_USAGE", 2), without_workspace=True, env_overrides=env)
+        cli.call("settings", "get", "appearance.theme", expected=("E_USAGE", 2), without_workspace=True, env_overrides=env)
+        cli.call("settings", "set", "appearance.theme", "graphite", expected=("E_USAGE", 2), without_workspace=True, env_overrides=env)
+        assert fault_file.read_text() == content
+
+    # End-to-end CLI render-parity check: mutating settings across every category must not change rendered pixels
+    parity_dir = root / "settings-render-parity"
+    parity_dir.mkdir()
+    sample_png = parity_dir / "synthetic.png"
+    width, height = 64, 36
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            rows.extend(((x * 255) // (width - 1), (y * 255) // (height - 1), ((x + y) * 127) // (width + height - 2)))
+
+    def png_chunk(tag, data):
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    sample_png.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", ihdr)
+        + png_chunk(b"IDAT", zlib.compress(bytes(rows), level=6))
+        + png_chunk(b"IEND", b"")
+    )
+
+    cli.call("settings", "reset", "--all", without_workspace=True)
+    cli.call("workspace", "init")
+    cli.call("media", "open", parity_dir)
+    cli.call("picture", "set", '{"exposure":0.35,"warmth":0.22,"saturation":0.18,"contrast":0.12}')
+    before_render = root / "settings-parity-before.png"
+    cli.call("view", "render", before_render, "--width", width, "--height", height)
+
+    parity_mutations = [
+        ("general.recentFolders.limit", "25"),
+        ("media.placeNames.enabled", "true"),
+        ("editing.enhance.stillSteps", "colour,frame"),
+        ("editing.enhance.videoSteps", "colour,frame,audio"),
+        ("editing.stylePreviewDelay", "1.4"),
+        ("editing.styleAuto.method", "levels"),
+        ("editing.crop.guide", "golden"),
+        ("editing.timeline.rippleDelete", "false"),
+        ("timeline.freezeFrame.defaultSeconds", "4.5"),
+        ("text.title.defaultDurationSeconds", "5.0"),
+        ("editing.history.maxEntries", "250"),
+        ("editing.history.coalesceMs", "1200"),
+        ("cache.analysis.maxMB", "2048"),
+        ("ai.openRouter.credentialSource", "keychain"),
+        ("ai.generation.defaultMode", "video"),
+        ("cache.preview.maxMB", "1024"),
+        ("cache.mkv.maxMB", "4096"),
+        ("tools.developerMode", "true"),
+        ("appearance.theme", "graphite"),
+        ("appearance.showArt", "false"),
+        ("appearance.tooltips.visibility", "off"),
+        ("appearance.tooltips.delay", "1.1"),
+        ("appearance.tooltips.duration", "3.5"),
+        ("appearance.layout.selector", "grid"),
+        ("appearance.layout.gridFraction", "0.6"),
+        ("appearance.layout.showLanes", "false"),
+        ("appearance.layout.showInspector", "false"),
+        ("appearance.layout.previewArrangement", "multi"),
+        ("appearance.layout.multiPerPage", "9"),
+        ("appearance.layout.infoOverlayAnchor", "topTrailing"),
+        ("appearance.layout.infoOverlayHidden", "false"),
+        ("appearance.viewer.sdrViewingTransform", "bt1886"),
+        ("appearance.viewer.surface", "8bit"),
+    ]
+    for key, value in parity_mutations:
+        cli.call("settings", "set", key, value, without_workspace=True)
+
+    after_render = root / "settings-parity-after.png"
+    cli.call("view", "render", after_render, "--width", width, "--height", height)
+    assert digest(before_render) == digest(after_render), "Settings mutations altered saved grade render output!"
+    cli.call("settings", "reset", "--all", without_workspace=True)
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, cli_parity, export_quick,
-             cull, record_cli, models_store, text_tokens, smart_masks]
+             cull, record_cli, models_store, text_tokens, smart_masks, settings]
 
 
 def main():
@@ -4789,7 +5013,7 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    self_contained = {"contract", "cull"}
+    self_contained = {"contract", "cull", "settings", "cli_parity"}
     if not PHOTO.is_file() and any(name not in self_contained for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     if (not shutil.which("ffprobe") and any(name not in self_contained for name, _ in cases)) or (

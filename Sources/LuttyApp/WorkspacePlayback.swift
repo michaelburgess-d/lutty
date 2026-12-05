@@ -156,9 +156,9 @@ extension Workspace {
     }
 
     var rippleDelete: Bool {
-        get { UserDefaults.standard.object(forKey: "rippleDelete") as? Bool ?? true }
+        get { LuttySettings.shared.rippleDelete }
         set {
-            UserDefaults.standard.set(newValue, forKey: "rippleDelete")
+            LuttySettings.shared.rippleDelete = newValue
             grade.timeline.rippleDelete = newValue
         }
     }

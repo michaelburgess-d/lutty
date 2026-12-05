@@ -179,10 +179,8 @@ struct PreviewControls: View {
     var compact = false
     /// Multi's pages show here, in short form. The still's own row shows them in full at its leading end instead.
     var showsPaging = true
-    // Read here so Enhance and its popover redraw when Settings changes the steps; WorkspaceEnhance reads the same
-    // keys through EnhancePreferences, which owns them.
-    @AppStorage(EnhancePreferences.stillKey) private var enhanceStillSteps: String?
-    @AppStorage(EnhancePreferences.videoKey) private var enhanceVideoSteps: String?
+    // Read here so Enhance and its popover redraw when Settings changes the steps.
+    @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
         let regions = workspace.columnRegions
@@ -192,9 +190,10 @@ struct PreviewControls: View {
             }
             arrangementControl
             if Workspace.enhanceTabs.contains(workspace.page) {
-                EnhanceControl(model: workspace.enhancePresentation(stillSteps: enhanceStillSteps,
-                                                                   videoSteps: enhanceVideoSteps),
-                               compact: compact)
+                EnhanceControl(model: workspace.enhancePresentation(
+                    stillSteps: EnhancePreferences.encode(Set(settings.enhanceStillSteps)),
+                    videoSteps: EnhancePreferences.encode(Set(settings.enhanceVideoSteps))
+                ), compact: compact)
             }
             if regions.showsRail, workspace.page != .settings {
                 TrayIconButton(title: "Clean Up", systemImage: "sparkles",

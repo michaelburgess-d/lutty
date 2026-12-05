@@ -84,29 +84,201 @@ final class LuttySettings: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    private let store: SettingsStore
     private let storageKey = "LuttyPreferences.v1"
-    @Published var tooltips: TooltipPreferences { didSet { OptionTooltips.dismissAll(); save() } }
-    @Published var appearance: LuttyAppearance { didSet { OptionTooltips.dismissAll(); save() } }
-    @Published var shortcuts: ShortcutProfile { didSet { save() } }
-    @Published var showArt: Bool { didSet { save() } }
-    @Published var stylePreviewDelay: Double { didSet { save() } }
+    private var syncingFromStore = false
+
+    @Published var tooltips: TooltipPreferences {
+        didSet {
+            let clamped = Self.clampedTooltips(tooltips)
+            if clamped != tooltips { tooltips = clamped; return }
+            guard !syncingFromStore else { return }
+            OptionTooltips.dismissAll()
+            writeTooltipSettings(tooltips)
+            save()
+        }
+    }
+    @Published var appearance: LuttyAppearance {
+        didSet {
+            guard !syncingFromStore else { return }
+            OptionTooltips.dismissAll()
+            _ = try? store.set(.string(appearance.rawValue), for: "appearance.theme")
+            save()
+        }
+    }
+    @Published var shortcuts: ShortcutProfile { didSet { guard !syncingFromStore else { return }; save() } }
+    @Published var showArt: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(showArt), for: "appearance.showArt")
+            save()
+        }
+    }
+    @Published var stylePreviewDelay: Double {
+        didSet {
+            let clamped = stylePreviewDelay.isFinite
+                ? min(2, max(0, stylePreviewDelay))
+                : Self.defaultStylePreviewDelay
+            if clamped != stylePreviewDelay { stylePreviewDelay = clamped; return }
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.double(stylePreviewDelay), for: "editing.stylePreviewDelay")
+            save()
+        }
+    }
     @Published private(set) var ffmpegPath: String?
     @Published private(set) var ffprobePath: String?
     /// Shows each major component's Swift type name at its corner (`DeveloperLabels.swift`). Off by default.
-    @Published var developerMode: Bool { didSet { save() } }
+    @Published var developerMode: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(developerMode), for: "tools.developerMode")
+            save()
+        }
+    }
     /// Opt-in reverse-geocoding of rounded media coordinates into saved place names (plan 53). Off by default.
-    @Published var lookUpPlaceNames: Bool { didSet { save() } }
+    @Published var lookUpPlaceNames: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(lookUpPlaceNames), for: "media.placeNames.enabled")
+            save()
+        }
+    }
     /// The Record tab's last-used devices, formats and sessions folder (plan 82). Not undoable.
-    @Published var record: RecordPreferences { didSet { if record != oldValue { save() } } }
+    @Published var record: RecordPreferences { didSet { guard !syncingFromStore else { return }; if record != oldValue { save() } } }
     /// The left column's layout (plan 56). A setting, not an edit: it is not undoable and Automation does not
     /// record it. The CLI keeps its own copy in its view state.
     @Published var layout: LayoutPreferences {
         didSet {
             let normalized = layout.normalized()
             if normalized != layout { layout = normalized; return }
+            guard !syncingFromStore else { return }
+            writeLayoutSettings(layout)
             save()
         }
     }
+
+    // MARK: Bridged standalone settings (Plan 96 Stage 2)
+
+    @Published var enhanceStillSteps: [EnhanceStep] {
+        didSet {
+            guard !syncingFromStore else { return }
+            let val = SettingValue.stringList(enhanceStillSteps.map(\.rawValue))
+            _ = try? store.set(val, for: "editing.enhance.stillSteps")
+            SettingsMigration.mirrorToLegacyDefaults(store.value(for: "editing.enhance.stillSteps") ?? val,
+                                                     for: "editing.enhance.stillSteps", defaults: defaults)
+        }
+    }
+    @Published var enhanceVideoSteps: [EnhanceStep] {
+        didSet {
+            guard !syncingFromStore else { return }
+            let val = SettingValue.stringList(enhanceVideoSteps.map(\.rawValue))
+            _ = try? store.set(val, for: "editing.enhance.videoSteps")
+            SettingsMigration.mirrorToLegacyDefaults(store.value(for: "editing.enhance.videoSteps") ?? val,
+                                                     for: "editing.enhance.videoSteps", defaults: defaults)
+        }
+    }
+    @Published var styleAutoMethod: StyleAutoMethod {
+        didSet {
+            guard !syncingFromStore else { return }
+            let val = SettingValue.string(styleAutoMethod.rawValue)
+            _ = try? store.set(val, for: "editing.styleAuto.method")
+            SettingsMigration.mirrorToLegacyDefaults(val, for: "editing.styleAuto.method", defaults: defaults)
+        }
+    }
+    @Published var cropGuide: CropGuideOverlay {
+        didSet {
+            guard !syncingFromStore else { return }
+            let val = SettingValue.string(cropGuide.settingSlug)
+            _ = try? store.set(val, for: "editing.crop.guide")
+            SettingsMigration.mirrorToLegacyDefaults(val, for: "editing.crop.guide", defaults: defaults)
+        }
+    }
+    @Published var rippleDelete: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            let val = SettingValue.bool(rippleDelete)
+            _ = try? store.set(val, for: "editing.timeline.rippleDelete")
+            SettingsMigration.mirrorToLegacyDefaults(val, for: "editing.timeline.rippleDelete", defaults: defaults)
+        }
+    }
+    @Published var openRouterCredentialSource: GenerationWorkspace.CredentialSource {
+        didSet {
+            guard !syncingFromStore else { return }
+            let val = SettingValue.string(openRouterCredentialSource.rawValue)
+            _ = try? store.set(val, for: "ai.openRouter.credentialSource")
+            SettingsMigration.mirrorToLegacyDefaults(val, for: "ai.openRouter.credentialSource", defaults: defaults)
+        }
+    }
+    @Published var generationDefaultMode: GenerationKind {
+        didSet {
+            let normalized = GenerationWorkspace.composerKind(generationDefaultMode)
+            if normalized != generationDefaultMode { generationDefaultMode = normalized; return }
+            guard !syncingFromStore else { return }
+            let val = SettingValue.string(generationDefaultMode.rawValue)
+            _ = try? store.set(val, for: "ai.generation.defaultMode")
+            SettingsMigration.mirrorToLegacyDefaults(val, for: "ai.generation.defaultMode", defaults: defaults)
+        }
+    }
+    @Published var viewerSurface: String {
+        didSet {
+            guard !syncingFromStore else { return }
+            let val = SettingValue.string(viewerSurface)
+            if let result = try? store.set(val, for: "appearance.viewer.surface") {
+                SettingsMigration.mirrorToLegacyDefaults(result.new, for: "appearance.viewer.surface", defaults: defaults)
+            } else {
+                let authoritative = store.string(for: "appearance.viewer.surface") ?? "auto"
+                if viewerSurface != authoritative {
+                    syncingFromStore = true
+                    viewerSurface = authoritative
+                    syncingFromStore = false
+                }
+            }
+        }
+    }
+    @Published var sdrViewingTransform: ViewingTransform {
+        didSet {
+            guard !syncingFromStore else { return }
+            let val = SettingValue.string(sdrViewingTransform.rawValue)
+            _ = try? store.set(val, for: "appearance.viewer.sdrViewingTransform")
+            SettingsMigration.mirrorToLegacyDefaults(val, for: "appearance.viewer.sdrViewingTransform", defaults: defaults)
+        }
+    }
+
+    // MARK: Stage 2 typed defaults backed directly by SettingsStore
+
+    var freezeFrameDefaultSeconds: Double {
+        get { store.double(for: "timeline.freezeFrame.defaultSeconds") }
+        set { _ = try? set(.double(newValue), for: "timeline.freezeFrame.defaultSeconds") }
+    }
+    var titleDefaultDurationSeconds: Double {
+        get { store.double(for: "text.title.defaultDurationSeconds") }
+        set { _ = try? set(.double(newValue), for: "text.title.defaultDurationSeconds") }
+    }
+    var recentFoldersLimit: Int {
+        get { store.int(for: "general.recentFolders.limit") }
+        set { _ = try? set(.int(newValue), for: "general.recentFolders.limit") }
+    }
+    var historyMaxEntries: Int {
+        get { store.int(for: "editing.history.maxEntries") }
+        set { _ = try? set(.int(newValue), for: "editing.history.maxEntries") }
+    }
+    var historyCoalesceMs: Int {
+        get { store.int(for: "editing.history.coalesceMs") }
+        set { _ = try? set(.int(newValue), for: "editing.history.coalesceMs") }
+    }
+    var previewCacheMaxMB: Int {
+        get { store.int(for: "cache.preview.maxMB") }
+        set { _ = try? set(.int(newValue), for: "cache.preview.maxMB") }
+    }
+    var mkvCacheMaxMB: Int {
+        get { store.int(for: "cache.mkv.maxMB") }
+        set { _ = try? set(.int(newValue), for: "cache.mkv.maxMB") }
+    }
+    var analysisCacheMaxMB: Int {
+        get { store.int(for: "cache.analysis.maxMB") }
+        set { _ = try? set(.int(newValue), for: "cache.analysis.maxMB") }
+    }
+
     /// Sections the person collapsed or expanded. An id in neither set uses its disclosure's default, collapsed.
     @Published private(set) var collapsedSections: Set<String>
     @Published private(set) var expandedSections: Set<String>
@@ -126,28 +298,47 @@ final class LuttySettings: ObservableObject {
         ("LuttyExportShowPresets", "export.presets"), ("LuttyExportShowSettings", "export.settings"),
     ]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, store: SettingsStore = .shared) {
         self.defaults = defaults
+        self.store = store
+        _ = try? SettingsMigration.migrateIfNeeded(from: defaults, into: store)
+        if store.hasMigratedLegacyDefaults && store.loadError == nil {
+            for descriptor in SettingsRegistry.all {
+                if case .userDefaults = descriptor.legacyStorage?.origin,
+                   let value = store.value(for: descriptor.key) {
+                    SettingsMigration.mirrorToLegacyDefaults(value, for: descriptor.key, defaults: defaults)
+                }
+            }
+        }
+
         let stored = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(StoredSettings.self, from: $0) }
             ?? StoredSettings()
-        var timing = stored.tooltips
-        if stored.tooltipTimingVersion == nil && timing.duration == 0.5 {
-            timing.duration = TooltipPreferences().duration
-        }
-        tooltips = timing
-        let previewDelay = stored.stylePreviewDelay ?? Self.defaultStylePreviewDelay
-        stylePreviewDelay = previewDelay.isFinite ? min(2, max(0, previewDelay)) : Self.defaultStylePreviewDelay
-        appearance = stored.appearance
-        showArt = stored.showArt ?? true
-        ffmpegPath = stored.ffmpegPath
-        ffprobePath = stored.ffprobePath
-        developerMode = stored.developerMode ?? false
-        lookUpPlaceNames = stored.lookUpPlaceNames ?? false
+
+        tooltips = Self.readTooltips(from: store)
+        stylePreviewDelay = store.double(for: "editing.stylePreviewDelay")
+        appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .nearBlack
+        showArt = store.bool(for: "appearance.showArt")
+        ffmpegPath = store.optionalString(for: "tools.ffmpegPath")
+        ffprobePath = store.optionalString(for: "tools.ffprobePath")
+        developerMode = store.bool(for: "tools.developerMode")
+        lookUpPlaceNames = store.bool(for: "media.placeNames.enabled")
         record = stored.record ?? RecordPreferences()
-        // Before plan 56 the selector's one or two rows were saved on their own as `LuttyPreviewGallery`.
-        layout = (stored.layout ?? LayoutPreferences(gallery: defaults.string(forKey: "LuttyPreviewGallery")
-            .flatMap(PreviewGallery.init(rawValue:)))).normalized()
-        EnhancePreferences.migrateFramingOptIn(defaults)
+        layout = Self.readLayout(from: store)
+
+        enhanceStillSteps = Self.readEnhanceSteps(from: store, video: false)
+        enhanceVideoSteps = Self.readEnhanceSteps(from: store, video: true)
+        styleAutoMethod = store.string(for: "editing.styleAuto.method").flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
+        cropGuide = store.string(for: "editing.crop.guide").flatMap(CropGuideOverlay.init(settingSlug:)) ?? .thirds
+        rippleDelete = store.bool(for: "editing.timeline.rippleDelete")
+        openRouterCredentialSource = store.string(for: "ai.openRouter.credentialSource")
+            .flatMap(GenerationWorkspace.CredentialSource.init(rawValue:)) ?? .disconnected
+        generationDefaultMode = GenerationWorkspace.composerKind(
+            store.string(for: "ai.generation.defaultMode").flatMap(GenerationKind.init(rawValue:)) ?? .image
+        )
+        viewerSurface = store.string(for: "appearance.viewer.surface") ?? "auto"
+        sdrViewingTransform = store.string(for: "appearance.viewer.sdrViewingTransform")
+            .flatMap(ViewingTransform.init(rawValue:)) ?? .standard
+
         var collapsed = stored.collapsedSections ?? []
         var expanded = stored.expandedSections ?? []
         // Once only, so a Reset UI later is never undone by the old keys, which stay for an earlier build.
@@ -168,10 +359,237 @@ final class LuttySettings: ObservableObject {
     func configureMediaTools(ffmpeg: String, ffprobe: String) {
         let encoder = ffmpeg.trimmingCharacters(in: .whitespacesAndNewlines)
         let probe = ffprobe.trimmingCharacters(in: .whitespacesAndNewlines)
-        ffmpegPath = encoder.isEmpty ? nil : encoder
-        ffprobePath = probe.isEmpty ? nil : probe
+        let updates: [String: SettingValue] = [
+            "tools.ffmpegPath": encoder.isEmpty ? .null : .string(encoder),
+            "tools.ffprobePath": probe.isEmpty ? .null : .string(probe),
+        ]
+        _ = try? store.setValues(updates)
+        ffmpegPath = store.optionalString(for: "tools.ffmpegPath")
+        ffprobePath = store.optionalString(for: "tools.ffprobePath")
         MediaFormats.setToolPaths(ffmpeg: ffmpegPath, ffprobe: ffprobePath)
         save()
+    }
+
+    // MARK: Registry facade (Plan 96 Stage 2 & UI Foundation Slice F)
+
+    func value(for key: String) -> SettingValue? {
+        store.value(for: key)
+    }
+
+    func isOverridden(_ key: String) -> Bool {
+        store.isOverridden(key)
+    }
+
+    @discardableResult
+    func set(_ value: SettingValue, for key: String) throws -> Bool {
+        let result = try store.set(value, for: key)
+        if result.changed {
+            SettingsMigration.mirrorToLegacyDefaults(result.new, for: key, defaults: defaults)
+            syncPublishedFromStore(changedKeys: [key])
+        }
+        return result.changed
+    }
+
+    @discardableResult
+    func reset(key: String) throws -> Bool {
+        let changed = try store.reset(key: key)
+        if changed, let value = store.value(for: key) {
+            SettingsMigration.mirrorToLegacyDefaults(value, for: key, defaults: defaults)
+            syncPublishedFromStore(changedKeys: [key])
+        }
+        return changed
+    }
+
+    @discardableResult
+    func resetSection(_ section: SettingSection) throws -> [String] {
+        let resetKeys = try store.resetSection(section)
+        if !resetKeys.isEmpty {
+            for key in resetKeys {
+                if let value = store.value(for: key) {
+                    SettingsMigration.mirrorToLegacyDefaults(value, for: key, defaults: defaults)
+                }
+            }
+            syncPublishedFromStore(changedKeys: resetKeys)
+        }
+        return resetKeys
+    }
+
+    @discardableResult
+    func resetAll() throws -> [String] {
+        let resetKeys = try store.resetAll()
+        if !resetKeys.isEmpty {
+            for key in resetKeys {
+                if let value = store.value(for: key) {
+                    SettingsMigration.mirrorToLegacyDefaults(value, for: key, defaults: defaults)
+                }
+            }
+            syncPublishedFromStore(changedKeys: resetKeys)
+        }
+        return resetKeys
+    }
+
+    @discardableResult
+    private func reset(keys: [String]) throws -> [String] {
+        let resetKeys = try store.reset(keys: keys)
+        if !resetKeys.isEmpty {
+            for key in resetKeys {
+                if let value = store.value(for: key) {
+                    SettingsMigration.mirrorToLegacyDefaults(value, for: key, defaults: defaults)
+                }
+            }
+            syncPublishedFromStore(changedKeys: resetKeys)
+        }
+        return resetKeys
+    }
+
+    func resetAppearance() {
+        _ = try? reset(keys: ["appearance.theme", "appearance.showArt"])
+    }
+
+    func resetTooltips() {
+        _ = try? reset(keys: [
+            "appearance.tooltips.visibility",
+            "appearance.tooltips.delay",
+            "appearance.tooltips.duration",
+        ])
+    }
+
+    func resetEnhanceSteps() {
+        _ = try? reset(keys: ["editing.enhance.stillSteps", "editing.enhance.videoSteps"])
+    }
+
+    private func writeTooltipSettings(_ value: TooltipPreferences) {
+        _ = try? store.setValues([
+            "appearance.tooltips.visibility": .string(value.visibility.rawValue),
+            "appearance.tooltips.delay": .double(value.delay),
+            "appearance.tooltips.duration": .double(value.duration),
+        ])
+    }
+
+    private func writeLayoutSettings(_ value: LayoutPreferences) {
+        let info = value.placement(for: .info)
+        _ = try? store.setValues([
+            "appearance.layout.selector": .string(value.selector.rawValue),
+            "appearance.layout.gridFraction": .double(value.gridFraction),
+            "appearance.layout.showLanes": .bool(value.lanes),
+            "appearance.layout.showInspector": .bool(value.inspector),
+            "appearance.layout.previewArrangement": .string(value.arrangement.rawValue),
+            "appearance.layout.multiPerPage": .int(value.multiPerPage),
+            "appearance.layout.infoOverlayAnchor": .string(info.anchor.rawValue),
+            "appearance.layout.infoOverlayHidden": .bool(info.hidden),
+        ])
+    }
+
+    private static func clampedTooltips(_ value: TooltipPreferences) -> TooltipPreferences {
+        var next = value
+        next.delay = next.delay.isFinite ? min(2, max(0, next.delay)) : 0.3
+        next.duration = next.duration.isFinite ? min(5, max(0.5, next.duration)) : 1.0
+        return next
+    }
+
+    private func syncPublishedFromStore(changedKeys: [String]) {
+        syncingFromStore = true
+        defer { syncingFromStore = false }
+        objectWillChange.send()
+
+        let nextTooltips = Self.readTooltips(from: store)
+        if tooltips != nextTooltips {
+            OptionTooltips.dismissAll()
+            tooltips = nextTooltips
+        }
+        let nextAppearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .nearBlack
+        if appearance != nextAppearance {
+            OptionTooltips.dismissAll()
+            appearance = nextAppearance
+        }
+        let nextShowArt = store.bool(for: "appearance.showArt")
+        if showArt != nextShowArt { showArt = nextShowArt }
+        let nextStyleDelay = store.double(for: "editing.stylePreviewDelay")
+        if stylePreviewDelay != nextStyleDelay { stylePreviewDelay = nextStyleDelay }
+        let nextFfmpeg = store.optionalString(for: "tools.ffmpegPath")
+        let nextFfprobe = store.optionalString(for: "tools.ffprobePath")
+        if ffmpegPath != nextFfmpeg || ffprobePath != nextFfprobe {
+            ffmpegPath = nextFfmpeg
+            ffprobePath = nextFfprobe
+            MediaFormats.setToolPaths(ffmpeg: ffmpegPath, ffprobe: ffprobePath)
+        }
+        let nextDev = store.bool(for: "tools.developerMode")
+        if developerMode != nextDev { developerMode = nextDev }
+        let nextPlaces = store.bool(for: "media.placeNames.enabled")
+        if lookUpPlaceNames != nextPlaces { lookUpPlaceNames = nextPlaces }
+        let nextLayout = Self.readLayout(from: store)
+        if layout != nextLayout { layout = nextLayout }
+
+        let nextStillSteps = Self.readEnhanceSteps(from: store, video: false)
+        if enhanceStillSteps != nextStillSteps { enhanceStillSteps = nextStillSteps }
+        let nextVideoSteps = Self.readEnhanceSteps(from: store, video: true)
+        if enhanceVideoSteps != nextVideoSteps { enhanceVideoSteps = nextVideoSteps }
+        let nextAutoMethod = store.string(for: "editing.styleAuto.method")
+            .flatMap(StyleAutoMethod.init(rawValue:)) ?? .standard
+        if styleAutoMethod != nextAutoMethod { styleAutoMethod = nextAutoMethod }
+        let nextCropGuide = store.string(for: "editing.crop.guide")
+            .flatMap(CropGuideOverlay.init(settingSlug:)) ?? .thirds
+        if cropGuide != nextCropGuide { cropGuide = nextCropGuide }
+        let nextRipple = store.bool(for: "editing.timeline.rippleDelete")
+        if rippleDelete != nextRipple { rippleDelete = nextRipple }
+        let nextCred = store.string(for: "ai.openRouter.credentialSource")
+            .flatMap(GenerationWorkspace.CredentialSource.init(rawValue:)) ?? .disconnected
+        if openRouterCredentialSource != nextCred { openRouterCredentialSource = nextCred }
+        let nextGenMode = GenerationWorkspace.composerKind(
+            store.string(for: "ai.generation.defaultMode").flatMap(GenerationKind.init(rawValue:)) ?? .image
+        )
+        if generationDefaultMode != nextGenMode { generationDefaultMode = nextGenMode }
+        let nextSurface = store.string(for: "appearance.viewer.surface") ?? "auto"
+        if viewerSurface != nextSurface { viewerSurface = nextSurface }
+        let nextViewing = store.string(for: "appearance.viewer.sdrViewingTransform")
+            .flatMap(ViewingTransform.init(rawValue:)) ?? .standard
+        if sdrViewingTransform != nextViewing { sdrViewingTransform = nextViewing }
+
+        if changedKeys.contains(where: { key in
+            if let origin = SettingsRegistry.descriptor(for: key)?.legacyStorage?.origin,
+               case .preferencesV1 = origin { return true }
+            return false
+        }) {
+            save()
+        }
+    }
+
+    private static func readTooltips(from store: SettingsStore) -> TooltipPreferences {
+        var result = TooltipPreferences()
+        if let raw = store.string(for: "appearance.tooltips.visibility"),
+           let vis = TooltipPreferences.Visibility(rawValue: raw) {
+            result.visibility = vis
+        }
+        result.delay = store.double(for: "appearance.tooltips.delay")
+        result.duration = store.double(for: "appearance.tooltips.duration")
+        return result
+    }
+
+    private static func readLayout(from store: SettingsStore) -> LayoutPreferences {
+        var result = LayoutPreferences()
+        if let raw = store.string(for: "appearance.layout.selector"),
+           let selector = SelectorSize(rawValue: raw) {
+            result.selector = selector
+        }
+        result.gridFraction = store.double(for: "appearance.layout.gridFraction")
+        result.lanes = store.bool(for: "appearance.layout.showLanes")
+        result.inspector = store.bool(for: "appearance.layout.showInspector")
+        if let raw = store.string(for: "appearance.layout.previewArrangement"),
+           let arrangement = PreviewArrangement(rawValue: raw) {
+            result.arrangement = arrangement
+        }
+        result.multiPerPage = store.int(for: "appearance.layout.multiPerPage")
+        let anchor = store.string(for: "appearance.layout.infoOverlayAnchor")
+            .flatMap(OverlayAnchor.init(rawValue:)) ?? PreviewOverlay.info.defaultPlacement.anchor
+        let hidden = store.bool(for: "appearance.layout.infoOverlayHidden")
+        result.setPlacement(PreviewOverlayPlacement(anchor: anchor, hidden: hidden), for: .info)
+        return result.normalized()
+    }
+
+    private static func readEnhanceSteps(from store: SettingsStore, video: Bool) -> [EnhanceStep] {
+        let key = video ? "editing.enhance.videoSteps" : "editing.enhance.stillSteps"
+        let chosen = Set(store.stringList(for: key).compactMap(EnhanceStep.init(rawValue:)))
+        return EnhanceStep.offered(video: video).filter(chosen.contains)
     }
 
     /// Whether a disclosure is open: the person's last choice for this id, or `defaultExpanded`.

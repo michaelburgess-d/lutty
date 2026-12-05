@@ -84,7 +84,12 @@ extension WorkspaceOperation {
             }
         case "timeline freeze":
             let time = try command.number(args[0], in: 0...previousDuration, label: "time")
-            let seconds = try command.number(command["duration"] ?? "2", in: 0.001...86_400, label: "hold duration")
+            let seconds: Double
+            if let rawDuration = command["duration"] {
+                seconds = try command.number(rawDuration, in: 0.001...86_400, label: "hold duration")
+            } else {
+                seconds = SettingsStore.shared.double(for: "timeline.freezeFrame.defaultSeconds")
+            }
             freeze = try await timeline.insertFreezeFrame(
                 atEditedTime: TimelineEdits.roundedTime(time, scale: 1_000_000_000),
                 duration: TimelineEdits.roundedTime(seconds), sourceDuration: sourceTime, using: frames

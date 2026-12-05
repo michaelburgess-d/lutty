@@ -126,6 +126,7 @@ final class Workspace: ObservableObject {
     private var captureLayout: LayoutPreferences? =
         CommandLine.arguments.contains("--capture-receipt") ? LayoutPreferences.defaults : nil
     private var layoutObserver: AnyCancellable?
+    private var cropGuideObserver: AnyCancellable?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
     @Published var multiPreviewPage = 0
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }
@@ -343,7 +344,10 @@ final class Workspace: ObservableObject {
     let workflow = WorkflowStore()
     /// Cull mode (plan 51): analysis, filters, burst stacks and the viewer HUD. Logic is in WorkspaceCull.swift.
     private(set) lazy var cull: CullController = CullController(workspace: self)
-    @Published var editHistory = EditHistory()
+    @Published var editHistory = EditHistory(
+        limit: LuttySettings.shared.historyMaxEntries,
+        coalesceWindow: .milliseconds(LuttySettings.shared.historyCoalesceMs)
+    )
     @Published var showEditHistory = false
     var applyingEditHistory = false
     var editIntent: (label: String, scope: EditScope, resetCuts: Bool)?
@@ -1040,8 +1044,12 @@ final class Workspace: ObservableObject {
     /// Transient analysis status and preview overlay state for Smart Masks, published separately from the workspace.
     let smartMaskSession = SmartMaskSession()
     @Published var cropPreset = FrameCrop.original
-    @Published var cropGuide = CropGuideOverlay(rawValue: UserDefaults.standard.string(forKey: "LuttyCropGuide") ?? "") ?? .thirds {
-        didSet { UserDefaults.standard.set(cropGuide.rawValue, forKey: "LuttyCropGuide") }
+    @Published var cropGuide = LuttySettings.shared.cropGuide {
+        didSet {
+            if LuttySettings.shared.cropGuide != cropGuide {
+                LuttySettings.shared.cropGuide = cropGuide
+            }
+        }
     }
     @Published var geometryDragging = false
     let cropRegion = CropDraft()
@@ -1179,6 +1187,13 @@ final class Workspace: ObservableObject {
     init() {
         layoutObserver = LuttySettings.shared.$layout.dropFirst().removeDuplicates()
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.objectWillChange.send() } }
+        cropGuideObserver = LuttySettings.shared.$cropGuide.dropFirst().removeDuplicates()
+            .sink { [weak self] next in
+                MainActor.assumeIsolated {
+                    guard let self, self.cropGuide != next else { return }
+                    self.cropGuide = next
+                }
+            }
         let launchedForCapture = captureLayout != nil
         placeNames.onPersist = { [weak self] dictionary in
             guard let self, !self.isCaptureSession, !launchedForCapture else { return }
@@ -1430,7 +1445,7 @@ final class Workspace: ObservableObject {
         styleThumbnailGeneration += 1
         let generation = styleThumbnailGeneration
         Task { [styleThumbnails] in await styleThumbnails.reset(to: generation) }
-        do { _ = try PreviewCache().clear(); status = "Preview cache cleared." }
+        do { _ = try PreviewCache.configured().clear(); status = "Preview cache cleared." }
         catch { status = error.localizedDescription }
     }
 

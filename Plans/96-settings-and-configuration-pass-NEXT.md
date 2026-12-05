@@ -280,7 +280,7 @@ lutty-cli settings import PATH [--dry-run]
 ## Stages
 
 1. **Audit and decisions.** Audit done (see [Constants audit](#constants-audit)); the owner decisions listed there are open.
-2. **Registry, migration and CLI.**
+2. **Registry, migration and CLI.** Done (Wave 1C): typed `SettingsRegistry` and overrides-only v2 `SettingsStore` in `Sources/LuttyCore/Settings/` (35 descriptors covering existing `LuttySettings` fields, bridged standalone `UserDefaults` keys, and unambiguous Stage 2 defaults), one-time non-destructive `SettingsMigration`, `LuttySettings` & App/CLI consumer wiring, 6 `settings` CLI commands (`list`, `get`, `set`, `reset`, `export`, `import`), and `SettingsRegistryTests` closing-pass completeness/render-parity checks. All 10 owner decisions remain open as additive descriptors for Stages 3–4.
 3. **Generated Settings screen** with sections, search and resets.
 4. **Adoption** across features.
 5. **Privacy section, export and import, generated reference.**

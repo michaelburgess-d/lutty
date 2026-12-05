@@ -64,33 +64,27 @@ enum EnhancePreferences {
     static let stillKey = "LuttyEnhanceStepsStill"
     static let videoKey = "LuttyEnhanceStepsVideo"
     static func key(video: Bool) -> String { video ? videoKey : stillKey }
-    private static let framingOptInKey = "LuttyEnhanceFramingOptIn"
 
     /// Until the user chooses, the core defaults: Level & Frame, which crops, is opt-in.
     static func steps(video: Bool, stored: String? = nil) -> [EnhanceStep] {
         let offered = EnhanceStep.offered(video: video)
-        guard let raw = stored ?? UserDefaults.standard.string(forKey: key(video: video)) else {
-            return offered.filter(EnhanceStep.defaultSteps.contains)
+        if let raw = stored {
+            let chosen = Set(raw.split(separator: ",").compactMap { EnhanceStep(rawValue: String($0)) })
+            return offered.filter(chosen.contains)
         }
-        let chosen = Set(raw.split(separator: ",").compactMap { EnhanceStep(rawValue: String($0)) })
+        let registryKey = video ? "editing.enhance.videoSteps" : "editing.enhance.stillSteps"
+        let chosen = Set(SettingsStore.shared.stringList(for: registryKey).compactMap(EnhanceStep.init(rawValue:)))
         return offered.filter(chosen.contains)
     }
 
-    /// Level & Frame became opt-in on 2026-12-04. Choices saved before then, when it was ticked by default, lose it
-    /// once; ticking it again afterwards keeps it.
-    static func migrateFramingOptIn(_ defaults: UserDefaults = .standard) {
-        guard !defaults.bool(forKey: framingOptInKey) else { return }
-        defaults.set(true, forKey: framingOptInKey)
-        for video in [false, true] {
-            guard let raw = defaults.string(forKey: key(video: video)) else { continue }
-            let chosen = Set(raw.split(separator: ",").compactMap { EnhanceStep(rawValue: String($0)) })
-            defaults.set(encode(chosen.subtracting([.frame])), forKey: key(video: video))
-        }
-    }
-
     /// Clears the saved choices, so both kinds of media run the defaults again.
+    @MainActor
     static func reset(_ defaults: UserDefaults = .standard) {
-        for video in [false, true] { defaults.removeObject(forKey: key(video: video)) }
+        if defaults === UserDefaults.standard {
+            LuttySettings.shared.resetEnhanceSteps()
+        } else {
+            for video in [false, true] { defaults.removeObject(forKey: key(video: video)) }
+        }
     }
 
     static func encode(_ steps: Set<EnhanceStep>) -> String {

@@ -159,7 +159,7 @@ struct TimelineEditor: View {
     /// Freeze holds the frame under the playhead, never the selection.
     @ViewBuilder private var freezeItems: some View {
         let reason = workspace.freezeUnavailableReason
-        let length = Workspace.holdTitle(Workspace.defaultFreezeSeconds)
+        let length = Workspace.holdTitle(LuttySettings.shared.freezeFrameDefaultSeconds)
         let key = LuttySettings.shared.shortcuts.bindings(for: .freezeFrame).first.map { " (\($0.display))" } ?? ""
         Button("Insert \(length) Freeze Frame at Playhead") { workspace.insertFreezeFrame() }
             .disabled(reason != nil)

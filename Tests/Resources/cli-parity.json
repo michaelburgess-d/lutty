@@ -5732,6 +5732,36 @@
       "id": "composite layouts",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "settings list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "settings get",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "settings set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "settings reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "settings export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "settings import",
+      "inCapabilities": true,
+      "inCLIdoc": true
     }
   ]
 }

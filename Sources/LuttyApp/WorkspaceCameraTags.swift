@@ -62,13 +62,10 @@ extension Workspace {
 /// frames (`ViewerSurface.viewingTransformKey`). A display preference like the viewer surface, so it is not an edit:
 /// no undo step, Automation record or saved decision. The viewer redraws when the default changes.
 struct ViewingTransformMenu: View {
-    @AppStorage(ViewerSurface.viewingTransformKey) private var setting = ViewingTransform.standard.rawValue
+    @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
-        Picker("SDR Viewing", selection: Binding(
-            get: { ViewingTransform(rawValue: setting.lowercased()) ?? .standard },
-            set: { setting = $0.rawValue }
-        )) {
+        Picker("SDR Viewing", selection: $settings.sdrViewingTransform) {
             ForEach(ViewingTransform.allCases) { transform in
                 Text(transform.title).tag(transform)
             }

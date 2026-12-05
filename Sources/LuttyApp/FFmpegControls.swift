@@ -35,6 +35,12 @@ struct FFmpegControls: View {
             paths.ffmpeg = settings.ffmpegPath ?? ""
             paths.ffprobe = settings.ffprobePath ?? ""
         }
+        .onChange(of: settings.ffmpegPath) { _, next in
+            paths.ffmpeg = next ?? ""
+        }
+        .onChange(of: settings.ffprobePath) { _, next in
+            paths.ffprobe = next ?? ""
+        }
         HStack {
             LuttyIconButton(title: "Apply Paths", systemImage: "checkmark", showsTitle: true, action: save)
             LuttyIconButton(title: "Use Automatic", systemImage: "arrow.counterclockwise",

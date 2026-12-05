@@ -489,8 +489,7 @@ struct LuttySettingsPanel: View {
             }
             Toggle("Tab Artwork", isOn: $settings.showArt)
             LuttyIconButton(title: "Restore Appearance Defaults", systemImage: "arrow.counterclockwise", showsTitle: true) {
-                settings.appearance = .nearBlack
-                settings.showArt = true
+                settings.resetAppearance()
             }
         }
     }
@@ -592,7 +591,7 @@ struct LuttySettingsPanel: View {
                     .optionTooltip("Tooltip Preview", detail: "This uses the current timing and appearance.")
                 Spacer(minLength: 0)
                 LuttyIconButton(title: "Restore Tooltip Defaults", systemImage: "arrow.counterclockwise") {
-                    settings.tooltips = TooltipPreferences()
+                    settings.resetTooltips()
                 }
             }
         }
