@@ -2,7 +2,7 @@ import LuttyCore
 import SwiftUI
 
 /// Picture › Retouch. Expanding the section enters Retouch in the viewer, as opening Picture enters crop
-/// editing; collapsing it, Done or Return leaves Retouch and keeps the spots.
+/// editing; collapsing it, Done or Return leaves Retouch and keeps every committed spot and stroke.
 struct RetouchControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: RetouchSession
@@ -13,13 +13,99 @@ struct RetouchControls: View {
         @Published var showsUnavailable = false
     }
 
+    /// The 9 primary palette tiles; `.detail` expands the 4-way Detail sub-mode picker (`Smooth`, `Sharpen`, `Blur`, `Clarity`).
+    private enum ToolPaletteItem: String, CaseIterable, Identifiable {
+        case spotHeal, heal, clone, patch, dodge, burn, sponge, detail, redEye
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .spotHeal: "Spot Heal"
+            case .heal: "Heal"
+            case .clone: "Clone"
+            case .patch: "Patch"
+            case .dodge: "Dodge"
+            case .burn: "Burn"
+            case .sponge: "Sponge"
+            case .detail: "Detail"
+            case .redEye: "Red-Eye"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .spotHeal: "sparkles"
+            case .heal: "bandage"
+            case .clone: "square.on.square"
+            case .patch: "lasso"
+            case .dodge: "sun.max"
+            case .burn: "moon"
+            case .sponge: "drop.halffull"
+            case .detail: "wand.and.stars"
+            case .redEye: "eye"
+            }
+        }
+
+        var tooltip: String {
+            switch self {
+            case .spotHeal: "Auto-sample nearby texture along clicks or strokes to remove dust, blemishes, and wires."
+            case .heal: "Option-click or Right-click to pick a donor source, then drag to blend donor texture with destination tone."
+            case .clone: "Option-click or Right-click to pick a donor source, then drag to copy exact pixels."
+            case .patch: "Draw a freehand loop around a distraction, then drag onto a clean area to heal seamlessly."
+            case .dodge: "Brighten local exposure along brush strokes in Shadows, Midtones, or Highlights."
+            case .burn: "Deepen local exposure along brush strokes in Shadows, Midtones, or Highlights."
+            case .sponge: "Boost or reduce local colour saturation with skin-tone protection."
+            case .detail: "Local Smooth (skin), Sharpen, Blur, or Clarity micro-contrast brush."
+            case .redEye: "Neutralise and darken crimson red-eye pupils while leaving skin untouched."
+            }
+        }
+
+        func matches(_ tool: RetouchToolKind) -> Bool {
+            switch self {
+            case .spotHeal: tool == .spotHeal
+            case .heal: tool == .heal
+            case .clone: tool == .clone
+            case .patch: tool == .patch
+            case .dodge: tool == .dodge
+            case .burn: tool == .burn
+            case .sponge: tool == .sponge
+            case .detail: RetouchBrush.detailTools.contains(tool)
+            case .redEye: tool == .redEye
+            }
+        }
+
+        func resolvedTool(detailFallback: RetouchToolKind) -> RetouchToolKind {
+            switch self {
+            case .spotHeal: .spotHeal
+            case .heal: .heal
+            case .clone: .clone
+            case .patch: .patch
+            case .dodge: .dodge
+            case .burn: .burn
+            case .sponge: .sponge
+            case .detail: RetouchBrush.detailTools.contains(detailFallback) ? detailFallback : .smooth
+            case .redEye: .redEye
+            }
+        }
+    }
+
     init(workspace: Workspace) {
         self.workspace = workspace
         _session = ObservedObject(wrappedValue: workspace.retouchSession)
     }
 
+    private var totalEditCount: Int {
+        workspace.grade.retouch.count + workspace.grade.retouchOperations.count
+    }
+
+    private var sectionDetail: String? {
+        guard totalEditCount > 0 else { return nil }
+        return "\(totalEditCount)"
+    }
+
     var body: some View {
-        LuttyDisclosure("Retouch", id: "picture.retouch", systemImage: "bandage", expanded: Binding(
+        LuttyDisclosure("Retouch", id: "picture.retouch", systemImage: "bandage", detail: sectionDetail, expanded: Binding(
             get: { workspace.retouchEditing || disclosure.showsUnavailable },
             set: { open in
                 if open {
@@ -33,12 +119,13 @@ struct RetouchControls: View {
             if workspace.retouchEditing {
                 editor
             } else {
-                Text(workspace.retouchUnavailableReason ?? "Open Retouch to remove spots.")
+                Text(workspace.retouchUnavailableReason ?? "Open Retouch to heal spots, clone, dodge, burn, or patch.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .paletteTarget(.retouch)
         .onChange(of: workspace.selection) { _, _ in disclosure.showsUnavailable = false }
     }
 
@@ -46,75 +133,513 @@ struct RetouchControls: View {
 
     @ViewBuilder
     private var editor: some View {
+        guidanceHeader
+        toolPalette
+        if workspace.retouchBrush.isDetailTool {
+            detailSubModePicker
+        }
+        toolOptions
+        if workspace.retouchBrush.tool == .heal || workspace.retouchBrush.tool == .clone {
+            sourceTransformGroup
+        }
+        findDustSection
+        Toggle("Show Overlays", isOn: $workspace.showRetouchSpots)
+            .font(LuttyTheme.secondaryFont)
+            .optionTooltip("Show Overlays", detail: "Hide stroke paths, spot circles, and donor guides to judge the result.")
+        if workspace.selectedRetouchSpotValue != nil {
+            legacySpotActions
+        }
+        unifiedLayerList
+        footerRow
+    }
+
+    private var guidanceHeader: some View {
         HStack(spacing: 6) {
-            Text(session.searching ? "Finding a source…" : "Click a spot on the picture to remove it.")
+            Text(contextualHint)
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            if session.searching {
-                ProgressView().controlSize(.small).accessibilityLabel("Finding a source")
-            }
-        }
-
-        modePicker
-        retouchSlider("Size", value: diameter, range: RetouchBrush.diameterRange, step: 0.001,
-                      readout: workspace.retouchBrush.diameter.formatted(.percent.precision(.fractionLength(1))),
-                      resetTo: RetouchBrush.defaultDiameter, label: "Resize Retouch Spot",
-                      detail: "Diameter as a share of the picture's long edge. Scroll over the picture to change the brush size.")
-        retouchSlider("Feather", value: setting(\.feather), range: 0...1, step: 0.01,
-                      readout: workspace.retouchBrush.feather.formatted(.percent.precision(.fractionLength(0))),
-                      resetTo: 0.4, label: "Change Retouch Feather", detail: "Softness of the spot's edge.")
-        retouchSlider("Opacity", value: setting(\.opacity), range: 0...1, step: 0.01,
-                      readout: workspace.retouchBrush.opacity.formatted(.percent.precision(.fractionLength(0))),
-                      resetTo: 1, label: "Change Retouch Opacity", detail: "How strongly the fill replaces the spot.")
-
-        Toggle("Show Spots", isOn: $workspace.showRetouchSpots)
-            .font(LuttyTheme.secondaryFont)
-            .optionTooltip("Show Spots", detail: "Hide the circles to judge the result.")
-
-        selectionActions
-        spotList
-
-        HStack(spacing: 6) {
-            Spacer(minLength: 0)
-            LuttyIconButton(title: "Done", systemImage: "checkmark",
-                            detail: "Leave Retouch and keep the spots. Return also finishes when the viewer has focus.",
-                            prominent: true, showsTitle: true) {
-                workspace.endRetouch(resumeCrop: true)
+            if session.searching || session.searchingDust {
+                ProgressView().controlSize(.small).accessibilityLabel(session.searchingDust ? "Scanning for dust" : "Finding a source")
             }
         }
     }
 
-    private var modePicker: some View {
-        HStack(spacing: 6) {
-            ForEach([RetouchSpot.Mode.heal, .clone], id: \.self) { mode in
-                let selected = workspace.retouchBrush.mode == mode
+    private var contextualHint: String {
+        if session.searchingDust { return "Scanning for sensor dust…" }
+        if session.searching { return "Finding a source…" }
+        if session.temporaryCompareActive { return "Comparing original before retouch (press \\ to return)." }
+        switch workspace.retouchBrush.tool {
+        case .spotHeal:
+            return "Click or drag across spots, dust, or wires to auto-heal."
+        case .heal, .clone:
+            if session.activeDonorSource == nil {
+                return "Option-click or Right-click to pick a donor source, then drag."
+            }
+            return "Drag to paint. Option-click or Right-click to re-sample source."
+        case .patch:
+            return session.pointerState.activePatchContour == nil
+                ? "Draw a freehand loop around the area to repair."
+                : "Drag the loop onto a clean area, then release to apply."
+        case .dodge:
+            return "Drag across areas to lift local exposure."
+        case .burn:
+            return "Drag across areas to deepen local exposure."
+        case .sponge:
+            return workspace.retouchBrush.polarity == .saturate
+                ? "Drag to boost local saturation."
+                : "Drag to reduce local saturation."
+        case .smooth, .sharpen, .blur, .clarity:
+            return "Drag to paint local \(workspace.retouchBrush.tool.title.lowercased())."
+        case .redEye:
+            return "Click or dab over crimson red-eye pupils."
+        }
+    }
+
+    // MARK: 12-Tool Selector Palette
+
+    private var toolPalette: some View {
+        let activeTool = workspace.retouchBrush.tool
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 5)], spacing: 5) {
+            ForEach(ToolPaletteItem.allCases) { item in
+                let selected = item.matches(activeTool)
+                let targetTool = item.resolvedTool(detailFallback: workspace.retouchBrush.detailTool)
                 Button {
-                    guard workspace.retouchBrush.mode != mode else { return }
-                    workspace.retouchBrush.mode = mode
-                    workspace.commitRetouchBrushToSelection("Change Retouch Mode")
+                    workspace.selectRetouchTool(targetTool)
                 } label: {
-                    Label(mode == .heal ? "Heal" : "Clone", systemImage: mode == .heal ? "bandage" : "square.on.square")
+                    VStack(spacing: 3) {
+                        Image(systemName: item.systemImage)
+                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        Text(item == .detail && selected ? activeTool.title : item.title)
+                            .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                    }
+                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .padding(.horizontal, 4)
+                    .background { LuttyTheme.optionSurface(selected: selected) }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item == .detail ? "Detail brush, \(targetTool.title)" : item.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .optionTooltip(item.title, detail: item.tooltip)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Retouch tools")
+    }
+
+    private var detailSubModePicker: some View {
+        HStack(spacing: 4) {
+            ForEach(RetouchBrush.detailTools, id: \.self) { sub in
+                let selected = workspace.retouchBrush.tool == sub
+                Button {
+                    workspace.selectRetouchTool(sub)
+                } label: {
+                    Text(sub.title)
                         .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
                         .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 26)
                         .background { LuttyTheme.optionSurface(selected: selected) }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Detail mode: \(sub.title)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .optionTooltip(mode == .heal ? "Heal" : "Clone", detail: mode == .heal
-                    ? "Copy texture from the source and match tone and colour to the spot's surroundings."
-                    : "Copy the source exactly.")
+                .optionTooltip(sub.title, detail: detailSubModeTooltip(sub))
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Retouch mode")
+        .accessibilityLabel("Detail brush sub-mode")
     }
 
+    private func detailSubModeTooltip(_ tool: RetouchToolKind) -> String {
+        switch tool {
+        case .smooth: "Edge-preserving frequency smoothing for natural skin texture."
+        case .sharpen: "Enhance fine edge detail in eyes, hair, and textures."
+        case .blur: "Soften distracting background details locally."
+        case .clarity: "Boost midtone micro-contrast and structure locally."
+        default: ""
+        }
+    }
+
+    // MARK: Contextual Tool Options
+
     @ViewBuilder
-    private var selectionActions: some View {
+    private var toolOptions: some View {
+        let tool = workspace.retouchBrush.tool
+        let isLegacy = workspace.selectedRetouchSpotValue != nil
+
+        if tool != .patch {
+            retouchSlider(
+                "Size",
+                value: diameter,
+                range: isLegacy ? RetouchBrush.spotDiameterRange : RetouchBrush.diameterRange,
+                step: 0.001,
+                readout: workspace.retouchBrush.diameter.formatted(.percent.precision(.fractionLength(1))),
+                resetTo: RetouchBrush.defaultDiameter,
+                label: "Resize Retouch Brush",
+                detail: "Brush diameter as a share of the long edge. Press [ or ] or scroll over the picture."
+            )
+            retouchSlider(
+                "Hardness",
+                value: setting(\.hardness),
+                range: 0...1,
+                step: 0.01,
+                readout: workspace.retouchBrush.hardness.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.6,
+                label: "Change Retouch Hardness",
+                detail: "Edge crispness (inverse of feather). Press ⇧[ or ⇧] to step by 5%."
+            )
+        } else {
+            LuttyPicker(
+                "Patch Mode",
+                selection: binding(\.patchMode),
+                choices: RetouchPatchMode.allCases.map { .init($0, $0.title) }
+            )
+            .optionTooltip("Patch Mode", detail: "Source → Destination draws around the flaw and drags to clean texture; Destination → Source copies the drawn region elsewhere.")
+            retouchSlider(
+                "Feather",
+                value: setting(\.patchFeather),
+                range: 0...1,
+                step: 0.01,
+                readout: workspace.retouchBrush.patchFeather.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.15,
+                label: "Change Patch Feather",
+                detail: "Edge softness around the closed patch contour."
+            )
+        }
+
+        retouchSlider(
+            "Opacity",
+            value: setting(\.opacity),
+            range: 0.01...1,
+            step: 0.01,
+            readout: workspace.retouchBrush.opacity.formatted(.percent.precision(.fractionLength(0))),
+            resetTo: 1.0,
+            label: "Change Retouch Opacity",
+            detail: "Overall strength of the edit. Press 1–9 or 0 while the canvas has focus to set 10%–100%."
+        )
+
+        if tool != .patch && tool != .redEye {
+            retouchSlider(
+                "Flow",
+                value: setting(\.flow),
+                range: 0.05...1,
+                step: 0.01,
+                readout: workspace.retouchBrush.flow.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 1.0,
+                label: "Change Retouch Flow",
+                detail: "Per-dab build-up along a continuous stroke."
+            )
+            retouchSlider(
+                "Spacing",
+                value: setting(\.spacing),
+                range: RetouchStroke.spacingRange,
+                step: 0.01,
+                readout: workspace.retouchBrush.spacing.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.15,
+                label: "Change Brush Spacing",
+                detail: "Distance between consecutive dabs as a fraction of brush radius."
+            )
+        }
+
+        if tool == .spotHeal || tool == .heal {
+            LuttyPicker(
+                "Blend Mode",
+                selection: binding(\.blendMode),
+                choices: RetouchBlendMode.allCases.map { .init($0, $0.title) }
+            )
+            .optionTooltip("Blend Mode", detail: "Normal blends smoothly across the edge; Replace holds crisp high-frequency texture near borders.")
+        }
+
+        if tool == .heal || tool == .clone {
+            HStack(spacing: 8) {
+                Toggle("Aligned", isOn: Binding(
+                    get: { workspace.retouchBrush.aligned },
+                    set: { next in
+                        workspace.retouchBrush.aligned = next
+                        session.syncBrush(workspace.retouchBrush)
+                    }
+                ))
+                .font(LuttyTheme.secondaryFont)
+                .optionTooltip("Aligned Sampling", detail: "Keep the picked source-to-destination offset locked across strokes. Turn off to reset to the picked point on every new stroke.", action: .toggleRetouchAligned)
+                Spacer(minLength: 4)
+                if session.activeDonorSource != nil {
+                    Button("Reset") { workspace.resetRetouchDonorAlignment() }
+                        .font(LuttyTheme.secondaryFont)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(LuttyTheme.accent)
+                        .optionTooltip("Reset Alignment", detail: "Unlock the aligned offset while keeping the picked donor source.")
+                }
+            }
+        }
+
+        if tool.requiresManualDonor {
+            Toggle("Show Source Overlay", isOn: $session.showSourceOverlay)
+                .font(LuttyTheme.secondaryFont)
+                .optionTooltip("Show Source Overlay", detail: "Preview aligned donor texture inside the brush circle before clicking.")
+            if session.showSourceOverlay {
+                VStack(alignment: .leading, spacing: 2) {
+                    LuttySliderHeader(
+                        title: "Overlay Opacity",
+                        value: session.sourceOverlayOpacity.formatted(.percent.precision(.fractionLength(0)))
+                    )
+                    Slider(value: $session.sourceOverlayOpacity, in: 0.1...1.0, step: 0.05) {
+                        Text("Source Overlay Opacity")
+                    }
+                    .labelsHidden()
+                    .sliderReset("Source Overlay Opacity", value: $session.sourceOverlayOpacity, to: 0.65)
+                }
+                .optionTooltip("Overlay Opacity", detail: "Opacity of the live donor texture preview inside the cursor ring.")
+            }
+        }
+
+        if tool == .dodge || tool == .burn {
+            LuttyPicker(
+                "Range",
+                selection: binding(\.toneRange),
+                choices: RetouchToneRange.allCases.map { .init($0, $0.title) }
+            )
+            .optionTooltip("Tone Range", detail: "Target Shadows, Midtones, or Highlights selectively.")
+            retouchSlider(
+                "Exposure",
+                value: setting(\.strength),
+                range: 0.01...1,
+                step: 0.01,
+                readout: workspace.retouchBrush.strength.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.35,
+                label: "Change Dodge/Burn Exposure",
+                detail: "Intensity of the local exposure lift or burn."
+            )
+            Toggle("Protect Tones", isOn: binding(\.protectTones))
+                .font(LuttyTheme.secondaryFont)
+                .optionTooltip("Protect Tones", detail: "Preserve hue and highlight headroom while dodging or burning.")
+        }
+
+        if tool == .sponge {
+            LuttyPicker(
+                "Mode",
+                selection: binding(\.polarity),
+                choices: RetouchSpongePolarity.allCases.map { .init($0, $0.title) }
+            )
+            .optionTooltip("Sponge Mode", detail: "Saturate boosts local chroma with skin-tone protection; Desaturate reduces colour.")
+            retouchSlider(
+                "Strength",
+                value: setting(\.strength),
+                range: 0.01...1,
+                step: 0.01,
+                readout: workspace.retouchBrush.strength.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.5,
+                label: "Change Sponge Strength",
+                detail: "How strongly the Sponge brush shifts saturation."
+            )
+        }
+
+        if workspace.retouchBrush.isDetailTool || tool == .redEye {
+            retouchSlider(
+                tool == .redEye ? "Darken Amount" : "Strength",
+                value: setting(\.strength),
+                range: 0.01...1,
+                step: 0.01,
+                readout: workspace.retouchBrush.strength.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.5,
+                label: tool == .redEye ? "Change Red-Eye Darken Amount" : "Change Detail Strength",
+                detail: tool == .redEye ? "How deeply crimson pupils are neutralised and darkened." : "Intensity of the local detail effect."
+            )
+        }
+    }
+
+    // MARK: Collapsible Source Transform Group (Registered in LuttySectionRegistry)
+
+    private var sourceTransformGroup: some View {
+        let transform = workspace.retouchBrush.sourceTransform
+        let detail = transform.isIdentity ? nil : "Adjusted"
+        return LuttyDisclosure("Source Transform", id: "picture.retouch.sourceTransform", detail: detail, level: .group) {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    LuttySliderHeader(
+                        title: "Scale",
+                        value: transform.scale.formatted(.percent.precision(.fractionLength(0)))
+                    )
+                    Slider(value: Binding(
+                        get: { workspace.retouchBrush.sourceTransform.scale },
+                        set: { value in
+                            workspace.retouchBrush.sourceTransform.scale = value
+                            session.syncBrush(workspace.retouchBrush)
+                            session.clearSourceOverlayPreview()
+                            session.revision &+= 1
+                        }
+                    ), in: RetouchBrush.sourceScaleRange, step: 0.01) {
+                        Text("Source Scale")
+                    }
+                    .labelsHidden()
+                    .sliderReset("Source Scale", value: Binding(
+                        get: { workspace.retouchBrush.sourceTransform.scale },
+                        set: { value in
+                            workspace.retouchBrush.sourceTransform.scale = value
+                            session.syncBrush(workspace.retouchBrush)
+                            session.clearSourceOverlayPreview()
+                            session.revision &+= 1
+                        }
+                    ), to: 1.0)
+                }
+                .optionTooltip("Source Scale", detail: "Scale sampled donor texture (80%–125%) for perspective or symmetry cloning.")
+
+                VStack(alignment: .leading, spacing: 2) {
+                    LuttySliderHeader(
+                        title: "Rotation",
+                        value: String(format: "%.0f°", transform.rotationDegrees)
+                    )
+                    Slider(value: Binding(
+                        get: { workspace.retouchBrush.sourceTransform.rotationDegrees },
+                        set: { value in
+                            workspace.retouchBrush.sourceTransform.rotationDegrees = value
+                            session.syncBrush(workspace.retouchBrush)
+                            session.clearSourceOverlayPreview()
+                            session.revision &+= 1
+                        }
+                    ), in: RetouchSourceTransform.rotationRange, step: 1) {
+                        Text("Source Rotation")
+                    }
+                    .labelsHidden()
+                    .sliderReset("Source Rotation", value: Binding(
+                        get: { workspace.retouchBrush.sourceTransform.rotationDegrees },
+                        set: { value in
+                            workspace.retouchBrush.sourceTransform.rotationDegrees = value
+                            session.syncBrush(workspace.retouchBrush)
+                            session.clearSourceOverlayPreview()
+                            session.revision &+= 1
+                        }
+                    ), to: 0.0)
+                }
+                .optionTooltip("Source Rotation", detail: "Rotate sampled donor texture (-180° to +180°).")
+
+                HStack(spacing: 6) {
+                    Toggle("Flip H", isOn: Binding(
+                        get: { workspace.retouchBrush.sourceTransform.flipHorizontal },
+                        set: { value in
+                            workspace.retouchBrush.sourceTransform.flipHorizontal = value
+                            session.syncBrush(workspace.retouchBrush)
+                            session.clearSourceOverlayPreview()
+                            session.revision &+= 1
+                        }
+                    ))
+                    .optionTooltip("Flip Horizontal", detail: "Mirror sampled donor texture left to right.")
+                    Toggle("Flip V", isOn: Binding(
+                        get: { workspace.retouchBrush.sourceTransform.flipVertical },
+                        set: { value in
+                            workspace.retouchBrush.sourceTransform.flipVertical = value
+                            session.syncBrush(workspace.retouchBrush)
+                            session.clearSourceOverlayPreview()
+                            session.revision &+= 1
+                        }
+                    ))
+                    .optionTooltip("Flip Vertical", detail: "Mirror sampled donor texture top to bottom.")
+                    Spacer(minLength: 0)
+                    LuttyIconButton(
+                        title: "Reset Source Transform",
+                        systemImage: "arrow.counterclockwise",
+                        detail: "Reset scale, rotation, and flips to identity."
+                    ) {
+                        workspace.resetRetouchSourceTransform()
+                    }
+                    .disabled(transform.isIdentity)
+                }
+                .font(LuttyTheme.secondaryFont)
+            }
+            .padding(.leading, 14)
+        }
+    }
+
+    // MARK: Find Dust
+
+    private var findDustSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                LuttyIconButton(
+                    title: "Find Dust",
+                    systemImage: "sparkle.magnifyingglass",
+                    detail: "Scan flat skies and studio tones for sensor dust specks.",
+                    shortcut: .retouchFindDust,
+                    showsTitle: true
+                ) {
+                    workspace.runFindDust()
+                }
+                .disabled(session.searchingDust)
+                Spacer(minLength: 0)
+                if !session.dustCandidates.isEmpty {
+                    Button("Accept All") { workspace.acceptAllDustCandidates() }
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(LuttyTheme.accent)
+                        .optionTooltip("Accept All Dust Spots", detail: "Heal every detected dust candidate in one undoable step.")
+                    Button("Dismiss") { workspace.dismissAllDustCandidates() }
+                        .font(LuttyTheme.secondaryFont)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                LuttySliderHeader(
+                    title: "Dust Sensitivity",
+                    value: workspace.retouchBrush.dustSensitivity.formatted(.percent.precision(.fractionLength(0)))
+                )
+                Slider(value: Binding(
+                    get: { workspace.retouchBrush.dustSensitivity },
+                    set: { workspace.retouchBrush.dustSensitivity = $0 }
+                ), in: 0...1, step: 0.05) {
+                    Text("Dust Sensitivity")
+                }
+                .labelsHidden()
+                .sliderReset("Dust Sensitivity", value: Binding(
+                    get: { workspace.retouchBrush.dustSensitivity },
+                    set: { workspace.retouchBrush.dustSensitivity = $0 }
+                ), to: 0.5)
+            }
+            .optionTooltip("Dust Sensitivity", detail: "Higher sensitivity flags fainter sensor specks on smooth regions.")
+
+            if !session.dustCandidates.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(session.dustCandidates.count) dust \(session.dustCandidates.count == 1 ? "candidate" : "candidates")")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                    ForEach(Array(session.dustCandidates.prefix(12).enumerated()), id: \.element.id) { index, candidate in
+                        HStack(spacing: 6) {
+                            Text("Dust \(index + 1)")
+                                .font(LuttyTheme.secondaryFont)
+                            Text(candidate.confidence.formatted(.percent.precision(.fractionLength(0))))
+                                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                                .foregroundStyle(LuttyTheme.secondary)
+                            Spacer(minLength: 0)
+                            LuttyIconButton(title: "Accept Dust \(index + 1)", systemImage: "checkmark", prominent: true) {
+                                workspace.acceptDustCandidate(candidate.id)
+                            }
+                            LuttyIconButton(title: "Dismiss Dust \(index + 1)", systemImage: "xmark") {
+                                workspace.dismissDustCandidate(candidate.id)
+                            }
+                        }
+                    }
+                    if session.dustCandidates.count > 12 {
+                        Text("+ \(session.dustCandidates.count - 12) more on canvas")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Legacy Spot Actions
+
+    @ViewBuilder
+    private var legacySpotActions: some View {
         let selected = workspace.selectedRetouchSpotValue
         HStack(spacing: 6) {
             LuttyIconButton(title: "Next Source", systemImage: "arrow.triangle.2.circlepath",
@@ -132,29 +657,199 @@ struct RetouchControls: View {
         }
     }
 
+    // MARK: Unified Spots + Operations Layer List
+
     @ViewBuilder
-    private var spotList: some View {
+    private var unifiedLayerList: some View {
+        let operations = workspace.grade.retouchOperations
         let spots = workspace.grade.retouch
-        if !spots.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
+        if !operations.isEmpty || !spots.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Spots")
+                    Text("Retouch Layers (\(operations.count + spots.count))")
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.secondary)
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button("Clear All") { workspace.clearRetouchSpots() }
+                    Button("Clear All") { workspace.clearAllRetouch() }
                         .font(LuttyTheme.secondaryFont)
                         .buttonStyle(.plain)
                         .foregroundStyle(LuttyTheme.accent)
-                        .accessibilityLabel("Clear all spots")
+                        .accessibilityLabel("Clear all retouch edits")
                 }
+
+                ForEach(Array(operations.enumerated()), id: \.element.id) { index, operation in
+                    operationRow(
+                        operation,
+                        index: index,
+                        total: operations.count,
+                        selected: operation.id == workspace.selectedRetouchOperation
+                    )
+                }
+
                 ForEach(Array(spots.enumerated()), id: \.element.id) { index, spot in
                     spotRow(spot, number: index + 1, selected: spot.id == workspace.selectedRetouchSpot)
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Retouch spots")
+            .accessibilityLabel("Retouch layers")
+        }
+    }
+
+    private func operationRow(_ operation: RetouchOperation, index: Int, total: Int, selected: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Button {
+                    workspace.toggleRetouchOperationVisibility(operation.id)
+                } label: {
+                    Image(systemName: operation.visible ? "eye" : "eye.slash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(operation.visible ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(operation.visible ? "Hide \(operation.tool.title)" : "Show \(operation.tool.title)")
+                .optionTooltip(operation.visible ? "Hide Edit" : "Show Edit", detail: "Toggle visibility of this retouch edit.")
+
+                Button {
+                    workspace.selectRetouchOperation(selected ? nil : operation.id)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("\(index + 1). \(operation.tool.title)")
+                            .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        Text(operation.opacity.formatted(.percent.precision(.fractionLength(0))))
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 26)
+                    .background { LuttyTheme.optionSurface(selected: selected) }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(operation.tool.title) \(index + 1), \(operation.opacity.formatted(.percent.precision(.fractionLength(0))))")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+
+                Button {
+                    workspace.moveRetouchOperation(operation.id, by: -1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 20, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(index == 0)
+                .accessibilityLabel("Move Up")
+
+                Button {
+                    workspace.moveRetouchOperation(operation.id, by: 1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 20, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(index >= total - 1)
+                .accessibilityLabel("Move Down")
+
+                LuttyIconButton(title: "Delete \(operation.tool.title)", systemImage: "xmark", role: .destructive) {
+                    workspace.deleteRetouchOperation(operation.id)
+                }
+            }
+
+            if selected {
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        LuttySliderHeader(
+                            title: "Layer Opacity",
+                            value: operation.opacity.formatted(.percent.precision(.fractionLength(0)))
+                        )
+                        Slider(value: Binding(
+                            get: { operation.opacity },
+                            set: { workspace.setRetouchOperationOpacity(operation.id, opacity: $0) }
+                        ), in: 0...1, step: 0.01, label: { Text("Layer Opacity") }, onEditingChanged: { editing in
+                            workspace.sliderEditing(editing)
+                        })
+                        .labelsHidden()
+                    }
+
+                    if workspace.isVideo && workspace.duration > 0 {
+                        timedVideoRangeControls(for: operation)
+                    }
+                }
+                .padding(.leading, 22)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func timedVideoRangeControls(for operation: RetouchOperation) -> some View {
+        let dur = max(0.1, workspace.duration)
+        let startVal = operation.start ?? 0
+        let endVal = operation.end ?? dur
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text("Video Range")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+                Spacer(minLength: 0)
+                if operation.isTimed {
+                    Button("Full Clip") {
+                        workspace.setRetouchOperationTimeRange(operation.id, start: nil, end: nil, coalesce: false)
+                    }
+                    .font(LuttyTheme.secondaryFont)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(LuttyTheme.accent)
+                } else {
+                    Button("Use Playhead") {
+                        let start = min(max(0, workspace.playhead), max(0, dur - 0.1))
+                        let end = min(dur, start + min(3.0, max(0.25, dur - start)))
+                        workspace.setRetouchOperationTimeRange(operation.id, start: start, end: end, coalesce: false)
+                    }
+                    .font(LuttyTheme.secondaryFont)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(LuttyTheme.accent)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                LuttySliderHeader(
+                    title: "Start",
+                    value: operation.start.map { String(format: "%.2fs", $0) } ?? "0.00s (Start)"
+                )
+                Slider(value: Binding(
+                    get: { min(startVal, max(0, endVal - 0.05)) },
+                    set: { newStart in
+                        let clampedEnd = max(newStart + 0.05, endVal)
+                        workspace.setRetouchOperationTimeRange(operation.id, start: newStart, end: operation.end == nil ? nil : clampedEnd)
+                    }
+                ), in: 0...max(0.05, dur - 0.05), step: 0.05, label: { Text("Retouch Start Time") }, onEditingChanged: { editing in
+                    workspace.sliderEditing(editing)
+                })
+                .labelsHidden()
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                LuttySliderHeader(
+                    title: "End",
+                    value: operation.end.map { String(format: "%.2fs", $0) } ?? String(format: "%.2fs (End)", dur)
+                )
+                Slider(value: Binding(
+                    get: { max(endVal, startVal + 0.05) },
+                    set: { newEnd in
+                        let clampedStart = min(startVal, max(0, newEnd - 0.05))
+                        workspace.setRetouchOperationTimeRange(operation.id, start: operation.start == nil ? nil : clampedStart, end: newEnd)
+                    }
+                ), in: min(dur, 0.05)...dur, step: 0.05, label: { Text("Retouch End Time") }, onEditingChanged: { editing in
+                    workspace.sliderEditing(editing)
+                })
+                .labelsHidden()
+            }
         }
     }
 
@@ -186,18 +881,62 @@ struct RetouchControls: View {
         }
     }
 
-    // MARK: Settings
+    private var footerRow: some View {
+        let zoomText = workspace.zoom.formatted(.percent.precision(.fractionLength(0)))
+        let sizeText = workspace.retouchBrush.diameter.formatted(.percent.precision(.fractionLength(1)))
+        return HStack(spacing: 6) {
+            Text("\(zoomText) · \(workspace.retouchBrush.tool.title) · \(sizeText)")
+                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
+            LuttyIconButton(title: "Done", systemImage: "checkmark",
+                            detail: "Leave Retouch and keep all edits. Return also finishes when the viewer has focus.",
+                            prominent: true, showsTitle: true) {
+                workspace.endRetouch(resumeCrop: true)
+            }
+        }
+    }
+
+    // MARK: Settings Bindings
 
     private var diameter: Binding<Double> {
-        Binding(get: { workspace.retouchBrush.diameter }, set: { workspace.retouchBrush.diameter = $0 })
+        Binding(
+            get: { workspace.retouchBrush.diameter },
+            set: { next in
+                workspace.retouchBrush.diameter = next
+                session.syncBrush(workspace.retouchBrush)
+                session.clearSourceOverlayPreview()
+                session.revision &+= 1
+            }
+        )
     }
 
     private func setting(_ keyPath: WritableKeyPath<RetouchBrush, Double>) -> Binding<Double> {
-        Binding(get: { workspace.retouchBrush[keyPath: keyPath] },
-                set: { workspace.retouchBrush[keyPath: keyPath] = $0 })
+        Binding(
+            get: { workspace.retouchBrush[keyPath: keyPath] },
+            set: { next in
+                workspace.retouchBrush[keyPath: keyPath] = next
+                session.syncBrush(workspace.retouchBrush)
+                session.revision &+= 1
+            }
+        )
     }
 
-    /// A brush slider. With a spot selected, a drag commits to the spot once on release, and a key step or reset
+    private func binding<T: Equatable>(_ keyPath: WritableKeyPath<RetouchBrush, T>) -> Binding<T> {
+        Binding(
+            get: { workspace.retouchBrush[keyPath: keyPath] },
+            set: { next in
+                guard workspace.retouchBrush[keyPath: keyPath] != next else { return }
+                workspace.retouchBrush[keyPath: keyPath] = next
+                session.syncBrush(workspace.retouchBrush)
+                session.revision &+= 1
+            }
+        )
+    }
+
+    /// A brush slider. With a legacy spot selected, a drag commits to the spot once on release, and a key step or reset
     /// commits at once, so each change is one Undo and one Automation step.
     private func retouchSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double,
                                readout: String, resetTo defaultValue: Double, label: String,

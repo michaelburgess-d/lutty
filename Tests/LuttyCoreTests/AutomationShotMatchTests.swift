@@ -493,6 +493,92 @@ struct AutomationShotMatchTests {
         }
     }
 
+    @Test func widenedWBAndSplitToneZonesStrictValidationAcrossRecipeAndAutomation() throws {
+        // 1. Widened baseline warmth/tint in -2...2 and deltas up to ±4.0 + non-nil splitToneZones pass cleanly.
+        let zones = ShotMatchSplitToneZones(
+            shadows: .init(mklMatrix: [1.1, -0.05, -0.05, 0.92], meanSrcAB: [0.01, -0.01], meanRefAB: [-0.04, -0.02]),
+            midtones: .init(mklMatrix: [1.0, 0.0, 0.0, 1.0], meanSrcAB: [0.0, 0.0], meanRefAB: [0.0, 0.0]),
+            highlights: .init(mklMatrix: [1.05, 0.04, 0.04, 1.08], meanSrcAB: [-0.01, 0.01], meanRefAB: [0.03, 0.05])
+        )
+        var wideLayer = sampleLayer(warmth: -1.85, tint: 1.65)
+        wideLayer.parameters.effectiveWarmth = 1.95 // warmthDelta = +3.80
+        wideLayer.parameters.effectiveTint = -1.85  // tintDelta = -3.50
+        wideLayer.parameters.splitToneZones = zones
+
+        // PortableEditRecipe stays v5 when only `.match` is included and round-trips splitToneZones + wide WB.
+        var grade = Grade()
+        grade.shotMatch = wideLayer
+        let recipe = try PortableEditRecipe(name: "Wide Split Match", grade: grade, groups: [.match])
+        #expect(recipe.version == 5)
+        let recipeData = try JSONEncoder().encode(recipe)
+        let decodedRecipe = try JSONDecoder().decode(PortableEditRecipe.self, from: recipeData)
+        let applied = try decodedRecipe.applying(to: Grade(), groups: [.match], availableStyles: [:])
+        #expect(applied.shotMatch == wideLayer)
+
+        // AutomationWorkflow stays v11 for Shot Match steps and round-trips splitToneZones + wide WB.
+        let step = try AutomationStep.shotMatchStep(title: "Wide Split Match", layer: wideLayer)
+        let workflow = AutomationWorkflow(name: "Wide Split Workflow", steps: [step])
+        #expect(workflow.version == 11)
+        let wfData = try JSONEncoder().encode(workflow)
+        let decodedWF = try JSONDecoder().decode(AutomationWorkflow.self, from: wfData)
+        try decodedWF.validate()
+        let replayed = try decodedWF.prepared(availableStyles: [:]).apply(to: Grade(), isVideo: false)
+        #expect(replayed.shotMatch == wideLayer)
+
+        // 2. Out-of-range widened WB (> 2.0 or delta > 4.0) and malformed/out-of-range splitToneZones are rejected.
+        func mutatedLayer(_ mutate: (inout [String: Any]) throws -> Void) throws -> Data {
+            let encoded = try JSONEncoder().encode(wideLayer)
+            var obj = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            try mutate(&obj)
+            return try JSONSerialization.data(withJSONObject: obj)
+        }
+
+        let badWarmth = try mutatedLayer { obj in
+            var p = try #require(obj["parameters"] as? [String: Any])
+            p["warmth"] = 2.5
+            obj["parameters"] = p
+        }
+        #expect(throws: LuttyError.self) { _ = try ShotMatchAutomation.decodeValidatedLayer(from: badWarmth) }
+
+        let badWarmthDelta = try mutatedLayer { obj in
+            var p = try #require(obj["parameters"] as? [String: Any])
+            p["warmthDelta"] = 4.5
+            obj["parameters"] = p
+        }
+        #expect(throws: LuttyError.self) { _ = try ShotMatchAutomation.decodeValidatedLayer(from: badWarmthDelta) }
+
+        let badZoneMatrix = try mutatedLayer { obj in
+            var p = try #require(obj["parameters"] as? [String: Any])
+            var st = try #require(p["splitToneZones"] as? [String: Any])
+            var sh = try #require(st["shadows"] as? [String: Any])
+            sh["mklMatrix"] = [9.0, 0.0, 0.0, 1.0]
+            st["shadows"] = sh
+            p["splitToneZones"] = st
+            obj["parameters"] = p
+        }
+        #expect(throws: LuttyError.self) { _ = try ShotMatchAutomation.decodeValidatedLayer(from: badZoneMatrix) }
+
+        let badZoneMean = try mutatedLayer { obj in
+            var p = try #require(obj["parameters"] as? [String: Any])
+            var st = try #require(p["splitToneZones"] as? [String: Any])
+            var hi = try #require(st["highlights"] as? [String: Any])
+            hi["meanRefAB"] = [0.8, 0.0]
+            st["highlights"] = hi
+            p["splitToneZones"] = st
+            obj["parameters"] = p
+        }
+        #expect(throws: LuttyError.self) { _ = try ShotMatchAutomation.decodeValidatedLayer(from: badZoneMean) }
+
+        let unknownZoneKey = try mutatedLayer { obj in
+            var p = try #require(obj["parameters"] as? [String: Any])
+            var st = try #require(p["splitToneZones"] as? [String: Any])
+            st["extraZone"] = ["mklMatrix": [1, 0, 0, 1]]
+            p["splitToneZones"] = st
+            obj["parameters"] = p
+        }
+        #expect(throws: DecodingError.self) { _ = try ShotMatchAutomation.decodeValidatedLayer(from: unknownZoneKey) }
+    }
+
     private func writeSolidPNG(r: CGFloat, g: CGFloat, b: CGFloat, to url: URL) throws {
         let engine = GradeEngine()
         let color = CIColor(red: r, green: g, blue: b, alpha: 1.0, colorSpace: GradeEngine.sRGB)!

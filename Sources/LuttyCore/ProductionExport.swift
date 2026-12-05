@@ -417,7 +417,7 @@ public enum ProductionExport {
         source: URL,
         grade: Grade,
         settings: [String: String] = [:]
-    ) async throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
+    ) async throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?, hasHDRTransfer: Bool) {
         let configuration = try Configuration(source: source, preset: "poster-frame", settings: settings)
         guard configuration.isVideoSource else {
             throw LuttyError.message("Select a video frame.")
@@ -437,16 +437,17 @@ public enum ProductionExport {
         source: URL,
         grade: Grade,
         posterTime: Double?
-    ) async throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
+    ) async throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?, hasHDRTransfer: Bool) {
         if grade.timeline.hasRetimeEdits {
             let timeline = try await VideoFrameTimeline.load(from: source)
             let segments = try await timeline.retimedSegments(for: grade.timeline)
             let editedDuration = segments.last?.end ?? 0
             let targetTime = resolvePosterTime(requested: posterTime, duration: editedDuration)
-            return try await timeline.retimedFrameWithOwner(
+            let frame = try await timeline.retimedFrameWithOwner(
                 at: targetTime, segments: segments, input: grade.input,
                 conformedFrameRate: grade.timeline.conformedFrameRate
             )
+            return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner, timeline.hasHDRTransfer)
         }
         let timeline = try await VideoFrameTimeline.load(from: source)
         let segments = try await timeline.snappedSegments(for: grade.timeline)
@@ -455,7 +456,7 @@ public enum ProductionExport {
             let cursor = min(max(0, targetTime), timeline.duration)
             let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
-            return (frame.image, cursor, frame.time, false, owner)
+            return (frame.image, cursor, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         guard let end = segments.last?.endTime else {
             throw LuttyError.message("The video has no playable frame.")
@@ -511,11 +512,11 @@ public enum ProductionExport {
             } else {
                 owner = seg.sectionID
             }
-            return (frame.image, cursorSeconds, frame.time, false, owner)
+            return (frame.image, cursorSeconds, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         let first = try await timeline.frame(at: 0, input: grade.input)
         let black = CIImage(color: .black).cropped(to: first.image.extent)
-        return (black, cursorSeconds, nil, true, nil)
+        return (black, cursorSeconds, nil, true, nil, false)
     }
 
     /// Resolves the dimensions and encoder settings for one destination without writing an output.
@@ -958,12 +959,17 @@ public enum ProductionExport {
                     }
                 }
                 try folder.requireUnused(staging)
+                let posterSourceIsHDR = !frame.isGap && ViewerSurface.isHighDynamicRange(
+                    sourceIsTaggedHDR: frame.hasHDRTransfer,
+                    input: exportGrade.input
+                )
                 try autoreleasepool {
                     try writeStill(frame.image, from: source, to: staging, plan: plan, grade: exportGrade, engine: engine,
                                    includeLocation: includeLocation, time: frame.time,
                                    pictureUnavailable: frame.isGap,
                                    pictureOwner: frame.isGap ? nil : frame.pictureOwner,
-                                   sourceTime: frame.isGap ? .invalid : frame.sourceTime)
+                                   sourceTime: frame.isGap ? .invalid : frame.sourceTime,
+                                   sourceIsHDR: posterSourceIsHDR)
                 }
                 try folder.recordWritten(staging)
                 guard let target = plan.targetBytes else { break }
@@ -1060,11 +1066,12 @@ public enum ProductionExport {
     public static func renderPreview(_ image: CIImage, plan: Plan, grade: Grade, engine: GradeEngine,
                                      time: Double? = nil, pictureUnavailable: Bool = false,
                                      size: CGSize? = nil, sourceScale: CGFloat = 1,
-                                     pictureOwner: UUID? = nil, sourceTime: CMTime? = nil) -> CIImage {
+                                     pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
+                                     sourceIsHDR: Bool = false) -> CIImage {
         render(image, plan: plan, grade: grade, engine: engine, opaque: !plan.preservesAlpha,
                time: time, pictureUnavailable: pictureUnavailable,
                size: size, sourceScale: sourceScale, pictureOwner: pictureOwner,
-               sourceTime: sourceTime)
+               sourceTime: sourceTime, sourceIsHDR: sourceIsHDR)
     }
 
     /// How the graded picture sits in the output frame. The picture and its grain map are placed the same way.
@@ -1093,7 +1100,8 @@ public enum ProductionExport {
     static func render(_ image: CIImage, plan: Plan, grade: Grade, engine: GradeEngine,
                        opaque: Bool, time: Double? = nil, pictureUnavailable: Bool = false,
                        size: CGSize? = nil, sourceScale: CGFloat = 1,
-                       pictureOwner: UUID? = nil, sourceTime: CMTime? = nil) -> CIImage {
+                       pictureOwner: UUID? = nil, sourceTime: CMTime? = nil,
+                       sourceIsHDR: Bool = false) -> CIImage {
         let outputSize = CGSize(width: plan.width, height: plan.height)
         let size = size ?? outputSize
         let bounds = CGRect(origin: .zero, size: size)
@@ -1105,7 +1113,8 @@ public enum ProductionExport {
             adjusted.crop = .original
             adjusted.cropRectangle = plan.normalizedCrop
             let rendered = engine.renderPicture(image, with: adjusted, at: time, sourceScale: sourceScale,
-                                                pictureOwner: pictureOwner, sourceTime: sourceTime)
+                                                pictureOwner: pictureOwner, sourceTime: sourceTime,
+                                                sourceIsHDR: sourceIsHDR)
             let graded = rendered.picture
             let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
             // The cover rule is measured in output pixels, so a scaled preview makes the same choice.

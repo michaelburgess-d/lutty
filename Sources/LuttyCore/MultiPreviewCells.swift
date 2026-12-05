@@ -121,10 +121,13 @@ public enum MultiPreviewCell {
         public var profileGridAspect: ProfileGridAspect?
         /// Profile Grid crop offset (`-1...1`, `0` = centred) applied when `profileGridAspect` is set.
         public var profileGridOffset: Double
+        /// True when the decoded video frame carries HDR highlights (`HDRTransform.working`).
+        public var sourceIsHDR: Bool
 
         public init(source: CIImage, grade: Grade, time: Double?, size: CGSize, sourceScale: CGFloat = 1,
                     isGap: Bool = false, highQuality: Bool = true, viewing: ViewingTransform = .standard,
-                    profileGridAspect: ProfileGridAspect? = nil, profileGridOffset: Double = 0) {
+                    profileGridAspect: ProfileGridAspect? = nil, profileGridOffset: Double = 0,
+                    sourceIsHDR: Bool = false) {
             self.source = source
             self.grade = grade
             self.time = time
@@ -135,6 +138,7 @@ public enum MultiPreviewCell {
             self.viewing = viewing
             self.profileGridAspect = profileGridAspect
             self.profileGridOffset = profileGridOffset
+            self.sourceIsHDR = sourceIsHDR
         }
     }
 
@@ -148,9 +152,11 @@ public enum MultiPreviewCell {
         if !request.highQuality, !request.isGap {
             (source, sourceScale) = playbackSource(source, renderSize: request.size, sourceScale: sourceScale)
         }
+        let sourceIsHDR = !request.isGap && request.sourceIsHDR
         let display: CIImage
         if let gridAspect = request.profileGridAspect {
-            let graded = engine.render(source, with: grade, at: request.time, sourceScale: sourceScale)
+            let graded = engine.render(source, with: grade, at: request.time, sourceScale: sourceScale,
+                                       sourceIsHDR: sourceIsHDR)
             let extent = graded.extent
             let bounds = CGRect(origin: .zero, size: request.size)
             if !extent.isInfinite, extent.width > 0, extent.height > 0,
@@ -186,10 +192,11 @@ public enum MultiPreviewCell {
         } else {
             let frame = ViewerRenderFrame(source: source, grade: grade, time: request.time,
                                           bounds: CGRect(origin: .zero, size: request.size), zoom: 1, pan: .zero,
-                                          usesLanczos: request.highQuality, exportPlan: nil, sourceScale: sourceScale)
+                                          usesLanczos: request.highQuality, exportPlan: nil, sourceScale: sourceScale,
+                                          sourceIsHDR: sourceIsHDR)
             display = frame.image(using: engine)
         }
-        return ViewerSurface.legacy.output(display, sourceIsHDR: false, exportPlan: nil, headroom: 1,
+        return ViewerSurface.legacy.output(display, sourceIsHDR: sourceIsHDR, exportPlan: nil, headroom: 1,
                                            viewing: request.viewing).image
     }
 

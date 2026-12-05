@@ -676,6 +676,7 @@ final class Workspace: ObservableObject {
         let technical: UUID?
         let rawLensCorrection: Bool
         let retouch: [RetouchSpot]
+        let retouchOperations: [RetouchOperation]
 
         func hash(into hasher: inout Hasher) {
             hasher.combine(source)
@@ -694,6 +695,42 @@ final class Workspace: ObservableObject {
                 hasher.combine(spot.opacity)
                 hasher.combine(spot.sourceOffset.x)
                 hasher.combine(spot.sourceOffset.y)
+            }
+            for operation in retouchOperations {
+                hasher.combine(operation.id)
+                hasher.combine(operation.tool)
+                hasher.combine(operation.visible)
+                hasher.combine(operation.opacity)
+                hasher.combine(operation.start)
+                hasher.combine(operation.end)
+                switch operation {
+                case .spot(let spot):
+                    hasher.combine(0)
+                    hasher.combine(spot.center.x)
+                    hasher.combine(spot.center.y)
+                    hasher.combine(spot.radius)
+                    hasher.combine(spot.sourceOffset.x)
+                    hasher.combine(spot.sourceOffset.y)
+                case .stroke(let stroke):
+                    hasher.combine(1)
+                    hasher.combine(stroke.points.count)
+                    hasher.combine(stroke.points.first)
+                    hasher.combine(stroke.points.last)
+                    hasher.combine(stroke.radius)
+                    hasher.combine(stroke.hardness)
+                    hasher.combine(stroke.flow)
+                    hasher.combine(stroke.strength)
+                    hasher.combine(stroke.sourceTransform)
+                    hasher.combine(stroke.sourceOffset?.x)
+                    hasher.combine(stroke.sourceOffset?.y)
+                case .patch(let patch):
+                    hasher.combine(2)
+                    hasher.combine(patch.contour.count)
+                    hasher.combine(patch.sourceOffset.x)
+                    hasher.combine(patch.sourceOffset.y)
+                    hasher.combine(patch.feather)
+                    hasher.combine(patch.mode)
+                }
             }
         }
     }
@@ -849,7 +886,8 @@ final class Workspace: ObservableObject {
                         input: selection.map { grade.input.supported(for: $0) } ?? .display, mode: grade.autoMode,
                         technical: isVideo ? grade.technicalLook?.id : nil,
                         rawLensCorrection: !isRawStill || grade.geometry.rawLensCorrection,
-                        retouch: grade.retouch)
+                        retouch: grade.retouch,
+                        retouchOperations: grade.retouchOperations)
     }
     private var hasCurrentAuto: Bool { loadedAutoKey == autoKey }
     var currentAutoAdjustment: AutoAdjustment? {
@@ -1087,6 +1125,11 @@ final class Workspace: ObservableObject {
             if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
                 selectRetouchSpot(selectedRetouchSpot)
             }
+            if oldValue.retouchOperations != grade.retouchOperations,
+               let selectedRetouchOperation,
+               !grade.retouchOperations.contains(where: { $0.id == selectedRetouchOperation }) {
+                self.selectedRetouchOperation = nil
+            }
             if oldValue.textOverlays != grade.textOverlays, let selection {
                 ensureTextTokenMetadata(for: selection)
             }
@@ -1110,7 +1153,7 @@ final class Workspace: ObservableObject {
                 oldValue.autoMode != grade.autoMode || oldValue.autoBias != grade.autoBias ||
                 oldValue.shotMatch != grade.shotMatch ||
                 oldValue.picture != grade.picture || oldValue.shotGrades != grade.shotGrades ||
-                oldValue.retouch != grade.retouch ||
+                oldValue.retouch != grade.retouch || oldValue.retouchOperations != grade.retouchOperations ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio ||
                 oldValue.reelCover != grade.reelCover {
@@ -1165,6 +1208,7 @@ final class Workspace: ObservableObject {
         }
     }
     @Published var selectedRetouchSpot: UUID?
+    @Published var selectedRetouchOperation: UUID?
     /// The settings for the next spot, and the selected spot's settings while one is selected.
     @Published var retouchBrush = RetouchBrush()
     @Published var showRetouchSpots = true
@@ -1525,7 +1569,7 @@ final class Workspace: ObservableObject {
             return ("Change Crop", .picture)
         }
         if original.stabilisation != grade.stabilisation { return stabilisationEditLabel(from: original) }
-        if original.retouch != grade.retouch, let selection {
+        if original.retouch != grade.retouch || original.retouchOperations != grade.retouchOperations, let selection {
             let change = EditHistoryChange(media: selection, before: original, after: grade)
             return (change.inferredLabel, change.inferredScope ?? .picture)
         }
@@ -1642,6 +1686,23 @@ final class Workspace: ObservableObject {
                 if changed.count == 1 { return changed[0].1 + next.id.uuidString }
             }
             if let key = SmartMaskEditing.refinementEditKey(from: old, to: next) { return key }
+        }
+        if original.retouchOperations != grade.retouchOperations,
+           original.retouchOperations.map(\.id) == grade.retouchOperations.map(\.id) {
+            let changes = zip(original.retouchOperations, grade.retouchOperations).filter(!=)
+            if changes.count == 1, let (old, next) = changes.first {
+                var comparable = old
+                comparable.opacity = next.opacity
+                if comparable == next { return "retouch-opacity." + next.id.uuidString }
+                comparable = old
+                comparable.start = next.start
+                comparable.end = next.end
+                if comparable == next { return "retouch-time." + next.id.uuidString }
+                if case .stroke(var oldStroke) = old, case .stroke(let nextStroke) = next {
+                    oldStroke.strength = nextStroke.strength
+                    if oldStroke == nextStroke { return "retouch-strength." + next.id.uuidString }
+                }
+            }
         }
         if original.textOverlays != grade.textOverlays,
            original.textOverlays.map(\.id) == grade.textOverlays.map(\.id) {

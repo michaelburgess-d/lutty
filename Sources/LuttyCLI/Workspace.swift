@@ -21,6 +21,7 @@ struct Decision: Codable, Equatable {
     var rendering: String?
     var picture: PictureAdjustments?
     var retouch: [RetouchSpot]?
+    var retouchOperations: [RetouchOperation]?
     var styleLayers: [StyleLayerDecision]?
     var textOverlays: [TextOverlay]?
     var timeline: TimelineEdits?
@@ -55,6 +56,7 @@ struct Decision: Codable, Equatable {
         grade.autoBias = autoBias
         grade.shotMatch = shotMatch
         grade.retouch = retouch ?? []
+        grade.retouchOperations = retouchOperations ?? []
         grade.input = InputProfile(rawValue: input) ?? .display
         grade.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard
         grade.strength = strength

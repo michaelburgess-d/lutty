@@ -1531,4 +1531,104 @@ struct LibraryStoreTests {
         #expect(MissingMediaResolver.isUnmodifiedSampleEdit(path: samplePath, edit: .init(picture: PictureAdjustments())) == true)
         #expect(MissingMediaResolver.isUnmodifiedSampleEdit(path: samplePath, edit: .init(picture: pictureWithDepth)) == false)
     }
+
+    // MARK: - 11. Retouch Operations Capability & WAL Persistence
+
+    @Test func retouchOperationsPersistenceCapabilityEnforcementAndUnmodifiedCheck() async throws {
+        let dir = try Self.makeTempDirectory(prefix: "lutty-retouch-ops-")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appending(path: "library.sqlite")
+        let store = LibraryStore(file: dbURL)
+        let photoPath = "/Retouch/portrait.jpg"
+        let stroke = try RetouchStroke(
+            tool: .heal,
+            points: [
+                RetouchPoint(x: 0.40, y: 0.45),
+                RetouchPoint(x: 0.44, y: 0.48),
+            ],
+            radius: 0.03,
+            hardness: 0.65,
+            spacing: 0.15,
+            opacity: 0.9,
+            flow: 0.85,
+            aligned: true,
+            sourceOrigin: CGPoint(x: 0.25, y: 0.30)
+        )
+        let ops: [RetouchOperation] = [.stroke(stroke)]
+
+        var addBatch = LibraryMutationBatch()
+        addBatch.setEdit(
+            LibrarySnapshot.Edit(
+                bookmark: Data([0x0C, 0x0D]),
+                look: StockLook.warm.rawValue,
+                retouchOperations: ops
+            ),
+            forFilePath: photoPath
+        )
+        try await store.saveMutations(addBatch)
+
+        let globalWithRetouch = try await store.loadGlobalState()
+        #expect(globalWithRetouch.requiredCapabilities == [LibraryCapability.retouchOperationsV1])
+
+        let loadedWithRetouch = try await store.loadFiles([photoPath])
+        #expect(loadedWithRetouch.edits[photoPath]?.retouchOperations == ops)
+        #expect(loadedWithRetouch.edits[photoPath]?.bookmark == Data([0x0C, 0x0D]))
+        #expect(loadedWithRetouch.edits[photoPath]?.unknownFields.isEmpty == true)
+
+        await store.checkpointAndClose()
+        try? FileManager.default.removeItem(atPath: dbURL.path + "-wal")
+        try? FileManager.default.removeItem(atPath: dbURL.path + "-shm")
+
+        // An older reader without retouchOperations.v1 refuses to open the DB without mutating disk.
+        let olderCaps = LibraryCapability.supported.subtracting([LibraryCapability.retouchOperationsV1])
+        let beforeSHA = try Self.sha256Hex(of: dbURL)
+        do {
+            _ = try await LibraryStore(file: dbURL, supportedCapabilities: olderCaps).loadGlobalState()
+            Issue.record("Expected missing retouchOperations.v1 capability to throw .unsupportedCapabilities.")
+        } catch let error as LibraryStoreError {
+            #expect(error == .unsupportedCapabilities([LibraryCapability.retouchOperationsV1]))
+        }
+        #expect(try Self.sha256Hex(of: dbURL) == beforeSHA)
+        #expect(!FileManager.default.fileExists(atPath: dbURL.path + "-shm"))
+
+        // Clearing retouchOperations clears retouchOperations.v1 so older readers can open again.
+        let storeAfter = LibraryStore(file: dbURL)
+        var clearBatch = LibraryMutationBatch()
+        clearBatch.setEdit(
+            LibrarySnapshot.Edit(
+                bookmark: Data([0x0C, 0x0D]),
+                look: StockLook.warm.rawValue,
+                retouchOperations: []
+            ),
+            forFilePath: photoPath
+        )
+        try await storeAfter.saveMutations(clearBatch)
+
+        let globalCleared = try await storeAfter.loadGlobalState()
+        #expect(globalCleared.requiredCapabilities.isEmpty)
+        let loadedCleared = try await storeAfter.loadFiles([photoPath])
+        #expect(loadedCleared.edits[photoPath]?.retouchOperations == [])
+        await storeAfter.checkpointAndClose()
+
+        let olderReader = LibraryStore(file: dbURL, supportedCapabilities: olderCaps)
+        #expect(try await olderReader.loadGlobalState().requiredCapabilities.isEmpty)
+        await olderReader.checkpointAndClose()
+
+        // V1-to-V2 migration records retouchOperations.v1 when an edit carries non-empty retouchOperations.
+        let v1DB = dir.appending(path: "v1-retouch-ops.sqlite")
+        let v1Snapshot = LibrarySnapshot(
+            edits: [photoPath: LibrarySnapshot.Edit(retouchOperations: ops)]
+        )
+        try Self.writeV1Database(at: v1DB, payload: try JSONEncoder().encode(v1Snapshot))
+        let migratedStore = LibraryStore(file: v1DB)
+        #expect(try await migratedStore.loadGlobalState().requiredCapabilities == [LibraryCapability.retouchOperationsV1])
+        #expect(try await migratedStore.loadFiles([photoPath]).edits[photoPath]?.retouchOperations == ops)
+        await migratedStore.checkpointAndClose()
+
+        // MissingMediaResolver treats non-empty retouchOperations as modified and empty/nil as unmodified.
+        let samplePath = "/Samples/Media/Sony-a7IV.ARW"
+        #expect(MissingMediaResolver.isUnmodifiedSampleEdit(path: samplePath, edit: .init(retouchOperations: [])) == true)
+        #expect(MissingMediaResolver.isUnmodifiedSampleEdit(path: samplePath, edit: .init(retouchOperations: ops)) == false)
+    }
 }

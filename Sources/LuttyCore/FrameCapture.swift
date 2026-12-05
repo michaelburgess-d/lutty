@@ -4,17 +4,17 @@ import Foundation
 
 public extension GradeEngine {
     func captureVideoFrame(from source: URL, at seconds: Double, with grade: Grade) async throws -> VideoPreviewFrame {
-        let frame = try await editedVideoFrameWithSourceTime(from: source, at: seconds, with: grade)
+        let frame = try await editedVideoFrameWithHDR(from: source, at: seconds, with: grade)
         return try await renderCapturedFrame(frame, from: source, with: grade)
     }
 
     func captureVideoFrame(from source: URL, at time: CMTime, with grade: Grade) async throws -> VideoPreviewFrame {
-        let frame = try await editedVideoFrameWithSourceTime(from: source, at: time, with: grade)
+        let frame = try await editedVideoFrameWithHDR(from: source, at: time, with: grade)
         return try await renderCapturedFrame(frame, from: source, with: grade)
     }
 
     private func renderCapturedFrame(
-        _ frame: (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?),
+        _ frame: (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?, hasHDRTransfer: Bool),
         from source: URL,
         with grade: Grade
     ) async throws -> VideoPreviewFrame {
@@ -39,13 +39,18 @@ public extension GradeEngine {
         } else {
             decision = try await preparedGrade(for: source, with: grade)
         }
+        let sourceIsHDR = !frame.isGap && ViewerSurface.isHighDynamicRange(
+            sourceIsTaggedHDR: frame.hasHDRTransfer,
+            input: decision.input
+        )
         return VideoPreviewFrame(
             image: render(
                 frame.image,
                 with: decision,
                 at: frame.time,
                 pictureOwner: frame.pictureOwner,
-                sourceTime: frame.isGap ? .invalid : frame.sourceTime
+                sourceTime: frame.isGap ? .invalid : frame.sourceTime,
+                sourceIsHDR: sourceIsHDR
             ),
             time: frame.time
         )
@@ -75,14 +80,21 @@ public extension GradeEngine {
     /// Full-resolution source pixels, edited time, decoded source `CMTime`, gap flag, and owning source `Section.id`.
     package func editedVideoFrameWithSourceTime(from source: URL, at seconds: Double, with grade: Grade) async throws
         -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
+        let frame = try await editedVideoFrameWithHDR(from: source, at: seconds, with: grade)
+        return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner)
+    }
+
+    package func editedVideoFrameWithHDR(from source: URL, at seconds: Double, with grade: Grade) async throws
+        -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?, hasHDRTransfer: Bool) {
         guard Self.isVideo(source), seconds.isFinite else { throw LuttyError.message("Select a video frame.") }
         if grade.timeline.hasRetimeEdits {
             let timeline = try await VideoFrameTimeline.load(from: source)
             let segments = try await timeline.retimedSegments(for: grade.timeline)
-            return try await timeline.retimedFrameWithOwner(
+            let frame = try await timeline.retimedFrameWithOwner(
                 at: seconds, segments: segments, input: grade.input,
                 conformedFrameRate: grade.timeline.conformedFrameRate
             )
+            return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner, timeline.hasHDRTransfer)
         }
         let timeline = try await VideoFrameTimeline.load(from: source)
         let segments = try await timeline.snappedSegments(for: grade.timeline)
@@ -90,7 +102,7 @@ public extension GradeEngine {
             let cursor = min(max(0, seconds), timeline.duration)
             let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
-            return (frame.image, cursor, frame.time, false, owner)
+            return (frame.image, cursor, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         guard let end = segments.last?.endTime else { throw LuttyError.message("The video has no playable frame.") }
         let cursorSeconds = min(max(0, seconds), end.seconds)
@@ -114,28 +126,36 @@ public extension GradeEngine {
                 cursorTime = max(segment.startTime, bounded)
             }
         }
-        return try await unretimedEditedVideoFrameWithSourceTime(
+        let frame = try await unretimedEditedVideoFrameWithSourceTime(
             timeline: timeline,
             segments: segments,
             cursor: cursorTime,
             reportedTime: cursorSeconds,
             input: grade.input
         )
+        return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner, timeline.hasHDRTransfer)
     }
 
     /// Full-resolution source pixels, edited time, decoded source `CMTime`, gap flag, and owning source `Section.id` at an exact `CMTime`.
     package func editedVideoFrameWithSourceTime(from source: URL, at time: CMTime, with grade: Grade) async throws
         -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
+        let frame = try await editedVideoFrameWithHDR(from: source, at: time, with: grade)
+        return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner)
+    }
+
+    package func editedVideoFrameWithHDR(from source: URL, at time: CMTime, with grade: Grade) async throws
+        -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?, hasHDRTransfer: Bool) {
         guard Self.isVideo(source), TimelineTimeMath.isTimelineTime(time) else {
             throw LuttyError.message("Select a video frame.")
         }
         if grade.timeline.hasRetimeEdits {
             let timeline = try await VideoFrameTimeline.load(from: source)
             let segments = try await timeline.retimedSegments(for: grade.timeline)
-            return try await timeline.retimedFrameWithOwner(
+            let frame = try await timeline.retimedFrameWithOwner(
                 at: time, segments: segments, input: grade.input,
                 conformedFrameRate: grade.timeline.conformedFrameRate
             )
+            return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner, timeline.hasHDRTransfer)
         }
         let timeline = try await VideoFrameTimeline.load(from: source)
         let segments = try await timeline.snappedSegments(for: grade.timeline)
@@ -143,17 +163,18 @@ public extension GradeEngine {
             let cursor = min(max(.zero, time), timeline.durationTime)
             let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
-            return (frame.image, cursor.seconds, frame.time, false, owner)
+            return (frame.image, cursor.seconds, frame.time, false, owner, timeline.hasHDRTransfer)
         }
         guard let end = segments.last?.endTime else { throw LuttyError.message("The video has no playable frame.") }
         let cursor = min(max(.zero, time), end)
-        return try await unretimedEditedVideoFrameWithSourceTime(
+        let frame = try await unretimedEditedVideoFrameWithSourceTime(
             timeline: timeline,
             segments: segments,
             cursor: cursor,
             reportedTime: cursor.seconds,
             input: grade.input
         )
+        return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner, timeline.hasHDRTransfer)
     }
 
     private func unretimedEditedVideoFrameWithSourceTime(

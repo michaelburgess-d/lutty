@@ -3,24 +3,94 @@ import CoreImage
 import LuttyCore
 import SwiftUI
 
-/// The settings the next Retouch spot is made with. Size is shown as a diameter, a fraction of the long edge;
-/// `RetouchSpot` stores the radius.
+/// Settings for the active Retouch brush or tool. Size is shown as a diameter, a fraction of the long edge;
+/// `RetouchStroke` and `RetouchSpot` store the radius.
 struct RetouchBrush: Equatable {
     static let diameterRange: ClosedRange<Double> =
+        (RetouchStroke.radiusRange.lowerBound * 2)...(RetouchStroke.radiusRange.upperBound * 2)
+    static let spotDiameterRange: ClosedRange<Double> =
         (RetouchSpot.radiusRange.lowerBound * 2)...(RetouchSpot.radiusRange.upperBound * 2)
-    static let defaultDiameter = 0.02
+    static let defaultDiameter = 0.04
+    static let sourceScaleRange: ClosedRange<Double> = 0.80...1.25
 
-    var mode = RetouchSpot.Mode.heal
+    var tool: RetouchToolKind = .spotHeal
+    /// Last-chosen Detail sub-mode so clicking the Detail palette button restores it.
+    var detailTool: RetouchToolKind = .smooth
     var diameter = RetouchBrush.defaultDiameter
-    var feather = 0.4
+    /// Brush hardness (`0` = soft feather, `1` = crisp edge). Legacy `feather` is `1 - hardness`.
+    var hardness = 0.6
+    var spacing = 0.15
     var opacity = 1.0
+    var flow = 1.0
+    var aligned = true
+    var blendMode: RetouchBlendMode = .normal
+    var toneRange: RetouchToneRange = .midtones
+    var polarity: RetouchSpongePolarity = .saturate
+    var strength = 0.5
+    var protectTones = true
+    var patchMode: RetouchPatchMode = .sourceToDestination
+    var patchFeather = 0.15
+    var sourceTransform: RetouchSourceTransform = .identity
+    var dustSensitivity = 0.5
 
-    var radius: Double { min(RetouchSpot.radiusRange.upperBound, max(RetouchSpot.radiusRange.lowerBound, diameter / 2)) }
+    var mode: RetouchSpot.Mode {
+        get { tool == .clone ? .clone : .heal }
+        set { tool = newValue == .clone ? .clone : .heal }
+    }
+
+    var feather: Double {
+        get { min(1, max(0, 1 - hardness)) }
+        set { hardness = min(1, max(0, 1 - newValue)) }
+    }
+
+    var radius: Double {
+        min(RetouchStroke.radiusRange.upperBound, max(RetouchStroke.radiusRange.lowerBound, diameter / 2))
+    }
+
+    var spotRadius: Double {
+        min(RetouchSpot.radiusRange.upperBound, max(RetouchSpot.radiusRange.lowerBound, diameter / 2))
+    }
+
+    var isDetailTool: Bool {
+        switch tool {
+        case .smooth, .sharpen, .blur, .clarity: true
+        default: false
+        }
+    }
+
+    static let detailTools: [RetouchToolKind] = [.smooth, .sharpen, .blur, .clarity]
 
     /// One `[` or `]` press, or one scroll step: about 15% larger or smaller, inside the range.
-    func resized(by steps: Int) -> Double {
+    func resized(by steps: Int, forLegacySpot: Bool = false) -> Double {
+        let range = forLegacySpot ? Self.spotDiameterRange : Self.diameterRange
         let scaled = diameter * pow(1.15, Double(steps))
-        return min(Self.diameterRange.upperBound, max(Self.diameterRange.lowerBound, scaled))
+        return min(range.upperBound, max(range.lowerBound, scaled))
+    }
+
+    /// One `⇧[` or `⇧]` press: 5% softer or harder.
+    func hardened(by steps: Int) -> Double {
+        let next = ((hardness + Double(steps) * 0.05) * 20).rounded() / 20
+        return min(1, max(0, next))
+    }
+
+    func configuration(start: Double? = nil, end: Double? = nil) -> RetouchBrushConfiguration {
+        RetouchBrushConfiguration(
+            tool: tool,
+            radius: radius,
+            hardness: hardness,
+            spacing: spacing,
+            opacity: opacity,
+            flow: flow,
+            blendMode: blendMode,
+            toneRange: toneRange,
+            polarity: polarity,
+            strength: strength,
+            protectTones: protectTones,
+            patchMode: patchMode,
+            patchFeather: patchFeather,
+            start: start,
+            end: end
+        )
     }
 }
 
@@ -36,11 +106,13 @@ final class RetouchSession: ObservableObject {
 
     /// A press on the Retouch canvas, from mouse-down to mouse-up.
     enum Press {
-        /// Dragging the selected spot's source circle. `grab` is the pointer's offset from the donor centre.
+        /// Dragging a legacy selected spot's source circle. `grab` is the pointer's offset from the donor centre.
         case donor(spot: UUID, grab: CGPoint)
         case spot(UUID)
-        /// A press on the picture away from any spot: a click adds a spot, a drag pans a zoomed view.
-        case empty
+        /// Temporary pan while Space is held.
+        case pan
+        /// Active brush stroke or patch lasso/drag driven through `RetouchPointerReducer`.
+        case reducer
     }
 
     /// Ranked donor offsets for one spot geometry, for Next Source.
@@ -52,16 +124,58 @@ final class RetouchSession: ObservableObject {
         let otherSpots: [RetouchSpot]
     }
 
+    struct SourceOverlayPreviewKey: Equatable {
+        let donorX: Int
+        let donorY: Int
+        let destX: Int
+        let destY: Int
+        let radius: Int
+        let scale: Int
+        let rotation: Int
+        let flipH: Bool
+        let flipV: Bool
+        let geometry: PictureGeometry
+        let input: InputProfile
+        let rendering: LogRendering
+        let auto: AutoAdjustment?
+        let picture: PictureAdjustments
+        let lookID: UUID?
+        let shotMatch: ShotMatchLayer?
+        let stabilisationRevision: UInt64
+        let sourceIsHDR: Bool
+        let frameRevision: Int
+    }
+
     /// The pointer over the canvas, in view points from the top left.
     @Published var hover: CGPoint?
     @Published var donorDrag: DonorDrag?
     /// The centre of a click whose source search is still running.
     @Published var pendingCenter: CGPoint?
     @Published var searching = false
-    /// Bumped when the viewer pans, which `Workspace.pan` does not publish.
+    /// Bumped when the viewer pans or transient overlays change.
     @Published var revision = 0
     /// True while a Retouch slider is held, so the drag commits once on release.
     @Published var sliderActive = false
+
+    // MARK: Plan 14 Interactive Brush State
+
+    @Published var pointerState = RetouchPointerState()
+    /// In-progress stroke or patch preview rendered on GPU during drag without mutating `Workspace.grade`.
+    @Published var activeOperation: RetouchOperation?
+    /// Incremented on every live dab or patch offset drag so `Viewer` redraws immediately.
+    @Published var liveStrokeRevision: UInt64 = 0
+    /// Automated Find Dust candidates awaiting 1-click accept/dismiss.
+    @Published var dustCandidates: [RetouchDustCandidate] = []
+    @Published var searchingDust = false
+    @Published var optionKeyHeld = false
+    @Published var spacePanHeld = false
+    @Published var showSourceOverlay = true
+    @Published var sourceOverlayOpacity = 0.65
+    @Published var sourceOverlayPreview: NSImage?
+    /// Temporary `\` clean before/after compare while in Retouch (hides all retouch spots/operations and guides).
+    @Published var temporaryCompareActive = false
+
+    var activeDonorSource: CGPoint? { pointerState.activeDonorSource }
 
     var press: Press?
     var pressStart: CGPoint?
@@ -70,8 +184,43 @@ final class RetouchSession: ObservableObject {
     var scrollDistance = 0.0
     var searchTask: Task<Void, Never>?
     var searchRequest = 0
+    var dustTask: Task<Void, Never>?
+    var dustRequest = 0
     var candidates: [UUID: Candidates] = [:]
     var queuedSpots: [(center: CGPoint, brush: RetouchBrush)] = []
+    var overlayPreviewKey: SourceOverlayPreviewKey?
+
+    func syncBrush(_ brush: RetouchBrush, start: Double? = nil, end: Double? = nil) {
+        let previousTool = pointerState.config.tool
+        let previousAligned = pointerState.sampling.aligned
+        pointerState.config = brush.configuration(start: start, end: end)
+        pointerState.sampling.aligned = brush.aligned
+        pointerState.sampling.transform = brush.sourceTransform
+        if previousAligned != brush.aligned {
+            pointerState.sampling.resetAlignment()
+        }
+        if previousTool != brush.tool {
+            _ = RetouchPointerReducer.reduce(state: &pointerState, event: .cancel)
+            pointerState.needsDonorPrompt = false
+            clearActiveOperation()
+            if !brush.tool.requiresManualDonor {
+                sourceOverlayPreview = nil
+                overlayPreviewKey = nil
+            }
+        }
+    }
+
+    func updateActiveOperation(_ operation: RetouchOperation?) {
+        activeOperation = operation
+        liveStrokeRevision &+= 1
+    }
+
+    func clearActiveOperation() {
+        if activeOperation != nil {
+            activeOperation = nil
+            liveStrokeRevision &+= 1
+        }
+    }
 
     func cancelPress() {
         press = nil
@@ -79,6 +228,10 @@ final class RetouchSession: ObservableObject {
         pressLast = nil
         pressMoved = false
         if donorDrag != nil { donorDrag = nil }
+        if pointerState.activeStroke != nil || pointerState.patchDragStart != nil {
+            _ = RetouchPointerReducer.reduce(state: &pointerState, event: .cancel)
+        }
+        clearActiveOperation()
     }
 
     func cancelSearch() {
@@ -90,28 +243,59 @@ final class RetouchSession: ObservableObject {
         if pendingCenter != nil { pendingCenter = nil }
     }
 
+    func cancelDustSearch() {
+        dustTask?.cancel()
+        dustTask = nil
+        dustRequest += 1
+        if searchingDust { searchingDust = false }
+    }
+
+    func clearSourceOverlayPreview() {
+        overlayPreviewKey = nil
+        if sourceOverlayPreview != nil { sourceOverlayPreview = nil }
+    }
+
     func reset() {
         cancelSearch()
+        cancelDustSearch()
         cancelPress()
         candidates = [:]
+        pointerState = RetouchPointerState(
+            config: pointerState.config,
+            sampling: RetouchAlignedSampling(
+                donorOrigin: nil,
+                aligned: pointerState.sampling.aligned,
+                lockedOffset: nil,
+                transform: pointerState.sampling.transform
+            )
+        )
+        if !dustCandidates.isEmpty { dustCandidates = [] }
         if hover != nil { hover = nil }
         if sliderActive { sliderActive = false }
+        if optionKeyHeld { optionKeyHeld = false }
+        if spacePanHeld { spacePanHeld = false }
+        if temporaryCompareActive { temporaryCompareActive = false }
+        clearSourceOverlayPreview()
         scrollDistance = 0
     }
 }
 
-/// Picture › Retouch: circular heal and clone spots on stills.
+/// Picture › Retouch: Photoshop-style retouch brushes, patches, Find Dust, timed video retouch, and legacy spots.
 @MainActor
 extension Workspace {
-    /// Whether the selected media can be retouched now: a decoded still on the Picture tab.
+    /// Whether the selected media can be retouched now: a decoded photo or video on the Picture tab.
     var canRetouch: Bool {
         page == .picture && retouchUnavailableReason == nil
     }
 
     /// Why Retouch is unavailable, for the Picture panel, or nil when it can open.
     var retouchUnavailableReason: String? {
-        guard let selection else { return "Select a photo to remove spots." }
-        if isVideo || !GradeEngine.isStill(selection) { return "Spot removal works on photos. Video spots come later." }
+        guard let selection else { return "Select a photo or video to retouch." }
+        if isVideo {
+            if sourceSize == .zero { return "Waiting for the video to load." }
+            return nil
+        }
+        if !GradeEngine.isStill(selection) { return "Retouch works on photos and videos." }
         if sourceSize == .zero || stillImage == nil { return "Waiting for the photo to load." }
         return nil
     }
@@ -121,40 +305,552 @@ extension Workspace {
         return grade.retouch.first { $0.id == id }
     }
 
+    var selectedRetouchOperationValue: RetouchOperation? {
+        guard let id = selectedRetouchOperation else { return nil }
+        return grade.retouchOperations.first { $0.id == id }
+    }
+
+    /// Current oriented source image for donor overlay preview, spot source search, and Find Dust.
+    func retouchSourceImage() -> CIImage? {
+        if !isVideo { return stillImage }
+        if let decoded = decodedFrame?.image { return decoded }
+        if let lastPixels {
+            return videoGeometry.map { $0.present(lastPixels, using: previewEngine, input: grade.input) }
+                ?? previewEngine.videoFrame(lastPixels, orientation: orientation, input: grade.input)
+        }
+        return frame(using: previewEngine)
+    }
+
     func beginRetouch() {
         guard !retouchEditing, canRetouch else { return }
         // Retouch and crop editing share the viewer. Settle the crop draft the way leaving Picture does.
         if cropEditing { finishCrop() }
         retouchSession.reset()
+        retouchSession.syncBrush(retouchBrush)
         selectedRetouchSpot = nil
+        selectedRetouchOperation = nil
         retouchEditing = true
-        reportRetouch(grade.retouch.isEmpty ? "Retouch: click a spot to remove it."
-                      : "Retouch: click a spot to remove it, or select a circle to change it.")
+        let hasEdits = !grade.retouch.isEmpty || !grade.retouchOperations.isEmpty
+        reportRetouch(hasEdits
+            ? "Retouch: paint strokes, Option-click or Right-click to pick a source, or select an edit in the list."
+            : "Retouch: drag across blemishes with Spot Healing, or Option-click / Right-click to pick a source.")
     }
 
-    /// Leaves Retouch, keeping every committed spot. `resumeCrop` returns the Picture tab to crop editing, as
-    /// opening Picture does; leaving the tab or switching to a video does not.
+    /// Leaves Retouch, keeping every committed spot and operation. `resumeCrop` returns the Picture tab to crop
+    /// editing, as opening Picture does; leaving the tab does not.
     func endRetouch(resumeCrop: Bool) {
+        let wasComparing = retouchSession.temporaryCompareActive
         retouchSession.reset()
         selectedRetouchSpot = nil
+        selectedRetouchOperation = nil
         guard retouchEditing else { return }
         retouchEditing = false
+        if wasComparing { requestViewerRedraw() }
         if resumeCrop, page == .picture { beginCrop() }
     }
 
-    /// Called when the selected media changes. Candidates, a pending search and the selected spot belong to the
-    /// previous file. Retouch stays open across stills and closes for anything else.
+    /// Called when the selected media changes. Candidates, dust scans, drafts, and selection belong to the previous file.
+    /// Retouch stays open across photos and videos, closing only when nothing retouchable is selected.
     func retouchSelectionChanged() {
         retouchSession.reset()
+        retouchSession.syncBrush(retouchBrush)
         selectedRetouchSpot = nil
-        if retouchEditing, selection.map({ GradeEngine.isVideo($0) || !GradeEngine.isStill($0) }) ?? true {
-            retouchEditing = false
+        selectedRetouchOperation = nil
+        if retouchEditing {
+            let retouchable = selection.map { GradeEngine.isStill($0) || GradeEngine.isVideo($0) } ?? false
+            if !retouchable { retouchEditing = false }
         }
     }
 
-    // MARK: Spots
+    // MARK: Tool & Brush Selection
 
-    /// Adds a spot at a picture position, in source fractions from the lower left, with a searched source.
+    func selectRetouchTool(_ tool: RetouchToolKind) {
+        if RetouchBrush.detailTools.contains(tool) {
+            retouchBrush.detailTool = tool
+        }
+        guard retouchBrush.tool != tool else { return }
+        retouchBrush.tool = tool
+        retouchSession.syncBrush(retouchBrush)
+        requestViewerRedraw()
+        reportRetouch("Retouch tool: \(tool.title).")
+    }
+
+    func selectNextRetouchTool() {
+        let all = RetouchToolKind.allCases
+        let currentIndex = all.firstIndex(of: retouchBrush.tool) ?? 0
+        let next = all[(currentIndex + 1) % all.count]
+        selectRetouchTool(next)
+    }
+
+    func toggleRetouchAligned() {
+        retouchBrush.aligned.toggle()
+        retouchSession.syncBrush(retouchBrush)
+        retouchSession.revision &+= 1
+        reportRetouch(retouchBrush.aligned ? "Aligned sampling on." : "Aligned sampling off.")
+    }
+
+    func resetRetouchSourceTransform() {
+        guard !retouchBrush.sourceTransform.isIdentity else { return }
+        retouchBrush.sourceTransform = .identity
+        retouchSession.syncBrush(retouchBrush)
+        retouchSession.clearSourceOverlayPreview()
+        retouchSession.revision &+= 1
+        reportRetouch("Reset source transform.")
+    }
+
+    func resetRetouchDonorAlignment() {
+        retouchSession.pointerState.sampling.resetAlignment()
+        retouchSession.clearSourceOverlayPreview()
+        retouchSession.revision &+= 1
+        reportRetouch("Reset donor alignment.")
+    }
+
+    func clearRetouchDonorSource() {
+        retouchSession.pointerState.sampling.donorOrigin = nil
+        retouchSession.pointerState.sampling.resetAlignment()
+        retouchSession.clearSourceOverlayPreview()
+        retouchSession.revision &+= 1
+    }
+
+    func toggleRetouchTemporaryCompare() {
+        guard retouchEditing else { return }
+        retouchSession.temporaryCompareActive.toggle()
+        retouchSession.revision &+= 1
+        requestViewerRedraw()
+        reportRetouch(retouchSession.temporaryCompareActive ? "Showing original before retouch." : "Showing retouched picture.")
+    }
+
+    // MARK: Operations (Strokes & Patches)
+
+    /// Commits a completed stroke or patch as ONE `EditHistory` transaction (`EditScope.picture`).
+    func commitRetouchOperation(_ operation: RetouchOperation) {
+        guard retouchEditing, canRetouch else { return }
+        guard grade.retouchOperations.count < RetouchOperation.maximumCount else {
+            reportRetouch("This item has reached its limit of \(RetouchOperation.maximumCount) retouch edits. Delete one to add another.")
+            return
+        }
+        var committed = operation
+        if case .stroke(var stroke) = committed, stroke.tool == .spotHeal, stroke.sourceOffset == nil,
+           let image = retouchSourceImage(),
+           let resolvedOffset = RetouchBrushEngine.resolveSpotHealOffset(
+               for: stroke, in: image, engine: previewEngine, avoidingSpots: grade.retouch
+           ) {
+            stroke.sourceOffset = resolvedOffset
+            if let first = stroke.points.first {
+                stroke.sourceOrigin = CGPoint(x: first.x + Double(resolvedOffset.x), y: first.y + Double(resolvedOffset.y))
+            }
+            committed = .stroke(stroke)
+        }
+        do {
+            try committed.validate()
+        } catch {
+            reportRetouch(error.localizedDescription)
+            return
+        }
+        var next = grade
+        next.retouchOperations.append(committed)
+        let label = switch committed {
+        case .spot: "Add Retouch Spot"
+        case .stroke(let stroke): "Retouch \(stroke.tool.title)"
+        case .patch: "Apply Retouch Patch"
+        }
+        edit(label, scope: .picture, grade: next)
+        selectedRetouchSpot = nil
+        selectedRetouchOperation = committed.id
+        reportRetouch("\(committed.tool.title) applied.")
+    }
+
+    func selectRetouchOperation(_ id: UUID?) {
+        guard let id, grade.retouchOperations.contains(where: { $0.id == id }) else {
+            selectedRetouchOperation = nil
+            return
+        }
+        selectedRetouchSpot = nil
+        selectedRetouchOperation = id
+    }
+
+    func toggleRetouchOperationVisibility(_ id: UUID) {
+        guard let index = grade.retouchOperations.firstIndex(where: { $0.id == id }) else { return }
+        var next = grade
+        next.retouchOperations[index].visible.toggle()
+        let visible = next.retouchOperations[index].visible
+        edit(visible ? "Show Retouch Edit" : "Hide Retouch Edit", scope: .picture, grade: next)
+    }
+
+    /// Updates inline opacity directly on `grade` so `Workspace.continuousEditKey` coalesces slider drags.
+    func setRetouchOperationOpacity(_ id: UUID, opacity: Double) {
+        guard let index = grade.retouchOperations.firstIndex(where: { $0.id == id }) else { return }
+        let clamped = min(1, max(0, opacity))
+        guard grade.retouchOperations[index].opacity != clamped else { return }
+        var next = grade
+        next.retouchOperations[index].opacity = clamped
+        grade = next
+    }
+
+    func setRetouchOperationTimeRange(_ id: UUID, start: Double?, end: Double?, coalesce: Bool = true) {
+        guard let index = grade.retouchOperations.firstIndex(where: { $0.id == id }) else { return }
+        let normalizedStart = start.map { max(0, $0) }
+        var normalizedEnd = end.map { max(0, $0) }
+        if let s = normalizedStart, let e = normalizedEnd, e <= s + 0.01 {
+            normalizedEnd = s + 0.05
+        }
+        if let e = normalizedEnd, normalizedStart == nil, e <= 0.01 {
+            normalizedEnd = 0.05
+        }
+        var candidate = grade.retouchOperations[index]
+        candidate.start = normalizedStart
+        candidate.end = normalizedEnd
+        guard candidate != grade.retouchOperations[index], (try? candidate.validate()) != nil else { return }
+        var next = grade
+        next.retouchOperations[index] = candidate
+        if coalesce {
+            grade = next
+        } else {
+            let label = (normalizedStart == nil && normalizedEnd == nil) ? "Set Retouch Full Clip" : "Set Retouch Time Range"
+            edit(label, scope: .picture, grade: next)
+        }
+    }
+
+    func moveRetouchOperation(_ id: UUID, by offset: Int) {
+        guard let index = grade.retouchOperations.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard grade.retouchOperations.indices.contains(target) else { return }
+        var next = grade
+        next.retouchOperations.swapAt(index, target)
+        edit("Reorder Retouch Edit", scope: .picture, grade: next)
+    }
+
+    func deleteRetouchOperation(_ id: UUID) {
+        guard let index = grade.retouchOperations.firstIndex(where: { $0.id == id }) else { return }
+        var next = grade
+        let removed = next.retouchOperations.remove(at: index)
+        edit("Remove \(removed.tool.title)", scope: .picture, grade: next)
+        if selectedRetouchOperation == id { selectedRetouchOperation = nil }
+        reportRetouch("Removed \(removed.tool.title).")
+    }
+
+    func clearAllRetouch() {
+        guard !grade.retouch.isEmpty || !grade.retouchOperations.isEmpty else { return }
+        var next = grade
+        next.retouch = []
+        next.retouchOperations = []
+        edit("Clear Retouch Edits", scope: .picture, grade: next)
+        retouchSession.candidates = [:]
+        selectedRetouchSpot = nil
+        selectedRetouchOperation = nil
+        reportRetouch("Removed all retouch edits.")
+    }
+
+    /// `X` or `/` in Retouch: cycle source candidates on a selected spot or Spot Heal stroke, or reset aligned offset.
+    func cycleOrResetRetouchSource() {
+        guard retouchEditing else { return }
+        if selectedRetouchSpotValue != nil {
+            nextRetouchSource()
+            return
+        }
+        if let opID = selectedRetouchOperation,
+           let index = grade.retouchOperations.firstIndex(where: { $0.id == opID }),
+           case .stroke(var stroke) = grade.retouchOperations[index],
+           stroke.tool == .spotHeal,
+           let first = stroke.points.first,
+           let image = retouchSourceImage() {
+            let searchRadius = min(RetouchSpot.radiusRange.upperBound, max(RetouchSpot.radiusRange.lowerBound, stroke.radius))
+            if let offsets = try? previewEngine.retouchSourceOffsets(
+                in: image, center: first.cgPoint, radius: searchRadius, mode: .heal, avoiding: grade.retouch
+            ), !offsets.isEmpty {
+                let current = stroke.sourceOffset.flatMap { cur in
+                    offsets.firstIndex { abs($0.x - cur.x) < 1e-6 && abs($0.y - cur.y) < 1e-6 }
+                }
+                let nextOffset = offsets[((current ?? -1) + 1) % offsets.count]
+                stroke.sourceOffset = nextOffset
+                stroke.sourceOrigin = CGPoint(x: first.x + Double(nextOffset.x), y: first.y + Double(nextOffset.y))
+                if (try? stroke.validate()) != nil {
+                    var next = grade
+                    next.retouchOperations[index] = .stroke(stroke)
+                    edit("Next Retouch Source", scope: .picture, grade: next)
+                    reportRetouch("Tried next donor source.")
+                    return
+                }
+            }
+        }
+        if retouchSession.pointerState.sampling.lockedOffset != nil {
+            resetRetouchDonorAlignment()
+            return
+        }
+        if retouchSession.activeDonorSource != nil {
+            reportRetouch("Donor source ready. Option-click or Right-click to pick a new source.")
+        } else {
+            reportRetouch("Select a spot or pick a donor source first.")
+        }
+    }
+
+    // MARK: Live Donor Sample Overlay Preview
+
+    /// Renders a small cropped donor patch around the live donor point for the Photoshop-style cursor overlay.
+    func updateRetouchSourceOverlayPreview(at destination: CGPoint?, mapping: RetouchViewMapping) {
+        let session = retouchSession
+        let tool = retouchBrush.tool
+        guard session.showSourceOverlay,
+              tool.requiresManualDonor,
+              !session.optionKeyHeld,
+              !session.spacePanHeld,
+              !session.temporaryCompareActive,
+              let destination,
+              let donor = session.pointerState.sampling.liveDonorPoint(
+                  for: destination,
+                  strokeStart: session.pointerState.activeStroke?.points.first?.cgPoint,
+                  aspectRatio: mapping.aspectRatio
+              ),
+              let source = retouchSourceImage() else {
+            session.clearSourceOverlayPreview()
+            return
+        }
+        let extent = source.extent
+        guard extent.width > 0, extent.height > 0 else {
+            session.clearSourceOverlayPreview()
+            return
+        }
+        let geom = grade.geometry.normalized
+        let transform = retouchBrush.sourceTransform
+        let radiusPx = CGFloat(retouchBrush.radius) * max(extent.width, extent.height)
+        guard radiusPx >= 1 else {
+            session.clearSourceOverlayPreview()
+            return
+        }
+
+        var overlayGrade = grade
+        if !isVideo {
+            overlayGrade.input = stillInput
+            overlayGrade.technicalLook = nil
+        }
+        overlayGrade.retouch = []
+        overlayGrade.retouchOperations = []
+        overlayGrade.autoAdjustment = currentAutoAdjustment
+
+        let pictureOwner = displayedPictureOwner(for: overlayGrade)
+        let sourceIsHDR = isVideo
+            && ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: sourceIsHighDynamicRange, input: overlayGrade.input)
+            && (lastPixels.map { GradeEngine.receivesHDRInputTransform($0, input: overlayGrade.input) } ?? false)
+        let effectiveShotMatch = overlayGrade.effectiveShotMatch(for: pictureOwner)
+
+        let key = RetouchSession.SourceOverlayPreviewKey(
+            donorX: Int((donor.x * extent.width).rounded()),
+            donorY: Int((donor.y * extent.height).rounded()),
+            destX: Int((destination.x * extent.width * 0.25).rounded()),
+            destY: Int((destination.y * extent.height * 0.25).rounded()),
+            radius: Int(radiusPx.rounded()),
+            scale: Int((transform.scale * 100).rounded()),
+            rotation: Int(transform.rotationDegrees.rounded()),
+            flipH: transform.flipHorizontal,
+            flipV: transform.flipVertical,
+            geometry: geom,
+            input: overlayGrade.input,
+            rendering: overlayGrade.rendering,
+            auto: overlayGrade.autoAdjustment,
+            picture: overlayGrade.picture,
+            lookID: overlayGrade.look?.id,
+            shotMatch: effectiveShotMatch,
+            stabilisationRevision: stabilisationSession.solutionRevision,
+            sourceIsHDR: sourceIsHDR,
+            frameRevision: frameRevision
+        )
+        if session.overlayPreviewKey == key, session.sourceOverlayPreview != nil { return }
+
+        let donorPx = CGPoint(x: extent.minX + donor.x * extent.width, y: extent.minY + donor.y * extent.height)
+        let destPx = CGPoint(x: extent.minX + destination.x * extent.width, y: extent.minY + destination.y * extent.height)
+        let previewSide = min(144.0, max(32.0, ceil(radiusPx * 2)))
+        let half = previewSide * 0.5
+
+        // Sample through the normalized/graded pre-geometry stage so RAW stills and log videos match the viewer.
+        let gradedSource = previewEngine.preStyleImage(
+            source,
+            with: overlayGrade,
+            at: overlayTime,
+            sourceScale: isVideo ? 1 : stillSourceScale,
+            pictureOwner: pictureOwner,
+            sourceIsHDR: sourceIsHDR
+        )
+
+        // Compute the exact local Jacobian of `FrameTransformStack` + viewport fit at `destPx` so stretch,
+        // perspective, lens distortion, rotation, flip, straighten, and stabilisation warps all align accurately.
+        let outerBounds = mapping.outline(center: destination, radius: retouchBrush.radius).path.boundingRect
+        let eps = max(1.0, radiusPx * 0.25)
+        let p0 = mapping.viewPoint(sourcePixel: destPx)
+        let px = mapping.viewPoint(sourcePixel: CGPoint(x: destPx.x + eps, y: destPx.y))
+        let py = mapping.viewPoint(sourcePixel: CGPoint(x: destPx.x, y: destPx.y + eps))
+
+        let jMat: CGAffineTransform
+        if outerBounds.width > 2, outerBounds.height > 2,
+           p0.x.isFinite, p0.y.isFinite, px.x.isFinite, px.y.isFinite, py.x.isFinite, py.y.isFinite {
+            let jx = CGPoint(x: (px.x - p0.x) / eps, y: -(px.y - p0.y) / eps)
+            let jy = CGPoint(x: (py.x - p0.x) / eps, y: -(py.y - p0.y) / eps)
+            let scaleX = previewSide / outerBounds.width
+            let scaleY = previewSide / outerBounds.height
+            let deltaCenter = CGPoint(x: outerBounds.midX - p0.x, y: -(outerBounds.midY - p0.y))
+            jMat = CGAffineTransform(
+                a: jx.x * scaleX, b: jx.y * scaleY,
+                c: jy.x * scaleX, d: jy.y * scaleY,
+                tx: -deltaCenter.x * scaleX, ty: -deltaCenter.y * scaleY
+            )
+        } else {
+            let pixelScale = previewSide / max(1, radiusPx * 2)
+            jMat = CGAffineTransform(scaleX: pixelScale, y: pixelScale)
+        }
+
+        let sourceToDestDelta = transform.donorToDestinationPixelTransform(destinationOrigin: .zero, donorOrigin: donorPx)
+        let combinedTransform = sourceToDestDelta.concatenating(jMat)
+
+        let renderRect = CGRect(x: -half, y: -half, width: previewSide, height: previewSide)
+        var patch = gradedSource.clampedToExtent().transformed(by: combinedTransform).cropped(to: renderRect)
+        if sourceIsHDR {
+            patch = ViewerSurface.legacy.output(
+                patch, sourceIsHDR: true, exportPlan: nil, headroom: 1, viewing: ViewingTransform.viewerSetting()
+            ).image.cropped(to: renderRect)
+        }
+        guard let cgImage = previewEngine.context.createCGImage(
+            patch, from: renderRect, format: .RGBA8, colorSpace: GradeEngine.sRGB
+        ) else {
+            session.clearSourceOverlayPreview()
+            return
+        }
+        session.overlayPreviewKey = key
+        session.sourceOverlayPreview = NSImage(cgImage: cgImage, size: NSSize(width: previewSide, height: previewSide))
+    }
+
+    // MARK: Find Dust (Plan 13 Stage 3 / Plan 14 Stage 3)
+
+    func runFindDust() {
+        guard retouchEditing, canRetouch, let asset = selection, let image = retouchSourceImage() else { return }
+        let session = retouchSession
+        session.cancelDustSearch()
+        let request = session.dustRequest
+        let sensitivity = retouchBrush.dustSensitivity
+        let avoiding = grade.retouch
+        let engine = previewEngine
+        session.searchingDust = true
+        reportRetouch("Scanning for sensor dust…")
+        session.dustTask = Task { [weak self] in
+            let work = Task.detached(priority: .userInitiated) {
+                try RetouchDustDetector.detect(
+                    in: image,
+                    sensitivity: sensitivity,
+                    maxResults: 32,
+                    avoiding: avoiding,
+                    engine: engine
+                )
+            }
+            let outcome: Result<[RetouchDustCandidate], Error>
+            do {
+                outcome = .success(try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() })
+            } catch {
+                outcome = .failure(error)
+            }
+            guard let self, !Task.isCancelled, session.dustRequest == request else { return }
+            session.dustTask = nil
+            session.searchingDust = false
+            guard self.retouchEditing, self.selection == asset else { return }
+            switch outcome {
+            case .success(let found):
+                session.dustCandidates = found
+                session.revision &+= 1
+                if found.isEmpty {
+                    self.reportRetouch("No sensor dust spots found at this sensitivity.")
+                } else {
+                    self.reportRetouch("Found \(found.count) dust \(found.count == 1 ? "candidate" : "candidates"). Click a marker or Accept All to heal.")
+                }
+            case .failure(let error):
+                if !(error is CancellationError) { self.reportRetouch(error.localizedDescription) }
+            }
+        }
+    }
+
+    func acceptDustCandidate(_ id: UUID) {
+        guard let idx = retouchSession.dustCandidates.firstIndex(where: { $0.id == id }) else { return }
+        let candidate = retouchSession.dustCandidates[idx]
+        guard let op = dustCandidateOperation(candidate) else {
+            retouchSession.dustCandidates.remove(at: idx)
+            return
+        }
+        guard grade.retouchOperations.count < RetouchOperation.maximumCount else {
+            reportRetouch("This item has reached its limit of \(RetouchOperation.maximumCount) retouch edits.")
+            return
+        }
+        retouchSession.dustCandidates.remove(at: idx)
+        var next = grade
+        next.retouchOperations.append(op)
+        edit("Heal Dust Spot", scope: .picture, grade: next)
+        selectedRetouchOperation = op.id
+        selectedRetouchSpot = nil
+        retouchSession.revision &+= 1
+        reportRetouch("Dust spot healed.")
+    }
+
+    func acceptAllDustCandidates() {
+        let candidates = retouchSession.dustCandidates
+        guard !candidates.isEmpty else { return }
+        let room = max(0, RetouchOperation.maximumCount - grade.retouchOperations.count)
+        guard room > 0 else {
+            reportRetouch("This item has reached its limit of \(RetouchOperation.maximumCount) retouch edits.")
+            return
+        }
+        var next = grade
+        var added = 0
+        for candidate in candidates.prefix(room) {
+            if let op = dustCandidateOperation(candidate) {
+                next.retouchOperations.append(op)
+                added += 1
+            }
+        }
+        retouchSession.dustCandidates = []
+        retouchSession.revision &+= 1
+        guard added > 0 else { return }
+        edit("Accept Dust Spots", scope: .picture, grade: next)
+        reportRetouch("Healed \(added) dust \(added == 1 ? "spot" : "spots").")
+    }
+
+    func dismissDustCandidate(_ id: UUID) {
+        retouchSession.dustCandidates.removeAll { $0.id == id }
+        retouchSession.revision &+= 1
+    }
+
+    func dismissAllDustCandidates() {
+        guard !retouchSession.dustCandidates.isEmpty else { return }
+        retouchSession.dustCandidates = []
+        retouchSession.revision &+= 1
+        reportRetouch("Dismissed dust suggestions.")
+    }
+
+    private func dustCandidateOperation(_ candidate: RetouchDustCandidate) -> RetouchOperation? {
+        let radius = min(RetouchStroke.radiusRange.upperBound, max(RetouchStroke.radiusRange.lowerBound, candidate.radius))
+        var origin: CGPoint?
+        var offset = candidate.sourceOffset
+        if let off = offset {
+            let donor = CGPoint(x: candidate.center.x + off.x, y: candidate.center.y + off.y)
+            if off != .zero, (0...1).contains(donor.x), (0...1).contains(donor.y) {
+                origin = donor
+            } else {
+                offset = nil
+            }
+        }
+        guard let stroke = try? RetouchStroke(
+            tool: .spotHeal,
+            points: [RetouchPoint(point: candidate.center)],
+            radius: radius,
+            hardness: 0.6,
+            spacing: 0.15,
+            opacity: 1.0,
+            flow: 1.0,
+            aligned: false,
+            blendMode: .normal,
+            sourceOrigin: origin,
+            sourceOffset: offset
+        ) else { return nil }
+        return .stroke(stroke)
+    }
+
+    // MARK: Legacy Spots
+
+    /// Adds a legacy circular spot at a picture position, in source fractions from the lower left, with a searched source.
     func addRetouchSpot(at center: CGPoint) {
         guard retouchEditing, canRetouch, (0...1).contains(center.x), (0...1).contains(center.y) else { return }
         let pending = retouchSession.queuedSpots.count + (retouchSession.searching ? 1 : 0)
@@ -171,8 +867,8 @@ extension Workspace {
     }
 
     private func findRetouchSource(at center: CGPoint, brush: RetouchBrush) {
-        guard retouchEditing, let asset = selection, let image = stillImage else { return }
-        let radius = brush.radius
+        guard retouchEditing, let asset = selection, let image = retouchSourceImage() else { return }
+        let radius = brush.spotRadius
         let avoiding = grade.retouch
         searchRetouchSources(asset: asset, image: image, center: center, radius: radius, mode: brush.mode,
                              avoiding: avoiding) { [weak self] offsets in
@@ -200,15 +896,19 @@ extension Workspace {
         }
     }
 
-    /// Selects a spot and shows its settings in the Retouch controls, or clears the selection.
+    /// Selects a legacy spot and shows its settings in the Retouch controls, or clears the selection.
     func selectRetouchSpot(_ id: UUID?) {
         guard let id, let spot = grade.retouch.first(where: { $0.id == id }) else {
             selectedRetouchSpot = nil
             return
         }
+        selectedRetouchOperation = nil
         selectedRetouchSpot = id
-        retouchBrush = RetouchBrush(mode: spot.mode, diameter: spot.radius * 2, feather: spot.feather,
-                                    opacity: spot.opacity)
+        retouchBrush.mode = spot.mode
+        retouchBrush.diameter = spot.radius * 2
+        retouchBrush.feather = spot.feather
+        retouchBrush.opacity = spot.opacity
+        retouchSession.syncBrush(retouchBrush)
     }
 
     /// Commits a manually placed source: one edit for the whole drag.
@@ -231,7 +931,7 @@ extension Workspace {
             applyNextRetouchSource(spot, offsets: known.offsets)
             return
         }
-        guard let asset = selection, let image = stillImage else { return }
+        guard let asset = selection, let image = retouchSourceImage() else { return }
         searchRetouchSources(asset: asset, image: image, center: spot.center, radius: spot.radius, mode: spot.mode,
                              avoiding: avoiding) { [weak self] offsets in
             guard let self, let current = self.grade.retouch.first(where: { $0.id == spot.id }),
@@ -247,7 +947,6 @@ extension Workspace {
             reportRetouch("No other source was found nearby. Drag the dashed circle to choose one.")
             return
         }
-        // Continue after the current source in the ranking; a hand-placed source starts from the best one.
         let current = offsets.firstIndex { abs($0.x - spot.sourceOffset.x) < 1e-9 && abs($0.y - spot.sourceOffset.y) < 1e-9 }
         let start = current.map { $0 + 1 } ?? 0
         for step in 0..<offsets.count {
@@ -275,37 +974,54 @@ extension Workspace {
     }
 
     func clearRetouchSpots() {
-        guard !grade.retouch.isEmpty else { return }
-        var next = grade
-        next.retouch = []
-        edit("Clear Retouch Spots", scope: .picture, grade: next)
-        retouchSession.candidates = [:]
-        selectedRetouchSpot = nil
-        reportRetouch("Removed every spot.")
+        clearAllRetouch()
     }
 
-    /// Applies one brush setting to the selected spot as a single edit. Without a selection it only sets the brush.
+    /// Applies one brush setting to the selected legacy spot as a single edit. Without a selection it only sets the brush.
     func commitRetouchBrushToSelection(_ label: String) {
+        retouchSession.syncBrush(retouchBrush)
+        retouchSession.revision &+= 1
         guard let spot = selectedRetouchSpotValue else { return }
         let brush = retouchBrush
         updateRetouchSpot(spot.id, label: label) { spot in
             spot.mode = brush.mode
-            spot.radius = brush.radius
+            spot.radius = brush.spotRadius
             spot.feather = brush.feather
             spot.opacity = brush.opacity
         }
-        // A refused change, such as a size whose source no longer fits, shows the spot's own values again.
         if let current = selectedRetouchSpotValue,
-           current.mode != brush.mode || current.radius != brush.radius || current.feather != brush.feather ||
+           current.mode != brush.mode || current.radius != brush.spotRadius || current.feather != brush.feather ||
             current.opacity != brush.opacity {
             selectRetouchSpot(current.id)
         }
     }
 
-    /// `[` and `]`: the selected spot's size as one edit per press, otherwise the brush size.
+    /// `[` and `]`: the selected legacy spot's size as one edit per press, otherwise the brush size.
     func stepRetouchSize(by steps: Int) {
-        retouchBrush.diameter = retouchBrush.resized(by: steps)
-        if selectedRetouchSpotValue != nil { commitRetouchBrushToSelection("Resize Retouch Spot") }
+        let isLegacy = selectedRetouchSpotValue != nil
+        retouchBrush.diameter = retouchBrush.resized(by: steps, forLegacySpot: isLegacy)
+        retouchSession.syncBrush(retouchBrush)
+        retouchSession.clearSourceOverlayPreview()
+        retouchSession.revision &+= 1
+        if isLegacy { commitRetouchBrushToSelection("Resize Retouch Spot") }
+    }
+
+    /// `⇧[` and `⇧]`: decrease or increase brush hardness by 5%.
+    func stepRetouchHardness(by steps: Int) {
+        retouchBrush.hardness = retouchBrush.hardened(by: steps)
+        retouchSession.syncBrush(retouchBrush)
+        retouchSession.revision &+= 1
+        if selectedRetouchSpotValue != nil { commitRetouchBrushToSelection("Change Retouch Hardness") }
+    }
+
+    /// `1`–`9`, `0` while Retouch canvas has focus: set brush opacity `10%`–`100%`.
+    func setRetouchBrushOpacity(_ opacity: Double) {
+        let clamped = min(1, max(0.05, opacity))
+        retouchBrush.opacity = clamped
+        retouchSession.syncBrush(retouchBrush)
+        retouchSession.revision &+= 1
+        if selectedRetouchSpotValue != nil { commitRetouchBrushToSelection("Change Retouch Opacity") }
+        reportRetouch("Brush opacity \(clamped.formatted(.percent.precision(.fractionLength(0)))).")
     }
 
     private func updateRetouchSpot(_ id: UUID, label: String, _ change: (inout RetouchSpot) -> Void) {
@@ -327,7 +1043,7 @@ extension Workspace {
         do {
             try spot.validate()
             var images: [CIImage] = []
-            if let stillImage { images.append(stillImage) }
+            if let current = retouchSourceImage() { images.append(current) }
             if let full = fullResolutionStill, full.url == selection { images.append(full.image) }
             for image in images { try previewEngine.validateRetouchDonor(spot, in: image) }
             return nil
@@ -366,7 +1082,7 @@ extension Workspace {
             session.searchTask = nil
             session.searching = false
             session.pendingCenter = nil
-            guard self.retouchEditing, self.selection == asset, self.stillImage === image,
+            guard self.retouchEditing, self.selection == asset,
                   self.grade.retouch == spots, UnifyFileFingerprint.resolved(asset) == revision else {
                 session.cancelSearch()
                 self.reportRetouch("Retouch stopped because the image or its spots changed.")
@@ -392,7 +1108,7 @@ extension Workspace {
     // MARK: Pointer
 
     /// Scroll over the Retouch canvas. Command-scroll zooms and a trackpad pans a zoomed view, as in the viewer.
-    /// Option-scroll, a mouse wheel, or any scroll at fit sizes the brush for the next spot.
+    /// Option-scroll, a mouse wheel, or any scroll at fit sizes the brush smoothly.
     func retouchScroll(_ event: NSEvent) {
         let session = retouchSession
         let delta = Double(event.scrollingDeltaY)
@@ -419,9 +1135,11 @@ extension Workspace {
         }
         if event.phase == .ended || event.phase == .cancelled { session.scrollDistance = 0 }
         guard steps != 0 else { return }
-        // Scrolling sizes the next spot; a selected spot keeps its size and is resized with [ and ] instead.
         if selectedRetouchSpot != nil { selectedRetouchSpot = nil }
         retouchBrush.diameter = retouchBrush.resized(by: steps)
+        session.syncBrush(retouchBrush)
+        session.clearSourceOverlayPreview()
+        session.revision &+= 1
     }
 
     func retouchMagnify(_ event: NSEvent) {
@@ -438,10 +1156,16 @@ extension Workspace {
 
     // MARK: Keys
 
-    /// The editor handles Return, Escape and Delete while its canvas is active.
-    /// Text input and focused controls keep their normal key handling.
+    /// Scoped Retouch canvas keyboard controls: `Space`, `\`, `X`, `1`–`9`/`0`, `Delete`, `Escape`, and `Return`.
+    /// Customizable `ShortcutAction` bindings (`[`, `]`, `⇧[`, `⇧]`, `/`, etc.) flow through `ShortcutRouter`.
     func handleRetouchEditorKey(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, page == .picture, retouchEditing,
+        // Release Space temporary pan cleanly on keyUp even if focus moved to a text field or panel.
+        if event.type == .keyUp, event.keyCode == 49, retouchSession.spacePanHeld {
+            retouchSession.spacePanHeld = false
+            retouchSession.revision &+= 1
+            return true
+        }
+        guard page == .picture, retouchEditing,
               !LuttySettings.shared.isRecordingShortcut, let window = event.window, window.isKeyWindow,
               !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil else {
             return false
@@ -450,10 +1174,13 @@ extension Workspace {
         if textual?.isEditable == true || textual?.isFieldEditor == true || textual?.hasMarkedText() == true {
             return false
         }
+
+        guard event.type == .keyDown else { return false }
         // Command, Control and Option chords stay with menus and the shortcut registry.
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         let shifted = event.modifierFlags.contains(.shift)
         let focusedControl = window.firstResponder is NSControl
+        let canvasFocused = window.firstResponder is RetouchInputView.InputView
 
         switch event.keyCode {
         case 53: // Escape
@@ -465,23 +1192,88 @@ extension Workspace {
             if !event.isARepeat { endRetouch(resumeCrop: true) }
             return true
         case 51, 117: // Delete, Forward Delete
-            guard !shifted, let id = selectedRetouchSpot else { return false }
-            if !event.isARepeat { deleteRetouchSpot(id) }
-            return true
+            guard !shifted, !focusedControl else { return false }
+            if let opID = selectedRetouchOperation {
+                if !event.isARepeat { deleteRetouchOperation(opID) }
+                return true
+            }
+            if let spotID = selectedRetouchSpot {
+                if !event.isARepeat { deleteRetouchSpot(spotID) }
+                return true
+            }
+            return false
+        case 49: // Space: temporary pan when zoomed in (or on stills); video Play/Pause when fitted at zoom <= 1
+            guard !shifted, !focusedControl else { return false }
+            if zoom > 1 || !isVideo {
+                if !retouchSession.spacePanHeld {
+                    retouchSession.spacePanHeld = true
+                    retouchSession.revision &+= 1
+                }
+                return true
+            }
+            if let logical = ShortcutRouter.chord(event, physical: false),
+               LuttySettings.shared.shortcuts.bindings(for: .playPause).contains(logical) {
+                if !event.isARepeat { togglePlayback() }
+                return true
+            }
+            return false
         default:
+            break
+        }
+
+        guard !shifted, !focusedControl,
+              let chars = event.charactersIgnoringModifiers, chars.count == 1 else {
             return false
         }
+        // Let any user-customized or built-in ShortcutAction in the active Retouch scopes take precedence.
+        if let logical = ShortcutRouter.chord(event, physical: false),
+           LuttySettings.shared.shortcuts.matching(logical, in: shortcutScopes, accepting: canPerformShortcut) != nil {
+            return false
+        }
+        let lower = chars.lowercased()
+        if lower == "\\" {
+            if !event.isARepeat { toggleRetouchTemporaryCompare() }
+            return true
+        }
+        if lower == "x" {
+            if !event.isARepeat { cycleOrResetRetouchSource() }
+            return true
+        }
+        // Digits 1-9, 0 set brush Opacity 10%-100% strictly when RetouchCanvas has focus
+        // so global 1/2/0 zoom shortcuts remain intact everywhere else.
+        if canvasFocused, let digit = lower.first, ("0"..."9").contains(digit) {
+            if !event.isARepeat {
+                let value = digit == "0" ? 1.0 : Double(String(digit))! / 10.0
+                setRetouchBrushOpacity(value)
+            }
+            return true
+        }
+
+        return false
     }
 
-    /// Escape in Retouch: cancel a source drag, then a pending search, then the selection, then leave Retouch.
+    /// Escape in Retouch: cancel drag/patch draft, end compare, cancel searches/dust, clear selection, then leave Retouch.
     func stepBackInRetouch() {
         let session = retouchSession
-        if session.press != nil || session.donorDrag != nil {
+        if session.press != nil || session.donorDrag != nil || session.pointerState.activePatchContour != nil {
             session.cancelPress()
+            _ = RetouchPointerReducer.reduce(state: &session.pointerState, event: .cancel)
+            session.revision &+= 1
+            requestViewerRedraw()
+        } else if session.temporaryCompareActive {
+            session.temporaryCompareActive = false
+            session.revision &+= 1
+            requestViewerRedraw()
         } else if session.searching {
             session.cancelSearch()
             reportRetouch("Cancelled the pending retouch search.")
-        } else if selectedRetouchSpot != nil {
+        } else if session.searchingDust {
+            session.cancelDustSearch()
+            reportRetouch("Cancelled dust scan.")
+        } else if !session.dustCandidates.isEmpty {
+            dismissAllDustCandidates()
+        } else if selectedRetouchOperation != nil || selectedRetouchSpot != nil {
+            selectedRetouchOperation = nil
             selectedRetouchSpot = nil
         } else {
             endRetouch(resumeCrop: true)

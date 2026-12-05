@@ -2,13 +2,12 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// Maps between Retouch spot positions and the viewer, using the same geometry, crop and viewport the viewer
-/// renders with. Spots are fractions of the oriented source from the lower left; view points are SwiftUI's, from
-/// the top left of the preview canvas.
+/// Maps between Retouch coordinates and the viewer through `FrameTransformStack`, sharing exact
+/// Stage 1 stabilisation, Stage 2 picture geometry, Stage 3 crop, and Stage 4 viewport zoom/pan parity.
+/// Retouch spots/strokes are fractions of the oriented source from the lower left; view points are SwiftUI's,
+/// from the top left of the preview canvas.
 struct RetouchViewMapping {
-    let framing: PictureFraming
-    /// The delivered crop in canvas pixels of a source of `sourceSize`.
-    let crop: CGRect
+    let stack: FrameTransformStack
     /// The pixel-snapped viewer fit projected into view points (lower-left origin).
     let projected: PictureFit.Projected
     let inverse: CGAffineTransform
@@ -20,10 +19,9 @@ struct RetouchViewMapping {
         guard source.width > 0, source.height > 0, size.width > 0, size.height > 0 else { return nil }
         let bounds = CGRect(origin: .zero, size: source)
         let grade = workspace.grade
-        framing = PictureFraming(source: bounds, geometry: grade.geometry)
-        crop = grade.cropBounds(in: bounds)
+        let framing = PictureFraming(source: bounds, geometry: grade.geometry)
+        let crop = grade.cropBounds(in: bounds)
         guard crop.width > 0, crop.height > 0, framing.canvas.width > 0, framing.canvas.height > 0 else { return nil }
-        // Compute the same pixel-snapped fit as MTKView in drawable pixels, then project into view points.
         let drawable = workspace.viewerMetrics.resolvedDrawableSize(for: size, displayScale: displayScale)
         guard drawable.width >= 1, drawable.height >= 1 else { return nil }
         let pixelPan = CGSize(width: workspace.pan.width * (drawable.width / size.width),
@@ -31,19 +29,29 @@ struct RetouchViewMapping {
         guard let pixelFit = PictureFit(extent: CGRect(origin: .zero, size: crop.size), in: drawable,
                                         zoom: workspace.zoom, pan: pixelPan, anchor: workspace.pictureAnchor),
               let projected = pixelFit.projected(to: size) else { return nil }
+        let warp = workspace.currentStabilisationWarp(for: bounds, bypassForCropOrCompare: true)
+        stack = FrameTransformStack(
+            sourceExtent: bounds,
+            stabilisation: warp,
+            pictureTransform: framing,
+            cropBounds: crop,
+            viewportFit: pixelFit
+        )
         self.projected = projected
         inverse = projected.transform.inverted()
         sourceSize = source
     }
 
     var longEdge: CGFloat { max(sourceSize.width, sourceSize.height) }
+    var aspectRatio: Double { Double(sourceSize.width / max(1, sourceSize.height)) }
+    var crop: CGRect { stack.cropBounds }
 
     /// The visible picture on screen, in view points.
     var pictureRect: CGRect { projected.flippedFrame }
 
     func viewPoint(sourcePixel point: CGPoint) -> CGPoint {
-        let canvas = framing.point(point)
-        let drawn = CGPoint(x: canvas.x - crop.minX, y: canvas.y - crop.minY).applying(projected.transform)
+        let output = stack.sourceToOutput(point)
+        let drawn = output.applying(projected.transform)
         return PictureFit.flipped(drawn, height: projected.viewSize.height)
     }
 
@@ -57,14 +65,15 @@ struct RetouchViewMapping {
         let local = PictureFit.flipped(view, height: projected.viewSize.height).applying(inverse)
         guard local.x.isFinite, local.y.isFinite else { return nil }
         if insideCrop, !CGRect(origin: .zero, size: crop.size).contains(local) { return nil }
-        let canvas = framing.canvas
-        let normalized = CGPoint(x: (local.x + crop.minX - canvas.minX) / canvas.width,
-                                 y: (local.y + crop.minY - canvas.minY) / canvas.height)
-        return framing.visibleSourcePoint(for: normalized)
+        guard let sourcePx = stack.outputToSource(local) else { return nil }
+        let u = (sourcePx.x - stack.sourceExtent.minX) / stack.sourceExtent.width
+        let v = (sourcePx.y - stack.sourceExtent.minY) / stack.sourceExtent.height
+        guard u.isFinite, v.isFinite else { return nil }
+        return CGPoint(x: min(1, max(0, u)), y: min(1, max(0, v)))
     }
 
-    /// A source circle drawn through the picture's geometry, so a turned, straightened or corrected picture shows
-    /// the footprint it really has.
+    /// A source circle drawn through active stabilisation and picture geometry, so a turned, straightened,
+    /// corrected, or stabilised picture shows the exact footprint that gets rendered.
     func outline(center: CGPoint, radius: Double) -> (path: Path, center: CGPoint, radius: CGFloat) {
         let middle = CGPoint(x: center.x * sourceSize.width, y: center.y * sourceSize.height)
         let reach = radius * longEdge
@@ -86,114 +95,74 @@ struct RetouchViewMapping {
     }
 }
 
-/// The Retouch layer over the viewer: spot circles, the selected spot's linked source circle and the brush
-/// cursor, with pointer input for adding, selecting and moving sources. Spots render in the viewer itself;
-/// this layer only draws guides.
+/// The Retouch layer over the viewer: Photoshop-style brush cursor, live donor overlay, synchronized moving
+/// source crosshair, Patch lasso, Find Dust markers, legacy spot guides, and pointer input.
 struct RetouchCanvas: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var session: RetouchSession
+    @ObservedObject private var stabilisationSession: StabilisationSession
     @Environment(\.displayScale) private var displayScale
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _session = ObservedObject(wrappedValue: workspace.retouchSession)
+        _stabilisationSession = ObservedObject(wrappedValue: workspace.stabilisationSession)
     }
 
     var body: some View {
         GeometryReader { proxy in
             let _ = session.revision
+            let _ = session.liveStrokeRevision
+            let _ = stabilisationSession.solutionRevision
             let mapping = RetouchViewMapping(workspace: workspace, size: proxy.size, displayScale: displayScale)
             ZStack {
                 if let mapping {
-                    Canvas { context, _ in draw(in: &context, mapping: mapping) }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    Canvas { context, _ in
+                        let overLegacy = session.hover.map {
+                            hitSpot(at: $0, mapping: mapping) != nil || hitDonor(at: $0, mapping: mapping) != nil
+                        } ?? false
+                        RetouchOverlayCursor.draw(
+                            in: &context,
+                            mapping: mapping,
+                            workspace: workspace,
+                            session: session,
+                            overLegacyTarget: overLegacy
+                        )
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-                RetouchInputView(handlers: handlers(mapping: mapping))
+                RetouchInputView(
+                    handlers: handlers(mapping: mapping),
+                    spacePanHeld: session.spacePanHeld
+                )
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Retouch")
         .accessibilityValue(accessibilityValue)
-        .accessibilityHint("Click a blemish to remove it. Use the spot list in Picture, Retouch to select or delete spots.")
-        .accessibilityAction(named: "Next Source") { workspace.nextRetouchSource() }
-        .accessibilityAction(named: "Delete Selected Spot") {
-            if let id = workspace.selectedRetouchSpot { workspace.deleteRetouchSpot(id) }
+        .accessibilityHint("Option-click or Right-click to pick a source, then drag to paint. Use Picture, Retouch to switch tools or manage edits.")
+        .accessibilityAction(named: "Next Source") { workspace.cycleOrResetRetouchSource() }
+        .accessibilityAction(named: "Delete Selected Edit") {
+            if let opID = workspace.selectedRetouchOperation {
+                workspace.deleteRetouchOperation(opID)
+            } else if let spotID = workspace.selectedRetouchSpot {
+                workspace.deleteRetouchSpot(spotID)
+            }
         }
         .accessibilityAction(named: "Done") { workspace.endRetouch(resumeCrop: true) }
         .accessibilityIdentifier("lutty.stage.retouch")
     }
 
     private var accessibilityValue: String {
-        let count = workspace.grade.retouch.count
-        let spots = count == 1 ? "1 spot" : "\(count) spots"
-        guard let index = workspace.grade.retouch.firstIndex(where: { $0.id == workspace.selectedRetouchSpot }) else {
-            return spots
-        }
-        return "\(spots), spot \(index + 1) selected"
+        let total = workspace.grade.retouch.count + workspace.grade.retouchOperations.count
+        let summary = total == 1 ? "1 edit" : "\(total) edits"
+        return "\(workspace.retouchBrush.tool.title), \(summary)"
     }
 
-    // MARK: Drawing
+    // MARK: Hit Testing
 
-    private func draw(in context: inout GraphicsContext, mapping: RetouchViewMapping) {
-        let accent = LuttyTheme.accent
-        let spots = workspace.grade.retouch
-        let selected = workspace.selectedRetouchSpot
-        let drag = session.donorDrag
-        let picture = mapping.pictureRect
-        context.clip(to: Path(picture))
-
-        if workspace.showRetouchSpots {
-            for spot in spots {
-                let isSelected = spot.id == selected
-                // While a slider is held the selected ring previews the size it will commit.
-                let radius = isSelected && session.sliderActive ? workspace.retouchBrush.radius : spot.radius
-                let target = mapping.outline(center: spot.center, radius: radius)
-                ring(target.path, in: &context, color: isSelected ? accent : .white, width: isSelected ? 2 : 1.25)
-                guard isSelected else { continue }
-                var donorCenter = CGPoint(x: spot.center.x + spot.sourceOffset.x, y: spot.center.y + spot.sourceOffset.y)
-                if let drag, drag.spot == spot.id { donorCenter = drag.donor }
-                let donor = mapping.outline(center: donorCenter, radius: radius)
-                var link = Path()
-                link.move(to: target.center)
-                link.addLine(to: donor.center)
-                context.stroke(link, with: .color(.black.opacity(0.6)), style: StrokeStyle(lineWidth: 3))
-                context.stroke(link, with: .color(accent.opacity(0.9)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                ring(donor.path, in: &context, color: accent, width: 1.5, dash: [5, 4])
-                let handle = Path(ellipseIn: CGRect(x: donor.center.x - 4, y: donor.center.y - 4, width: 8, height: 8))
-                context.fill(handle, with: .color(accent))
-                context.stroke(handle, with: .color(.black.opacity(0.7)), lineWidth: 1)
-            }
-        }
-
-        if let pending = session.pendingCenter {
-            let outline = mapping.outline(center: pending, radius: workspace.retouchBrush.radius)
-            ring(outline.path, in: &context, color: accent, width: 1.5, dash: [2, 3])
-        }
-
-        // The brush cursor shows the size and shape of the next spot where a click would add it.
-        if drag == nil, session.press == nil, let hover = session.hover, hitSpot(at: hover, mapping: mapping) == nil,
-           hitDonor(at: hover, mapping: mapping) == nil,
-           let center = mapping.fraction(at: hover, insideCrop: true) {
-            let brush = workspace.retouchBrush
-            let outline = mapping.outline(center: center, radius: brush.radius)
-            ring(outline.path, in: &context, color: .white, width: 1.25)
-            if brush.feather > 0, brush.feather < 1 {
-                let inner = mapping.outline(center: center, radius: brush.radius * (1 - brush.feather))
-                context.stroke(inner.path, with: .color(.white.opacity(0.55)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-            }
-        }
-    }
-
-    private func ring(_ path: Path, in context: inout GraphicsContext, color: Color, width: CGFloat,
-                      dash: [CGFloat] = []) {
-        context.stroke(path, with: .color(.black.opacity(0.65)), style: StrokeStyle(lineWidth: width + 2, dash: dash))
-        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, dash: dash))
-    }
-
-    // MARK: Hit testing
-
-    /// The topmost spot under a view point. Small circles keep a usable target.
+    /// The topmost legacy spot under a view point. Small circles keep a usable target.
     private func hitSpot(at point: CGPoint, mapping: RetouchViewMapping) -> UUID? {
         guard workspace.showRetouchSpots, mapping.pictureRect.contains(point) else { return nil }
         for spot in workspace.grade.retouch.reversed() {
@@ -205,7 +174,7 @@ struct RetouchCanvas: View {
         return nil
     }
 
-    /// The selected spot's source circle under a view point, with the pointer's offset from its centre.
+    /// The selected legacy spot's source circle under a view point, with the pointer's offset from its centre.
     private func hitDonor(at point: CGPoint, mapping: RetouchViewMapping) -> (spot: RetouchSpot, grab: CGPoint)? {
         guard workspace.showRetouchSpots, mapping.pictureRect.contains(point),
               let spot = workspace.selectedRetouchSpotValue else { return nil }
@@ -216,97 +185,428 @@ struct RetouchCanvas: View {
         return (spot, CGPoint(x: under.x - donor.x, y: under.y - donor.y))
     }
 
-    // MARK: Input
+    /// Checks whether a click hits a Find Dust candidate's dismiss badge or its accept ring.
+    private func hitDustCandidate(at point: CGPoint, mapping: RetouchViewMapping) -> (id: UUID, dismiss: Bool)? {
+        guard !session.dustCandidates.isEmpty, mapping.pictureRect.contains(point) else { return nil }
+        for candidate in session.dustCandidates {
+            let badge = RetouchOverlayCursor.dustDismissBadgeCenter(for: candidate, mapping: mapping)
+            if hypot(point.x - badge.x, point.y - badge.y) <= 8 {
+                return (candidate.id, true)
+            }
+        }
+        for candidate in session.dustCandidates {
+            let outline = mapping.outline(center: candidate.center, radius: max(candidate.radius, 0.006))
+            let r = max(10, outline.radius)
+            if hypot(point.x - outline.center.x, point.y - outline.center.y) <= r + 2 {
+                return (candidate.id, false)
+            }
+        }
+        return nil
+    }
+
+    // MARK: Live Draft Preview Helper
+
+    private func buildLiveOperation(from state: RetouchPointerState) -> RetouchOperation? {
+        if let stroke = state.activeStroke {
+            return .stroke(stroke)
+        }
+        if let contour = state.activePatchContour,
+           let offset = state.activePatchOffset,
+           offset != .zero,
+           let draft = try? RetouchPatch(
+               contour: contour,
+               sourceOffset: offset,
+               mode: state.config.patchMode,
+               feather: state.config.patchFeather,
+               opacity: state.config.opacity,
+               visible: true,
+               start: state.config.start,
+               end: state.config.end
+           ) {
+            return .patch(draft)
+        }
+        return nil
+    }
+
+    // MARK: Input Handlers
 
     private func handlers(mapping: RetouchViewMapping?) -> RetouchInputView.Handlers {
         RetouchInputView.Handlers(
-            down: { point in
-                session.cancelPress()
+            down: { point, modifiers, pressure in
                 session.pressStart = point
                 session.pressLast = point
+                session.pressMoved = false
                 guard let mapping else { return }
+
+                // Space-drag temporarily pans the canvas even while zoomed in.
+                if session.spacePanHeld {
+                    session.press = .pan
+                    return
+                }
+
+                // Option+Left-click picks the donor source directly on manual-donor tools (.heal, .clone).
+                if modifiers.contains(.option), workspace.retouchBrush.tool.requiresManualDonor {
+                    guard let fraction = mapping.fraction(at: point, insideCrop: true) else { return }
+                    session.syncBrush(workspace.retouchBrush)
+                    let effect = RetouchPointerReducer.reduce(
+                        state: &session.pointerState,
+                        event: .mouseDown(point: fraction, button: .left, modifiers: modifiers, pressure: pressure)
+                    )
+                    handleReducerEffect(effect, destination: fraction, mapping: mapping)
+                    return
+                }
+
+                // Click a Find Dust marker to accept or dismiss it.
+                if let dustHit = hitDustCandidate(at: point, mapping: mapping) {
+                    if dustHit.dismiss {
+                        workspace.dismissDustCandidate(dustHit.id)
+                    } else {
+                        workspace.acceptDustCandidate(dustHit.id)
+                    }
+                    return
+                }
+
+                // Legacy spot donor handle drag & selection remain fully supported.
                 if let hit = hitDonor(at: point, mapping: mapping) {
                     session.press = .donor(spot: hit.spot.id, grab: hit.grab)
-                } else if let id = hitSpot(at: point, mapping: mapping) {
-                    session.press = .spot(id)
-                    if workspace.selectedRetouchSpot != id { workspace.selectRetouchSpot(id) }
-                } else {
-                    session.press = .empty
+                    return
                 }
+                if let spotID = hitSpot(at: point, mapping: mapping) {
+                    session.press = .spot(spotID)
+                    if workspace.selectedRetouchSpot != spotID { workspace.selectRetouchSpot(spotID) }
+                    return
+                }
+
+                // Continuous brush painting or Patch two-phase lasso/drag via RetouchPointerReducer.
+                if workspace.grade.retouchOperations.count >= RetouchOperation.maximumCount {
+                    workspace.reportRetouch("This item has reached its limit of \(RetouchOperation.maximumCount) retouch edits. Delete one to add another.")
+                    return
+                }
+                guard let fraction = mapping.fraction(at: point, insideCrop: true) else { return }
+                session.syncBrush(workspace.retouchBrush)
+                session.press = .reducer
+                let effect = RetouchPointerReducer.reduce(
+                    state: &session.pointerState,
+                    event: .mouseDown(point: fraction, button: .left, modifiers: modifiers, pressure: pressure)
+                )
+                handleReducerEffect(effect, destination: fraction, mapping: mapping)
             },
-            dragged: { point in
+            rightDown: { point, modifiers, pressure in
+                // Never let a context menu steal right-click during active painting or on manual-donor tools.
+                if session.press != nil || session.pointerState.activeStroke != nil || session.pointerState.patchDragStart != nil {
+                    return true
+                }
+                guard workspace.retouchBrush.tool.requiresManualDonor else { return false }
+                guard let mapping, let fraction = mapping.fraction(at: point, insideCrop: true) else { return true }
+                session.syncBrush(workspace.retouchBrush)
+                let effect = RetouchPointerReducer.reduce(
+                    state: &session.pointerState,
+                    event: .mouseDown(point: fraction, button: .right, modifiers: modifiers, pressure: pressure)
+                )
+                handleReducerEffect(effect, destination: fraction, mapping: mapping)
+                return true
+            },
+            dragged: { point, pressure in
                 guard let press = session.press, let start = session.pressStart else { return }
                 let last = session.pressLast ?? point
                 session.pressLast = point
                 if hypot(point.x - start.x, point.y - start.y) > 3 { session.pressMoved = true }
-                guard session.pressMoved else { return }
+                session.hover = point
+
                 switch press {
+                case .pan:
+                    workspace.retouchPan(by: CGSize(width: point.x - last.x, height: point.y - last.y))
                 case .donor(let id, let grab):
-                    // Only the guide moves during the drag; the source is committed once on release.
-                    guard let mapping, let under = mapping.fraction(at: point, insideCrop: false) else { return }
+                    guard session.pressMoved, let mapping, let under = mapping.fraction(at: point, insideCrop: false) else { return }
                     let donor = CGPoint(x: min(1, max(0, under.x - grab.x)), y: min(1, max(0, under.y - grab.y)))
                     session.donorDrag = .init(spot: id, donor: donor)
-                case .empty, .spot:
-                    workspace.retouchPan(by: CGSize(width: point.x - last.x, height: point.y - last.y))
+                case .spot:
+                    if session.pressMoved {
+                        workspace.retouchPan(by: CGSize(width: point.x - last.x, height: point.y - last.y))
+                    }
+                case .reducer:
+                    guard let mapping, let fraction = mapping.fraction(at: point, insideCrop: false) else { return }
+                    let effect = RetouchPointerReducer.reduce(
+                        state: &session.pointerState,
+                        event: .mouseDragged(point: fraction, pressure: pressure)
+                    )
+                    handleReducerEffect(effect, destination: fraction, mapping: mapping)
                 }
-                session.hover = point
             },
-            up: { point in
+            up: { point, pressure in
                 let press = session.press
                 let moved = session.pressMoved
                 let drag = session.donorDrag
-                session.cancelPress()
+                session.press = nil
+                session.pressStart = nil
+                session.pressLast = nil
+                session.pressMoved = false
+                if session.donorDrag != nil { session.donorDrag = nil }
                 session.hover = point
+
                 switch press {
                 case .donor(let id, _):
                     if moved, let drag, drag.spot == id { workspace.moveRetouchSource(id, toDonor: drag.donor) }
-                case .empty:
-                    guard !moved, let mapping, let center = mapping.fraction(at: point, insideCrop: true) else { return }
-                    workspace.addRetouchSpot(at: center)
-                case .spot, nil:
+                case .reducer:
+                    let fraction = mapping?.fraction(at: point, insideCrop: false)
+                        ?? session.pointerState.hoverPoint
+                        ?? CGPoint(x: 0.5, y: 0.5)
+                    let effect = RetouchPointerReducer.reduce(
+                        state: &session.pointerState,
+                        event: .mouseUp(point: fraction, pressure: pressure)
+                    )
+                    if let mapping {
+                        handleReducerEffect(effect, destination: fraction, mapping: mapping)
+                    } else {
+                        session.clearActiveOperation()
+                        if case .committed(let op) = effect { workspace.commitRetouchOperation(op) }
+                    }
+                case .pan, .spot, nil:
                     break
                 }
             },
             moved: { point in
                 if session.hover != point { session.hover = point }
+                guard let mapping else {
+                    session.clearSourceOverlayPreview()
+                    return
+                }
+                if let point, let fraction = mapping.fraction(at: point, insideCrop: true) {
+                    _ = RetouchPointerReducer.reduce(state: &session.pointerState, event: .mouseMoved(point: fraction))
+                    workspace.updateRetouchSourceOverlayPreview(at: fraction, mapping: mapping)
+                } else {
+                    session.clearSourceOverlayPreview()
+                }
+            },
+            flagsChanged: { flags in
+                let option = flags.contains(.option)
+                if session.optionKeyHeld != option {
+                    session.optionKeyHeld = option
+                    if option {
+                        session.clearSourceOverlayPreview()
+                    } else if let mapping, let hover = session.hover,
+                              let fraction = mapping.fraction(at: hover, insideCrop: true) {
+                        workspace.updateRetouchSourceOverlayPreview(at: fraction, mapping: mapping)
+                    }
+                    session.revision &+= 1
+                }
             },
             scroll: { event in workspace.retouchScroll(event) },
-            magnify: { event in workspace.retouchMagnify(event) }
+            magnify: { event in workspace.retouchMagnify(event) },
+            contextMenu: { isRightClick in
+                // Suppress context menu on plain right-click while painting or using manual-donor tools.
+                if isRightClick && (workspace.retouchBrush.tool.requiresManualDonor || session.press != nil) {
+                    return nil
+                }
+                return makeContextMenu()
+            }
         )
+    }
+
+    private func handleReducerEffect(_ effect: RetouchPointerEffect, destination: CGPoint, mapping: RetouchViewMapping) {
+        switch effect {
+        case .none:
+            break
+        case .pickedDonor:
+            session.clearActiveOperation()
+            session.clearSourceOverlayPreview()
+            workspace.updateRetouchSourceOverlayPreview(at: destination, mapping: mapping)
+            session.revision &+= 1
+            workspace.reportRetouch("Donor source set. Drag to paint.")
+        case .missingDonorPrompt:
+            session.clearActiveOperation()
+            session.revision &+= 1
+            workspace.reportRetouch(RetouchOverlayCursor.missingDonorMessage + ".")
+        case .sameAsDonorPrompt:
+            session.clearActiveOperation()
+            session.revision &+= 1
+            workspace.reportRetouch("Click away from the donor source to paint.")
+        case .updatedDraft:
+            let draft = buildLiveOperation(from: session.pointerState)
+            session.updateActiveOperation(draft)
+            session.revision &+= 1
+            workspace.requestViewerRedraw()
+            if draft == nil,
+               session.pointerState.config.tool == .patch,
+               let contour = session.pointerState.activePatchContour,
+               contour.count >= 3,
+               session.pointerState.patchDragStart == nil {
+                workspace.reportRetouch("Patch outline ready. Drag onto a clean area to apply.")
+            }
+        case .committed(let operation):
+            session.clearActiveOperation()
+            workspace.commitRetouchOperation(operation)
+            session.clearSourceOverlayPreview()
+            workspace.updateRetouchSourceOverlayPreview(at: destination, mapping: mapping)
+            session.revision &+= 1
+            workspace.requestViewerRedraw()
+        case .cancelled:
+            session.clearActiveOperation()
+            session.revision &+= 1
+            workspace.requestViewerRedraw()
+        }
+    }
+
+    /// Compact `⌃`-click (or right-click on direct brushes) context menu: Delete, Toggle Visibility, Switch Tool.
+    private func makeContextMenu() -> NSMenu {
+        let menu = NSMenu(title: "Retouch")
+        if let op = workspace.selectedRetouchOperationValue {
+            let toggle = NSMenuItem(
+                title: op.visible ? "Hide Selected Edit" : "Show Selected Edit",
+                action: #selector(RetouchContextMenuTarget.toggleSelectedVisibility),
+                keyEquivalent: ""
+            )
+            let delete = NSMenuItem(
+                title: "Delete Selected Edit",
+                action: #selector(RetouchContextMenuTarget.deleteSelected),
+                keyEquivalent: ""
+            )
+            let target = RetouchContextMenuTarget.shared
+            target.workspace = workspace
+            toggle.target = target
+            delete.target = target
+            menu.addItem(toggle)
+            menu.addItem(delete)
+            menu.addItem(.separator())
+        } else if workspace.selectedRetouchSpotValue != nil {
+            let nextSource = NSMenuItem(
+                title: "Next Source",
+                action: #selector(RetouchContextMenuTarget.nextSource),
+                keyEquivalent: ""
+            )
+            let delete = NSMenuItem(
+                title: "Delete Selected Spot",
+                action: #selector(RetouchContextMenuTarget.deleteSelected),
+                keyEquivalent: ""
+            )
+            let target = RetouchContextMenuTarget.shared
+            target.workspace = workspace
+            nextSource.target = target
+            delete.target = target
+            menu.addItem(nextSource)
+            menu.addItem(delete)
+            menu.addItem(.separator())
+        }
+
+        let switchItem = NSMenuItem(title: "Switch Tool", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "Switch Tool")
+        let target = RetouchContextMenuTarget.shared
+        target.workspace = workspace
+        for tool in RetouchToolKind.allCases {
+            let item = NSMenuItem(
+                title: tool.title,
+                action: #selector(RetouchContextMenuTarget.selectTool(_:)),
+                keyEquivalent: ""
+            )
+            item.target = target
+            item.representedObject = tool.rawValue
+            item.state = workspace.retouchBrush.tool == tool ? .on : .off
+            submenu.addItem(item)
+        }
+        switchItem.submenu = submenu
+        menu.addItem(switchItem)
+
+        if !workspace.grade.retouch.isEmpty || !workspace.grade.retouchOperations.isEmpty {
+            menu.addItem(.separator())
+            let clear = NSMenuItem(
+                title: "Clear All Retouch Edits",
+                action: #selector(RetouchContextMenuTarget.clearAll),
+                keyEquivalent: ""
+            )
+            clear.target = target
+            menu.addItem(clear)
+        }
+        return menu
     }
 }
 
-/// Pointer input for the Retouch canvas. An AppKit view so scrolling and pinching reach Retouch rather than
-/// stopping at the SwiftUI layer, and so the pointer shows a crosshair over the picture.
+@MainActor
+private final class RetouchContextMenuTarget: NSObject {
+    static let shared = RetouchContextMenuTarget()
+    weak var workspace: Workspace?
+
+    @objc func toggleSelectedVisibility() {
+        guard let workspace, let id = workspace.selectedRetouchOperation else { return }
+        workspace.toggleRetouchOperationVisibility(id)
+    }
+
+    @objc func deleteSelected() {
+        guard let workspace else { return }
+        if let opID = workspace.selectedRetouchOperation {
+            workspace.deleteRetouchOperation(opID)
+        } else if let spotID = workspace.selectedRetouchSpot {
+            workspace.deleteRetouchSpot(spotID)
+        }
+    }
+
+    @objc func nextSource() {
+        workspace?.cycleOrResetRetouchSource()
+    }
+
+    @objc func selectTool(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let tool = RetouchToolKind(rawValue: raw) else { return }
+        workspace?.selectRetouchTool(tool)
+    }
+
+    @objc func clearAll() {
+        workspace?.clearAllRetouch()
+    }
+}
+
+/// Pointer input for the Retouch canvas. An AppKit view so right-click donor picking, Option-click,
+/// `flagsChanged`, pressure, scrolling, and pinching reach Retouch cleanly.
 struct RetouchInputView: NSViewRepresentable {
     struct Handlers {
-        var down: (CGPoint) -> Void
-        var dragged: (CGPoint) -> Void
-        var up: (CGPoint) -> Void
+        var down: (CGPoint, RetouchPointerModifiers, Double) -> Void
+        var rightDown: (CGPoint, RetouchPointerModifiers, Double) -> Bool
+        var dragged: (CGPoint, Double) -> Void
+        var up: (CGPoint, Double) -> Void
         var moved: (CGPoint?) -> Void
+        var flagsChanged: (NSEvent.ModifierFlags) -> Void
         var scroll: (NSEvent) -> Void
         var magnify: (NSEvent) -> Void
+        var contextMenu: (Bool) -> NSMenu?
     }
 
     let handlers: Handlers
+    let spacePanHeld: Bool
 
     func makeNSView(context: Context) -> InputView {
         let view = InputView()
         view.handlers = handlers
+        view.spacePanHeld = spacePanHeld
         return view
     }
 
     func updateNSView(_ view: InputView, context: Context) {
         view.handlers = handlers
+        if view.spacePanHeld != spacePanHeld {
+            view.spacePanHeld = spacePanHeld
+            view.window?.invalidateCursorRects(for: view)
+        }
     }
 
     final class InputView: NSView {
         var handlers: Handlers?
+        var spacePanHeld = false
         private var tracking: NSTrackingArea?
 
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window, window.isKeyWindow else { return }
+                let textual = window.firstResponder as? NSTextView
+                if textual?.isEditable != true && textual?.isFieldEditor != true && !(window.firstResponder is NSControl) {
+                    window.makeFirstResponder(self)
+                }
+            }
+        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -318,30 +618,67 @@ struct RetouchInputView: NSViewRepresentable {
             tracking = area
         }
 
+        private var activeCursor: NSCursor {
+            spacePanHeld ? .openHand : .crosshair
+        }
+
         override func cursorUpdate(with event: NSEvent) {
-            NSCursor.crosshair.set()
+            activeCursor.set()
         }
 
         override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .crosshair)
+            addCursorRect(bounds, cursor: activeCursor)
         }
 
         private func location(_ event: NSEvent) -> CGPoint {
             convert(event.locationInWindow, from: nil)
         }
 
+        private func modifiers(_ flags: NSEvent.ModifierFlags) -> RetouchPointerModifiers {
+            var result: RetouchPointerModifiers = []
+            if flags.contains(.option) { result.insert(.option) }
+            if flags.contains(.shift) { result.insert(.shift) }
+            if flags.contains(.control) { result.insert(.control) }
+            if flags.contains(.command) { result.insert(.command) }
+            return result
+        }
+
+        private func pressure(_ event: NSEvent) -> Double {
+            event.pressure > 0 ? Double(event.pressure) : 1.0
+        }
+
         override func mouseDown(with event: NSEvent) {
             // Clicking the picture ends typing in an inspector field, so Retouch's keys reach Retouch.
             window?.makeFirstResponder(self)
-            handlers?.down(location(event))
+            // Control+Left-click opens the compact context menu via AppKit's standard `menu(for:)`.
+            if event.modifierFlags.contains(.control), let menu = handlers?.contextMenu(false) {
+                NSMenu.popUpContextMenu(menu, with: event, for: self)
+                return
+            }
+            handlers?.down(location(event), modifiers(event.modifierFlags), pressure(event))
+        }
+
+        override func rightMouseDown(with event: NSEvent) {
+            window?.makeFirstResponder(self)
+            if handlers?.rightDown(location(event), modifiers(event.modifierFlags), pressure(event)) == true {
+                return
+            }
+            if let menu = handlers?.contextMenu(true) {
+                NSMenu.popUpContextMenu(menu, with: event, for: self)
+            }
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let isRightClick = event.type == .rightMouseDown
+            return handlers?.contextMenu(isRightClick)
         }
 
         override func mouseDragged(with event: NSEvent) {
-            handlers?.dragged(location(event))
+            handlers?.dragged(location(event), pressure(event))
         }
 
         override func mouseUp(with event: NSEvent) {
-            handlers?.up(location(event))
+            handlers?.up(location(event), pressure(event))
         }
 
         override func mouseMoved(with event: NSEvent) {
@@ -349,11 +686,17 @@ struct RetouchInputView: NSViewRepresentable {
         }
 
         override func mouseEntered(with event: NSEvent) {
+            handlers?.flagsChanged(event.modifierFlags)
             handlers?.moved(location(event))
         }
 
         override func mouseExited(with event: NSEvent) {
             handlers?.moved(nil)
+        }
+
+        override func flagsChanged(with event: NSEvent) {
+            handlers?.flagsChanged(event.modifierFlags)
+            super.flagsChanged(with: event)
         }
 
         override func scrollWheel(with event: NSEvent) {

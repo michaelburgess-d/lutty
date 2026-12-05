@@ -884,10 +884,83 @@
     {
       "kind": "shortcutAction",
       "id": "largerRetouchBrush",
-      "where": "Sources/LuttyCore/Shortcuts.swift:111",
+      "where": "Sources/LuttyCore/Shortcuts.swift:123",
       "cli": [
         "picture retouch add",
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
         "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "retouchSofterBrush",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "retouchHarderBrush",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleRetouchAligned",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch add-stroke"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "retouchFindDust",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch find-dust"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nextRetouchTool",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch add-patch"
       ],
       "status": "covered",
       "history": "recorded",
@@ -3270,6 +3343,26 @@
     },
     {
       "kind": "automationStep",
+      "id": "retouchOperations",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:736",
+      "cli": [
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch add-patch",
+        "picture retouch find-dust",
+        "picture retouch set",
+        "picture retouch remove",
+        "picture retouch clear",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
       "id": "crop",
       "where": "Sources/LuttyCore/AutomationWorkflow.swift:416",
       "cli": [
@@ -3716,7 +3809,7 @@
     {
       "kind": "editField",
       "id": "Edit.bookmark",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:240",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:245",
       "cli": [],
       "status": "none",
       "history": "n/a",
@@ -3727,7 +3820,7 @@
     {
       "kind": "editField",
       "id": "Edit.input",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:241",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:246",
       "cli": [
         "grade show",
         "grade input"
@@ -3741,7 +3834,7 @@
     {
       "kind": "editField",
       "id": "Edit.look",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:242",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:247",
       "cli": [
         "grade show",
         "look select",
@@ -3757,7 +3850,7 @@
     {
       "kind": "editField",
       "id": "Edit.technical",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:243",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:248",
       "cli": [
         "grade show",
         "grade input"
@@ -3771,7 +3864,7 @@
     {
       "kind": "editField",
       "id": "Edit.strength",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:244",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:249",
       "cli": [
         "grade show",
         "look select",
@@ -3786,7 +3879,7 @@
     {
       "kind": "editField",
       "id": "Edit.crop",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:245",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:250",
       "cli": [
         "grade show",
         "picture crop",
@@ -3801,7 +3894,7 @@
     {
       "kind": "editField",
       "id": "Edit.rectangle",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:246",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:251",
       "cli": [
         "grade show",
         "picture crop",
@@ -3817,7 +3910,7 @@
     {
       "kind": "editField",
       "id": "Edit.customCropRatio",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:247",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:252",
       "cli": [
         "grade show",
         "picture crop"
@@ -3831,7 +3924,7 @@
     {
       "kind": "editField",
       "id": "Edit.cropVariants",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:248",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:253",
       "cli": [
         "grade show",
         "picture variant"
@@ -3845,7 +3938,7 @@
     {
       "kind": "editField",
       "id": "Edit.geometry",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:249",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:254",
       "cli": [
         "picture geometry",
         "picture rotate",
@@ -3867,7 +3960,7 @@
     {
       "kind": "editField",
       "id": "Edit.auto",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:250",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:255",
       "cli": [
         "grade show",
         "grade auto",
@@ -3882,7 +3975,7 @@
     {
       "kind": "editField",
       "id": "Edit.autoBias",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:251",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:256",
       "cli": [
         "grade show",
         "auto bias update",
@@ -3897,7 +3990,7 @@
     {
       "kind": "editField",
       "id": "Edit.shotMatch",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:252",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:257",
       "cli": [
         "grade match apply",
         "grade match show",
@@ -3913,7 +4006,7 @@
     {
       "kind": "editField",
       "id": "Edit.picture",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:253",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:258",
       "cli": [
         "picture show",
         "picture set",
@@ -3930,7 +4023,7 @@
     {
       "kind": "editField",
       "id": "Edit.retouch",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:254",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:259",
       "cli": [
         "picture retouch list",
         "picture retouch add",
@@ -3946,8 +4039,29 @@
     },
     {
       "kind": "editField",
+      "id": "Edit.retouchOperations",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:260",
+      "cli": [
+        "picture retouch list",
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch add-patch",
+        "picture retouch find-dust",
+        "picture retouch set",
+        "picture retouch remove",
+        "picture retouch clear",
+        "edit recipe"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
       "id": "Edit.styleLayers",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:255",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:261",
       "cli": [
         "style layers list",
         "style layers add",
@@ -3965,7 +4079,7 @@
     {
       "kind": "editField",
       "id": "Edit.textOverlays",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:256",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:262",
       "cli": [
         "text list",
         "text add",
@@ -3982,7 +4096,7 @@
     {
       "kind": "editField",
       "id": "Edit.timeline",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:257",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:263",
       "cli": [
         "timeline list",
         "timeline split",
@@ -4003,7 +4117,7 @@
     {
       "kind": "editField",
       "id": "Edit.shotGrades",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:258",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:264",
       "cli": [],
       "status": "none",
       "history": "n/a",
@@ -4014,7 +4128,7 @@
     {
       "kind": "editField",
       "id": "Edit.moments",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:259",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:265",
       "cli": [
         "media moments list",
         "media moments add",
@@ -4030,7 +4144,7 @@
     {
       "kind": "editField",
       "id": "Edit.audio",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:260",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:266",
       "cli": [
         "audio show",
         "audio set",
@@ -4047,7 +4161,7 @@
     {
       "kind": "editField",
       "id": "Edit.rendering",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:261",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:267",
       "cli": [
         "grade show",
         "grade input"
@@ -4061,7 +4175,7 @@
     {
       "kind": "editField",
       "id": "Edit.reelCover",
-      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:263",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:269",
       "cli": [
         "edit reel-cover",
         "workspace status"
@@ -6578,6 +6692,26 @@
     },
     {
       "id": "picture retouch add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch add-stroke",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch add-brush",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch add-patch",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch find-dust",
       "inCapabilities": true,
       "inCLIdoc": true
     },

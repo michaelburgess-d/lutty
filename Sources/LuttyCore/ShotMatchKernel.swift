@@ -4,6 +4,27 @@ import simd
 
 /// Uniforms and CPU reference mirror for the `StyleKernels.shotMatch` Core Image colour kernel.
 enum ShotMatchKernel {
+    struct ZoneUniforms: Sendable {
+        let mkl: SIMD4<Float>
+        let meanSrcAB: SIMD2<Float>
+        let meanRefAB: SIMD2<Float>
+
+        init(mklMatrix: [Double], meanSrcAB: [Double], meanRefAB: [Double]) {
+            self.mkl = SIMD4(
+                Float(mklMatrix[0]),
+                Float(mklMatrix[1]),
+                Float(mklMatrix[2]),
+                Float(mklMatrix[3])
+            )
+            self.meanSrcAB = SIMD2(Float(meanSrcAB[0]), Float(meanSrcAB[1]))
+            self.meanRefAB = SIMD2(Float(meanRefAB[0]), Float(meanRefAB[1]))
+        }
+
+        init(zone: ShotMatchSplitToneZones.Zone) {
+            self.init(mklMatrix: zone.mklMatrix, meanSrcAB: zone.meanSrcAB, meanRefAB: zone.meanRefAB)
+        }
+    }
+
     struct Uniforms: Sendable {
         let evGain: Float
         let wbGains: SIMD3<Float>
@@ -16,9 +37,13 @@ enum ShotMatchKernel {
         let mkl: SIMD4<Float>
         let meanSrcAB: SIMD2<Float>
         let meanRefAB: SIMD2<Float>
+        let shadows: ZoneUniforms
+        let midtones: ZoneUniforms
+        let highlights: ZoneUniforms
         let skinProtection: Float
+        let sourceIsHDR: Bool
 
-        init(layer: ShotMatchLayer, postSceneOnly: Bool = false) {
+        init(layer: ShotMatchLayer, postSceneOnly: Bool = false, sourceIsHDR: Bool = false) {
             let params = layer.parameters
             let opts = layer.options
             let tone = Float(opts.toneStrength)
@@ -46,15 +71,25 @@ enum ShotMatchKernel {
             )
             self.curveY = spline.y.map(Float.init)
             self.curveM = spline.tangents.map(Float.init)
-            self.mkl = SIMD4(
-                Float(params.mklMatrix[0]),
-                Float(params.mklMatrix[1]),
-                Float(params.mklMatrix[2]),
-                Float(params.mklMatrix[3])
+            let globalZone = ZoneUniforms(
+                mklMatrix: params.mklMatrix,
+                meanSrcAB: params.meanSrcAB,
+                meanRefAB: params.meanRefAB
             )
-            self.meanSrcAB = SIMD2(Float(params.meanSrcAB[0]), Float(params.meanSrcAB[1]))
-            self.meanRefAB = SIMD2(Float(params.meanRefAB[0]), Float(params.meanRefAB[1]))
+            self.mkl = globalZone.mkl
+            self.meanSrcAB = globalZone.meanSrcAB
+            self.meanRefAB = globalZone.meanRefAB
+            if let zones = params.splitToneZones {
+                self.shadows = ZoneUniforms(zone: zones.shadows)
+                self.midtones = ZoneUniforms(zone: zones.midtones)
+                self.highlights = ZoneUniforms(zone: zones.highlights)
+            } else {
+                self.shadows = globalZone
+                self.midtones = globalZone
+                self.highlights = globalZone
+            }
             self.skinProtection = opts.skinAware ? Float(opts.skinProtection) : 0
+            self.sourceIsHDR = sourceIsHDR
         }
 
         var arguments: [Any] {
@@ -62,12 +97,21 @@ enum ShotMatchKernel {
                 CIVector(x: CGFloat(evGain), y: CGFloat(wbGains.x), z: CGFloat(wbGains.y), w: CGFloat(wbGains.z)),
                 CIVector(x: CGFloat(strength), y: CGFloat(toneStrength), z: CGFloat(colorStrength), w: CGFloat(contrastSlope)),
                 CIVector(x: CGFloat(curveY[0]), y: CGFloat(curveY[1]), z: CGFloat(curveY[2]), w: CGFloat(curveY[3])),
-                CIVector(x: CGFloat(curveY[4]), y: CGFloat(curveY[5]), z: CGFloat(curveY[6]), w: 0),
+                CIVector(x: CGFloat(curveY[4]), y: CGFloat(curveY[5]), z: CGFloat(curveY[6]), w: CGFloat(skinProtection)),
                 CIVector(x: CGFloat(curveM[0]), y: CGFloat(curveM[1]), z: CGFloat(curveM[2]), w: CGFloat(curveM[3])),
                 CIVector(x: CGFloat(curveM[4]), y: CGFloat(curveM[5]), z: CGFloat(curveM[6]), w: 0),
-                CIVector(x: CGFloat(mkl.x), y: CGFloat(mkl.y), z: CGFloat(mkl.z), w: CGFloat(mkl.w)),
-                CIVector(x: CGFloat(meanSrcAB.x), y: CGFloat(meanSrcAB.y), z: CGFloat(meanRefAB.x), w: CGFloat(meanRefAB.y)),
-                NSNumber(value: skinProtection),
+                CIVector(x: CGFloat(shadows.mkl.x), y: CGFloat(shadows.mkl.y), z: CGFloat(shadows.mkl.z), w: CGFloat(shadows.mkl.w)),
+                CIVector(x: CGFloat(shadows.meanSrcAB.x), y: CGFloat(shadows.meanSrcAB.y), z: CGFloat(shadows.meanRefAB.x), w: CGFloat(shadows.meanRefAB.y)),
+                CIVector(x: CGFloat(midtones.mkl.x), y: CGFloat(midtones.mkl.y), z: CGFloat(midtones.mkl.z), w: CGFloat(midtones.mkl.w)),
+                CIVector(x: CGFloat(midtones.meanSrcAB.x), y: CGFloat(midtones.meanSrcAB.y), z: CGFloat(midtones.meanRefAB.x), w: CGFloat(midtones.meanRefAB.y)),
+                CIVector(x: CGFloat(highlights.mkl.x), y: CGFloat(highlights.mkl.y), z: CGFloat(highlights.mkl.z), w: CGFloat(highlights.mkl.w)),
+                CIVector(x: CGFloat(highlights.meanSrcAB.x), y: CGFloat(highlights.meanSrcAB.y), z: CGFloat(highlights.meanRefAB.x), w: CGFloat(highlights.meanRefAB.y)),
+                CIVector(
+                    x: CGFloat(HDRToneMapping.knee),
+                    y: CGFloat(HDRToneMapping.whiteT),
+                    z: CGFloat(HDRToneMapping.displayGamma),
+                    w: sourceIsHDR ? 1.0 : 0.0
+                ),
             ]
         }
     }
@@ -183,11 +227,64 @@ enum ShotMatchKernel {
             return clamp(clipped, vec3(lowerBound), vec3(upperBound));
         }
 
+        float smSafePow(float x, float g) {
+            return x > 0.0 ? pow(x, g) : 0.0;
+        }
+
+        // hdrTone holds (knee, whiteT, displayGamma, sourceIsHDR).
+        float smHDRFromSDR(float sdr, vec4 hdrTone) {
+            if (sdr <= hdrTone.x) { return max(sdr, 0.0); }
+            float s = min(1.0, (sdr - hdrTone.x) / (1.0 - hdrTone.x));
+            float w2 = hdrTone.y * hdrTone.y;
+            float oneMinusS = 1.0 - s;
+            float t = (sqrt(oneMinusS * oneMinusS + 4.0 * s / w2) - oneMinusS) * w2 * 0.5;
+            return hdrTone.x + (1.0 - hdrTone.x) * t;
+        }
+
+        float smHDRToSDR(float light, vec4 hdrTone) {
+            if (light <= hdrTone.x) { return max(light, 0.0); }
+            float t = (light - hdrTone.x) / (1.0 - hdrTone.x);
+            float w2 = hdrTone.y * hdrTone.y;
+            float s = min(1.0, t * (1.0 + t / w2) / (1.0 + t));
+            return hdrTone.x + (1.0 - hdrTone.x) * s;
+        }
+
+        vec3 smDecodeHDR(vec3 working, vec4 hdrTone) {
+            vec3 light = vec3(smSafePow(working.r, hdrTone.z),
+                              smSafePow(working.g, hdrTone.z),
+                              smSafePow(working.b, hdrTone.z));
+            float peak = max(light.r, max(light.g, light.b));
+            if (peak > hdrTone.x) {
+                light *= smHDRFromSDR(min(peak, 1.0), hdrTone) / peak;
+            }
+            return light;
+        }
+
+        vec3 smEncodeHDR(vec3 light, vec4 hdrTone) {
+            vec3 rgb = max(light, vec3(0.0));
+            float peak = max(rgb.r, max(rgb.g, rgb.b));
+            if (peak > hdrTone.x) {
+                rgb *= smHDRToSDR(peak, hdrTone) / peak;
+            }
+            float invGamma = 1.0 / hdrTone.z;
+            return vec3(smSafePow(rgb.r, invGamma),
+                        smSafePow(rgb.g, invGamma),
+                        smSafePow(rgb.b, invGamma));
+        }
+
+        vec2 smApplyMKL(vec2 ab, vec4 mkl, vec4 means) {
+            vec2 centered = ab - means.xy;
+            return vec2(mkl.x * centered.x + mkl.y * centered.y,
+                        mkl.z * centered.x + mkl.w * centered.y) + means.zw;
+        }
+
         kernel vec4 luttyShotMatch(__sample pixel, vec4 evWb, vec4 strengths,
                                    vec4 curveY0, vec4 curveY1, vec4 curveM0, vec4 curveM1,
-                                   vec4 mkl, vec4 means, float skinProtection) {
+                                   vec4 mklS, vec4 meansS, vec4 mklM, vec4 meansM,
+                                   vec4 mklH, vec4 meansH, vec4 hdrTone) {
             vec4 p = unpremultiply(pixel);
-            vec3 lightOrig = linearRGB(p.rgb);
+            bool isHDR = hdrTone.w > 0.5;
+            vec3 lightOrig = isHDR ? smDecodeHDR(p.rgb, hdrTone) : linearRGB(p.rgb);
             vec3 labOrig = smLinearToOklab(lightOrig);
 
             vec3 lightEV = lightOrig * evWb.x;
@@ -202,13 +299,17 @@ enum ShotMatchKernel {
             }
 
             vec2 abSrc = labWB.yz;
-            vec2 centered = abSrc - means.xy;
-            vec2 mapped = vec2(mkl.x * centered.x + mkl.y * centered.y,
-                               mkl.z * centered.x + mkl.w * centered.y) + means.zw;
+            float wS = 1.0 - smoothstep(0.18, 0.45, Ltoned);
+            float wH = smoothstep(0.55, 0.82, Ltoned);
+            float wM = max(0.0, 1.0 - wS - wH);
+            vec2 mapped = wS * smApplyMKL(abSrc, mklS, meansS)
+                        + wM * smApplyMKL(abSrc, mklM, meansM)
+                        + wH * smApplyMKL(abSrc, mklH, meansH);
             float shadowFade = smoothstep(0.0, 0.15, Ltoned);
             float highlightFade = 1.0 - smoothstep(0.85, 1.0, Ltoned);
             vec2 abColored = mix(abSrc, mapped, strengths.z * shadowFade * highlightFade);
 
+            float skinProtection = curveY1.w;
             if (skinProtection > 0.0) {
                 float wSkin = smSkinAffinity(labWB);
                 float prot = skinProtection * wSkin;
@@ -265,16 +366,44 @@ enum ShotMatchKernel {
             float wbLow = min(lightWB.r, min(lightWB.g, lightWB.b));
             float lowerBound = min(0.0, min(origLow, min(evLow, wbLow)));
             vec3 rgbLin = smOklabToLinearGamutSafe(labOut, lowerBound, upperBound);
-            return premultiply(vec4(displayRGB(rgbLin), p.a));
+            vec3 encodedOut = isHDR ? smEncodeHDR(rgbLin, hdrTone) : displayRGB(rgbLin);
+            return premultiply(vec4(encodedOut, p.a));
         }
         """
 
+    /// Decodes a working Rec.709 HDR pixel into extended-linear Rec.709 light (1.0 = 203 cd/m² reference white,
+    /// highlights restored up to `1000 / 203`), matching `HDRToneMapping.extendedLinear` and `smDecodeHDR`.
+    static func decodeHDR(_ working: SIMD3<Float>) -> SIMD3<Float> {
+        HDRToneMapping.extendedLinear(working: working, sourceIsHDR: true)
+    }
+
+    /// Re-encodes extended-linear Rec.709 light into working Rec.709 using the exact inverse of `decodeHDR`
+    /// (`toSDR(peak) / peak` above `HDRToneMapping.knee` + `pow(max(c, 0), 1 / 2.4)`), matching `HDRKernels.input`.
+    static func encodeHDR(_ light: SIMD3<Float>) -> SIMD3<Float> {
+        var rgb = simd_max(light, .zero)
+        let peak = rgb.max()
+        if peak > HDRToneMapping.knee {
+            rgb *= HDRToneMapping.toSDR(peak) / peak
+        }
+        let invGamma: Float = 1.0 / HDRToneMapping.displayGamma
+        return SIMD3(
+            rgb.x > 0 ? pow(rgb.x, invGamma) : 0,
+            rgb.y > 0 ? pow(rgb.y, invGamma) : 0,
+            rgb.z > 0 ? pow(rgb.z, invGamma) : 0
+        )
+    }
+
     /// Exact CPU reference mirror of `luttyShotMatch`, operating on one encoded Rec.709 pixel.
-    static func applyCPU(_ encoded: SIMD3<Float>, layer: ShotMatchLayer, postSceneOnly: Bool = false) -> SIMD3<Float> {
+    static func applyCPU(
+        _ encoded: SIMD3<Float>,
+        layer: ShotMatchLayer,
+        postSceneOnly: Bool = false,
+        sourceIsHDR: Bool = false
+    ) -> SIMD3<Float> {
         let active = postSceneOnly ? layer.hasPostSceneEffect : layer.isEffective
         guard active else { return encoded }
-        let u = Uniforms(layer: layer, postSceneOnly: postSceneOnly)
-        let lightOrig = ColourReference.linear(encoded)
+        let u = Uniforms(layer: layer, postSceneOnly: postSceneOnly, sourceIsHDR: sourceIsHDR)
+        let lightOrig = sourceIsHDR ? decodeHDR(encoded) : ColourReference.linear(encoded)
         let labOrig = ShotMatchOklab.linearToOklab(lightOrig)
 
         let lightEV = lightOrig * u.evGain
@@ -290,11 +419,10 @@ enum ShotMatchKernel {
         }
 
         let abSrc = SIMD2<Float>(labWB.y, labWB.z)
-        let centered = abSrc - u.meanSrcAB
-        let mapped = SIMD2<Float>(
-            u.mkl.x * centered.x + u.mkl.y * centered.y,
-            u.mkl.z * centered.x + u.mkl.w * centered.y
-        ) + u.meanRefAB
+        let (wS, wM, wH) = ShotMatchSplitToneZones.zoneWeights(lightness: lToned)
+        let mapped = applyMKLCPU(abSrc, zone: u.shadows) * wS
+            + applyMKLCPU(abSrc, zone: u.midtones) * wM
+            + applyMKLCPU(abSrc, zone: u.highlights) * wH
         let shadowFade = smoothstepCPU(0, 0.15, lToned)
         let highlightFade = 1.0 - smoothstepCPU(0.85, 1.0, lToned)
         var abColored = abSrc + (mapped - abSrc) * (u.colorStrength * shadowFade * highlightFade)
@@ -352,7 +480,15 @@ enum ShotMatchKernel {
         let upperBound = max(Float(1.0), max(neutral, max(lightOrig.max(), max(lightEV.max(), lightWB.max()))))
         let lowerBound = min(Float(0.0), min(lightOrig.min(), min(lightEV.min(), lightWB.min())))
         let rgbLin = oklabToLinearGamutSafeCPU(labOut, lowerBound: lowerBound, upperBound: upperBound)
-        return ColourReference.display(rgbLin)
+        return sourceIsHDR ? encodeHDR(rgbLin) : ColourReference.display(rgbLin)
+    }
+
+    private static func applyMKLCPU(_ ab: SIMD2<Float>, zone: ZoneUniforms) -> SIMD2<Float> {
+        let centered = ab - zone.meanSrcAB
+        return SIMD2<Float>(
+            zone.mkl.x * centered.x + zone.mkl.y * centered.y,
+            zone.mkl.z * centered.x + zone.mkl.w * centered.y
+        ) + zone.meanRefAB
     }
 
     private static func smoothstepCPU(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
@@ -409,12 +545,19 @@ public extension GradeEngine {
     /// Applies an editable `ShotMatchLayer` in a single GPU pass.
     /// When `postSceneOnly` is true (used after `renderScene` on `rendersScene` inputs), EV and WB gains have already
     /// run in scene-referred light so only the Oklab tone curve, contrast, MKL chroma, and skin protection execute here.
+    /// When `sourceIsHDR` is true (HLG/PQ video decoded through `HDRTransform.working`), working values are decoded
+    /// into extended-linear Rec.709 light via `HDRToneMapping.extendedLinear` and re-encoded via its exact inverse.
     /// Returns `image` untouched when `layer` is nil, disabled, strength 0, or numerically identity.
-    func applyShotMatch(_ image: CIImage, layer: ShotMatchLayer?, postSceneOnly: Bool = false) -> CIImage {
+    func applyShotMatch(
+        _ image: CIImage,
+        layer: ShotMatchLayer?,
+        postSceneOnly: Bool = false,
+        sourceIsHDR: Bool = false
+    ) -> CIImage {
         guard let layer else { return image }
         let active = postSceneOnly ? layer.hasPostSceneEffect : layer.isEffective
         guard active else { return image }
-        let uniforms = ShotMatchKernel.Uniforms(layer: layer, postSceneOnly: postSceneOnly)
+        let uniforms = ShotMatchKernel.Uniforms(layer: layer, postSceneOnly: postSceneOnly, sourceIsHDR: sourceIsHDR)
         return StyleKernels.apply(StyleKernels.shotMatch, to: image, arguments: uniforms.arguments)
     }
 }

@@ -61,6 +61,7 @@ final class CompositePlaybackEngine: ObservableObject {
         let geometry: VideoFrameGeometry?
         let trackTransfer: VideoTransfer
         var lastNormalizedImage: CIImage?
+        var lastFrameHadHDRTransform = false
         var lastFetchedSourceTime: CMTime?
         var lastDecodedFrameSequence: UInt64 = 0
         var hasAudio: Bool
@@ -98,6 +99,7 @@ final class CompositePlaybackEngine: ObservableObject {
             }
             player.replaceCurrentItem(with: nil)
             lastNormalizedImage = nil
+            lastFrameHadHDRTransform = false
             lastFetchedSourceTime = nil
             prepared = nil
         }
@@ -934,7 +936,15 @@ final class CompositePlaybackEngine: ObservableObject {
 
         if let overrides = sourceEdits[sourceID], let grade = overrides.effectiveVisualGrade() {
             let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : nil
-            image = engine.render(image, with: grade, at: timeSeconds)
+            let isStill = stillKeyBySourceID[sourceID].flatMap { stillImages[$0] } != nil
+            let channel = channelKeyBySourceID[sourceID].flatMap { channels[$0] }
+            let sourceIsHDR = !isStill && (channel.map {
+                $0.lastFrameHadHDRTransform && ViewerSurface.isHighDynamicRange(
+                    sourceIsTaggedHDR: $0.trackTransfer.isHDR,
+                    input: grade.input
+                )
+            } ?? false)
+            image = engine.render(image, with: grade, at: timeSeconds, sourceIsHDR: sourceIsHDR)
             if image.extent.origin != .zero, !image.extent.isInfinite {
                 image = image.transformed(
                     by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
@@ -978,6 +988,7 @@ final class CompositePlaybackEngine: ObservableObject {
                     )
                 }
                 channel.lastNormalizedImage = presented
+                channel.lastFrameHadHDRTransform = GradeEngine.receivesHDRInputTransform(pixels, input: effectiveInput)
                 channel.lastFetchedSourceTime = queryTime
             }
         }

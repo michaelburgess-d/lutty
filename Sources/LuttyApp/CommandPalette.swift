@@ -277,6 +277,8 @@ extension Workspace {
         shortcuts.cancelHeld()
         compareMode = nil
         cancelStylePreview()
+        retouchSession.optionKeyHeld = false
+        retouchSession.spacePanHeld = false
         OptionTooltips.dismissAll()
         commandPalette.present(window: NSApp.keyWindow, entries: paletteEntries(),
                                media: paletteMediaSource(), selection: selection)

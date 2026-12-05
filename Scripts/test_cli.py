@@ -6041,6 +6041,57 @@ def shot_match(cli, root):
     run_match = resolve_run["jobs"][0]["recipe"]["decision"]["shotMatch"]
     assert run_match == preview_match, (run_match, preview_match)
 
+    # 10. CLI `render` and `export preview` on HLG HDR video with ShotMatchLayer match ProductionExport.
+    hlg_clip = root / "hdr-match-hlg.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=25:duration=0.4",
+            "-vf", "format=yuv420p10le,setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67",
+            "-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-tag:v", "hvc1",
+            "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc",
+            str(hlg_clip),
+        ],
+        check=True,
+    )
+    cli.call("media", "add", hlg_clip)
+    cli.call("media", "select", hlg_clip)
+    cli.call("grade", "auto", "off")
+    cli.call("grade", "match", "apply", "--reference", hero, "--file", hlg_clip, "--no-skin-aware")
+
+    hlg_render_png = root / "hlg-render.png"
+    hlg_preview_png = root / "hlg-preview.png"
+    hlg_poster_preview = root / "hlg-poster-preview.png"
+    hlg_poster_dir = root / "hlg-poster-export"
+    hlg_poster_dir.mkdir(exist_ok=True)
+    cli.call("view", "render", hlg_render_png, "--width", "64", "--height", "36", "--time", "0.04")
+    cli.call("transport", "seek", "0.04")
+    cli.call("export", "preview", hlg_preview_png, "--preset", "prototype")
+    cli.call("export", "preview", hlg_poster_preview, "--preset", "poster-frame", "--settings", json.dumps({"time": 0.04}))
+    hlg_export_job = cli.call(
+        "export", "run", hlg_poster_dir, "--preset", "poster-frame", "--settings", json.dumps({"time": 0.04}),
+    )["jobs"][0]
+    assert hlg_export_job["status"] == "done", hlg_export_job
+
+    def decode_rgb24(path):
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            check=True, capture_output=True,
+        )
+        return proc.stdout
+
+    render_rgb = decode_rgb24(hlg_render_png)
+    preview_rgb = decode_rgb24(hlg_preview_png)
+    poster_rgb = decode_rgb24(hlg_poster_preview)
+    export_rgb = decode_rgb24(hlg_export_job["output"])
+    assert len(render_rgb) == len(preview_rgb) == len(poster_rgb) == len(export_rgb) and len(render_rgb) > 0
+    render_vs_preview = sum(abs(a - b) for a, b in zip(render_rgb, preview_rgb)) / len(render_rgb)
+    render_vs_poster = sum(abs(a - b) for a, b in zip(render_rgb, poster_rgb)) / len(render_rgb)
+    poster_vs_export = sum(abs(a - b) for a, b in zip(poster_rgb, export_rgb)) / len(poster_rgb)
+    assert render_vs_preview <= 2.0, f"CLI render vs export preview diverged on HLG Shot Match: {render_vs_preview}"
+    assert render_vs_poster <= 2.0, f"CLI render vs poster-frame preview diverged on HLG Shot Match: {render_vs_poster}"
+    assert poster_vs_export <= 4.0, f"CLI poster-frame preview vs ProductionExport diverged on HLG Shot Match: {poster_vs_export}"
+
     cli.call("media", "select", second)
     resolve_batch = cli.call(
         "export", "batch", root / "resolve-batch-out",
@@ -8862,13 +8913,195 @@ guard CGImageDestinationFinalize(dest) else { exit(1) }
     assert sel_state["pickingFocusPoint"] is False, sel_state
 
 
+def retouch_brushes(cli, root):
+    import struct
+    import zlib
+
+    def write_png(path, width, height, pixel_fn):
+        rows = bytearray()
+        for y in range(height):
+            rows.append(0)
+            for x in range(width):
+                r, g, b = pixel_fn(x, y)
+                rows.extend((r, g, b, 255))
+
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+        png = (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(bytes(rows)))
+            + chunk(b"IEND", b"")
+        )
+        path.write_bytes(png)
+
+    cli.call("workspace", "init")
+    sky = root / "sky-dust.png"
+    # Flat sky with two dark sensor dust spots at (20, 32) and (44, 24) (top-down PNG y).
+    def sky_pixel(x, y):
+        if (x - 20) ** 2 + (y - 32) ** 2 <= 3 or (x - 44) ** 2 + (y - 24) ** 2 <= 3:
+            return (60, 75, 95)
+        return (175, 200, 230)
+
+    write_png(sky, 64, 64, sky_pixel)
+    cli.call("media", "add", sky)
+    cli.call("grade", "auto", "off")
+
+    # 1. Read-only list & find-dust leave workspace untouched.
+    baseline = digest(cli.workspace)
+    listed = cli.call("picture", "retouch", "list")
+    assert listed["spots"] == [] and listed["operations"] == []
+    scan = cli.call("picture", "retouch", "find-dust", "--sensitivity", "0.6")
+    assert len(scan["candidates"]) >= 1 and scan["accepted"] == 0
+    assert digest(cli.workspace) == baseline
+
+    # 2. Legacy spot add still works identically.
+    spot_res = cli.call("picture", "retouch", "add", "--x", "0.3125", "--y", "0.5", "--radius", "0.05",
+                        "--mode", "clone", "--source-x", "0.75", "--source-y", "0.5")
+    spot_id = spot_res["spot"]["id"]
+    assert len(spot_res["spots"]) == 1
+
+    # 3. add-stroke (heal), add-brush (dodge), add-patch
+    stroke_res = cli.call(
+        "picture", "retouch", "add-stroke",
+        "--tool", "heal",
+        "--points", "[[0.25,0.4],[0.30,0.42],[0.35,0.41]]",
+        "--source-x", "0.65", "--source-y", "0.4",
+        "--radius", "0.04", "--hardness", "0.6", "--aligned", "true",
+    )
+    stroke_id = stroke_res["operation"]["stroke"]["_0"]["id"]
+    assert len(stroke_res["operations"]) == 1
+
+    brush_res = cli.call(
+        "picture", "retouch", "add-brush",
+        "--tool", "dodge", "--range", "midtones", "--strength", "0.4",
+        "--points", "[[0.5,0.5],[0.55,0.52]]", "--radius", "0.05",
+    )
+    brush_id = brush_res["operation"]["stroke"]["_0"]["id"]
+    assert len(brush_res["operations"]) == 2
+
+    patch_res = cli.call(
+        "picture", "retouch", "add-patch",
+        "--contour", "[[0.15,0.15],[0.30,0.15],[0.30,0.30],[0.15,0.30]]",
+        "--source-x", "0.65", "--source-y", "0.22",
+        "--mode", "source-to-dest", "--feather", "0.15",
+    )
+    patch_id = patch_res["operation"]["patch"]["_0"]["id"]
+    assert len(patch_res["operations"]) == 3
+
+    # 4. set opacity/visible on operation
+    set_res = cli.call("picture", "retouch", "set", brush_id, "--opacity", "0.5", "--visible", "false")
+    assert set_res["operation"]["stroke"]["_0"]["opacity"] == 0.5
+    assert set_res["operation"]["stroke"]["_0"]["visible"] is False
+
+    # 5. Recipe v9 save & apply with --groups retouch on a second still
+    recipe_path = root / "retouch-v9.json"
+    saved = cli.call("recipe", "save", "Retouch V9", recipe_path, "--groups", "retouch")
+    assert saved["recipe"]["version"] == 9
+    second = root / "second.png"
+    write_png(second, 64, 64, lambda x, y: (150, 160, 170))
+    cli.call("media", "add", second)
+    cli.call("media", "select", second)
+    cli.call("edit", "recipe", "--recipe-file", recipe_path, "--groups", "retouch")
+    second_list = cli.call("picture", "retouch", "list")
+    assert len(second_list["spots"]) == 1 and len(second_list["operations"]) == 3
+
+    # 6. find-dust --accept, remove, clear, and history undo/redo on first image
+    cli.call("media", "select", sky)
+    accepted = cli.call("picture", "retouch", "find-dust", "--sensitivity", "0.6", "--accept", "--max", "4")
+    assert accepted["accepted"] >= 1
+    total_before_remove = len(accepted["operations"])
+    removed = cli.call("picture", "retouch", "remove", patch_id)
+    assert len(removed["operations"]) == total_before_remove - 1
+
+    cleared = cli.call("picture", "retouch", "clear")
+    assert cleared["spots"] == [] and cleared["operations"] == []
+    cli.call("history", "undo")
+    restored = cli.call("picture", "retouch", "list")
+    assert len(restored["spots"]) == 1 and restored["spots"][0]["id"] == spot_id
+    assert len(restored["operations"]) == total_before_remove - 1
+    cli.call("history", "redo")
+    assert cli.call("picture", "retouch", "list")["operations"] == []
+    assert stroke_id != brush_id
+
+    # 7. Spot Heal add-stroke resolves and persists sourceOffset on commit; strict validation rejects bad flags.
+    spot_heal_res = cli.call(
+        "picture", "retouch", "add-stroke",
+        "--tool", "spot-heal", "--points", "[[0.3125,0.5]]", "--radius", "0.04",
+    )
+    sh_payload = spot_heal_res["operation"]["stroke"]["_0"]
+    assert sh_payload.get("sourceOffset") is not None, f"Spot Heal must persist resolved sourceOffset: {sh_payload}"
+
+    # Reject --start/--end on stills
+    cli.call(
+        "picture", "retouch", "add-brush",
+        "--tool", "dodge", "--points", "[[0.5,0.5]]", "--start", "0.5", "--end", "1.5",
+        expected=("E_USAGE", 2),
+    )
+    # Reject inapplicable flags on picture retouch set
+    sh_id = sh_payload["id"]
+    cli.call("picture", "retouch", "set", sh_id, "--feather", "0.2", expected=("E_USAGE", 2))
+    cli.call("picture", "retouch", "set", sh_id, "--strength", "0.5", expected=("E_USAGE", 2))
+    dodge_res = cli.call("picture", "retouch", "add-brush", "--tool", "dodge", "--points", "[[0.5,0.5]]")
+    dodge_id = dodge_res["operation"]["stroke"]["_0"]["id"]
+    cli.call("picture", "retouch", "set", dodge_id, "--source-x", "0.2", "--source-y", "0.2", expected=("E_USAGE", 2))
+
+    # 8. Backward-compatible decoding of legacy pre-Milestone-3 WorkspaceHistory retouch entries
+    #    ({"retouch": {}} and {"retouch": {"_0": [...]}}).
+    cli.call("picture", "retouch", "clear")
+    legacy_spot = {
+        "id": str(uuid4()).upper(),
+        "mode": "clone",
+        "center": [0.35, 0.5],
+        "radius": 0.04,
+        "feather": 0.4,
+        "opacity": 1.0,
+        "sourceOffset": [0.25, 0.0],
+    }
+    ws_data = json.loads(cli.workspace.read_text(encoding="utf-8"))
+    ws_state = ws_data["state"]
+    sky_key = str(sky)
+    ws_state.setdefault("decisions", {}).setdefault(sky_key, {})["retouch"] = [legacy_spot]
+    ws_state["decisions"][sky_key].pop("retouchOperations", None)
+    ws_state["history"] = {
+        "sequence": 1,
+        "applied": [
+            {
+                "sequence": 1,
+                "command": "picture retouch add",
+                "field": "retouch",
+                "patches": [
+                    {
+                        "file": sky_key,
+                        "before": {"retouch": {}},
+                        "after": {"retouch": {"_0": [legacy_spot]}},
+                        "hadDecision": True,
+                    }
+                ],
+            }
+        ],
+        "undone": [],
+    }
+    cli.workspace.write_text(json.dumps(ws_data), encoding="utf-8")
+    listed_hist = cli.call("history", "list")
+    assert len(listed_hist["undo"]) == 1
+    cli.call("history", "undo")
+    after_legacy_undo = cli.call("picture", "retouch", "list")
+    assert after_legacy_undo["spots"] == [] and after_legacy_undo["operations"] == []
+    cli.call("history", "redo")
+    after_legacy_redo = cli.call("picture", "retouch", "list")
+    assert len(after_legacy_redo["spots"]) == 1 and after_legacy_redo["spots"][0]["id"] == legacy_spot["id"]
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, composite_regions_cli, record_layout_studio_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
-             instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization]
+             instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes]
 
 
 def main():
@@ -8903,8 +9136,8 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli"}
-    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "depth_effects"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes"}
+    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "depth_effects", "retouch_brushes"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)

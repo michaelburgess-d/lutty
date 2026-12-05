@@ -88,7 +88,8 @@ struct ViewerReferenceCompare: Equatable, Sendable {
                                               zoom: frame.zoom, pan: frame.pan, usesLanczos: frame.usesLanczos,
                                               exportPlan: nil, showFullCanvas: frame.showFullCanvas,
                                               sourceScale: frame.sourceScale, pictureAnchor: .center,
-                                              pictureOwner: frame.pictureOwner, backingScale: frame.backingScale)
+                                              pictureOwner: frame.pictureOwner, backingScale: frame.backingScale,
+                                              sourceTime: frame.sourceTime, sourceIsHDR: frame.sourceIsHDR)
             let liveWorking = liveFrame.image(using: engine)
                 .transformed(by: CGAffineTransform(translationX: bounds.minX + half, y: bounds.minY))
             var composite = prepare(liveWorking, liveIsHDR)

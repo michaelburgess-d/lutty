@@ -360,7 +360,13 @@ public actor VideoScrubber {
 
     /// Returns the decoded frame's presentation time alongside its preview pixels.
     /// Every precision mode selects the frame displayed at the requested time.
-    public func frame(at seconds: Double, precision _: Precision = .precise) async throws -> VideoPreviewFrame {
+    public func frame(at seconds: Double, precision: Precision = .precise) async throws -> VideoPreviewFrame {
+        let result = try await frameWithHDR(at: seconds, precision: precision)
+        return VideoPreviewFrame(image: result.image, time: result.time)
+    }
+
+    package func frameWithHDR(at seconds: Double, precision _: Precision = .precise) async throws
+        -> (image: CIImage, time: Double, hasHDRTransfer: Bool) {
         guard longEdge > 0 else { throw LuttyError.message("Preview size must be positive.") }
         guard seconds.isFinite else { throw LuttyError.message("Video time must be finite.") }
         let timeline: VideoFrameTimeline
@@ -370,6 +376,7 @@ public actor VideoScrubber {
             timeline = try await VideoFrameTimeline.load(from: source)
             self.timeline = timeline
         }
-        return try await timeline.frame(at: seconds, input: input ?? .display, longEdge: longEdge)
+        let frame = try await timeline.frame(at: seconds, input: input ?? .display, longEdge: longEdge)
+        return (frame.image, frame.time, timeline.hasHDRTransfer)
     }
 }

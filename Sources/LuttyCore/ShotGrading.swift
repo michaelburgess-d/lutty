@@ -602,6 +602,7 @@ public extension Grade {
             cropVariants == other.cropVariants &&
             geometry.normalized == other.geometry.normalized &&
             retouch == other.retouch &&
+            retouchOperations == other.retouchOperations &&
             styleLayers == other.styleLayers &&
             textOverlays == other.textOverlays &&
             timeline == other.timeline &&
@@ -626,6 +627,7 @@ public extension Grade {
             cropVariants == other.cropVariants &&
             geometry.normalized == other.geometry.normalized &&
             retouch == other.retouch &&
+            retouchOperations == other.retouchOperations &&
             styleLayers == other.styleLayers &&
             textOverlays == other.textOverlays &&
             timeline == other.timeline &&

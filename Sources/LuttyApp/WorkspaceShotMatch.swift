@@ -1303,7 +1303,8 @@ extension Workspace {
                 with: prepared,
                 mode: mode,
                 at: frame.time,
-                pictureOwner: owner
+                pictureOwner: owner,
+                sourceIsHDR: referenceIsHDR
             )
         } else {
             referenceIsHDR = false

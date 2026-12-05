@@ -58,6 +58,7 @@ public struct CompositeSourceEditOverrides: Sendable {
             || (grade.autoMode != .off && grade.autoAdjustment != nil)
             || grade.shotMatch != nil
             || !grade.retouch.isEmpty
+            || !grade.retouchOperations.isEmpty
             || !grade.textOverlays.isEmpty
             || !grade.shotGrades.isEmpty
         return CompositeSourceEditOverrides(

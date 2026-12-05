@@ -780,7 +780,11 @@ public enum CompositeRender {
 
             if let overrides = sourceEdits[sourceID], let grade = overrides.effectiveVisualGrade() {
                 let gradeTime = sourceTime.isNumeric ? sourceTime.seconds : nil
-                image = engine.render(image, with: grade, at: gradeTime)
+                let sharedSlotID = decodeSlotBySourceID[sourceID] ?? SourceSlotID(sourceID)
+                let hasHDRTransfer = stillImages[sourceID] == nil
+                    && (pool?.info(for: sharedSlotID)?.transfer.isHDR == true)
+                let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: hasHDRTransfer, input: grade.input)
+                image = engine.render(image, with: grade, at: gradeTime, sourceIsHDR: sourceIsHDR)
                 if image.extent.origin != .zero, !image.extent.isInfinite {
                     image = image.transformed(
                         by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
