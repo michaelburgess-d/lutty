@@ -136,6 +136,10 @@ struct PaletteIndexTests {
         let keyboard = index.search("keyboard shortcuts", limit: 1).first
         #expect(keyboard?.id == "setting:keyboardSettings")
         #expect(keyboard?.kind == .setting && keyboard?.isEnabled == true)
+        let models = index.search("models", limit: 1).first
+        #expect(models?.id == "setting:modelsSettings")
+        #expect(models?.kind == .setting && models?.isEnabled == true)
+        #expect(PaletteDestination.modelsSettings.pageName == "settings")
         #expect(!PaletteDestination.normalizeLoudness.entry(hasSelection: true, isVideo: false).isEnabled)
         #expect(PaletteDestination.normalizeLoudness.entry(hasSelection: true, isVideo: true).isEnabled)
     }

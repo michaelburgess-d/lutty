@@ -559,10 +559,12 @@ final class Workspace: ObservableObject {
         let needsAdjustment: Bool
     }
     private var autoResults: [AutoAnalysisKey: AutoAdjustment] = [:]
+    private var autoResultsOrder: [AutoAnalysisKey] = []
     var loadedAutoKey: AutoAnalysisKey?
     /// Drops Auto results measured through technical LUTs whose file was reloaded. Their identity is unchanged.
     func forgetAutoResults(technical ids: Set<UUID>) {
         autoResults = autoResults.filter { key, _ in key.technical.map { !ids.contains($0) } ?? true }
+        autoResultsOrder.removeAll { key in key.technical.map { ids.contains($0) } ?? false }
         if let technical = loadedAutoKey?.technical, ids.contains(technical) { loadedAutoKey = nil }
     }
     // Personal Auto (WorkspacePersonalAuto.swift). Rendering uses only the grade's stored `autoBias`.
@@ -1371,11 +1373,7 @@ final class Workspace: ObservableObject {
     }
 
     func copyDebugInfo() {
-        let os = ProcessInfo.processInfo.operatingSystemVersionString
-        let info = "Lutty · \(os)\nMedia: \(media.count)\nStyles: \(looks.count)\nExport jobs: \(exportJobs.count)"
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(info, forType: .string)
-        status = "Copied debug info."
+        copyDetailedDebugInfo()
     }
 
     func styleTooltip(_ title: String, look: Cube?) -> String {
@@ -1412,6 +1410,8 @@ final class Workspace: ObservableObject {
         }
         if hasCurrentAuto, grade.autoAdjustment != nil { return }
         if let cached = autoResults[key] {
+            if let index = autoResultsOrder.firstIndex(of: key) { autoResultsOrder.remove(at: index) }
+            autoResultsOrder.append(key)
             loadedAutoKey = key
             grade.autoAdjustment = cached
             return
@@ -1430,8 +1430,12 @@ final class Workspace: ObservableObject {
             let adjustment = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             guard !Task.isCancelled, key == autoKey else { return }
             if let adjustment {
-                if autoResults.count >= 64, let first = autoResults.keys.first { autoResults[first] = nil }
+                if let index = autoResultsOrder.firstIndex(of: key) { autoResultsOrder.remove(at: index) }
+                autoResultsOrder.append(key)
                 autoResults[key] = adjustment
+                while autoResultsOrder.count > 64 {
+                    autoResults[autoResultsOrder.removeFirst()] = nil
+                }
             }
             loadedAutoKey = key
             grade.autoAdjustment = adjustment

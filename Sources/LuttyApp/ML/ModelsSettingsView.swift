@@ -46,8 +46,8 @@ struct ModelsSettingsView: View {
                 .foregroundStyle(LuttyTheme.accent)
                 .accessibilityHidden(true)
             (Text("Private and on-device.").fontWeight(.semibold)
-                + Text(" Your photos, videos, and audio never leave this Mac. Network access is used only to "
-                       + "download verified model files."))
+                + Text(" On-device models process your photos, videos, and audio locally on this Mac. "
+                       + "For these models, network access is used only to download verified model files."))
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.primary)
                 .fixedSize(horizontal: false, vertical: true)

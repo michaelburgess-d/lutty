@@ -21,6 +21,8 @@ struct ModelManifestTests {
         #expect(resource.license.noticeFile == "COPYING")
         let vision = try #require(models.first { $0.id == "apple-vision" })
         let sound = try #require(models.first { $0.id == "apple-sound" })
+        #expect(vision.displayName == "Apple Vision")
+        #expect(vision.features == ["auto-frame", "batch-culling", "shot-match", "smart-masks"])
         #expect(vision.delivery.name == "system")
         #expect(sound.delivery.name == "system")
 

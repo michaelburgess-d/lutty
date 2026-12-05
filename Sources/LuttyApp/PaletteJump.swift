@@ -15,18 +15,18 @@ extension PaletteDestination {
         case .keyboardSettings: .shortcuts
         case .toolSettings: .editing
         case .appearanceSettings: .interface
+        case .modelsSettings: .models
         case .generationSettings: .ai
         default: nil
         }
     }
 
-    /// Nil for Models, which has no palette destination yet.
     static func settings(_ section: SettingsSection) -> PaletteDestination? {
         switch section {
         case .shortcuts: .keyboardSettings
         case .editing: .toolSettings
         case .interface: .appearanceSettings
-        case .models: nil
+        case .models: .modelsSettings
         case .ai: .generationSettings
         }
     }
@@ -198,23 +198,23 @@ struct PaletteAutoScroll: ViewModifier {
     private static let attempts: [Int] = [16, 60, 120, 240, 400, 650, 950]
 
     func body(content: Content) -> some View {
-        content.onChange(of: jump.request?.id, initial: true) { _, _ in follow() }
+        content.task(id: jump.request?.id) {
+            await follow()
+        }
     }
 
     @MainActor
-    private func follow() {
+    private func follow() async {
         guard let request = jump.request else { return }
         let id = request.id
         let destination = request.destination
-        Task { @MainActor [jump, proxy] in
-            for (step, delay) in Self.attempts.enumerated() {
-                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-                guard jump.request?.id == id, !jump.reached else { return }
-                if let container = destination.scrollContainer, step == 0 || step == 3 {
-                    proxy.scrollTo(container.id, anchor: container.anchor)
-                } else {
-                    proxy.scrollTo(PaletteScrollID.control(destination), anchor: .center)
-                }
+        for (step, delay) in Self.attempts.enumerated() {
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            guard !Task.isCancelled, jump.request?.id == id, !jump.reached else { return }
+            if let container = destination.scrollContainer, step == 0 || step == 3 {
+                proxy.scrollTo(container.id, anchor: container.anchor)
+            } else {
+                proxy.scrollTo(PaletteScrollID.control(destination), anchor: .center)
             }
         }
     }

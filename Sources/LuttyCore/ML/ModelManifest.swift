@@ -148,7 +148,8 @@ package enum ModelManifest {
                 copyright: "Xiph.Org Foundation"
             )
         ))),
-        .init(id: "apple-vision", displayName: "Apple Vision Auto Frame", features: ["auto-frame"],
+        .init(id: "apple-vision", displayName: "Apple Vision",
+              features: ["auto-frame", "batch-culling", "shot-match", "smart-masks"],
               delivery: .system(.vision)),
         .init(id: "apple-sound", displayName: "Apple Sound Isolation", features: ["voice-isolation"],
               delivery: .system(.soundIsolation)),

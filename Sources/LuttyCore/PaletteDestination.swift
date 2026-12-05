@@ -3,14 +3,14 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
     case exposure, brilliance, contrast, highlights, shadows, blackPoint
     case saturation, vibrance, warmth, tint, definition, noiseReduction, sharpness, vignette
     case sourceAuto, personalAuto, cropPresets, autoFrame, audioGain, normalizeLoudness, mediaSort, mediaGroup
-    case keyboardSettings, toolSettings, appearanceSettings, generationSettings
+    case keyboardSettings, toolSettings, appearanceSettings, modelsSettings, generationSettings
 
     package var pageName: String {
         switch self {
         case .cropPresets, .autoFrame: "picture"
         case .audioGain, .normalizeLoudness: "audio"
         case .mediaSort, .mediaGroup: "media"
-        case .keyboardSettings, .toolSettings, .appearanceSettings, .generationSettings: "settings"
+        case .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings: "settings"
         default: "looks"
         }
     }
@@ -45,13 +45,14 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .keyboardSettings: "Keyboard Shortcuts"
         case .toolSettings: "Editing Settings"
         case .appearanceSettings: "UI Settings"
+        case .modelsSettings: "Models Settings"
         case .generationSettings: "AI Settings"
         }
     }
 
     package func unavailableReason(hasSelection: Bool, isVideo: Bool) -> String? {
         switch self {
-        case .mediaSort, .mediaGroup, .keyboardSettings, .toolSettings, .appearanceSettings, .generationSettings:
+        case .mediaSort, .mediaGroup, .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
             nil
         case .audioGain, .normalizeLoudness:
             hasSelection && isVideo ? nil : "Needs a selected video"
@@ -73,7 +74,8 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .toolSettings: synonyms = ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance",
                                         "place names", "locations"]
         case .appearanceSettings: synonyms = ["appearance", "theme", "tooltips", "layout", "developer mode"]
-        case .generationSettings: synonyms = ["ai generation", "models"]
+        case .modelsSettings: synonyms = ["models", "on-device models", "downloads", "core ml", "licences"]
+        case .generationSettings: synonyms = ["ai generation", "openrouter"]
         case .mediaSort: synonyms = ["capture date", "order", "duration"]
         case .mediaGroup: synonyms = ["camera", "day", "event", "place", "location"]
         default: synonyms = []

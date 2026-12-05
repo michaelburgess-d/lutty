@@ -124,7 +124,23 @@ PLIST
 # starts from an unsigned bundle instead of reporting that it replaced a signature.
 rm -rf "$bundle/Contents/_CodeSignature"
 /usr/bin/codesign --remove-signature "$bundle/Contents/MacOS/Lutty"
-codesign --force --sign - "$bundle"
+codesign_identity=${LUTTY_CODESIGN_IDENTITY:-"-"}
+codesign_entitlements=${LUTTY_ENTITLEMENTS:-}
+codesign_args=(--force --sign "$codesign_identity")
+if [[ "$codesign_identity" != "-" ]]; then
+    codesign_args+=(--options runtime)
+    if [[ "${LUTTY_CODESIGN_TIMESTAMP:-0}" == "1" ]]; then
+        codesign_args+=(--timestamp)
+    fi
+fi
+if [[ -n "$codesign_entitlements" ]]; then
+    if [[ ! -f "$codesign_entitlements" ]]; then
+        printf 'Entitlements plist not found: %s\n' "$codesign_entitlements" >&2
+        exit 1
+    fi
+    codesign_args+=(--entitlements "$codesign_entitlements")
+fi
+codesign "${codesign_args[@]}" "$bundle"
 codesign --verify --strict "$bundle"
 touch "$bundle"
 printf '%s\n' "$bundle"
