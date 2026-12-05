@@ -11,7 +11,7 @@ Use the `v0.7.0` tag as the release baseline and update from `origin/main` befor
 ## Interface and command line
 
 - Reset UI, scoped Collapse All and Expand All, picture anchoring, the smaller steady rail, and Help beside the shared preview are on main. Start with the live layout, tutorial, VoiceOver and fullscreen checks in [OPEN_ISSUES.md](../OPEN_ISSUES.md#sections-reset-ui-and-help).
-- Moving AI Generation and Workflows into the inspector still awaits design approval. The [UI foundation proposal](ui-foundation-proposal-NEXT.md) is a separate review and also awaits approval.
+- The owner approved the [UI foundation proposal](ui-foundation-proposal-NEXT.md) and moving AI Generation and Workflows into the inspector (plan 57 slice E) on 5 Dec 2026. Workstream F owns the app shell while it implements them.
 - Crop and geometry CLI edits now have scoped persistent undo and redo. Pick up the remaining dry-run behavior and compound edit history in [CLI parity](95-cli-parity-pass.md). Schedule shared command registration and Workspace dispatch one owner at a time.
 
 ## Media and picture

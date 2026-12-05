@@ -1,8 +1,8 @@
 # UI Foundation Proposal
 
-**Proposed. Owner approval is required before implementation.** The read-only review used `a53e5bd`, the baseline that put the picture on the transport and moved tray recovery to fixed status-line toggles. The review traced the source and ran no builds, tests or GUI checks.
+**Approved by the owner on 5 Dec 2026 (all slices A–G), to proceed as recommended. In progress in workstream F (`ws/f-ui-foundation`), in the order A and B, G, D, C, E, then F.** The read-only review used `a53e5bd`, the baseline that put the picture on the transport and moved tray recovery to fixed status-line toggles. The review traced the source and ran no builds, tests or GUI checks.
 
-[Plan 57](57-sections-reset-and-layout-fixes-NEXT.md) is the approved sections and layout batch. It draws on the placement and component findings below. The broader refactor remains a separate proposal.
+[Plan 57](57-sections-reset-and-layout-fixes-NEXT.md) is the approved sections and layout batch. It draws on the placement and component findings below. Plan 57 slice E (AI Generation and Workflows in the inspector) was approved on the same date and follows slice E of this proposal, using its components.
 
 Keep the current appearance, the eight editing tabs, the Media | AI and Batch | Workflows titles, and the Single and Multi preview behavior. Preserve saved layout preferences, CLI responses, edit and Automation transactions, and the identities used by tutorials, the palette and accessibility.
 

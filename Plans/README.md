@@ -6,7 +6,7 @@ The roadmap groups related features and the five closing passes:
 
 - Plans 22, 53, 54 and 70 turn a folder of clips into finished films. See [Folder to film](#folder-to-film).
 - Plans 13, 71 and 90–93 make everyday editing faster. See [Workflow speed](#workflow-speed).
-- The [UI foundation proposal](ui-foundation-proposal-NEXT.md) records the architecture review and awaits owner approval.
+- The [UI foundation proposal](ui-foundation-proposal-NEXT.md) records the architecture review. The owner approved it on 5 Dec 2026, and workstream F is implementing it.
 - Plans 80–83 add one Record tab with Capture, Composite and Stream subtabs, for recording, multi-source videos, meeting recordings and presenting live into calls. See [The Record tab](#the-record-tab).
 - Plan 94 lists macOS system features to adopt, where each goes, and what is deferred until Lutty is properly signed.
 - Plans 95–99 are closing passes run after the features: CLI parity, settings, UI polish, help and tutorials, and a final robustness, performance and code quality pass. See [Closing passes](#closing-passes).
@@ -15,7 +15,7 @@ Sizes describe implementation scope. **S** is a narrow change, **M** is a few co
 
 ## Next
 
-The next backlog includes the remaining workflow plans, the selected editing and ML work, and Composite and Stream. The [UI foundation proposal](ui-foundation-proposal-NEXT.md) and the remaining Generation and Workflows layout changes await design approval. Plans 96–99 keep their closing order. The [quick workflow additions](../NEXT-FEATURES.md#next-workflow-additions) are tracked in the implementation notes.
+The next backlog includes the remaining workflow plans, the selected editing and ML work, and Composite and Stream. The [UI foundation proposal](ui-foundation-proposal-NEXT.md) and the remaining Generation and Workflows layout changes (plan 57 slice E) were approved on 5 Dec 2026 and are in progress. Plans 96–99 keep their closing order. The [quick workflow additions](../NEXT-FEATURES.md#next-workflow-additions) are tracked in the implementation notes.
 
 | Plan | User value | Primary UI | Models or APIs | Plan dependencies | In-flight prerequisites | Size |
 |---|---|---|---|---|---|---|

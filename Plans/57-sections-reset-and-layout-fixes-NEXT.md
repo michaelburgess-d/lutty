@@ -4,7 +4,7 @@ Every inspector tab becomes a stack of collapsible sections with a Collapse All 
 
 Owner feedback, 2026-12-05, after v0.6.0 and `a53e5bd`. Builds on [plan 56](56-one-preview-area-and-custom-layout.md) and the 2026-12-04 pass recorded in `OPEN_ISSUES.md` ("Inspector, preview controls and hide/show pass").
 
-The picture placement, chrome, sections and Help slices are implemented. The app and CLI built, the fast Swift tier passed, and all 143 full CLI scenarios passed. [Open issues](../OPEN_ISSUES.md#sections-reset-ui-and-help) records the hands-on checks. Moving AI Generation and Workflows awaits approval of their preview and inspector design.
+The picture placement, chrome, sections and Help slices are implemented. The app and CLI built, the fast Swift tier passed, and all 143 full CLI scenarios passed. [Open issues](../OPEN_ISSUES.md#sections-reset-ui-and-help) records the hands-on checks. Slice E, moving AI Generation and Workflows into the inspector with the preview and inspector design below, was approved by the owner on 5 Dec 2026 to proceed as recommended. Workstream F implements it after the [UI foundation proposal](ui-foundation-proposal-NEXT.md)'s region-host slice.
 
 ## Owner requests
 
@@ -108,7 +108,7 @@ Each slice is independently shippable. The UI slices go to the UI/UX route. Buil
 | D · Help in the inspector | 9 | `TutorialViews.swift` (`TutorialPanel`), `GuidedTutorials.swift` (completion → Feedback), `WorkspaceSurface.swift`/`WorkspaceView.swift` routing for Help, CLI surface report and scenarios | Build; finishing each tutorial in the CLI tutorial scenarios still verifies; the Feedback section opens on completion; the left side is the preview |
 | E · AI Generation and Workflows in the inspector | 10 | `GenerationPanel.swift`, `GenerationOutputs.swift`, `GenerationWorkspace.swift` (selection to preview), `AutomationPanel.swift`, `AutomationWorkspace.swift`, routing, CLI surface and scenarios | Build; generation and automation CLI scenarios; tutorials; palette jumps; captures |
 
-Run D before E. D is small and closes the owner's direct report. E is larger and should use the components the UI architecture review proposes, if they are approved by then. Present E's design (what the preview shows on each tab) to the owner before implementing it.
+Run D before E. D is small and closes the owner's direct report. E is larger and uses the components from the [UI foundation proposal](ui-foundation-proposal-NEXT.md) (approved 5 Dec 2026). The owner approved E's design, as described under "Help, AI Generation and Workflows in the inspector", on 5 Dec 2026.
 
 Slice C touches every panel, so run it as one agent, or split by panel group with disjoint files. B and C both touch the masthead area: B owns `WorkspacePane.swift`, C owns `TabArtwork.swift`. A and B can run in parallel. C's Reset UI hook (collapse every section) lands after B adds the button.
 
