@@ -3344,7 +3344,7 @@
     {
       "kind": "automationStep",
       "id": "retouchOperations",
-      "where": "Sources/LuttyCore/AutomationWorkflow.swift:704",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:736",
       "cli": [
         "picture retouch add-stroke",
         "picture retouch add-brush",
@@ -6490,22 +6490,22 @@
     {
       "id": "picture retouch add-stroke",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "picture retouch add-brush",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "picture retouch add-patch",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "picture retouch find-dust",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "picture retouch set",
