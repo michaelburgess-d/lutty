@@ -58,8 +58,12 @@ extension EnhanceStep {
 
 /// The steps Enhance runs, chosen in Settings › Editing › Enhance separately for stills and video. A preference,
 /// never part of an edit.
+/// The stored keys live here alone; views pass `stillKey` and `videoKey` to `@AppStorage` rather than spelling them,
+/// and the strings never change, so saved choices keep working.
 enum EnhancePreferences {
-    static func key(video: Bool) -> String { video ? "LuttyEnhanceStepsVideo" : "LuttyEnhanceStepsStill" }
+    static let stillKey = "LuttyEnhanceStepsStill"
+    static let videoKey = "LuttyEnhanceStepsVideo"
+    static func key(video: Bool) -> String { video ? videoKey : stillKey }
     private static let framingOptInKey = "LuttyEnhanceFramingOptIn"
 
     /// Until the user chooses, the core defaults: Level & Frame, which crops, is opt-in.

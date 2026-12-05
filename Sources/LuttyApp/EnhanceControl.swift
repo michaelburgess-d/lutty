@@ -8,28 +8,30 @@ import SwiftUI
 /// the button's icon turns the accent colour once a correction is on. It is a plain labelled button with no surface,
 /// like the other controls in its row. See WorkspaceEnhance.swift and Plans/90-one-press-enhance.md.
 struct EnhanceControl: View {
+    /// Observed so the control redraws; the body reads only `enhancePresentation`, never Workspace state itself.
     @ObservedObject var workspace: Workspace
     /// Show the icon without the "Enhance" label, for a narrow column.
     var compact = false
     // Read here so the button and popover redraw when Settings changes the steps; WorkspaceEnhance reads the same
-    // keys through EnhancePreferences.
-    @AppStorage("LuttyEnhanceStepsStill") private var stillSteps: String?
-    @AppStorage("LuttyEnhanceStepsVideo") private var videoSteps: String?
+    // keys through EnhancePreferences, which owns them.
+    @AppStorage(EnhancePreferences.stillKey) private var stillSteps: String?
+    @AppStorage(EnhancePreferences.videoKey) private var videoSteps: String?
     /// The popover, and whether a click asked to see the results when the run ends. The app avoids `@State`, whose
     /// macro needs Xcode's plugins.
     @StateObject private var popover = EnhancePopoverState()
 
     var body: some View {
-        let reason = workspace.enhanceUnavailableReason
-        let running = workspace.enhanceRunningHere
-        let engaged = workspace.enhanceChips.contains { $0.state == .applied || $0.state == .edited }
+        let model = workspace.enhancePresentation(stillSteps: stillSteps, videoSteps: videoSteps)
+        let reason = model.unavailableReason
+        let running = model.running
+        let engaged = model.engaged
         HStack(spacing: 0) {
             Button {
                 popover.showWhenDone = true
-                workspace.enhanceCurrent()
+                model.actions.run()
             } label: {
                 HStack(spacing: 4) {
-                    if running && workspace.enhanceSpinner {
+                    if model.showsSpinner {
                         ProgressView().controlSize(.small).scaleEffect(0.8).frame(width: 14, height: 14)
                             .accessibilityHidden(true)
                     } else {
@@ -77,9 +79,9 @@ struct EnhanceControl: View {
         .onChange(of: running) { was, now in
             guard was, !now, popover.showWhenDone else { return }
             popover.showWhenDone = false
-            if !workspace.enhanceChips.isEmpty || workspace.enhanceNoticeText != nil { popover.shown = true }
+            if model.hasResults { popover.shown = true }
         }
-        .onChange(of: workspace.selection) { _, _ in popover.showWhenDone = false }
+        .onChange(of: model.selection) { _, _ in popover.showWhenDone = false }
     }
 
     static let summary = "Runs automatic corrections on this file in one step. Choose them in Settings › Editing › "
@@ -93,6 +95,7 @@ struct EnhanceControl: View {
 
 /// What Enhance does, the corrections it runs on this kind of file, and its results for the current file.
 private struct EnhancePopover: View {
+    /// Observed so the popover redraws on its own; the body reads only `enhancePresentation`.
     @ObservedObject var workspace: Workspace
     /// The saved choices, passed in so the popover redraws when Settings changes them.
     let stillSteps: String?
@@ -100,9 +103,10 @@ private struct EnhancePopover: View {
     let close: () -> Void
 
     var body: some View {
-        let reason = workspace.enhanceUnavailableReason
-        let chips = workspace.enhanceChips
-        let running = workspace.enhanceRunningHere
+        let model = workspace.enhancePresentation(stillSteps: stillSteps, videoSteps: videoSteps)
+        let reason = model.unavailableReason
+        let chips = model.chips
+        let running = model.running
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Enhance").font(LuttyTheme.bodyFont.weight(.semibold))
@@ -113,10 +117,8 @@ private struct EnhancePopover: View {
                     ProgressView().controlSize(.small)
                     note("Enhancing…")
                 }
-            } else if let reason, workspace.selection != nil {
-                note(reason)
-            } else if let notice = workspace.enhanceNoticeText {
-                note(notice)
+            } else if let text = model.popoverNote {
+                note(text)
             }
             if !chips.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -125,10 +127,10 @@ private struct EnhancePopover: View {
                               spacing: 4) {
                         ForEach(chips) { chip in
                             EnhanceChipView(chip: chip,
-                                            toggle: { workspace.toggleEnhanceStep(chip.step) },
+                                            toggle: { model.actions.toggle(chip.step) },
                                             open: {
                                                 close()
-                                                workspace.openEnhanceOwner(chip.step)
+                                                model.actions.openOwner(chip.step)
                                             })
                         }
                     }
@@ -138,17 +140,17 @@ private struct EnhancePopover: View {
                 }
             }
             Divider()
-            runs
+            runs(model)
             HStack {
                 Button("Enhance Settings…") {
                     close()
-                    workspace.openEnhanceSettings()
+                    model.actions.openSettings()
                 }
                 .buttonStyle(.link)
                 Spacer()
                 LuttyIconButton(title: chips.isEmpty ? "Enhance" : "Enhance Again", systemImage: "wand.and.rays",
                                 shortcut: .enhance, prominent: true, showsTitle: true) {
-                    workspace.enhanceCurrent()
+                    model.actions.run()
                 }
                 .disabled(reason != nil || running)
             }
@@ -158,11 +160,10 @@ private struct EnhancePopover: View {
     }
 
     /// Which corrections run on the current kind of file, and which are off.
-    private var runs: some View {
-        let video = workspace.selection.map(GradeEngine.isVideo) ?? false
-        let chosen = EnhancePreferences.steps(video: video, stored: video ? videoSteps : stillSteps)
-        let off = EnhanceStep.offered(video: video).filter { !chosen.contains($0) }
-        let kind = video ? "video" : "photos"
+    private func runs(_ model: EnhancePresentation) -> some View {
+        let chosen = model.chosenSteps
+        let off = model.offSteps
+        let kind = model.video ? "video" : "photos"
         return VStack(alignment: .leading, spacing: 4) {
             heading("Runs on \(kind)")
             note(chosen.isEmpty ? "Nothing. Choose corrections in Settings."
@@ -189,8 +190,8 @@ private struct EnhancePopover: View {
 /// Settings › Editing › Enhance: which automatic corrections Enhance runs, separately for photos and video. The
 /// `E` key, the preview's Enhance button, Batch's Apply › Enhance and Enhance on Open all use these choices.
 struct EnhanceSettings: View {
-    @AppStorage("LuttyEnhanceStepsStill") private var stillSteps: String?
-    @AppStorage("LuttyEnhanceStepsVideo") private var videoSteps: String?
+    @AppStorage(EnhancePreferences.stillKey) private var stillSteps: String?
+    @AppStorage(EnhancePreferences.videoKey) private var videoSteps: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
