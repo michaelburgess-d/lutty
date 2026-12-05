@@ -2,9 +2,9 @@
 
 Read each file's capture date, location, duration, orientation and camera once, then sort, group and filter by them in Media, Batch and Unify. On top of that index, stack re-saved and trimmed copies of the same recording, and flag clips that are too short or accidental. This is the organising layer under [54 · Moments](54-moments.md) and [70 · Unify Auto Edit and Parts](70-unify-auto-edit-and-parts.md).
 
-The native reader, shared metadata cache, Media grouping and filters, Info disclosure, headers and badges are available. CLI `media versions` reports metadata candidates without writing the workspace. Separate local audio and frame comparisons supported all five original candidate pairs, including the four trimmed copies. Those offline comparisons are distinct from the current command's evidence. Saved place names, in-app stacks, confirmed trim ranges, mark actions and Batch or Unify grouping remain open.
+The native reader, shared metadata cache, Media grouping and filters, Info disclosure, headers and badges are available. CLI `media versions` reports metadata candidates without writing the workspace. Separate local audio and frame comparisons supported all five original candidate pairs, including the four trimmed copies. Those offline comparisons are distinct from the current command's evidence. In-app stacks, confirmed trim ranges, mark actions and Batch or Unify grouping remain open.
 
-The place-name core now shares clustering, saved-name handling and opt-in reverse geocoding between future app and CLI callers. The next slice is app and CLI wiring, with live lookup and restart checks still open. [Development handoff](development-resume.md)
+Stage 3 place-name integration is now wired across the app and CLI (saved-name store in `LibrarySnapshot.placeNames`, **Settings › Editing › Place Names**, Media `Group: Place`, Day/Event place subtitles and tooltips, Info `Place` row and inline prompts, saved-place search, and CLI `media places [--resolve] [--clear]`, `--group place`, `--search`, and `media info` `place`) and verified with stub/fixture tests; live Apple reverse geocoding, restart/offline reuse and GUI layout/VoiceOver checks remain open. [Development handoff](development-resume.md)
 
 ## Why
 
@@ -46,7 +46,7 @@ The pairs were matched on metadata only. Whether the shorter file is a trim of t
 | Version stack | Grid tile | Stacked | Collapsed with count, expanded |
 | Reject Flagged | Media inspector menu | Enabled when flags exist | Duplicates, Too short, Accidental, All |
 | Info | Media inspector disclosure | Collapsed | Captured (local time and zone), duration, size, pixel size, frame rate, transfer, audio tracks, camera, place name, coordinates |
-| Look up place names | Settings › Tools | Off | On, Off; **Clear Saved Place Names** beside it |
+| Look up place names | Settings › Editing › Place Names | Off | On, Off; **Clear Saved Place Names** beside it |
 
 The tile tooltip, which shows the filename today, adds one line: `23 Jan 2026 12:09 · 13:40 · 1.2 GB · iPhone · San Diego`.
 
@@ -62,7 +62,7 @@ The tile tooltip, which shows the filename today, adds one line: `23 Jan 2026 12
 
 The owner decided on 4 December 2026 that Lutty should turn coordinates into place names, controlled by a setting.
 
-- **Setting.** **Settings › Tools › Look up place names**, with the detail "Sends each clip location, rounded to about 100 m, to Apple to get its name." Off on a fresh install. Choosing **Group: Place** or opening Info on a located clip while it is off shows a one-click **Turn On Place Names** prompt, so the option is found where it is useful.
+- **Setting.** **Settings › Editing › Place Names › Look up place names**, with the detail "Sends each clip location, rounded to about 100 m, to Apple to get its name." Off on a fresh install. Choosing **Group: Place** or opening Info on a located clip while it is off shows an inline **Turn On Place Names** prompt (`"Turning this on sends each clip location, rounded to about 100 m, to Apple to get its name."`), so the option is found where it is useful.
 - **What is sent.** Coordinates only, rounded to three decimal places. No filenames, dates or media.
 - **One request per place, not per clip.** Locations are clustered first (the 2 km rule above), and each cluster's centre is looked up once. The reference folder has 53 located clips in roughly a dozen places.
 - **Saved names.** Results are stored in the library keyed by the rounded coordinate, so reopening a folder makes no requests. **Clear Saved Place Names** removes them.
@@ -126,7 +126,7 @@ The exact metadata identifiers should be confirmed against one iPhone, one drone
 | `Sources/LuttyApp/LuttyApp.swift` | `filteredMedia(_:)` sorts through `MediaGrouping`. Add a metadata dictionary loaded on folder open and `invalidateMediaLists()` when it fills. Group these edits; this file is expensive to recompile. |
 | `Sources/LuttyApp/Filmstrip.swift` | Group headers in the grid, duration badge, stack tile, tooltip line. |
 | `Sources/LuttyApp/BatchBrowser.swift` | Same sort and group values. |
-| `Sources/LuttyApp/LuttySettings.swift`, `LuttySettingsPanel.swift` | The `lookUpPlaceNames` setting under Tools and **Clear Saved Place Names**. |
+| `Sources/LuttyApp/LuttySettings.swift`, `LuttySettingsPanel.swift` | The `lookUpPlaceNames` setting under Settings › Editing › Place Names and **Clear Saved Place Names**. |
 | `Sources/LuttyApp/LibraryStore.swift` | Add `var placeNames: [String: String]? = nil` to `LibrarySnapshot`, keyed by rounded coordinate. Optional, so older libraries load. |
 | `Sources/LuttyCore/Unify/UnifyAnalysis.swift` | Replace the private `stillDate` and `videoDate` with `MediaMetadataReader`. Unify thread. |
 | `Sources/LuttyCLI/Contract.swift`, `WorkspaceOperation.swift` | New sort, group and filter values; `media info` fields; `media versions`. |

@@ -8,7 +8,7 @@ One **Record** tab holds everything for recording, compositing and presenting, i
 | **Composite** | Arrange sources with layouts, switch between them, add title cards, export | [80](80-composite.md), [81](81-composite-single-recording.md) |
 | **Stream** | Show the live composition on a virtual display for sharing into a call | [83](83-stream.md) |
 
-The Capture take manifest and sample-fed writer have headless coverage for exact offsets, partial recovery, and callback and readiness deadlines. Camera and microphone device adapters, screen capture, permissions, live drift checks and the Record UI remain open. [Development handoff](development-resume.md)
+The Capture take manifest and sample-fed writer have headless coverage for exact offsets, partial recovery, and callback and readiness deadlines, and the separate camera and microphone AVFoundation adapter (`RecordCaptureClock`, `RecordCaptureDevices`, `RecordAVCaptureAdapter`, `RecordAVCaptureAdapterTests`) now feeds the writer with host-clock conversion, pre-setup permission checks, and runtime fault/disconnect handling. ScreenCaptureKit, live multi-stream sync, real-hardware permission/drift/abrupt-termination checks, Composite handover and the Record UI/CLI remain open. [Development handoff](development-resume.md)
 
 The owner chose this structure on 4 December 2026 and named the tab and the Composite and Stream subtabs. "Capture" is this plan's name for the first subtab and is easy to change.
 
