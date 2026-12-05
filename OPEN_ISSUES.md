@@ -335,6 +335,21 @@ At `a53e5bd`, source review found that a command palette jump to an inspector co
 
 The review also identified repeated picture placement math and separate app and CLI region decisions. Plan 57 uses the placement finding and tracks the hands-on layout checks. The owner approved the broader refactor on 5 Dec 2026.
 
+**Slices A and B (workstream F, 5 Dec 2026).** Command palette control and Settings jumps, Enhance's settings link and its owner links now show a hidden inspector through the existing layout setter before asking for the anchor. Go to tab jumps leave it as it is. Hiding the inspector or entering full-screen preview during a jump cancels it without an announcement. The CLI `ui action palette` shows the inspector the same way and reports it in the existing `inspector` field. `PictureFit` is the one presentation fit: the viewport transform, crop and brush frames, retouch mapping, text overlay, Lanczos viewer path and Export outline all use it. The Lanczos path no longer misplaces a translated extent, and the Export delivery frame is exact on its limiting side. `ProductionExport.fittedRect` stays separate because it rounds render margins to whole pixels.
+
+*Headless verification:* `LUTTY_NATIVE_DEBUG=1 Scripts/build.sh all` (0 errors, 0 Swift warnings); `test_section_inventory.py --self-test` (84 registered, 84 used, 0 problems, 7/7 caught); `Scripts/test.sh fast` (1079 tests in 89 suites: 892 passed, 187 skipped, 0 failed); `test.sh media --filter 'ViewerParityTests|ColourRenderBoundaryTests'` passed; CLI `command_palette`, `custom_layout`, `media_preview_layout`, `preview_and_tutorial`, `transport`, `grade_and_view` and `one_press_enhance` passed. A review pass found no correctness bugs; its test-strength findings were fixed and rechecked with the focused filters.
+
+*Needs hands-on checks (inspector hidden first):*
+- Palette jumps to a lazily mounted Style slider, Crop Presets and a Settings section (Keyboard Shortcuts, AI): the inspector appears, and scroll, highlight, focus and the VoiceOver announcement land on the control.
+- Enhance's settings link, and each owner link (Colour, Frame, Audio; Frame starts crop).
+- A palette jump to a control on the open tab from native full screen: the inspector mounts after the exit animation, within the 2.5 s jump limit.
+- Press ⌥⌘I, or enter full-screen preview, while a jump is in flight: no highlight and no announcement follow.
+- A jump during an Automation capture leaves the saved layout unchanged.
+- Go to Picture leaves the inspector hidden.
+- Retina alignment of crop, brush, retouch, text and the Export outline (already listed under Sections, Reset UI and Help).
+
+*Owner question:* Go to Settings with the inspector hidden still shows an empty Settings page, because tab jumps stay tab-only, as the proposal specifies. Should Go to Settings show the inspector?
+
 ## v0.3.0 execution record
 
 The release worktree starts at fetched `origin/main` revision `2f27d598`. Use the signed universal app, checksum and installer produced from the verified main commit for v0.3.0.
