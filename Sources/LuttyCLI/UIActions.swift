@@ -629,7 +629,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 throw CLIError.failed("E_UI", "That palette destination is unavailable.")
             }
             paletteDestination = destination
+            // As in the app: a jump on the open tab leaves full screen, and the inspector the control or Settings
+            // section lives in is shown. Tab-only jumps above leave the inspector as it is.
+            if state.view.page == destination.pageName { state.view.setFullscreen(false) }
             state.view.navigate(to: destination.pageName)
+            if !state.view.layoutPreferences.inspector { state.view.updateLayout { $0.inspector = true } }
         case .style:
             previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)

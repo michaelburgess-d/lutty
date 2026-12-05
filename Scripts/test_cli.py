@@ -1088,6 +1088,7 @@ def command_palette(cli, root):
     settings = cli.call("ui", "action", "palette", "--value", '{"query":"keyboard shortcuts","run":0}',
                         without_workspace=True)["state"]
     assert settings["page"] == "settings" and settings["paletteDestination"] == "setting:keyboardSettings"
+    assert settings["inspector"]
     disabled = cli.call("palette", "search", "Split at Playhead", "--limit", "1", without_workspace=True)[0]
     assert disabled["id"] == "action:split" and not disabled["enabled"] and disabled["disabledReason"]
     cli.call("ui", "action", "palette", "--value", '{"query":"Split at Playhead","run":0}',
@@ -1100,13 +1101,27 @@ def command_palette(cli, root):
     cli.call("workspace", "init")
     cli.call("media", "open", root)
     cli.call("media", "select", photo)
+    # Control and Settings jumps show a hidden inspector, since their destinations live in it; tab jumps don't.
+    assert not cli.call("view", "inspector", "off")["layout"]["inspector"]
     start = digest(cli.workspace)
     palette = cli.call("ui", "action", "palette", "--value", '{"query":"Go to Picture","run":0}')["state"]
     shortcut = cli.call("ui", "action", "key", "--value", '{"key":"3","command":true}')["state"]
-    assert palette == shortcut and palette["page"] == "picture"
+    assert palette == shortcut and palette["page"] == "picture" and not palette["inspector"]
     control = cli.call("ui", "action", "palette", "--value", '{"query":"warmth","run":0}')["state"]
     assert control["page"] == "looks" and control["paletteDestination"] == "control:warmth"
-    assert control["current"] == str(photo) and not control["history"]
+    assert control["current"] == str(photo) and not control["history"] and control["inspector"]
+    setting = cli.call("ui", "action", "palette", "--value", '{"query":"keyboard shortcuts","run":0}')["state"]
+    assert setting["page"] == "settings" and setting["paletteDestination"] == "setting:keyboardSettings"
+    assert setting["inspector"]
+    # A jump on the open tab leaves full-screen preview, as the app does.
+    steps = [{"action": "palette", "value": {"query": "Go to Media", "run": 0}},
+             {"action": "fullscreen", "value": "on"},
+             {"action": "palette", "value": {"query": "sort media", "run": 0}}]
+    same_tab = cli.call("ui", "action", "sequence", "--value", json.dumps(steps))["state"]
+    assert same_tab["page"] == "media" and same_tab["paletteDestination"] == "control:mediaSort", same_tab
+    assert same_tab["previewMode"] == "editor" and same_tab["inspector"], same_tab
+    # UI actions don't save: the saved layout still hides the inspector.
+    assert not cli.call("view", "layout")["showsInspector"]
     cli.call("ui", "action", "palette", "--value", '{"query":"normalize loudness","run":0}', expected=("E_UI", 1))
     style = cli.call("ui", "action", "palette", "--value", '{"query":"Warm","run":0}')["state"]
     assert style["lookCommitted"] and style["committedLook"] == "warm" and style["history"]

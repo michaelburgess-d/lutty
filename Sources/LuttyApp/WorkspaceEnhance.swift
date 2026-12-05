@@ -528,9 +528,7 @@ extension Workspace {
     /// Opens the tab and control that own a step's setting.
     /// Opens Settings › Editing, where the Enhance section chooses the corrections.
     func openEnhanceSettings() {
-        OptionTooltips.dismissAll()
-        page = .settings
-        paletteJump.begin(.toolSettings, page: .settings, selection: nil)
+        beginPaletteJump(.toolSettings, page: .settings)
     }
 
     func openEnhanceOwner(_ step: EnhanceStep) {

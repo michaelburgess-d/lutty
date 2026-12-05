@@ -389,10 +389,18 @@ extension Workspace {
     /// advance a tutorial or change an edit; the panel that owns the control opens the section it sits in.
     private func jumpToPaletteDestination(_ destination: PaletteDestination) -> String? {
         guard let target = destination.page else { return "\(destination.title) cannot be found." }
+        beginPaletteJump(destination, page: target)
+        return nil
+    }
+
+    /// Opens `target`, shows the inspector the destination lives in, and starts the jump. Every palette control and
+    /// Settings destination sits in the inspector, so a hidden inspector is shown first through the layout setter
+    /// (a capture's own copy during a capture); otherwise the control never mounts. Tab-only jumps don't come here.
+    func beginPaletteJump(_ destination: PaletteDestination, page target: Page) {
         OptionTooltips.dismissAll()
         if page != target { page = target } else { leavePreviewFullscreen() }
+        if !layout.inspector { layout.inspector = true }
         paletteJump.begin(destination, page: target, selection: selection)
-        return nil
     }
 
     /// The shared availability rule, plus controls this window only draws for some media.
