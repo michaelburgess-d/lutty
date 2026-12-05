@@ -75,4 +75,40 @@ struct AutoBiasTests {
         baked.autoMode = .off
         #expect(rendered(stored) == rendered(baked))
     }
+
+    @Test func cameraResolvedCopyStaysFixedWhenStoreChanges() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LuttyAutoBias-copy-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = AutoBiasStore(directory: folder)
+        let camera = try #require(AutoBiasCameraIdentity(make: "Apple", model: "iPhone 17 Pro"))
+        let key = AutoBiasKey(camera: camera, kind: .still)
+        let original = try AutoBias(offsets: [.warmth: 0.25, .shadows: 0.1])
+        let updated = try AutoBias(offsets: [.warmth: -0.5])
+        try store.set(.init(key: key, offset: original))
+
+        let resolved = try #require(AutoBiasStore.resolve(try store.entries(), camera: camera, profile: .display, kind: .still))
+        let engine = GradeEngine()
+        let image = CIImage(color: CIColor(red: 0.46, green: 0.48, blue: 0.53))
+            .cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+        var grade = Grade()
+        grade.input = .display
+        grade.autoMode = .auto
+        grade.autoAdjustment = AutoAdjustment(mode: .auto, scope: .still, sampleCount: 64, exposureStops: 0.1)
+        grade.autoBias = try resolved.resolvedOffset()
+
+        func rendered(_ grade: Grade) -> [UInt8] {
+            var data = [UInt8](repeating: 0, count: 8 * 8 * 4)
+            engine.context.render(engine.render(image, with: grade), toBitmap: &data, rowBytes: 8 * 4,
+                                  bounds: image.extent, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+            return data
+        }
+
+        let beforeStoreChange = rendered(grade)
+        try store.set(.init(key: key, offset: updated))
+        #expect(grade.autoBias == original)
+        #expect(rendered(grade) == beforeStoreChange)
+        try store.remove(key)
+        #expect(grade.autoBias == original)
+        #expect(rendered(grade) == beforeStoreChange)
+    }
 }

@@ -10,18 +10,65 @@ public struct AutoBiasKey: Codable, Hashable, Sendable {
         }
     }
 
+    public let camera: AutoBiasCameraIdentity?
     public let profile: InputProfile?
     public let kind: Kind?
 
     public init(profile: InputProfile? = nil, kind: Kind? = nil) {
+        self.camera = nil
         self.profile = profile
         self.kind = kind
+    }
+
+    public init(camera: AutoBiasCameraIdentity?, profile: InputProfile? = nil, kind: Kind? = nil) {
+        self.camera = camera
+        self.profile = profile
+        self.kind = kind
+    }
+
+    /// Default save key for an item: camera + kind when capture metadata identifies a camera,
+    /// otherwise input profile + kind.
+    public static func preferred(camera: AutoBiasCameraIdentity?, profile: InputProfile, kind: Kind) -> Self {
+        if let camera {
+            return Self(camera: camera, kind: kind)
+        }
+        return Self(profile: profile, kind: kind)
+    }
+
+    /// Default save key derived from Plan 53 capture metadata.
+    public static func preferred(metadata: MediaMetadata?, profile: InputProfile, kind: Kind) -> Self {
+        preferred(camera: AutoBiasCameraIdentity(metadata: metadata), profile: profile, kind: kind)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case camera, profile, kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.container(keyedBy: AutoBiasDynamicCodingKey.self)
+        if let unknown = raw.allKeys.first(where: { CodingKeys(rawValue: $0.stringValue) == nil }) {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: raw.codingPath + [unknown],
+                debugDescription: "Unknown Personal Auto key field \(unknown.stringValue)."
+            ))
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.camera = try container.decodeIfPresent(AutoBiasCameraIdentity.self, forKey: .camera)
+        self.profile = try container.decodeIfPresent(InputProfile.self, forKey: .profile)
+        self.kind = try container.decodeIfPresent(Kind.self, forKey: .kind)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(camera, forKey: .camera)
+        try container.encodeIfPresent(profile, forKey: .profile)
+        try container.encodeIfPresent(kind, forKey: .kind)
     }
 }
 
 /// Shared Personal Auto preferences. Grades hold their own copy of the resolved offset.
 public struct AutoBiasStore: Sendable {
-    public struct Entry: Codable, Sendable {
+    public struct Entry: Codable, Equatable, Sendable {
         public let key: AutoBiasKey
         public let offset: AutoBias
         public let strength: Double
@@ -42,8 +89,31 @@ public struct AutoBiasStore: Sendable {
     }
 
     private struct Settings: Codable {
+        static let legacyVersion = 1
+        static let currentVersion = 2
+
         let version: Int
         let entries: [Entry]
+
+        private enum CodingKeys: String, CodingKey {
+            case version, entries
+        }
+
+        init(version: Int, entries: [Entry]) {
+            self.version = version
+            self.entries = entries
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            version = try container.decode(Int.self, forKey: .version)
+            // Defer version refusal to `read(from:)` so future key fields report a version mismatch cleanly.
+            guard (Self.legacyVersion...Self.currentVersion).contains(version) else {
+                entries = []
+                return
+            }
+            entries = try container.decode([Entry].self, forKey: .entries)
+        }
     }
 
     private static let maximumSize = 64 * 1024
@@ -81,7 +151,15 @@ public struct AutoBiasStore: Sendable {
         let bytes = try handle.read(upToCount: Self.maximumSize + 1) ?? Data()
         guard bytes.count <= Self.maximumSize else { throw LuttyError.message("The Personal Auto preferences are too large.") }
         let stored = try JSONDecoder().decode(Settings.self, from: bytes)
-        guard stored.version == 1 else { throw LuttyError.message("The Personal Auto preferences need a newer Lutty.") }
+        if stored.version > Settings.currentVersion {
+            throw LuttyError.message("The Personal Auto preferences need a newer Lutty.")
+        }
+        guard stored.version >= Settings.legacyVersion else {
+            throw LuttyError.message("The Personal Auto preferences version is not supported.")
+        }
+        guard stored.version >= Settings.currentVersion || stored.entries.allSatisfy({ $0.key.camera == nil }) else {
+            throw LuttyError.message("Camera-specific Personal Auto preferences need version 2.")
+        }
         guard Set(stored.entries.map(\.key)).count == stored.entries.count else {
             throw LuttyError.message("The Personal Auto preferences contain duplicate entries.")
         }
@@ -89,11 +167,40 @@ public struct AutoBiasStore: Sendable {
         return stored.entries
     }
 
+    /// Deterministic lookup order from most specific to global fallback:
+    /// camera keys (`camera+profile+kind`, `camera+kind`, `camera+profile`, `camera`) when a camera is known,
+    /// followed by `profile+kind`, `profile`, `kind`, and the global fallback.
+    public static func lookupKeys(camera: AutoBiasCameraIdentity? = nil, profile: InputProfile,
+                                  kind: AutoBiasKey.Kind) -> [AutoBiasKey] {
+        var keys: [AutoBiasKey] = []
+        if let camera {
+            keys.append(AutoBiasKey(camera: camera, profile: profile, kind: kind))
+            keys.append(AutoBiasKey(camera: camera, kind: kind))
+            keys.append(AutoBiasKey(camera: camera, profile: profile))
+            keys.append(AutoBiasKey(camera: camera))
+        }
+        keys.append(AutoBiasKey(profile: profile, kind: kind))
+        keys.append(AutoBiasKey(profile: profile))
+        keys.append(AutoBiasKey(kind: kind))
+        keys.append(AutoBiasKey())
+        return keys
+    }
+
     public static func resolve(_ available: [Entry], profile: InputProfile, kind: AutoBiasKey.Kind) -> Entry? {
-        for key in [AutoBiasKey(profile: profile, kind: kind), .init(profile: profile), .init(kind: kind), .init()] {
+        resolve(available, camera: nil, profile: profile, kind: kind)
+    }
+
+    public static func resolve(_ available: [Entry], camera: AutoBiasCameraIdentity?, profile: InputProfile,
+                               kind: AutoBiasKey.Kind) -> Entry? {
+        for key in lookupKeys(camera: camera, profile: profile, kind: kind) {
             if let entry = available.first(where: { $0.key == key }) { return entry }
         }
         return nil
+    }
+
+    public static func resolve(_ available: [Entry], metadata: MediaMetadata?, profile: InputProfile,
+                               kind: AutoBiasKey.Kind) -> Entry? {
+        resolve(available, camera: AutoBiasCameraIdentity(metadata: metadata), profile: profile, kind: kind)
     }
 
     public func set(_ entry: Entry) throws { try set([entry]) }
@@ -114,7 +221,7 @@ public struct AutoBiasStore: Sendable {
     public func changeStrength(_ strength: Double, for entry: Entry) throws {
         try change { current in
             guard let index = current.firstIndex(where: { $0.key == entry.key && $0.offset == entry.offset }) else { return }
-            let updated = Entry(key: entry.key, offset: entry.offset, strength: strength)
+            let updated = Entry(key: current[index].key, offset: current[index].offset, strength: strength)
             _ = try updated.resolvedOffset()
             current[index] = updated
         }
@@ -153,12 +260,15 @@ public struct AutoBiasStore: Sendable {
     }
 
     private static func data(for entries: [Entry]) throws -> Data {
-        let sorted = entries.sorted {
-            ($0.key.profile?.rawValue ?? "", $0.key.kind?.rawValue ?? "") <
-                ($1.key.profile?.rawValue ?? "", $1.key.kind?.rawValue ?? "")
+        let sorted = entries.sorted { left, right in
+            let leftCamera = left.key.camera?.sortKey ?? ("", "")
+            let rightCamera = right.key.camera?.sortKey ?? ("", "")
+            return (leftCamera.0, leftCamera.1, left.key.profile?.rawValue ?? "", left.key.kind?.rawValue ?? "") <
+                (rightCamera.0, rightCamera.1, right.key.profile?.rawValue ?? "", right.key.kind?.rawValue ?? "")
         }
+        let version = sorted.contains { $0.key.camera != nil } ? Settings.currentVersion : Settings.legacyVersion
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-        return try encoder.encode(Settings(version: 1, entries: sorted))
+        return try encoder.encode(Settings(version: version, entries: sorted))
     }
 }
