@@ -163,6 +163,7 @@ enum LuttySectionRegistry {
         .section("record.permissions", .page(.record)),
         .section("record.review", .page(.record)),
         .section("record.composite.layouts", .page(.record)),
+        .section("record.composite.regions", .page(.record)),
         .section("record.composite.layoutParts", .page(.record)),
         .section("record.composite.styles", .page(.record)),
         .section("record.composite.scene", .page(.record)),

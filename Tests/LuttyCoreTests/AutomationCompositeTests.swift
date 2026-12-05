@@ -526,4 +526,161 @@ struct AutomationCompositeTests {
         let legacyDecoded = try JSONDecoder().decode(AutomationWorkflow.self, from: legacyData)
         #expect(legacyDecoded.composite == [legacyStep])
     }
+
+    @Test func applyRegionsAndCleanupPresetCodableValidationAndDeterministicReplay() throws {
+        let stretch = CompositeRegionStretch(
+            id: "stretch-1",
+            startSeconds: 0,
+            endSeconds: 12,
+            regions: [
+                CompositeDetectedRegion(
+                    id: "screen-1",
+                    role: .screen,
+                    rect: CompositeRect(x: 0.0, y: 0.0, width: 0.75, height: 1.0),
+                    pixelSize: CompositePixelSize(width: 1440, height: 1080),
+                    confidence: 0.94,
+                    label: "Screen"
+                ),
+                CompositeDetectedRegion(
+                    id: "camera-1",
+                    role: .camera,
+                    rect: CompositeRect(x: 0.76, y: 0.05, width: 0.22, height: 0.30),
+                    pixelSize: CompositePixelSize(width: 422, height: 324),
+                    confidence: 0.91,
+                    label: "Camera · Priya",
+                    isPresenter: true
+                ),
+                CompositeDetectedRegion(
+                    id: "ignore-1",
+                    role: .ignore,
+                    rect: CompositeRect(x: 0.76, y: 0.40, width: 0.22, height: 0.30),
+                    pixelSize: CompositePixelSize(width: 422, height: 324),
+                    confidence: 0.85,
+                    label: "Other Participant"
+                ),
+            ],
+            activeSpeakerRegionID: "camera-1"
+        )
+
+        let steps: [AutomationCompositeStep] = [
+            AutomationCompositeStep(
+                title: "Apply Single-Recording Regions",
+                change: .applyRegions(
+                    recordingPath: "/tmp/zoom-call.mp4",
+                    stretches: [stretch],
+                    hideIgnoredRegions: true,
+                    ignoreStyle: .cover
+                )
+            ),
+            AutomationCompositeStep(
+                title: "Apply Tidy Cleanup Preset",
+                change: .cleanupPreset(.tidy)
+            ),
+        ]
+
+        let workflow = AutomationWorkflow(name: "Single Recording Cleanup", composite: steps)
+        #expect(workflow.version == 12)
+        try workflow.validate()
+
+        let data = try Self.sortedJSON(workflow)
+        let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
+        try decoded.validate()
+        #expect(decoded.composite == steps)
+
+        let base = CompositeProject(id: "single-rec-1", name: "Weekly Demo")
+        let first = try decoded.applyingComposite(to: base)
+        let second = try decoded.applyingComposite(to: base)
+        #expect(first == second)
+        #expect(first.id == "single-rec-1")
+        #expect(first.name == "Weekly Demo")
+        #expect(first.sources.count == 2)
+        #expect(first.ignoreRegions.count == 1)
+        #expect(first.ignoreRegions[0].style == .cover)
+        #expect(first.hideIgnoredRegions == true)
+        #expect(first.scenes.first?.layoutID == "presenter")
+        let primaryAudioSource = try #require(first.sources.first(where: { $0.audioDuplicateOfSourceID == nil }))
+        #expect(primaryAudioSource.audioEdits?.voiceMode == .isolate)
+        #expect(primaryAudioSource.audioEdits?.normalizeLoudness == true)
+
+        // Invalid applyRegions steps are rejected by validate().
+        let badPath = AutomationWorkflow(
+            name: "Bad Path",
+            composite: [AutomationCompositeStep(title: "Empty", change: .applyRegions(recordingPath: "  ", stretches: [stretch]))]
+        )
+        #expect(throws: LuttyError.self) { try badPath.validate() }
+
+        let badRangeStretch = CompositeRegionStretch(id: "bad", startSeconds: 10, endSeconds: 5, regions: stretch.regions)
+        let badRange = AutomationWorkflow(
+            name: "Bad Range",
+            composite: [AutomationCompositeStep(title: "Bad Stretch", change: .applyRegions(recordingPath: "/tmp/a.mp4", stretches: [badRangeStretch]))]
+        )
+        #expect(throws: LuttyError.self) { try badRange.validate() }
+
+        let badRectStretch = CompositeRegionStretch(
+            id: "bad-rect",
+            startSeconds: 0,
+            endSeconds: 5,
+            regions: [CompositeDetectedRegion(id: "r1", role: .screen, rect: CompositeRect(x: 0.9, y: 0, width: 0.5, height: 1.0))]
+        )
+        let badRect = AutomationWorkflow(
+            name: "Bad Rect",
+            composite: [AutomationCompositeStep(title: "Bad Rect", change: .applyRegions(recordingPath: "/tmp/a.mp4", stretches: [badRectStretch]))]
+        )
+        #expect(throws: LuttyError.self) { try badRect.validate() }
+
+        // R13: cleanupPreset(.tidy) with silenceTrimStart/End and hideIgnoredRegionsOverride == false
+        // round-trips through JSON and preserves both silence trim and explicit hide-others off on replay!
+        let tidyWithOverridesStep = AutomationCompositeStep(
+            title: "Apply Tidy Keeping Hide Others Off",
+            change: .cleanupPreset(
+                .tidy,
+                silenceTrimStart: 1.5,
+                silenceTrimEnd: 10.5,
+                hideIgnoredRegionsOverride: false
+            )
+        )
+        let overrideWorkflow = AutomationWorkflow(
+            name: "Tidy Override Routine",
+            composite: [
+                AutomationCompositeStep(
+                    title: "Apply Regions",
+                    change: .applyRegions(
+                        recordingPath: "/tmp/zoom-call.mp4",
+                        stretches: [stretch],
+                        hideIgnoredRegions: false,
+                        ignoreStyle: .blur
+                    )
+                ),
+                tidyWithOverridesStep,
+            ]
+        )
+        try overrideWorkflow.validate()
+        let overrideData = try Self.sortedJSON(overrideWorkflow)
+        let decodedOverride = try JSONDecoder().decode(AutomationWorkflow.self, from: overrideData)
+        try decodedOverride.validate()
+        #expect(decodedOverride.composite == overrideWorkflow.composite)
+
+        let replayedOverride = try decodedOverride.applyingComposite(to: base)
+        try replayedOverride.validate()
+        #expect(replayedOverride.hideIgnoredRegions == false)
+        #expect(replayedOverride.sources.allSatisfy { abs(($0.trimStartSeconds ?? -1) - 1.5) < 1e-6 })
+        #expect(replayedOverride.sources.allSatisfy { abs(($0.trimEndSeconds ?? -1) - 10.5) < 1e-6 })
+
+        // Legacy JSON without silenceTrimStart/silenceTrimEnd/hideIgnoredRegionsOverride decodes cleanly as nil.
+        let legacyTidyJSON = """
+        {"version":12,"id":"44444444-4444-4444-4444-444444444444","name":"Legacy Tidy","steps":[],"composite":[{"id":"55555555-5555-5555-5555-555555555555","title":"Tidy","change":{"kind":"cleanupPreset","preset":"tidy"}}]}
+        """
+        let decodedLegacyTidy = try JSONDecoder().decode(AutomationWorkflow.self, from: Data(legacyTidyJSON.utf8))
+        #expect(decodedLegacyTidy.composite.first?.change == .cleanupPreset(.tidy))
+
+        // Invalid silenceTrimStart >= silenceTrimEnd is rejected by validate().
+        let badSilenceTidy = AutomationWorkflow(
+            name: "Bad Silence Bounds",
+            composite: [AutomationCompositeStep(
+                title: "Bad Tidy",
+                change: .cleanupPreset(.tidy, silenceTrimStart: 8.0, silenceTrimEnd: 4.0)
+            )]
+        )
+        #expect(throws: LuttyError.self) { try badSilenceTidy.validate() }
+    }
 }

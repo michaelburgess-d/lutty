@@ -4,8 +4,17 @@ import Combine
 import CoreMedia
 import Foundation
 import LuttyCore
+import os
 import SwiftUI
 import UniformTypeIdentifiers
+
+/// Scope controlling whether region edits in the Regions inspector apply to the active stretch or every stretch.
+enum CompositeRegionApplyScope: String, CaseIterable, Identifiable {
+    case thisStretch = "This stretch"
+    case wholeRecording = "Whole recording"
+
+    var id: Self { self }
+}
 
 /// Manual focus-region presets for `CompositeScene.focusRegion` (Plan 80 Stage 1).
 enum CompositeFocusRegionPreset: String, CaseIterable, Identifiable {
@@ -131,6 +140,23 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var thumbnailRevision = 0
 
+    // Single-recording Regions editing & detection state (Plan 81)
+    @Published private(set) var isEditingRegions = false
+    @Published private(set) var isDetectingRegions = false
+    @Published private(set) var regionDetectionProgress: Double = 0
+    @Published private(set) var regionDetectionError: String?
+    @Published private(set) var regionDraftRecordingURL: URL?
+    @Published private(set) var regionDraftNaturalSize: CGSize = CGSize(width: 1920, height: 1080)
+    @Published private(set) var regionDraftDuration: Double = 0
+    @Published private(set) var regionDraftHasAudio = true
+    @Published private(set) var regionDraftStretches: [CompositeRegionStretch] = []
+    @Published var selectedStretchIndex: Int = 0
+    @Published var selectedRegionID: String?
+    @Published var regionApplyScope: CompositeRegionApplyScope = .thisStretch
+    @Published private(set) var regionDraftFrameImage: NSImage?
+    @Published private(set) var regionDraftSilenceTrim: (start: Double?, end: Double?)?
+    @Published var regionDraftIgnoreStyle: CompositeIgnoreRegion.Style = .blur
+
     // Undo / redo state (bounded at 100 snapshots)
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
@@ -142,11 +168,53 @@ final class CompositeWorkspace: ObservableObject {
     private var studioDragBaselineProject: CompositeProject?
     private let maxUndoDepth = 100
 
+    private final class RegionTaskTeardownBox: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock()
+        private var detectionTask: Task<Void, Never>?
+        private var frameTask: Task<Void, Never>?
+
+        func setDetectionTask(_ task: Task<Void, Never>?) {
+            lock.lock()
+            let previous = detectionTask
+            detectionTask = task
+            lock.unlock()
+            previous?.cancel()
+        }
+
+        func setFrameTask(_ task: Task<Void, Never>?) {
+            lock.lock()
+            let previous = frameTask
+            frameTask = task
+            lock.unlock()
+            previous?.cancel()
+        }
+
+        func tearDown() {
+            lock.lock()
+            let d = detectionTask
+            let f = frameTask
+            detectionTask = nil
+            frameTask = nil
+            lock.unlock()
+            d?.cancel()
+            f?.cancel()
+        }
+    }
+
     private var playbackCancellables: Set<AnyCancellable> = []
     private var loadedProjectDirectory: URL?
     private var probeTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
     private var exportJobID: UUID?
+    private let regionTaskBox = RegionTaskTeardownBox()
+    private var regionDetectionTask: Task<Void, Never>? {
+        didSet { regionTaskBox.setDetectionTask(regionDetectionTask) }
+    }
+    private var regionFrameTask: Task<Void, Never>? {
+        didSet { regionTaskBox.setFrameTask(regionFrameTask) }
+    }
+    private var regionDetectionGeneration: UInt64 = 0
+    private var regionFrameGeneration: UInt64 = 0
 
     /// Bridges per-file saved grades/timelines/audio edits from `Workspace` into Composite preview & export.
     var sourceEditsProvider: (([CompositeSource]) -> [String: CompositeSourceEditOverrides])?
@@ -201,6 +269,10 @@ final class CompositeWorkspace: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &playbackCancellables)
         replan(notifyPersistence: false)
+    }
+
+    deinit {
+        regionTaskBox.tearDown()
     }
 
     // MARK: - Playback & Active State Accessors
@@ -704,6 +776,7 @@ final class CompositeWorkspace: ObservableObject {
     /// Loads a finished Capture take from disk via `CompositeProject.fromSession(at:)` into Composite,
     /// optionally applying a customized Layout Studio `preferredLayout` carried over from Capture.
     func openFromSession(at takeDirectory: URL, preferredLayout: CompositeLayout? = nil) async {
+        cancelRegionEditing()
         pause()
         notice = nil
         exportError = nil
@@ -751,6 +824,7 @@ final class CompositeWorkspace: ObservableObject {
     /// Restores a saved `CompositeProject` from `LibrarySnapshot` without recording an undo step.
     func loadSavedProject(_ saved: CompositeProject) {
         guard (try? saved.validate()) != nil else { return }
+        cancelRegionEditing()
         pause()
         loadedProjectDirectory = nil
         undoStack.removeAll()
@@ -1023,8 +1097,9 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     func removeSource(id sourceID: String) {
+        let baseDir = baseDirectory
         commit("Remove Source") { proj in
-            proj = proj.removingSource(id: sourceID)
+            proj = proj.removingSourceRebalancingSingleRecordingAudio(id: sourceID, baseDirectory: baseDir)
         }
     }
 
@@ -1208,6 +1283,7 @@ final class CompositeWorkspace: ObservableObject {
         if let firstLayout = project.scenes.first?.layoutID {
             onLayoutSynced?(firstLayout)
         }
+        probeAllSources()
         notice = "Applied \(label)."
     }
 
@@ -1249,6 +1325,7 @@ final class CompositeWorkspace: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let loaded = try CompositeProject.load(from: url)
+            cancelRegionEditing()
             pause()
             loadedProjectDirectory = url.deletingLastPathComponent().standardizedFileURL
             commit("Open Composite Project") { $0 = loaded }
@@ -1459,6 +1536,1224 @@ final class CompositeWorkspace: ObservableObject {
             }
             self.replan(notifyPersistence: projectChanged)
         }
+    }
+
+    // MARK: - Single-Recording Regions (Plan 81)
+
+    var activeDraftStretch: CompositeRegionStretch? {
+        guard regionDraftStretches.indices.contains(selectedStretchIndex) else {
+            return regionDraftStretches.first
+        }
+        return regionDraftStretches[selectedStretchIndex]
+    }
+
+    var hasSingleRecordingRegions: Bool {
+        project.sources.contains(where: { $0.region != nil }) || !project.ignoreRegions.isEmpty
+    }
+
+    var primarySingleRecordingURL: URL? {
+        if let regionDraftRecordingURL {
+            return regionDraftRecordingURL
+        }
+        if let regional = project.sources.first(where: { $0.region != nil }) {
+            return regional.resolvedURL(relativeTo: baseDirectory)
+        }
+        if let video = project.sources.first(where: { $0.role.isVisual && !$0.isStillImage }) {
+            return video.resolvedURL(relativeTo: baseDirectory)
+        }
+        return nil
+    }
+
+    var currentIgnoreStyle: CompositeIgnoreRegion.Style {
+        project.ignoreRegions.first?.style ?? regionDraftIgnoreStyle
+    }
+
+    /// Natural sizes dictionary combining probed `sourceSizes` and the active draft recording size.
+    private var effectiveNaturalSizes: [String: CGSize] {
+        var sizes = sourceSizes
+        for source in project.sources {
+            if let s = sourceSizes[source.id], s.width > 0, s.height > 0 {
+                sizes[source.path] = s
+                sizes[source.resolvedURL(relativeTo: baseDirectory).path] = s
+            }
+        }
+        if let draftURL = regionDraftRecordingURL,
+           regionDraftNaturalSize.width > 0, regionDraftNaturalSize.height > 0 {
+            sizes[draftURL.path] = regionDraftNaturalSize
+            for source in project.sources where source.resolvedURL(relativeTo: baseDirectory) == draftURL {
+                if sizes[source.id] == nil {
+                    sizes[source.id] = regionDraftNaturalSize
+                }
+            }
+        }
+        return sizes
+    }
+
+    var resolutionWarnings: [CompositeRegionResolutionWarning] {
+        guard let plan else { return [] }
+        return CompositeRegions.resolutionWarnings(
+            for: plan,
+            sourceNaturalSizes: effectiveNaturalSizes
+        )
+    }
+
+    func resolutionWarning(for sourceID: String) -> CompositeRegionResolutionWarning? {
+        resolutionWarnings
+            .filter { $0.sourceID == sourceID }
+            .max(by: { $0.scaleFactor < $1.scaleFactor })
+    }
+
+    func pixelSize(for source: CompositeSource) -> CompositePixelSize? {
+        guard let region = source.region else { return nil }
+        let sizes = effectiveNaturalSizes
+        guard let natural = sizes[source.id]
+            ?? sizes[source.path]
+            ?? sizes[source.resolvedURL(relativeTo: baseDirectory).path],
+              natural.width > 0, natural.height > 0 else {
+            return nil
+        }
+        return CompositePixelSize(
+            width: max(1, Int((region.rect.width * Double(natural.width)).rounded())),
+            height: max(1, Int((region.rect.height * Double(natural.height)).rounded()))
+        )
+    }
+
+    /// Estimates worst-case enlargement factor for a draft region if displayed full-frame on the current output canvas.
+    func draftResolutionScale(for region: CompositeDetectedRegion) -> Double? {
+        guard region.role != .ignore else { return nil }
+        let pxW = region.pixelSize.width > 0
+            ? Double(region.pixelSize.width)
+            : max(1.0, region.rect.width * Double(regionDraftNaturalSize.width))
+        let pxH = region.pixelSize.height > 0
+            ? Double(region.pixelSize.height)
+            : max(1.0, region.rect.height * Double(regionDraftNaturalSize.height))
+        guard pxW > 0, pxH > 0 else { return nil }
+        let targetW = Double(max(2, project.output.width))
+        let targetH = Double(max(2, project.output.height))
+        // Screen/content fit into the main panel; camera typically fills a 28% circle/panel unless full-frame.
+        if region.role == .camera {
+            let panelW = targetW * 0.28
+            let panelH = targetH * 0.28
+            let scale = max(panelW / pxW, panelH / pxH)
+            return scale > 1.5 ? scale : nil
+        }
+        let scale = min(targetW / pxW, targetH / pxH)
+        return scale > 1.5 ? scale : nil
+    }
+
+    var privacySuggestionActive: Bool {
+        CompositeRegions.privacySuggestionActive(in: project)
+    }
+
+    var regionsSectionBadgeCount: Int {
+        resolutionWarnings.count + (privacySuggestionActive ? 1 : 0)
+    }
+
+    func presentNewFromSingleRecordingPanel() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a pre-composited recording (e.g. Zoom, Teams, Meet, or screen+webcam video)"
+        panel.allowedContentTypes = [.movie]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        newFromSingleRecording(url: url)
+    }
+
+    /// Opens a single pre-composited recording, enters the interactive Regions editor, and runs
+    /// `CompositeAnalysis.detectRegions` with live progress updates.
+    func newFromSingleRecording(url: URL) {
+        let standardized = url.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: standardized.path) else {
+            regionDetectionError = "Recording file not found: \(standardized.lastPathComponent)"
+            return
+        }
+        pause()
+        regionDetectionTask?.cancel()
+        regionFrameTask?.cancel()
+
+        regionDraftRecordingURL = standardized
+        regionDraftStretches = []
+        selectedStretchIndex = 0
+        selectedRegionID = nil
+        regionDraftFrameImage = nil
+        regionDraftSilenceTrim = nil
+        regionDetectionError = nil
+        regionDetectionProgress = 0
+        isEditingRegions = true
+
+        LuttySectionRegistry.open("record.composite.regions")
+        loadDraftFramePreview(for: standardized, at: 0.5)
+        runRegionDetection(for: standardized)
+    }
+
+    /// Re-opens the interactive Regions canvas editor populated from the current project's committed regions.
+    func beginEditingExistingRegions() {
+        guard let url = primarySingleRecordingURL else {
+            presentNewFromSingleRecordingPanel()
+            return
+        }
+        pause()
+        cancelRegionDetection()
+        regionFrameGeneration &+= 1
+        regionFrameTask?.cancel()
+        regionFrameTask = nil
+
+        let reconstructed = reconstructStretchesFromProject(for: url)
+        regionDraftRecordingURL = url
+        regionDraftNaturalSize = effectiveNaturalSizes[url.path] ?? CGSize(width: 1920, height: 1080)
+        regionDraftDuration = reconstructed.duration
+        regionDraftHasAudio = reconstructed.hasAudio
+        regionDraftStretches = reconstructed.stretches
+        regionDraftIgnoreStyle = currentIgnoreStyle
+        selectedStretchIndex = 0
+        selectedRegionID = reconstructed.stretches.first?.regions.first?.id
+        regionDetectionError = nil
+        isEditingRegions = true
+
+        LuttySectionRegistry.open("record.composite.regions")
+        let midpoint = activeStretchMidpointSeconds()
+        loadDraftFramePreview(for: url, at: midpoint)
+    }
+
+    func redetectRegions() {
+        guard let url = primarySingleRecordingURL else {
+            presentNewFromSingleRecordingPanel()
+            return
+        }
+        pause()
+        regionDraftRecordingURL = url
+        isEditingRegions = true
+        regionDetectionError = nil
+        LuttySectionRegistry.open("record.composite.regions")
+        runRegionDetection(for: url)
+    }
+
+    func cancelRegionDetection() {
+        regionDetectionGeneration &+= 1
+        regionDetectionTask?.cancel()
+        regionDetectionTask = nil
+        isDetectingRegions = false
+        regionDetectionProgress = 0
+    }
+
+    func cancelRegionEditing() {
+        regionDetectionGeneration &+= 1
+        regionFrameGeneration &+= 1
+        regionDetectionTask?.cancel()
+        regionDetectionTask = nil
+        regionFrameTask?.cancel()
+        regionFrameTask = nil
+        isDetectingRegions = false
+        regionDetectionProgress = 0
+        regionDetectionError = nil
+        isEditingRegions = false
+    }
+
+    func selectRegionStretch(index: Int) {
+        guard regionDraftStretches.indices.contains(index) else { return }
+        selectedStretchIndex = index
+        let regions = regionDraftStretches[index].regions
+        if let selectedRegionID, regions.contains(where: { $0.id == selectedRegionID }) {
+            // Keep matching selection across stretches.
+        } else {
+            selectedRegionID = regions.first?.id
+        }
+        if let url = regionDraftRecordingURL {
+            loadDraftFramePreview(for: url, at: activeStretchMidpointSeconds())
+        }
+    }
+
+    func addDraftRegion(
+        rect: CompositeRect,
+        role: CompositeRegionRole = .camera,
+        label: String? = nil
+    ) {
+        let clamped = Self.clampedDraftRect(rect)
+        ensureAtLeastOneDraftStretch()
+
+        let existingIDs = Set(regionDraftStretches.flatMap { $0.regions.map(\.id) })
+        let basePrefix = role.rawValue
+        var counter = 1
+        while existingIDs.contains("\(basePrefix)-\(counter)") {
+            counter += 1
+        }
+        let newID = "\(basePrefix)-\(counter)"
+
+        let resolvedLabel: String = {
+            if let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                return label
+            }
+            switch role {
+            case .screen: return counter == 1 ? "Screen" : "Screen \(counter)"
+            case .camera: return "Camera \(counter)"
+            case .content: return counter == 1 ? "Content" : "Content \(counter)"
+            case .ignore: return "Ignore \(counter)"
+            }
+        }()
+
+        let pxSize = Self.pixelSize(for: clamped, frameSize: regionDraftNaturalSize)
+        let targetIndices: [Int] = regionApplyScope == .wholeRecording
+            ? Array(regionDraftStretches.indices)
+            : [min(max(0, selectedStretchIndex), regionDraftStretches.count - 1)]
+
+        for idx in targetIndices {
+            let hasPresenterCamera = regionDraftStretches[idx].regions.contains { $0.role == .camera && $0.isPresenter }
+            let markPresenter = (role == .camera && !hasPresenterCamera)
+            let region = CompositeDetectedRegion(
+                id: newID,
+                role: role,
+                rect: clamped,
+                pixelSize: pxSize,
+                confidence: 1.0,
+                label: resolvedLabel,
+                isPresenter: markPresenter
+            )
+            regionDraftStretches[idx].regions.append(region)
+            if markPresenter {
+                regionDraftStretches[idx].activeSpeakerRegionID = newID
+            }
+        }
+        selectedRegionID = newID
+    }
+
+    /// Strips a leading stretch prefix (`s<digits>-`, e.g. `s1-camera-1` -> `camera-1`).
+    static func unprefixedRegionID(_ id: String) -> String {
+        guard id.hasPrefix("s") else { return id }
+        let rest = id.dropFirst()
+        guard let dashIdx = rest.firstIndex(of: "-"), dashIdx > rest.startIndex else { return id }
+        let digits = rest[rest.startIndex..<dashIdx]
+        guard digits.allSatisfy(\.isNumber) else { return id }
+        let suffix = rest[rest.index(after: dashIdx)...]
+        return suffix.isEmpty ? id : String(suffix)
+    }
+
+    private func matchingRegionIndex(
+        in stretch: CompositeRegionStretch,
+        for targetID: String,
+        referenceRegion: CompositeDetectedRegion?
+    ) -> Int? {
+        if let exact = stretch.regions.firstIndex(where: { $0.id == targetID }) {
+            return exact
+        }
+        let baseID = Self.unprefixedRegionID(targetID)
+        if let byBase = stretch.regions.firstIndex(where: { Self.unprefixedRegionID($0.id) == baseID }) {
+            return byBase
+        }
+        guard let ref = referenceRegion else { return nil }
+        var best: (idx: Int, score: Double)?
+        for (idx, candidate) in stretch.regions.enumerated() where candidate.role == ref.role {
+            let score = CompositeRegions.iou(ref.rect, candidate.rect)
+            if score >= 0.30, (best == nil || score > best!.score) {
+                best = (idx, score)
+            }
+        }
+        return best?.idx
+    }
+
+    func updateDraftRegion(
+        id: String,
+        rect: CompositeRect? = nil,
+        role: CompositeRegionRole? = nil,
+        label: String? = nil
+    ) {
+        guard !regionDraftStretches.isEmpty else { return }
+        let activeIdx = min(max(0, selectedStretchIndex), regionDraftStretches.count - 1)
+        let referenceRegion = regionDraftStretches[activeIdx].regions.first(where: { $0.id == id })
+        let targetIndices: [Int] = regionApplyScope == .wholeRecording
+            ? Array(regionDraftStretches.indices)
+            : [activeIdx]
+
+        for sIdx in targetIndices {
+            let rIdx: Int?
+            if sIdx == activeIdx {
+                rIdx = regionDraftStretches[sIdx].regions.firstIndex(where: { $0.id == id })
+            } else {
+                rIdx = matchingRegionIndex(in: regionDraftStretches[sIdx], for: id, referenceRegion: referenceRegion)
+            }
+            guard let rIdx else { continue }
+            let matchedID = regionDraftStretches[sIdx].regions[rIdx].id
+            if let rect {
+                let clamped = Self.clampedDraftRect(rect)
+                regionDraftStretches[sIdx].regions[rIdx].rect = clamped
+                regionDraftStretches[sIdx].regions[rIdx].pixelSize = Self.pixelSize(
+                    for: clamped,
+                    frameSize: regionDraftNaturalSize
+                )
+            }
+            if let role {
+                regionDraftStretches[sIdx].regions[rIdx].role = role
+                if role != .camera {
+                    regionDraftStretches[sIdx].regions[rIdx].isPresenter = false
+                    if regionDraftStretches[sIdx].activeSpeakerRegionID == matchedID {
+                        regionDraftStretches[sIdx].activeSpeakerRegionID = nil
+                    }
+                } else {
+                    let anyPresenter = regionDraftStretches[sIdx].regions.contains { $0.role == .camera && $0.isPresenter }
+                    if !anyPresenter {
+                        regionDraftStretches[sIdx].regions[rIdx].isPresenter = true
+                        regionDraftStretches[sIdx].activeSpeakerRegionID = matchedID
+                    }
+                }
+            }
+            if let label {
+                let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                regionDraftStretches[sIdx].regions[rIdx].label = trimmed.isEmpty ? nil : trimmed
+            }
+        }
+    }
+
+    func removeDraftRegion(id: String) {
+        guard !regionDraftStretches.isEmpty else { return }
+        let activeIdx = min(max(0, selectedStretchIndex), regionDraftStretches.count - 1)
+        let referenceRegion = regionDraftStretches[activeIdx].regions.first(where: { $0.id == id })
+        let targetIndices: [Int] = regionApplyScope == .wholeRecording
+            ? Array(regionDraftStretches.indices)
+            : [activeIdx]
+
+        for sIdx in targetIndices {
+            let rIdx: Int?
+            if sIdx == activeIdx {
+                rIdx = regionDraftStretches[sIdx].regions.firstIndex(where: { $0.id == id })
+            } else {
+                rIdx = matchingRegionIndex(in: regionDraftStretches[sIdx], for: id, referenceRegion: referenceRegion)
+            }
+            guard let rIdx else { continue }
+            let matchedID = regionDraftStretches[sIdx].regions[rIdx].id
+            regionDraftStretches[sIdx].regions.remove(at: rIdx)
+            if regionDraftStretches[sIdx].activeSpeakerRegionID == matchedID {
+                let nextCam = regionDraftStretches[sIdx].regions.first(where: { $0.role == .camera })?.id
+                regionDraftStretches[sIdx].activeSpeakerRegionID = nextCam
+                if let nextCam, let cIdx = regionDraftStretches[sIdx].regions.firstIndex(where: { $0.id == nextCam }) {
+                    regionDraftStretches[sIdx].regions[cIdx].isPresenter = true
+                }
+            }
+        }
+        if selectedRegionID == id {
+            selectedRegionID = activeDraftStretch?.regions.first?.id
+        }
+    }
+
+    func setPresenterRegion(id: String) {
+        guard !regionDraftStretches.isEmpty else { return }
+        let activeIdx = min(max(0, selectedStretchIndex), regionDraftStretches.count - 1)
+        let referenceRegion = regionDraftStretches[activeIdx].regions.first(where: { $0.id == id })
+        let targetIndices: [Int] = regionApplyScope == .wholeRecording
+            ? Array(regionDraftStretches.indices)
+            : [activeIdx]
+
+        for sIdx in targetIndices {
+            let rIdx: Int?
+            if sIdx == activeIdx {
+                rIdx = regionDraftStretches[sIdx].regions.firstIndex(where: { $0.id == id && $0.role == .camera })
+            } else if let candidateIdx = matchingRegionIndex(in: regionDraftStretches[sIdx], for: id, referenceRegion: referenceRegion),
+                      regionDraftStretches[sIdx].regions[candidateIdx].role == .camera {
+                rIdx = candidateIdx
+            } else {
+                rIdx = nil
+            }
+            guard let rIdx else { continue }
+            let matchedID = regionDraftStretches[sIdx].regions[rIdx].id
+            for idx in regionDraftStretches[sIdx].regions.indices {
+                if regionDraftStretches[sIdx].regions[idx].role == .camera {
+                    regionDraftStretches[sIdx].regions[idx].isPresenter = (idx == rIdx)
+                }
+            }
+            regionDraftStretches[sIdx].activeSpeakerRegionID = matchedID
+        }
+        selectedRegionID = id
+    }
+
+    /// Commits the draft stretches ("Use These Regions") into virtual `CompositeSource`s, `ignoreRegions`,
+    /// and stretch scenes as one Undoable step + Automation `.applyRegions` step.
+    /// When re-editing a recording that is already part of the project, surgically replaces only that
+    /// recording's sources and ignore regions while preserving unrelated sources, title cards, trims, and audio.
+    func commitRegionEdits() {
+        guard let recordingURL = regionDraftRecordingURL else {
+            cancelRegionEditing()
+            return
+        }
+        cancelRegionDetection()
+
+        let sanitizedStretches: [CompositeRegionStretch] = regionDraftStretches.enumerated().map { idx, stretch in
+            let safeStart = stretch.startSeconds.isFinite && stretch.startSeconds >= 0 ? stretch.startSeconds : 0
+            let safeEnd = (stretch.endSeconds.isFinite && stretch.endSeconds > safeStart + 0.01)
+                ? stretch.endSeconds
+                : max(safeStart + 0.1, regionDraftDuration)
+            let safeRegions = stretch.regions.map { reg -> CompositeDetectedRegion in
+                var copy = reg
+                copy.rect = Self.clampedDraftRect(reg.rect)
+                copy.pixelSize = Self.pixelSize(for: copy.rect, frameSize: regionDraftNaturalSize)
+                copy.confidence = reg.confidence.isFinite ? min(1.0, max(0.0, reg.confidence)) : 1.0
+                return copy
+            }
+            return CompositeRegionStretch(
+                id: stretch.id.isEmpty ? "stretch-\(idx + 1)" : stretch.id,
+                startSeconds: safeStart,
+                endSeconds: safeEnd,
+                regions: safeRegions,
+                activeSpeakerRegionID: stretch.activeSpeakerRegionID
+            )
+        }
+
+        let keepCustomName = !project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && project.name != "Untitled Composite"
+        let hideIgnored = project.hideIgnoredRegions
+        let ignoreStyle = currentIgnoreStyle
+
+        let canonicalPath = recordingURL.standardizedFileURL.path
+        let existingRecordingSources = project.sources.filter {
+            $0.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path == canonicalPath
+        }
+        let existingRecordingIgnores = project.ignoreRegions.filter {
+            CompositeSource.resolveFilePath($0.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path == canonicalPath
+        }
+        let unrelatedSources = project.sources.filter {
+            $0.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path != canonicalPath
+        }
+        let unrelatedIgnores = project.ignoreRegions.filter {
+            CompositeSource.resolveFilePath($0.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path != canonicalPath
+        }
+        let hasExistingTitleCards = project.scenes.contains { $0.layoutID == "title-card" || $0.titleCard != nil }
+        let shouldSurgicalMerge = !existingRecordingSources.isEmpty
+            || !existingRecordingIgnores.isEmpty
+            || !unrelatedSources.isEmpty
+            || hasExistingTitleCards
+
+        var rebuilt = CompositeProject.fromSingleRecording(
+            name: keepCustomName ? project.name : nil,
+            recordingPath: recordingURL.path,
+            stretches: sanitizedStretches,
+            durationSeconds: regionDraftDuration > 0 ? regionDraftDuration : nil,
+            naturalSize: regionDraftNaturalSize,
+            hasAudio: regionDraftHasAudio,
+            preset: nil,
+            silenceTrim: regionDraftSilenceTrim,
+            hideIgnoredRegions: hideIgnored,
+            ignoreStyle: ignoreStyle,
+            output: project.output
+        )
+
+        if shouldSurgicalMerge {
+            let preservedOffset = existingRecordingSources.first?.offsetSeconds ?? 0
+            let preservedTrimStart = existingRecordingSources.compactMap(\.trimStartSeconds).first
+            let preservedTrimEnd = existingRecordingSources.compactMap(\.trimEndSeconds).first
+            let preservedInputProfile = existingRecordingSources.compactMap(\.inputProfile).first
+            let existingCarrier = existingRecordingSources.first(where: { $0.hasAudio && $0.audioDuplicateOfSourceID == nil })
+                ?? existingRecordingSources.first(where: \.hasAudio)
+
+            // Disambiguate any new recording source IDs against unrelated sources.
+            var usedSourceIDs = Set(unrelatedSources.map(\.id))
+            var sourceIDMap: [String: String] = [:]
+            var newRecordingSources: [CompositeSource] = []
+            for var src in rebuilt.sources {
+                let originalID = src.id
+                if !usedSourceIDs.insert(originalID).inserted {
+                    var suffix = 2
+                    while !usedSourceIDs.insert("\(originalID)-\(suffix)").inserted {
+                        suffix += 1
+                    }
+                    src.id = "\(originalID)-\(suffix)"
+                }
+                sourceIDMap[originalID] = src.id
+                src.offsetSeconds = preservedOffset
+                src.trimStartSeconds = preservedTrimStart
+                src.trimEndSeconds = preservedTrimEnd
+                if let preservedInputProfile {
+                    src.inputProfile = preservedInputProfile
+                }
+                newRecordingSources.append(src)
+            }
+            for idx in newRecordingSources.indices {
+                if let dup = newRecordingSources[idx].audioDuplicateOfSourceID, let mapped = sourceIDMap[dup] {
+                    newRecordingSources[idx].audioDuplicateOfSourceID = mapped
+                }
+            }
+            let newCarrierIdx = newRecordingSources.firstIndex(where: { $0.hasAudio && $0.audioDuplicateOfSourceID == nil })
+            if let newCarrierIdx, let existingCarrier {
+                newRecordingSources[newCarrierIdx].audioEdits = existingCarrier.audioEdits
+                newRecordingSources[newCarrierIdx].audioGain = existingCarrier.audioGain
+                newRecordingSources[newCarrierIdx].audioMuted = existingCarrier.audioMuted
+            }
+
+            // Disambiguate new ignore region IDs against unrelated ignore regions.
+            var usedIgnoreIDs = Set(unrelatedIgnores.map(\.id))
+            var newRecordingIgnores: [CompositeIgnoreRegion] = []
+            for var ignore in rebuilt.ignoreRegions {
+                if !usedIgnoreIDs.insert(ignore.id).inserted {
+                    var suffix = 2
+                    while !usedIgnoreIDs.insert("\(ignore.id)-\(suffix)").inserted {
+                        suffix += 1
+                    }
+                    ignore.id = "\(ignore.id)-\(suffix)"
+                }
+                newRecordingIgnores.append(ignore)
+            }
+
+            // Preserve project.audio while remapping references from old recording sources to new carrier.
+            let oldRecordingIDs = Set(existingRecordingSources.map(\.id))
+            let newRecordingIDSet = Set(newRecordingSources.map(\.id))
+            let newCarrierID = newCarrierIdx.map { newRecordingSources[$0].id }
+            var mergedAudio = project.audio
+            if let primary = mergedAudio.primaryVoiceSourceID, oldRecordingIDs.contains(primary) {
+                mergedAudio.primaryVoiceSourceID = newCarrierID
+            } else if mergedAudio.primaryVoiceSourceID == nil {
+                mergedAudio.primaryVoiceSourceID = newCarrierID
+            }
+            if let oldCarrierID = existingCarrier?.id, let newCarrierID {
+                if let lvl = project.audio.sourceLevels[oldCarrierID] {
+                    mergedAudio.sourceLevels[newCarrierID] = lvl
+                }
+                if let muted = project.audio.sourceMuted[oldCarrierID] {
+                    mergedAudio.sourceMuted[newCarrierID] = muted
+                }
+            }
+            for oldID in oldRecordingIDs where !newRecordingIDSet.contains(oldID) {
+                mergedAudio.sourceLevels.removeValue(forKey: oldID)
+                mergedAudio.sourceMuted.removeValue(forKey: oldID)
+            }
+
+            // Preserve title-card scenes and compatible settings on non-title-card scenes.
+            let existingTitleCards: [CompositeScene] = project.scenes
+                .filter { $0.layoutID == "title-card" || $0.titleCard != nil }
+                .map { scene in
+                    var copy = scene
+                    if case let .blurredSource(blurredID) = copy.titleCard?.background,
+                       oldRecordingIDs.contains(blurredID) {
+                        if let replacement = newRecordingSources.first(where: \.role.isVisual)?.id {
+                            copy.titleCard?.background = .blurredSource(sourceID: replacement)
+                        } else {
+                            copy.titleCard?.background = .solid(hex: "#111318")
+                        }
+                    }
+                    return copy
+                }
+            let existingNonCards = project.scenes.filter { $0.layoutID != "title-card" && $0.titleCard == nil }
+
+            let referenceSource = newRecordingSources.first
+            var mappedStretchScenes: [CompositeScene] = []
+            for var scene in rebuilt.scenes {
+                if let f = scene.focusSourceID, let mapped = sourceIDMap[f] { scene.focusSourceID = mapped }
+                if let s = scene.secondarySourceID, let mapped = sourceIDMap[s] { scene.secondarySourceID = mapped }
+                if let c = scene.cameraSourceID, let mapped = sourceIDMap[c] { scene.cameraSourceID = mapped }
+
+                if let ref = referenceSource {
+                    let mappedStart = scene.startSeconds <= 1e-6
+                        ? preservedOffset
+                        : max(preservedOffset, CompositeProject.masterTime(for: ref, atNativeSeconds: scene.startSeconds))
+                    scene.startSeconds = max(0, mappedStart)
+                }
+
+                // Preserve compatible scene settings from an existing non-title-card scene at the same start time.
+                if let matchingExisting = existingNonCards.first(where: { abs($0.startSeconds - scene.startSeconds) <= 0.05 }) {
+                    scene.transitionIn = matchingExisting.transitionIn
+                    scene.focusRegion = matchingExisting.focusRegion
+                    if let existingName = matchingExisting.name, scene.name == nil {
+                        scene.name = existingName
+                    }
+                    if project.layout(forID: matchingExisting.layoutID) != nil || matchingExisting.customLayout != nil {
+                        let existingLayoutID = matchingExisting.layoutID
+                        let wantsScreenOnly = existingLayoutID == "screen-only" || existingLayoutID == "screen"
+                        let wantsCameraOnly = existingLayoutID == "camera"
+                        if wantsScreenOnly && scene.focusSourceID != nil {
+                            scene.layoutID = existingLayoutID
+                            scene.customLayout = matchingExisting.customLayout
+                        } else if wantsCameraOnly && scene.cameraSourceID != nil {
+                            scene.layoutID = existingLayoutID
+                            scene.customLayout = matchingExisting.customLayout
+                        } else if !wantsScreenOnly && !wantsCameraOnly {
+                            scene.layoutID = existingLayoutID
+                            scene.customLayout = matchingExisting.customLayout
+                        }
+                    }
+                }
+                mappedStretchScenes.append(scene)
+            }
+
+            // Drop any leading stretch scenes collapsed to <= 0 duration by an existing leading trim.
+            if mappedStretchScenes.count > 1 {
+                var filtered: [CompositeScene] = []
+                for idx in mappedStretchScenes.indices {
+                    let scene = mappedStretchScenes[idx]
+                    if idx + 1 < mappedStretchScenes.count,
+                       mappedStretchScenes[idx + 1].startSeconds <= scene.startSeconds + 1e-6 {
+                        continue
+                    }
+                    filtered.append(scene)
+                }
+                if !filtered.isEmpty {
+                    mappedStretchScenes = filtered
+                }
+            }
+
+            // Combine title cards and stretch scenes with unique IDs and non-decreasing startSeconds.
+            var usedSceneIDs: Set<String> = []
+            var combinedScenes: [CompositeScene] = []
+            for var scene in (existingTitleCards + mappedStretchScenes).sorted(by: { $0.startSeconds < $1.startSeconds }) {
+                if !usedSceneIDs.insert(scene.id).inserted {
+                    var counter = usedSceneIDs.count + 1
+                    while !usedSceneIDs.insert("scene-\(counter)").inserted {
+                        counter += 1
+                    }
+                    scene.id = "scene-\(counter)"
+                }
+                combinedScenes.append(scene)
+            }
+
+            var merged = project
+            merged.sources = unrelatedSources + newRecordingSources
+            merged.ignoreRegions = unrelatedIgnores + newRecordingIgnores
+            merged.hideIgnoredRegions = hideIgnored
+            merged.audio = mergedAudio
+            merged.scenes = combinedScenes
+            if !keepCustomName {
+                merged.name = rebuilt.name
+            }
+            rebuilt = merged
+        } else {
+            rebuilt.id = project.id
+            rebuilt.customLayouts = project.customLayouts
+            rebuilt.marks = project.marks
+            rebuilt.redoMarkers = project.redoMarkers
+            rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
+        }
+
+        // Seed known natural size immediately so resolution warnings are accurate before async probing completes.
+        if regionDraftNaturalSize.width > 0 && regionDraftNaturalSize.height > 0 {
+            var nextSizes = sourceSizes
+            nextSizes[recordingURL.path] = regionDraftNaturalSize
+            for src in rebuilt.sources where src.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path == canonicalPath {
+                nextSizes[src.id] = regionDraftNaturalSize
+            }
+            sourceSizes = nextSizes
+        }
+        if regionDraftDuration > 0 {
+            let durCM = TimelineEdits.roundedTime(regionDraftDuration)
+            var nextDurs = sourceDurations
+            for src in rebuilt.sources where src.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path == canonicalPath {
+                nextDurs[src.id] = durCM
+            }
+            sourceDurations = nextDurs
+        }
+
+        let before = project
+        commit("Use Recording Regions") { $0 = rebuilt }
+        if project != before {
+            emitAutomationStep(
+                "Use Recording Regions",
+                change: .applyRegions(
+                    recordingPath: recordingURL.path,
+                    stretches: sanitizedStretches,
+                    hideIgnoredRegions: hideIgnored,
+                    ignoreStyle: ignoreStyle
+                )
+            )
+        }
+
+        isEditingRegions = false
+        selectedSceneID = project.scenes.first?.id
+        selectedSourceID = project.sources.first?.id
+        seek(to: 0)
+        probeAllSources()
+
+        let regionCount = project.sources.filter { $0.region != nil }.count
+        let stretchCount = sanitizedStretches.count
+        notice = "Using \(regionCount) \(regionCount == 1 ? "region" : "regions") across \(stretchCount) \(stretchCount == 1 ? "stretch" : "stretches")."
+    }
+
+    /// Applies one of the four Plan 81 single-recording clean-up presets as one Undoable + Automation step.
+    func applyCleanupPreset(_ preset: CompositeCleanupPreset) {
+        if isEditingRegions && regionDraftRecordingURL != nil {
+            commitRegionEdits()
+        }
+        guard !project.sources.isEmpty else { return }
+
+        let sizes = effectiveNaturalSizes
+        let silenceTrim = regionDraftSilenceTrim
+        let before = project
+        commit("Apply \(preset.displayName) Preset") { proj in
+            proj = CompositeRegions.applyCleanupPreset(
+                preset,
+                to: proj,
+                naturalSizes: sizes,
+                silenceTrim: silenceTrim
+            )
+        }
+        if project != before {
+            emitAutomationStep(
+                "Apply \(preset.displayName) Preset",
+                change: .cleanupPreset(
+                    preset,
+                    silenceTrimStart: preset == .tidy ? silenceTrim?.start : nil,
+                    silenceTrimEnd: preset == .tidy ? silenceTrim?.end : nil
+                )
+            )
+            if let firstLayout = project.scenes.first?.layoutID {
+                onLayoutSynced?(firstLayout)
+            }
+        }
+        let warnings = resolutionWarnings
+        if let firstWarning = warnings.first {
+            notice = "Applied \(preset.displayName) — \(firstWarning.message)"
+        } else {
+            notice = "Applied \(preset.displayName) clean-up preset."
+        }
+    }
+
+    /// Toggles Hide Others (blur/cover ignored regions) as an Undoable project edit + Automation step.
+    func setHideIgnoredRegions(_ enabled: Bool, style: CompositeIgnoreRegion.Style? = nil) {
+        if let style {
+            regionDraftIgnoreStyle = style
+        }
+        let targetStyle = style ?? currentIgnoreStyle
+        let label = enabled ? "Turn On Hide Others" : "Turn Off Hide Others"
+        let before = project
+        commit(label) { proj in
+            proj.hideIgnoredRegions = enabled
+            if style != nil {
+                for idx in proj.ignoreRegions.indices {
+                    proj.ignoreRegions[idx].style = targetStyle
+                }
+            }
+        }
+        if project != before {
+            emitCommittedRegionsAutomationStep(label)
+        }
+    }
+
+    /// Updates the Hide Others redaction style (`.blur` or `.cover`) on all ignored regions.
+    func setIgnoreRegionsStyle(_ style: CompositeIgnoreRegion.Style) {
+        regionDraftIgnoreStyle = style
+        guard project.ignoreRegions.contains(where: { $0.style != style }) else { return }
+        let before = project
+        commit("Change Hide Others Mode") { proj in
+            for idx in proj.ignoreRegions.indices {
+                proj.ignoreRegions[idx].style = style
+            }
+        }
+        if project != before {
+            emitCommittedRegionsAutomationStep("Change Hide Others Mode")
+        }
+    }
+
+    /// Marks one committed virtual `.camera` source as the presenter across its stretch and active scenes.
+    func setCommittedPresenter(sourceID: String) {
+        guard let target = project.source(forID: sourceID), target.role == .camera else { return }
+        let recordingURL = target.resolvedURL(relativeTo: baseDirectory)
+        let before = project
+        commit("Set Presenter") { proj in
+            let targetStart = target.region?.startSeconds
+            let targetEnd = target.region?.endSeconds
+            for idx in proj.sources.indices where proj.sources[idx].role == .camera && proj.sources[idx].region != nil {
+                let sameStretch = proj.sources[idx].region?.startSeconds == targetStart
+                    && proj.sources[idx].region?.endSeconds == targetEnd
+                if sameStretch {
+                    let isTarget = proj.sources[idx].id == sourceID
+                    proj.sources[idx].region?.isPresenter = isTarget
+                }
+            }
+            for sIdx in proj.scenes.indices {
+                guard proj.scenes[sIdx].layoutID != "title-card", proj.scenes[sIdx].titleCard == nil else {
+                    continue
+                }
+                let native = CompositeProject.nativeTime(for: target, atMasterSeconds: proj.scenes[sIdx].startSeconds)
+                if target.region?.covers(timeSeconds: native) ?? true {
+                    proj.scenes[sIdx].cameraSourceID = sourceID
+                }
+            }
+        }
+        if project != before {
+            emitCommittedRegionsAutomationStep("Set Presenter", recordingURL: recordingURL)
+        }
+    }
+
+    /// Changes the role of a committed virtual region source (including converting to `.ignore`).
+    func setCommittedRegionRole(sourceID: String, role: CompositeRegionRole) {
+        guard let idx = project.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+        let source = project.sources[idx]
+        let recordingURL = source.resolvedURL(relativeTo: baseDirectory)
+        let baseDir = baseDirectory
+        let before = project
+        if role == .ignore {
+            guard let region = source.region else { return }
+            let ignoreStyle = currentIgnoreStyle
+            commit("Mark Region as Ignore") { proj in
+                let ignoreID = proj.nextIgnoreRegionID()
+                proj.ignoreRegions.append(CompositeIgnoreRegion(
+                    id: ignoreID,
+                    sourcePath: source.path,
+                    rect: region.rect,
+                    startSeconds: region.startSeconds,
+                    endSeconds: region.endSeconds,
+                    label: source.label ?? "Ignore",
+                    style: ignoreStyle
+                ))
+                proj = proj.removingSourceRebalancingSingleRecordingAudio(id: sourceID, baseDirectory: baseDir)
+            }
+            if project != before {
+                emitCommittedRegionsAutomationStep("Mark Region as Ignore", recordingURL: recordingURL)
+            }
+        } else if let sourceRole = role.sourceRole {
+            let previousRole = source.role
+            commit("Change Region Role") { proj in
+                guard proj.sources.indices.contains(idx) else { return }
+                proj.sources[idx].role = sourceRole
+                if sourceRole != .camera {
+                    proj.sources[idx].region?.isPresenter = false
+                }
+                if previousRole != sourceRole {
+                    Self.refreshSceneBindingsAfterRoleChange(
+                        in: &proj,
+                        sourceID: sourceID,
+                        previousRole: previousRole,
+                        newRole: sourceRole
+                    )
+                }
+            }
+            if project != before {
+                emitCommittedRegionsAutomationStep("Change Region Role", recordingURL: recordingURL)
+            }
+        }
+    }
+
+    func removeCommittedIgnoreRegion(id: String) {
+        guard let ignore = project.ignoreRegions.first(where: { $0.id == id }) else { return }
+        let recordingURL = CompositeSource.resolveFilePath(ignore.sourcePath, relativeTo: baseDirectory)
+        let before = project
+        commit("Remove Ignored Region") { proj in
+            proj.ignoreRegions.removeAll { $0.id == id }
+        }
+        if project != before {
+            emitCommittedRegionsAutomationStep("Remove Ignored Region", recordingURL: recordingURL)
+        }
+    }
+
+    private func emitCommittedRegionsAutomationStep(_ title: String, recordingURL: URL? = nil) {
+        guard let url = recordingURL ?? primarySingleRecordingURL else { return }
+        let reconstructed = reconstructStretchesFromProject(for: url)
+        guard !reconstructed.stretches.isEmpty else { return }
+        emitAutomationStep(
+            title,
+            change: .applyRegions(
+                recordingPath: url.path,
+                stretches: reconstructed.stretches,
+                hideIgnoredRegions: project.hideIgnoredRegions,
+                ignoreStyle: currentIgnoreStyle
+            )
+        )
+    }
+
+    private static func refreshSceneBindingsAfterRoleChange(
+        in project: inout CompositeProject,
+        sourceID: String,
+        previousRole: CompositeSourceRole,
+        newRole: CompositeSourceRole
+    ) {
+        guard let updatedSource = project.source(forID: sourceID) else { return }
+        for sIdx in project.scenes.indices {
+            guard project.scenes[sIdx].layoutID != "title-card", project.scenes[sIdx].titleCard == nil else {
+                continue
+            }
+            let t = project.scenes[sIdx].startSeconds
+            let native = CompositeProject.nativeTime(for: updatedSource, atMasterSeconds: t)
+            let isActive = updatedSource.region?.covers(timeSeconds: native) ?? true
+
+            if previousRole == .camera && newRole != .camera {
+                if project.scenes[sIdx].cameraSourceID == sourceID {
+                    project.scenes[sIdx].cameraSourceID = project.defaultCameraSourceID(at: t)
+                }
+                if (newRole == .screen || newRole == .content), isActive, project.scenes[sIdx].focusSourceID == nil {
+                    project.scenes[sIdx].focusSourceID = sourceID
+                }
+            } else if (previousRole == .screen || previousRole == .content) && newRole == .camera {
+                if project.scenes[sIdx].focusSourceID == sourceID {
+                    let nextFocus = project.defaultFocusSourceID(at: t)
+                    project.scenes[sIdx].focusSourceID = (nextFocus == sourceID) ? nil : nextFocus
+                }
+                if project.scenes[sIdx].secondarySourceID == sourceID {
+                    project.scenes[sIdx].secondarySourceID = project.defaultSecondarySourceID(
+                        excluding: project.scenes[sIdx].focusSourceID,
+                        at: t
+                    )
+                }
+                if isActive && project.scenes[sIdx].cameraSourceID == nil {
+                    project.scenes[sIdx].cameraSourceID = sourceID
+                }
+            }
+        }
+    }
+
+    // MARK: - Private Region Detection & Preview Helpers
+
+    private func runRegionDetection(for url: URL) {
+        regionDetectionGeneration &+= 1
+        let generation = regionDetectionGeneration
+        regionDetectionTask?.cancel()
+        isDetectingRegions = true
+        regionDetectionProgress = 0.05
+        regionDetectionError = nil
+
+        let onProgress: @Sendable (Double) -> Void = { [weak self] fraction in
+            guard let owner = self else { return }
+            Task { @MainActor in
+                guard owner.regionDetectionGeneration == generation else { return }
+                owner.regionDetectionProgress = fraction
+            }
+        }
+        let work = Task.detached(priority: .userInitiated) { () async throws -> CompositeRegionDetectionResult in
+            try await CompositeAnalysis.detectRegions(at: url, sampleCount: 8, progress: onProgress)
+        }
+
+        regionDetectionTask = Task { @MainActor [weak self] in
+            let outcome: Result<CompositeRegionDetectionResult, Error> = await withTaskCancellationHandler(
+                operation: {
+                    do {
+                        return .success(try await work.value)
+                    } catch {
+                        return .failure(error)
+                    }
+                },
+                onCancel: { work.cancel() }
+            )
+            guard !Task.isCancelled, let self, self.regionDetectionGeneration == generation else { return }
+            self.isDetectingRegions = false
+            self.regionDetectionTask = nil
+
+            switch outcome {
+            case let .success(result):
+                self.regionDetectionProgress = 1.0
+                if result.frameWidth > 0 && result.frameHeight > 0 {
+                    self.regionDraftNaturalSize = result.naturalSize
+                }
+                self.regionDraftDuration = result.durationSeconds
+                self.regionDraftHasAudio = result.hasAudio
+                if result.silenceTrimStart != nil || result.silenceTrimEnd != nil {
+                    self.regionDraftSilenceTrim = (result.silenceTrimStart, result.silenceTrimEnd)
+                } else {
+                    self.regionDraftSilenceTrim = nil
+                }
+
+                if result.stretches.isEmpty {
+                    let fallbackEnd = max(1.0, result.durationSeconds)
+                    let px = CompositePixelSize(
+                        width: max(1, result.frameWidth),
+                        height: max(1, result.frameHeight)
+                    )
+                    self.regionDraftStretches = [
+                        CompositeRegionStretch(
+                            id: "stretch-1",
+                            startSeconds: 0,
+                            endSeconds: fallbackEnd,
+                            regions: [
+                                CompositeDetectedRegion(
+                                    id: "screen-1",
+                                    role: .screen,
+                                    rect: .full,
+                                    pixelSize: px,
+                                    confidence: 0.5,
+                                    label: "Screen"
+                                ),
+                            ]
+                        ),
+                    ]
+                    self.regionDetectionError = "No distinct panels detected — draw or resize regions manually."
+                } else {
+                    self.regionDraftStretches = result.stretches
+                }
+                self.selectedStretchIndex = 0
+                self.selectedRegionID = self.regionDraftStretches.first?.regions.first?.id
+                self.loadDraftFramePreview(for: url, at: self.activeStretchMidpointSeconds())
+
+            case let .failure(error):
+                if error is CancellationError { return }
+                self.regionDetectionError = "Detection failed (\(error.localizedDescription)). Draw regions manually."
+                self.ensureAtLeastOneDraftStretch()
+            }
+        }
+    }
+
+    private func loadDraftFramePreview(for url: URL, at seconds: Double) {
+        regionFrameGeneration &+= 1
+        let generation = regionFrameGeneration
+        regionFrameTask?.cancel()
+        regionFrameTask = Task { @MainActor [weak self] in
+            let loaded = await CompositePlaybackEngine.loadPreviewFrameWithNaturalSize(from: url, at: seconds)
+            guard !Task.isCancelled, let self, self.regionFrameGeneration == generation else { return }
+            if let loaded {
+                self.regionDraftFrameImage = loaded.image
+                if loaded.naturalSize.width > 0 && loaded.naturalSize.height > 0 {
+                    self.regionDraftNaturalSize = loaded.naturalSize
+                }
+            }
+        }
+    }
+
+    private func activeStretchMidpointSeconds() -> Double {
+        guard let stretch = activeDraftStretch else {
+            return min(max(0, currentTime), max(0, regionDraftDuration))
+        }
+        let s = max(0, stretch.startSeconds)
+        let e = max(s, stretch.endSeconds)
+        if currentTime >= s && currentTime <= e && currentTime > 0 {
+            return currentTime
+        }
+        return (s + e) * 0.5
+    }
+
+    private func ensureAtLeastOneDraftStretch() {
+        guard regionDraftStretches.isEmpty else { return }
+        let end = max(1.0, regionDraftDuration)
+        regionDraftStretches = [
+            CompositeRegionStretch(id: "stretch-1", startSeconds: 0, endSeconds: end, regions: []),
+        ]
+        selectedStretchIndex = 0
+    }
+
+    private func reconstructStretchesFromProject(
+        for url: URL
+    ) -> (stretches: [CompositeRegionStretch], duration: Double, hasAudio: Bool) {
+        let canonical = url.standardizedFileURL.path
+        let matchingSources = project.sources.filter {
+            $0.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path == canonical
+        }
+        let matchingIgnores = project.ignoreRegions.filter {
+            CompositeSource.resolveFilePath($0.sourcePath, relativeTo: baseDirectory).standardizedFileURL.path == canonical
+        }
+
+        let effectiveDuration: Double = {
+            if let probed = matchingSources.compactMap({ sourceDurations[$0.id]?.seconds }).first(where: { $0.isFinite && $0 > 0 }) {
+                return probed
+            }
+            if let stored = matchingSources.compactMap(\.durationSeconds).first(where: { $0.isFinite && $0 > 0 }) {
+                return stored
+            }
+            return max(duration, 1.0)
+        }()
+        let hasAudio = matchingSources.contains(where: \.hasAudio)
+        let frameSize = effectiveNaturalSizes[canonical]
+            ?? matchingSources.compactMap({ effectiveNaturalSizes[$0.id] }).first
+            ?? CGSize(width: 1920, height: 1080)
+
+        struct RangeKey: Hashable {
+            let startMS: Int64
+            let endMS: Int64
+        }
+        var grouped: [RangeKey: (start: Double, end: Double, regions: [CompositeDetectedRegion], activeSpeaker: String?)] = [:]
+
+        func keyFor(start: Double?, end: Double?) -> (RangeKey, Double, Double) {
+            let s = max(0, start ?? 0)
+            let e = max(s + 0.1, end ?? effectiveDuration)
+            let k = RangeKey(startMS: Int64((s * 1000).rounded()), endMS: Int64((e * 1000).rounded()))
+            return (k, s, e)
+        }
+
+        for src in matchingSources {
+            let role: CompositeRegionRole = switch src.role {
+            case .screen: .screen
+            case .camera: .camera
+            case .content: .content
+            case .background, .voice, .music: .content
+            }
+            let rect = src.region?.rect ?? .full
+            let (key, s, e) = keyFor(start: src.region?.startSeconds, end: src.region?.endSeconds)
+            let detected = CompositeDetectedRegion(
+                id: src.id,
+                role: role,
+                rect: rect,
+                pixelSize: Self.pixelSize(for: rect, frameSize: frameSize),
+                confidence: src.region?.confidence ?? 1.0,
+                label: src.label ?? src.region?.label,
+                isPresenter: src.region?.isPresenter ?? false
+            )
+            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil)
+            entry.regions.append(detected)
+            if detected.isPresenter && entry.activeSpeaker == nil {
+                entry.activeSpeaker = detected.id
+            }
+            grouped[key] = entry
+        }
+
+        for ignore in matchingIgnores {
+            let (key, s, e) = keyFor(start: ignore.startSeconds, end: ignore.endSeconds)
+            let detected = CompositeDetectedRegion(
+                id: ignore.id,
+                role: .ignore,
+                rect: ignore.rect,
+                pixelSize: Self.pixelSize(for: ignore.rect, frameSize: frameSize),
+                confidence: 1.0,
+                label: ignore.label ?? "Ignore"
+            )
+            var entry = grouped[key] ?? (start: s, end: e, regions: [], activeSpeaker: nil)
+            entry.regions.append(detected)
+            grouped[key] = entry
+        }
+
+        let sortedEntries = grouped.values.sorted { lhs, rhs in
+            if lhs.start != rhs.start { return lhs.start < rhs.start }
+            return lhs.end < rhs.end
+        }
+        let stretches = sortedEntries.enumerated().map { idx, entry in
+            CompositeRegionStretch(
+                id: "stretch-\(idx + 1)",
+                startSeconds: entry.start,
+                endSeconds: entry.end,
+                regions: entry.regions,
+                activeSpeakerRegionID: entry.activeSpeaker
+            )
+        }
+        if stretches.isEmpty {
+            return (
+                [CompositeRegionStretch(
+                    id: "stretch-1",
+                    startSeconds: 0,
+                    endSeconds: effectiveDuration,
+                    regions: [
+                        CompositeDetectedRegion(
+                            id: "screen-1",
+                            role: .screen,
+                            rect: .full,
+                            pixelSize: Self.pixelSize(for: .full, frameSize: frameSize),
+                            confidence: 1.0,
+                            label: "Screen"
+                        ),
+                    ]
+                )],
+                effectiveDuration,
+                hasAudio
+            )
+        }
+        return (stretches, effectiveDuration, hasAudio)
+    }
+
+    static func clampedDraftRect(_ rect: CompositeRect, minDimension: Double = 0.02) -> CompositeRect {
+        let minDim = max(0.01, min(0.5, minDimension))
+        let w = rect.width.isFinite ? min(1.0, max(minDim, rect.width)) : minDim
+        let h = rect.height.isFinite ? min(1.0, max(minDim, rect.height)) : minDim
+        let x = rect.x.isFinite ? min(1.0 - w, max(0.0, rect.x)) : 0.0
+        let y = rect.y.isFinite ? min(1.0 - h, max(0.0, rect.y)) : 0.0
+        return CompositeRect(x: x, y: y, width: w, height: h)
+    }
+
+    static func pixelSize(for rect: CompositeRect, frameSize: CGSize) -> CompositePixelSize {
+        let w = max(1, Int((rect.width * max(1.0, Double(frameSize.width))).rounded()))
+        let h = max(1, Int((rect.height * max(1.0, Double(frameSize.height))).rounded()))
+        return CompositePixelSize(width: w, height: h)
+    }
+
+    static func regionRoleTitle(_ role: CompositeRegionRole) -> String {
+        switch role {
+        case .screen: "Screen"
+        case .camera: "Camera"
+        case .content: "Content"
+        case .ignore: "Ignore"
+        }
+    }
+
+    static func shortTime(_ seconds: Double) -> String {
+        guard seconds.isFinite else { return "0:00" }
+        let clamped = max(0, Int(seconds.rounded()))
+        let mins = clamped / 60
+        let secs = clamped % 60
+        return String(format: "%d:%02d", mins, secs)
     }
 
     // MARK: - Formatting & Helpers

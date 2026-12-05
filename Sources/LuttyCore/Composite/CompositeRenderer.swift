@@ -699,6 +699,108 @@ public enum CompositeRenderer {
         ExportDither.apply8Bit(image, in: GradeEngine.rec709, seed: seed)
     }
 
+    // MARK: - Single-Recording Virtual Region & Hide-Others Helpers (Plan 81)
+
+    /// Crops `image` to `region.rect` (normalized top-left `0...1`) and translates its extent origin to `.zero`.
+    /// Returns `image` unchanged when `region == nil`.
+    public static func cropToSourceRegion(_ image: CIImage, region: CompositeSourceRegion?) -> CIImage {
+        guard let region, !image.extent.isEmpty, !image.extent.isInfinite else {
+            return image
+        }
+        let cropRect = CompositePlannedSlot.sourceCropRect(
+            for: region.rect,
+            in: image.extent,
+            origin: .bottomLeft
+        )
+        guard !cropRect.isEmpty else { return image }
+        let cropped = image.cropped(to: cropRect)
+        if cropRect.origin != .zero {
+            return cropped.transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+        }
+        return cropped
+    }
+
+    /// Blurs (`.blur`) or covers (`.cover`) every matching active `CompositeIgnoreRegion` in parent-frame
+    /// coordinates when `hideIgnoredRegions` is `true`, before any virtual region crop is applied.
+    public static func applyIgnoredRegions(
+        _ image: CIImage,
+        sourcePath: String,
+        at timeSeconds: Double,
+        ignoreRegions: [CompositeIgnoreRegion],
+        hideIgnoredRegions: Bool,
+        baseDirectory: URL? = nil
+    ) -> CIImage {
+        guard hideIgnoredRegions, !ignoreRegions.isEmpty, !image.extent.isEmpty, !image.extent.isInfinite else {
+            return image
+        }
+        let canonicalSource = CompositeSource.resolveFilePath(sourcePath, relativeTo: baseDirectory).path
+        let activeIgnores = ignoreRegions.filter { ignore in
+            guard ignore.covers(timeSeconds: timeSeconds) else { return false }
+            if ignore.sourcePath == sourcePath { return true }
+            return CompositeSource.resolveFilePath(ignore.sourcePath, relativeTo: baseDirectory).path == canonicalSource
+        }
+        guard !activeIgnores.isEmpty else { return image }
+
+        let fullExtent = image.extent
+        var result = image
+
+        for ignore in activeIgnores {
+            let ignoreRect = CompositePlannedSlot.sourceCropRect(
+                for: ignore.rect,
+                in: fullExtent,
+                origin: .bottomLeft
+            )
+            guard !ignoreRect.isEmpty, ignoreRect.width >= 1, ignoreRect.height >= 1 else { continue }
+
+            switch ignore.style {
+            case .blur:
+                let sigma = max(6.0, Double(min(ignoreRect.width, ignoreRect.height)) * 0.18)
+                let blurredPatch = result
+                    .cropped(to: ignoreRect)
+                    .clampedToExtent()
+                    .applyingGaussianBlur(sigma: sigma)
+                    .cropped(to: ignoreRect)
+                result = blurredPatch.composited(over: result).cropped(to: fullExtent)
+
+            case .cover:
+                let matte = CIImage(color: CIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0))
+                    .cropped(to: ignoreRect)
+                let patch: CIImage
+                let minDim = min(ignoreRect.width, ignoreRect.height)
+                if minDim >= 12 {
+                    let cornerRadius = Float(minDim * 0.06)
+                    patch = applyMask(to: matte, targetRect: ignoreRect, shape: .rounded(cornerFraction: 0.06), cornerRadius: cornerRadius)
+                } else {
+                    patch = matte
+                }
+                result = patch.composited(over: result).cropped(to: fullExtent)
+            }
+        }
+        return result
+    }
+
+    /// Single shared preprocessing call used identically by offline `CompositeRender` and live `CompositePlaybackEngine`:
+    /// redacts active `ignoreRegions` in parent-frame coordinates first, then crops to `source.region` with origin `.zero`
+    /// so per-slot `focusRegion` zooms cleanly inside the cropped region.
+    public static func prepareSourceImage(
+        _ image: CIImage,
+        source: CompositeSource,
+        at timeSeconds: Double,
+        ignoreRegions: [CompositeIgnoreRegion] = [],
+        hideIgnoredRegions: Bool = false,
+        baseDirectory: URL? = nil
+    ) -> CIImage {
+        let redacted = applyIgnoredRegions(
+            image,
+            sourcePath: source.path,
+            at: timeSeconds,
+            ignoreRegions: ignoreRegions,
+            hideIgnoredRegions: hideIgnoredRegions,
+            baseDirectory: baseDirectory
+        )
+        return cropToSourceRegion(redacted, region: source.region)
+    }
+
     // MARK: - Private Geometry & Effects Helpers
 
     private static func renderCardBackground(

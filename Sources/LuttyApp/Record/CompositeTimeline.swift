@@ -147,6 +147,27 @@ struct CompositeTimeline: View {
                     .help("\(planned.name ?? planned.layout.name) (\(CompositeWorkspace.timecode(planned.startTime.seconds)) – \(CompositeWorkspace.timecode(planned.endTime.seconds)))")
                 }
 
+                // Stretch transition markers for multi-stretch single-recording regions (Plan 81)
+                if composite.hasSingleRecordingRegions {
+                    ForEach(stretchTransitionMarkers(in: plannedScenes), id: \.sceneID) { marker in
+                        let x = CGFloat(max(0, min(1, marker.timeSeconds / totalDuration))) * trackWidth
+                        ZStack(alignment: .top) {
+                            Rectangle()
+                                .fill(Color.cyan.opacity(0.85))
+                                .frame(width: 1.5, height: 32)
+                            Image(systemName: "viewfinder.rectangular")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.black)
+                                .padding(2)
+                                .background(Color.cyan, in: RoundedRectangle(cornerRadius: 3))
+                                .offset(y: -4)
+                        }
+                        .offset(x: max(0, x - 6))
+                        .allowsHitTesting(false)
+                        .help("\(marker.label) at \(CompositeWorkspace.timecode(marker.timeSeconds))")
+                    }
+                }
+
                 // Mark ticks
                 ForEach(composite.project.marks) { mark in
                     let x = CGFloat(max(0, min(1, mark.timeSeconds / totalDuration))) * trackWidth
@@ -199,7 +220,7 @@ struct CompositeTimeline: View {
     private func sourceTrackRow(source: CompositeSource, trackWidth: CGFloat, totalDuration: Double) -> some View {
         let isSelected = composite.selectedSource?.id == source.id
         let isPrimaryVoice = composite.plan?.audioVoices.first(where: { $0.isPrimaryVoice })?.sourceID == source.id
-        let srcDuration: Double = {
+        let rawDuration: Double = {
             if let probed = composite.sourceDurations[source.id], probed.isNumeric, probed > .zero {
                 return probed.seconds
             }
@@ -208,8 +229,28 @@ struct CompositeTimeline: View {
             }
             return source.isStillImage ? totalDuration : 0
         }()
-        let startSec = max(0, source.offsetSeconds)
-        let endSec = min(totalDuration, max(startSec, source.offsetSeconds + srcDuration))
+        let editedDuration: Double = {
+            guard !source.isStillImage, rawDuration > 0 else { return rawDuration }
+            let tStart = min(rawDuration, max(0, source.trimStartSeconds ?? 0))
+            let tEnd = min(rawDuration, source.trimEndSeconds ?? rawDuration)
+            return tEnd > tStart ? (tEnd - tStart) : rawDuration
+        }()
+        let baseStart = max(0, source.offsetSeconds)
+        let baseEnd = min(totalDuration, max(baseStart, source.offsetSeconds + editedDuration))
+        let startSec: Double = {
+            if let rStart = source.region?.startSeconds, rStart.isFinite {
+                let masterStart = CompositeProject.masterTime(for: source, atNativeSeconds: rStart)
+                return max(baseStart, min(baseEnd, masterStart))
+            }
+            return baseStart
+        }()
+        let endSec: Double = {
+            if let rEnd = source.region?.endSeconds, rEnd.isFinite {
+                let masterEnd = CompositeProject.masterTime(for: source, atNativeSeconds: rEnd)
+                return max(startSec, min(baseEnd, masterEnd))
+            }
+            return baseEnd
+        }()
         let barX = CGFloat(max(0, min(1, startSec / totalDuration))) * trackWidth
         let barW = max(6, CGFloat(max(0, endSec - startSec) / totalDuration) * trackWidth)
 
@@ -266,6 +307,46 @@ struct CompositeTimeline: View {
                 composite.selectedSourceID = source.id
             }
         }
+    }
+
+    private struct StretchMarker {
+        let sceneID: String
+        let timeSeconds: Double
+        let label: String
+    }
+
+    private func stretchTransitionMarkers(in plannedScenes: [CompositePlannedScene]) -> [StretchMarker] {
+        guard plannedScenes.count > 1 else { return [] }
+        let regionStarts = Set(
+            composite.project.sources
+                .compactMap { source -> Double? in
+                    guard let rStart = source.region?.startSeconds, rStart.isFinite, rStart > 0.01 else {
+                        return nil
+                    }
+                    return CompositeProject.masterTime(for: source, atNativeSeconds: rStart)
+                }
+                .filter { $0.isFinite && $0 > 0.01 }
+                .map { Int64(($0 * 100).rounded()) }
+        )
+        var markers: [StretchMarker] = []
+        for scene in plannedScenes {
+            guard scene.layout.id != "title-card", scene.titleCard == nil else { continue }
+            let t = scene.startTime.seconds
+            guard t.isFinite, t > 0.01 else { continue }
+            let bucket = Int64((t * 100).rounded())
+            let isNamedStretch = scene.name?.hasPrefix("Stretch ") == true
+            let matchesRegionBoundary = regionStarts.contains(bucket)
+                || regionStarts.contains(bucket - 1)
+                || regionStarts.contains(bucket + 1)
+            if isNamedStretch || matchesRegionBoundary {
+                markers.append(StretchMarker(
+                    sceneID: scene.sceneID,
+                    timeSeconds: t,
+                    label: scene.name ?? "Layout change"
+                ))
+            }
+        }
+        return markers
     }
 }
 

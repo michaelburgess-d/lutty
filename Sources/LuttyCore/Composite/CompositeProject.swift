@@ -58,6 +58,162 @@ public enum CompositeSourceRole: String, Codable, CaseIterable, Hashable, Sendab
     }
 }
 
+/// Normalized crop region (`0...1`, top-left origin) within a parent recording file,
+/// with optional time-stretch bounds `[startSeconds, endSeconds)` in parent-recording coordinates.
+public struct CompositeSourceRegion: Codable, Equatable, Hashable, Sendable {
+    public var rect: CompositeRect
+    /// Inclusive stretch start in parent-recording seconds, or `nil` for start of recording (`0`).
+    public var startSeconds: Double?
+    /// Exclusive stretch end in parent-recording seconds, or `nil` for end of recording.
+    public var endSeconds: Double?
+    /// Optional human-readable region label (for example `"Camera · Priya"` or `"Screen"`).
+    public var label: String?
+    /// Optional detection confidence (`0...1`).
+    public var confidence: Double?
+    /// True when this camera region is marked as the presenter / primary speaker.
+    public var isPresenter: Bool
+
+    public init(
+        rect: CompositeRect,
+        startSeconds: Double? = nil,
+        endSeconds: Double? = nil,
+        label: String? = nil,
+        confidence: Double? = nil,
+        isPresenter: Bool = false
+    ) {
+        self.rect = rect
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.label = label
+        self.confidence = confidence
+        self.isPresenter = isPresenter
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case rect
+        case startSeconds
+        case endSeconds
+        case label
+        case confidence
+        case isPresenter
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.rect = try container.decode(CompositeRect.self, forKey: .rect)
+        self.startSeconds = try container.decodeIfPresent(Double.self, forKey: .startSeconds)
+        self.endSeconds = try container.decodeIfPresent(Double.self, forKey: .endSeconds)
+        self.label = try container.decodeIfPresent(String.self, forKey: .label)
+        self.confidence = try container.decodeIfPresent(Double.self, forKey: .confidence)
+        self.isPresenter = try container.decodeIfPresent(Bool.self, forKey: .isPresenter) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(rect, forKey: .rect)
+        try container.encodeIfPresent(startSeconds, forKey: .startSeconds)
+        try container.encodeIfPresent(endSeconds, forKey: .endSeconds)
+        try container.encodeIfPresent(label, forKey: .label)
+        try container.encodeIfPresent(confidence, forKey: .confidence)
+        if isPresenter {
+            try container.encode(true, forKey: .isPresenter)
+        }
+    }
+
+    /// Returns `true` when `timeSeconds` falls inside `[startSeconds ?? 0, endSeconds ?? +inf)`.
+    public func covers(timeSeconds: Double) -> Bool {
+        guard timeSeconds.isFinite, timeSeconds >= 0 else { return false }
+        let epsilon = 1e-9
+        if let startSeconds, timeSeconds < startSeconds - epsilon {
+            return false
+        }
+        if let endSeconds, timeSeconds >= endSeconds - epsilon {
+            return false
+        }
+        return true
+    }
+}
+
+/// One ignored region within a parent recording (other participants, UI chrome, name labels)
+/// that Hide Others can blur or cover whenever it would otherwise remain visible.
+public struct CompositeIgnoreRegion: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public enum Style: String, Codable, CaseIterable, Hashable, Sendable {
+        case blur
+        case cover
+    }
+
+    public var id: String
+    public var sourcePath: String
+    public var rect: CompositeRect
+    public var startSeconds: Double?
+    public var endSeconds: Double?
+    public var label: String?
+    public var style: Style
+
+    public init(
+        id: String,
+        sourcePath: String,
+        rect: CompositeRect,
+        startSeconds: Double? = nil,
+        endSeconds: Double? = nil,
+        label: String? = nil,
+        style: Style = .blur
+    ) {
+        self.id = id
+        self.sourcePath = sourcePath
+        self.rect = rect
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.label = label
+        self.style = style
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case sourcePath
+        case rect
+        case startSeconds
+        case endSeconds
+        case label
+        case style
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.sourcePath = try container.decode(String.self, forKey: .sourcePath)
+        self.rect = try container.decode(CompositeRect.self, forKey: .rect)
+        self.startSeconds = try container.decodeIfPresent(Double.self, forKey: .startSeconds)
+        self.endSeconds = try container.decodeIfPresent(Double.self, forKey: .endSeconds)
+        self.label = try container.decodeIfPresent(String.self, forKey: .label)
+        self.style = try container.decodeIfPresent(Style.self, forKey: .style) ?? .blur
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(sourcePath, forKey: .sourcePath)
+        try container.encode(rect, forKey: .rect)
+        try container.encodeIfPresent(startSeconds, forKey: .startSeconds)
+        try container.encodeIfPresent(endSeconds, forKey: .endSeconds)
+        try container.encodeIfPresent(label, forKey: .label)
+        try container.encode(style, forKey: .style)
+    }
+
+    /// Returns `true` when `timeSeconds` falls inside `[startSeconds ?? 0, endSeconds ?? +inf)`.
+    public func covers(timeSeconds: Double) -> Bool {
+        guard timeSeconds.isFinite, timeSeconds >= 0 else { return false }
+        let epsilon = 1e-9
+        if let startSeconds, timeSeconds < startSeconds - epsilon {
+            return false
+        }
+        if let endSeconds, timeSeconds >= endSeconds - epsilon {
+            return false
+        }
+        return true
+    }
+}
+
 /// One media file (video, still image, or audio) participating in a `CompositeProject`.
 public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String
@@ -81,6 +237,14 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
     public var inputProfile: InputProfile?
     /// Optional path to a Stage 4 pointer-telemetry NDJSON sidecar associated with this source.
     public var pointerLogPath: String?
+    /// Optional virtual sub-region cropped out of a single pre-composited recording file (Plan 81).
+    public var region: CompositeSourceRegion?
+    /// Optional source trim start in native seconds (e.g. leading silence trim from `Tidy` preset).
+    public var trimStartSeconds: Double?
+    /// Optional source trim end in native seconds (e.g. trailing silence trim from `Tidy` preset).
+    public var trimEndSeconds: Double?
+    /// Optional embedded per-source audio cleanup edits (e.g. voice isolation / loudness from `Tidy` preset).
+    public var audioEdits: AudioEdits?
 
     public init(
         id: String,
@@ -95,7 +259,11 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
         audioGain: Double = 1.0,
         audioMuted: Bool = false,
         inputProfile: InputProfile? = nil,
-        pointerLogPath: String? = nil
+        pointerLogPath: String? = nil,
+        region: CompositeSourceRegion? = nil,
+        trimStartSeconds: Double? = nil,
+        trimEndSeconds: Double? = nil,
+        audioEdits: AudioEdits? = nil
     ) {
         self.id = id
         self.path = path
@@ -110,6 +278,121 @@ public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Senda
         self.audioMuted = audioMuted
         self.inputProfile = inputProfile
         self.pointerLogPath = pointerLogPath
+        self.region = region
+        self.trimStartSeconds = trimStartSeconds
+        self.trimEndSeconds = trimEndSeconds
+        self.audioEdits = audioEdits
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case path
+        case role
+        case label
+        case offsetSeconds
+        case durationSeconds
+        case isStillImage
+        case hasAudio
+        case audioDuplicateOfSourceID
+        case audioGain
+        case audioMuted
+        case inputProfile
+        case pointerLogPath
+        case region
+        case trimStartSeconds
+        case trimEndSeconds
+        case audioEdits
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.role = try container.decode(CompositeSourceRole.self, forKey: .role)
+        self.label = try container.decodeIfPresent(String.self, forKey: .label)
+        self.offsetSeconds = try container.decodeIfPresent(Double.self, forKey: .offsetSeconds) ?? 0
+        self.durationSeconds = try container.decodeIfPresent(Double.self, forKey: .durationSeconds)
+        self.isStillImage = try container.decodeIfPresent(Bool.self, forKey: .isStillImage) ?? false
+        self.hasAudio = try container.decodeIfPresent(Bool.self, forKey: .hasAudio) ?? false
+        self.audioDuplicateOfSourceID = try container.decodeIfPresent(String.self, forKey: .audioDuplicateOfSourceID)
+        self.audioGain = try container.decodeIfPresent(Double.self, forKey: .audioGain) ?? 1.0
+        self.audioMuted = try container.decodeIfPresent(Bool.self, forKey: .audioMuted) ?? false
+        self.inputProfile = try container.decodeIfPresent(InputProfile.self, forKey: .inputProfile)
+        self.pointerLogPath = try container.decodeIfPresent(String.self, forKey: .pointerLogPath)
+        self.region = try container.decodeIfPresent(CompositeSourceRegion.self, forKey: .region)
+        self.trimStartSeconds = try container.decodeIfPresent(Double.self, forKey: .trimStartSeconds)
+        self.trimEndSeconds = try container.decodeIfPresent(Double.self, forKey: .trimEndSeconds)
+        self.audioEdits = try container.decodeIfPresent(AudioEdits.self, forKey: .audioEdits)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(path, forKey: .path)
+        try container.encode(role, forKey: .role)
+        try container.encodeIfPresent(label, forKey: .label)
+        try container.encode(offsetSeconds, forKey: .offsetSeconds)
+        try container.encodeIfPresent(durationSeconds, forKey: .durationSeconds)
+        try container.encode(isStillImage, forKey: .isStillImage)
+        try container.encode(hasAudio, forKey: .hasAudio)
+        try container.encodeIfPresent(audioDuplicateOfSourceID, forKey: .audioDuplicateOfSourceID)
+        try container.encode(audioGain, forKey: .audioGain)
+        try container.encode(audioMuted, forKey: .audioMuted)
+        try container.encodeIfPresent(inputProfile, forKey: .inputProfile)
+        try container.encodeIfPresent(pointerLogPath, forKey: .pointerLogPath)
+        try container.encodeIfPresent(region, forKey: .region)
+        try container.encodeIfPresent(trimStartSeconds, forKey: .trimStartSeconds)
+        try container.encodeIfPresent(trimEndSeconds, forKey: .trimEndSeconds)
+        try container.encodeIfPresent(audioEdits, forKey: .audioEdits)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(path)
+        hasher.combine(role)
+        hasher.combine(label)
+        hasher.combine(offsetSeconds)
+        hasher.combine(durationSeconds)
+        hasher.combine(isStillImage)
+        hasher.combine(hasAudio)
+        hasher.combine(audioDuplicateOfSourceID)
+        hasher.combine(audioGain)
+        hasher.combine(audioMuted)
+        hasher.combine(inputProfile)
+        hasher.combine(pointerLogPath)
+        hasher.combine(region)
+        hasher.combine(trimStartSeconds)
+        hasher.combine(trimEndSeconds)
+        if let audioEdits {
+            hasher.combine(true)
+            hasher.combine(audioEdits.muted)
+            hasher.combine(audioEdits.removed)
+            hasher.combine(audioEdits.leftMuted)
+            hasher.combine(audioEdits.rightMuted)
+            hasher.combine(audioEdits.normalizeLoudness)
+            hasher.combine(audioEdits.gainDB)
+            hasher.combine(audioEdits.bassDB)
+            hasher.combine(audioEdits.midDB)
+            hasher.combine(audioEdits.trebleDB)
+            hasher.combine(audioEdits.noiseReduction)
+            hasher.combine(audioEdits.voiceMode)
+            hasher.combine(audioEdits.lowMidDB)
+            hasher.combine(audioEdits.highMidDB)
+            hasher.combine(audioEdits.highPassHz)
+            hasher.combine(audioEdits.loudnessTarget)
+            hasher.combine(audioEdits.leftEQ?.bassDB)
+            hasher.combine(audioEdits.leftEQ?.lowMidDB)
+            hasher.combine(audioEdits.leftEQ?.midDB)
+            hasher.combine(audioEdits.leftEQ?.highMidDB)
+            hasher.combine(audioEdits.leftEQ?.trebleDB)
+            hasher.combine(audioEdits.rightEQ?.bassDB)
+            hasher.combine(audioEdits.rightEQ?.lowMidDB)
+            hasher.combine(audioEdits.rightEQ?.midDB)
+            hasher.combine(audioEdits.rightEQ?.highMidDB)
+            hasher.combine(audioEdits.rightEQ?.trebleDB)
+        } else {
+            hasher.combine(false)
+        }
     }
 
     /// Resolves `path` into a standardized file `URL`, interpreting relative paths against `baseDirectory` when provided.
@@ -312,6 +595,8 @@ public struct CompositeScene: Codable, Equatable, Hashable, Identifiable, Sendab
     public var layoutID: String
     public var focusSourceID: String?
     public var secondarySourceID: String?
+    /// Optional per-scene camera source override (especially useful across single-recording stretches).
+    public var cameraSourceID: String?
     /// Optional normalized top-left crop region within the focus source (Plan 80 line 96/177).
     public var focusRegion: CompositeRect?
     /// Optional per-scene customized layout overriding `layoutID`.
@@ -328,6 +613,7 @@ public struct CompositeScene: Codable, Equatable, Hashable, Identifiable, Sendab
         layoutID: String = "presenter",
         focusSourceID: String? = nil,
         secondarySourceID: String? = nil,
+        cameraSourceID: String? = nil,
         focusRegion: CompositeRect? = nil,
         customLayout: CompositeLayout? = nil,
         titleCard: CompositeTitleCard? = nil,
@@ -340,6 +626,7 @@ public struct CompositeScene: Codable, Equatable, Hashable, Identifiable, Sendab
         self.layoutID = layoutID
         self.focusSourceID = focusSourceID
         self.secondarySourceID = secondarySourceID
+        self.cameraSourceID = cameraSourceID
         self.focusRegion = focusRegion
         self.customLayout = customLayout
         self.titleCard = titleCard
@@ -475,6 +762,10 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
     public var redoMarkers: [CompositeRedoMarker]
     /// Optional Capture take directory path when imported from a Record session.
     public var sourceSessionDirectory: String?
+    /// Ignored regions marked inside single-recording sources (other participants, UI chrome, labels).
+    public var ignoreRegions: [CompositeIgnoreRegion]
+    /// When `true`, `ignoreRegions` that remain visible in a scene are blurred or covered before cropping.
+    public var hideIgnoredRegions: Bool
 
     public init(
         version: Int = CompositeProject.currentVersion,
@@ -487,7 +778,9 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         output: CompositeOutputSettings = CompositeOutputSettings(),
         marks: [CompositeMark] = [],
         redoMarkers: [CompositeRedoMarker] = [],
-        sourceSessionDirectory: String? = nil
+        sourceSessionDirectory: String? = nil,
+        ignoreRegions: [CompositeIgnoreRegion] = [],
+        hideIgnoredRegions: Bool = false
     ) {
         self.version = version
         self.id = id
@@ -500,6 +793,62 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         self.marks = marks
         self.redoMarkers = redoMarkers
         self.sourceSessionDirectory = sourceSessionDirectory
+        self.ignoreRegions = ignoreRegions
+        self.hideIgnoredRegions = hideIgnoredRegions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case id
+        case name
+        case sources
+        case customLayouts
+        case scenes
+        case audio
+        case output
+        case marks
+        case redoMarkers
+        case sourceSessionDirectory
+        case ignoreRegions
+        case hideIgnoredRegions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try container.decode(Int.self, forKey: .version)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.sources = try container.decodeIfPresent([CompositeSource].self, forKey: .sources) ?? []
+        self.customLayouts = try container.decodeIfPresent([CompositeLayout].self, forKey: .customLayouts) ?? []
+        self.scenes = try container.decodeIfPresent([CompositeScene].self, forKey: .scenes) ?? []
+        self.audio = try container.decodeIfPresent(CompositeAudioSettings.self, forKey: .audio) ?? CompositeAudioSettings()
+        self.output = try container.decodeIfPresent(CompositeOutputSettings.self, forKey: .output) ?? CompositeOutputSettings()
+        self.marks = try container.decodeIfPresent([CompositeMark].self, forKey: .marks) ?? []
+        self.redoMarkers = try container.decodeIfPresent([CompositeRedoMarker].self, forKey: .redoMarkers) ?? []
+        self.sourceSessionDirectory = try container.decodeIfPresent(String.self, forKey: .sourceSessionDirectory)
+        self.ignoreRegions = try container.decodeIfPresent([CompositeIgnoreRegion].self, forKey: .ignoreRegions) ?? []
+        self.hideIgnoredRegions = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(sources, forKey: .sources)
+        try container.encode(customLayouts, forKey: .customLayouts)
+        try container.encode(scenes, forKey: .scenes)
+        try container.encode(audio, forKey: .audio)
+        try container.encode(output, forKey: .output)
+        try container.encode(marks, forKey: .marks)
+        try container.encode(redoMarkers, forKey: .redoMarkers)
+        try container.encodeIfPresent(sourceSessionDirectory, forKey: .sourceSessionDirectory)
+        if !ignoreRegions.isEmpty {
+            try container.encode(ignoreRegions, forKey: .ignoreRegions)
+        }
+        if hideIgnoredRegions {
+            try container.encode(true, forKey: .hideIgnoredRegions)
+        }
     }
 
     // MARK: - Lookup Helpers
@@ -589,6 +938,67 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             guard source.audioGain.isFinite, source.audioGain >= 0 else {
                 throw CompositeProjectError.validationFailed("Source '\(source.id)' audioGain must be finite and non-negative.")
             }
+            if let region = source.region {
+                guard Self.isValidNormalizedRect(region.rect) else {
+                    throw CompositeProjectError.validationFailed(
+                        "Source '\(source.id)' region rect must be a non-empty normalized rectangle within 0...1."
+                    )
+                }
+                if let start = region.startSeconds {
+                    guard start.isFinite, start >= 0 else {
+                        throw CompositeProjectError.validationFailed(
+                            "Source '\(source.id)' region startSeconds must be finite and non-negative."
+                        )
+                    }
+                }
+                if let end = region.endSeconds {
+                    guard end.isFinite, end > 0 else {
+                        throw CompositeProjectError.validationFailed(
+                            "Source '\(source.id)' region endSeconds must be finite and positive."
+                        )
+                    }
+                }
+                if let start = region.startSeconds, let end = region.endSeconds {
+                    guard start < end else {
+                        throw CompositeProjectError.validationFailed(
+                            "Source '\(source.id)' region startSeconds (\(start)) must be less than endSeconds (\(end))."
+                        )
+                    }
+                }
+                if let confidence = region.confidence {
+                    guard confidence.isFinite, (0.0...1.0).contains(confidence) else {
+                        throw CompositeProjectError.validationFailed(
+                            "Source '\(source.id)' region confidence must be finite and within 0...1."
+                        )
+                    }
+                }
+            }
+            if let trimStart = source.trimStartSeconds {
+                guard trimStart.isFinite, trimStart >= 0 else {
+                    throw CompositeProjectError.validationFailed(
+                        "Source '\(source.id)' trimStartSeconds must be finite and non-negative."
+                    )
+                }
+            }
+            if let trimEnd = source.trimEndSeconds {
+                guard trimEnd.isFinite, trimEnd > 0 else {
+                    throw CompositeProjectError.validationFailed(
+                        "Source '\(source.id)' trimEndSeconds must be finite and positive."
+                    )
+                }
+            }
+            if let trimStart = source.trimStartSeconds, let trimEnd = source.trimEndSeconds {
+                guard trimStart < trimEnd else {
+                    throw CompositeProjectError.validationFailed(
+                        "Source '\(source.id)' trimStartSeconds (\(trimStart)) must be less than trimEndSeconds (\(trimEnd))."
+                    )
+                }
+            }
+            if let audioEdits = source.audioEdits, !audioEdits.isValid {
+                throw CompositeProjectError.validationFailed(
+                    "Source '\(source.id)' audioEdits contains out-of-range settings."
+                )
+            }
         }
 
         for source in sources {
@@ -665,6 +1075,11 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             if let secondaryID = scene.secondarySourceID, !sourceIDs.contains(secondaryID) {
                 throw CompositeProjectError.validationFailed(
                     "Scene '\(scene.id)' references unknown secondarySourceID '\(secondaryID)'."
+                )
+            }
+            if let cameraID = scene.cameraSourceID, !sourceIDs.contains(cameraID) {
+                throw CompositeProjectError.validationFailed(
+                    "Scene '\(scene.id)' references unknown cameraSourceID '\(cameraID)'."
                 )
             }
             if let region = scene.focusRegion {
@@ -772,6 +1187,55 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
                 throw CompositeProjectError.validationFailed("CompositeRedoMarker '\(redo.id)' timeSeconds must be finite and non-negative.")
             }
         }
+
+        // Ignore regions
+        var ignoreIDs: Set<String> = []
+        for ignore in ignoreRegions {
+            guard !ignore.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CompositeProjectError.validationFailed("CompositeIgnoreRegion id must not be empty.")
+            }
+            guard ignoreIDs.insert(ignore.id).inserted else {
+                throw CompositeProjectError.validationFailed("Duplicate CompositeIgnoreRegion id '\(ignore.id)'.")
+            }
+            guard !ignore.sourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CompositeProjectError.validationFailed("CompositeIgnoreRegion '\(ignore.id)' sourcePath must not be empty.")
+            }
+            guard Self.isValidNormalizedRect(ignore.rect) else {
+                throw CompositeProjectError.validationFailed(
+                    "CompositeIgnoreRegion '\(ignore.id)' rect must be a non-empty normalized rectangle within 0...1."
+                )
+            }
+            if let start = ignore.startSeconds {
+                guard start.isFinite, start >= 0 else {
+                    throw CompositeProjectError.validationFailed(
+                        "CompositeIgnoreRegion '\(ignore.id)' startSeconds must be finite and non-negative."
+                    )
+                }
+            }
+            if let end = ignore.endSeconds {
+                guard end.isFinite, end > 0 else {
+                    throw CompositeProjectError.validationFailed(
+                        "CompositeIgnoreRegion '\(ignore.id)' endSeconds must be finite and positive."
+                    )
+                }
+            }
+            if let start = ignore.startSeconds, let end = ignore.endSeconds {
+                guard start < end else {
+                    throw CompositeProjectError.validationFailed(
+                        "CompositeIgnoreRegion '\(ignore.id)' startSeconds (\(start)) must be less than endSeconds (\(end))."
+                    )
+                }
+            }
+        }
+    }
+
+    internal static func isValidNormalizedRect(_ rect: CompositeRect) -> Bool {
+        rect.x.isFinite && rect.y.isFinite &&
+            rect.width.isFinite && rect.height.isFinite &&
+            rect.x >= 0 && rect.y >= 0 &&
+            rect.width > 0 && rect.height > 0 &&
+            rect.x + rect.width <= 1.0 + 1e-9 &&
+            rect.y + rect.height <= 1.0 + 1e-9
     }
 
     // MARK: - Persistence (Atomic JSON)
@@ -864,6 +1328,9 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             if copy.scenes[index].secondarySourceID == id {
                 copy.scenes[index].secondarySourceID = nil
             }
+            if copy.scenes[index].cameraSourceID == id {
+                copy.scenes[index].cameraSourceID = nil
+            }
             if case let .blurredSource(blurredID) = copy.scenes[index].titleCard?.background,
                blurredID == id {
                 copy.scenes[index].titleCard?.background = .solid(hex: "#111318")
@@ -874,6 +1341,94 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         }
         copy.audio.sourceLevels.removeValue(forKey: id)
         copy.audio.sourceMuted.removeValue(forKey: id)
+        return copy
+    }
+
+    /// Generates a unique `CompositeIgnoreRegion.id` that never collides with existing `ignoreRegions`.
+    public func nextIgnoreRegionID(prefix: String = "ignore") -> String {
+        let existing = Set(ignoreRegions.map(\.id))
+        var counter = 1
+        while existing.contains("\(prefix)-\(counter)") {
+            counter += 1
+        }
+        return "\(prefix)-\(counter)"
+    }
+
+    /// Removes source `id` and rebalances single-recording audio ownership among surviving sibling sources
+    /// sharing the same canonical parent file, preserving `audioEdits`, `audioGain`, `audioMuted`, and
+    /// `primaryVoiceSourceID` / per-source audio levels when the removed source was the active audio carrier.
+    public func removingSourceRebalancingSingleRecordingAudio(
+        id: String,
+        baseDirectory: URL? = nil
+    ) -> CompositeProject {
+        guard let removed = source(forID: id) else { return self }
+        let parentCanonical = removed.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path
+        let wasPrimaryVoice = (audio.primaryVoiceSourceID == id)
+        let prevLevel = audio.sourceLevels[id]
+        let prevMuted = audio.sourceMuted[id]
+        let stripped = removingSource(id: id)
+        return stripped.rebalancingSingleRecordingAudio(
+            forCanonicalPath: parentCanonical,
+            removedCarrier: removed,
+            wasPrimaryVoice: wasPrimaryVoice,
+            previousSourceLevel: prevLevel,
+            previousSourceMuted: prevMuted,
+            baseDirectory: baseDirectory
+        )
+    }
+
+    /// Promotes a surviving sibling source from `parentCanonicalPath` when an audio carrier is removed
+    /// or converted to `ignore`, transferring `audioEdits`, `audioGain`, `audioMuted`, and audio routing.
+    public func rebalancingSingleRecordingAudio(
+        forCanonicalPath parentCanonicalPath: String,
+        removedCarrier: CompositeSource? = nil,
+        wasPrimaryVoice: Bool = false,
+        previousSourceLevel: Double? = nil,
+        previousSourceMuted: Bool? = nil,
+        baseDirectory: URL? = nil
+    ) -> CompositeProject {
+        var copy = self
+        let siblingIndices = copy.sources.indices.filter { idx in
+            let src = copy.sources[idx]
+            return src.hasAudio
+                && !src.isStillImage
+                && src.resolvedURL(relativeTo: baseDirectory).standardizedFileURL.path == parentCanonicalPath
+        }
+        guard !siblingIndices.isEmpty else { return copy }
+
+        let removedWasCarrier = removedCarrier.map { $0.hasAudio && $0.audioDuplicateOfSourceID == nil } ?? false
+        let primaryIndex: Int
+        if removedWasCarrier {
+            primaryIndex = siblingIndices[0]
+        } else {
+            primaryIndex = siblingIndices.first { copy.sources[$0].audioDuplicateOfSourceID == nil } ?? siblingIndices[0]
+        }
+
+        let primaryID = copy.sources[primaryIndex].id
+        copy.sources[primaryIndex].audioDuplicateOfSourceID = nil
+        for idx in siblingIndices where idx != primaryIndex {
+            copy.sources[idx].audioDuplicateOfSourceID = primaryID
+        }
+
+        if removedWasCarrier, let removed = removedCarrier {
+            if let edits = removed.audioEdits {
+                copy.sources[primaryIndex].audioEdits = edits
+            }
+            copy.sources[primaryIndex].audioGain = removed.audioGain
+            copy.sources[primaryIndex].audioMuted = removed.audioMuted
+            if wasPrimaryVoice || copy.audio.primaryVoiceSourceID == nil {
+                copy.audio.primaryVoiceSourceID = primaryID
+            }
+            if let previousSourceLevel {
+                copy.audio.sourceLevels[primaryID] = previousSourceLevel
+            }
+            if let previousSourceMuted {
+                copy.audio.sourceMuted[primaryID] = previousSourceMuted
+            }
+        } else if copy.audio.primaryVoiceSourceID == nil {
+            copy.audio.primaryVoiceSourceID = primaryID
+        }
+
         return copy
     }
 
@@ -1090,8 +1645,8 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         }
 
         if !hadScenes && hasVisualSources {
-            let defaultFocus = copy.defaultFocusSourceID()
-            let defaultSecondary = copy.defaultSecondarySourceID(excluding: defaultFocus)
+            let defaultFocus = copy.defaultFocusSourceID(at: cardEnd)
+            let defaultSecondary = copy.defaultSecondarySourceID(excluding: defaultFocus, at: cardEnd)
             let resumeScene = CompositeScene(
                 id: copy.nextSceneID(avoiding: reservedSceneIDs),
                 startSeconds: cardEnd,
@@ -1244,30 +1799,355 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
         return clipMoments
     }
 
-    // MARK: - Internal Helpers
+    // MARK: - Single-Recording Builder (Plan 81)
 
-    internal func focusCandidateIDs() -> [String] {
+    /// Builds a valid `CompositeProject` from a single pre-composited recording and its detected/edited stretches.
+    ///
+    /// Every virtual region shares `offsetSeconds = 0` (already in sync by definition) and a single non-duplicate
+    /// audio carrier (`audioDuplicateOfSourceID` on sibling regions from the same recording).
+    public static func fromSingleRecording(
+        name: String? = nil,
+        recordingPath: String,
+        stretches: [CompositeRegionStretch],
+        durationSeconds: Double? = nil,
+        naturalSize: CGSize? = nil,
+        hasAudio: Bool = true,
+        preset: CompositeCleanupPreset? = nil,
+        silenceTrim: (start: Double?, end: Double?)? = nil,
+        hideIgnoredRegions: Bool = false,
+        ignoreStyle: CompositeIgnoreRegion.Style = .blur,
+        output: CompositeOutputSettings = CompositeOutputSettings()
+    ) -> CompositeProject {
+        let trimmedPath = recordingPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let derivedName: String = {
+            if let explicit = name?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            let stem = URL(fileURLWithPath: trimmedPath).deletingPathExtension().lastPathComponent
+            return stem.isEmpty ? "Single Recording Composite" : stem
+        }()
+        let validDuration = durationSeconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+
+        let orderedStretches = stretches.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.startSeconds != rhs.element.startSeconds {
+                    return lhs.element.startSeconds < rhs.element.startSeconds
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+
+        var sources: [CompositeSource] = []
+        var scenes: [CompositeScene] = []
+        var ignoreRegions: [CompositeIgnoreRegion] = []
+        var primaryAudioSourceID: String?
+
+        if orderedStretches.isEmpty {
+            let fullSource = CompositeSource(
+                id: "screen-1",
+                path: trimmedPath,
+                role: .screen,
+                label: "Screen",
+                offsetSeconds: 0,
+                durationSeconds: validDuration,
+                isStillImage: false,
+                hasAudio: hasAudio,
+                region: CompositeSourceRegion(rect: .full, label: "Screen")
+            )
+            sources = [fullSource]
+            primaryAudioSourceID = hasAudio ? fullSource.id : nil
+            scenes = [
+                CompositeScene(
+                    id: "scene-1",
+                    name: "Full Recording",
+                    startSeconds: 0,
+                    layoutID: "screen",
+                    focusSourceID: fullSource.id,
+                    transitionIn: .cut
+                ),
+            ]
+        } else {
+            let multiStretch = orderedStretches.count > 1
+            var usedSourceIDs: Set<String> = []
+            var usedIgnoreIDs: Set<String> = []
+
+            func uniqueID(_ candidate: String, used: inout Set<String>) -> String {
+                if used.insert(candidate).inserted { return candidate }
+                var suffix = 2
+                while used.contains("\(candidate)-\(suffix)") {
+                    suffix += 1
+                }
+                let resolved = "\(candidate)-\(suffix)"
+                used.insert(resolved)
+                return resolved
+            }
+
+            for (stretchIdx, stretch) in orderedStretches.enumerated() {
+                let isWholeSingleStretch = !multiStretch
+                    && stretch.startSeconds <= 1e-6
+                    && (validDuration == nil || stretch.endSeconds <= 0 || abs(stretch.endSeconds - (validDuration ?? 0)) <= 1e-2)
+                let regionStart: Double? = isWholeSingleStretch ? nil : max(0, stretch.startSeconds)
+                let regionEnd: Double? = {
+                    if isWholeSingleStretch { return nil }
+                    if stretchIdx == orderedStretches.count - 1 {
+                        if let validDuration, stretch.endSeconds >= validDuration - 1e-2 {
+                            return nil
+                        }
+                    }
+                    let end = stretch.endSeconds
+                    if end.isFinite, end > (regionStart ?? 0) {
+                        return end
+                    }
+                    return nil
+                }()
+
+                var stretchScreenIDs: [String] = []
+                var stretchContentIDs: [String] = []
+                var stretchCameraIDs: [String] = []
+                var presenterCameraID: String?
+
+                var roleCounts: [CompositeRegionRole: Int] = [:]
+
+                for region in stretch.regions {
+                    guard Self.isValidNormalizedRect(region.rect) else { continue }
+                    let count = (roleCounts[region.role] ?? 0) + 1
+                    roleCounts[region.role] = count
+
+                    let prefix = multiStretch ? "s\(stretchIdx + 1)-" : ""
+                    if region.role == .ignore {
+                        let ignoreID = uniqueID("\(prefix)ignore-\(count)", used: &usedIgnoreIDs)
+                        ignoreRegions.append(CompositeIgnoreRegion(
+                            id: ignoreID,
+                            sourcePath: trimmedPath,
+                            rect: region.rect,
+                            startSeconds: regionStart,
+                            endSeconds: regionEnd,
+                            label: region.label ?? "Ignore \(count)",
+                            style: ignoreStyle
+                        ))
+                        continue
+                    }
+
+                    guard let sourceRole = region.role.sourceRole else { continue }
+                    let sourceID = uniqueID("\(prefix)\(region.role.rawValue)-\(count)", used: &usedSourceIDs)
+                    let isPresenter = region.isPresenter || (stretch.activeSpeakerRegionID != nil && stretch.activeSpeakerRegionID == region.id)
+                    let defaultLabel: String
+                    switch region.role {
+                    case .screen: defaultLabel = count == 1 ? "Screen" : "Screen \(count)"
+                    case .camera: defaultLabel = "Camera \(count)"
+                    case .content: defaultLabel = count == 1 ? "Content" : "Content \(count)"
+                    case .ignore: defaultLabel = "Ignore \(count)"
+                    }
+                    let resolvedLabel = region.label?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let finalLabel = (resolvedLabel?.isEmpty == false) ? resolvedLabel : defaultLabel
+
+                    let duplicateOf: String?
+                    if hasAudio {
+                        if let existingPrimary = primaryAudioSourceID {
+                            duplicateOf = existingPrimary
+                        } else {
+                            primaryAudioSourceID = sourceID
+                            duplicateOf = nil
+                        }
+                    } else {
+                        duplicateOf = nil
+                    }
+
+                    let source = CompositeSource(
+                        id: sourceID,
+                        path: trimmedPath,
+                        role: sourceRole,
+                        label: finalLabel,
+                        offsetSeconds: 0,
+                        durationSeconds: validDuration,
+                        isStillImage: false,
+                        hasAudio: hasAudio,
+                        audioDuplicateOfSourceID: duplicateOf,
+                        region: CompositeSourceRegion(
+                            rect: region.rect,
+                            startSeconds: regionStart,
+                            endSeconds: regionEnd,
+                            label: finalLabel,
+                            confidence: region.confidence,
+                            isPresenter: isPresenter
+                        )
+                    )
+                    sources.append(source)
+
+                    switch sourceRole {
+                    case .screen:
+                        stretchScreenIDs.append(sourceID)
+                    case .content:
+                        stretchContentIDs.append(sourceID)
+                    case .camera:
+                        stretchCameraIDs.append(sourceID)
+                        if isPresenter && presenterCameraID == nil {
+                            presenterCameraID = sourceID
+                        }
+                    case .background, .voice, .music:
+                        break
+                    }
+                }
+
+                let focusID = stretchScreenIDs.first ?? stretchContentIDs.first
+                let secondaryID = (stretchScreenIDs.dropFirst() + stretchContentIDs).first { $0 != focusID }
+                let cameraID = presenterCameraID ?? stretchCameraIDs.first
+
+                let sceneStart = stretchIdx == 0 && stretch.startSeconds <= 1e-6 ? 0 : max(0, stretch.startSeconds)
+                let layoutID: String
+                if focusID != nil && cameraID != nil {
+                    layoutID = "presenter"
+                } else if focusID != nil {
+                    layoutID = "screen"
+                } else if cameraID != nil {
+                    layoutID = "camera"
+                } else {
+                    layoutID = "presenter"
+                }
+
+                scenes.append(CompositeScene(
+                    id: "scene-\(stretchIdx + 1)",
+                    name: multiStretch ? "Stretch \(stretchIdx + 1)" : nil,
+                    startSeconds: sceneStart,
+                    durationSeconds: nil,
+                    layoutID: layoutID,
+                    focusSourceID: focusID,
+                    secondarySourceID: secondaryID,
+                    cameraSourceID: cameraID,
+                    transitionIn: .cut
+                ))
+            }
+
+            if sources.isEmpty {
+                let fallback = CompositeSource(
+                    id: "screen-1",
+                    path: trimmedPath,
+                    role: .screen,
+                    label: "Screen",
+                    offsetSeconds: 0,
+                    durationSeconds: validDuration,
+                    hasAudio: hasAudio,
+                    region: CompositeSourceRegion(rect: .full, label: "Screen")
+                )
+                sources = [fallback]
+                primaryAudioSourceID = hasAudio ? fallback.id : nil
+                scenes = [
+                    CompositeScene(
+                        id: "scene-1",
+                        startSeconds: 0,
+                        layoutID: "screen",
+                        focusSourceID: fallback.id,
+                        transitionIn: .cut
+                    ),
+                ]
+            }
+        }
+
+        var project = CompositeProject(
+            name: derivedName,
+            sources: sources,
+            scenes: scenes,
+            audio: CompositeAudioSettings(primaryVoiceSourceID: primaryAudioSourceID),
+            output: output,
+            ignoreRegions: ignoreRegions,
+            hideIgnoredRegions: hideIgnoredRegions
+        )
+
+        if let preset {
+            var sizes: [String: CGSize] = [:]
+            if let naturalSize {
+                sizes[trimmedPath] = naturalSize
+                for source in project.sources {
+                    sizes[source.id] = naturalSize
+                }
+            }
+            project = CompositeRegions.applyCleanupPreset(
+                preset,
+                to: project,
+                naturalSizes: sizes,
+                silenceTrim: silenceTrim
+            )
+        }
+
+        return project
+    }
+
+    // MARK: - Lookup & Default Source Selection Helpers
+
+    /// Converts a master-timeline timestamp to source-native seconds accounting for `offsetSeconds` and `trimStartSeconds`.
+    public static func nativeTime(for source: CompositeSource, atMasterSeconds masterSeconds: Double) -> Double {
+        (masterSeconds - source.offsetSeconds) + (source.trimStartSeconds ?? 0)
+    }
+
+    /// Converts a source-native timestamp back to master-timeline seconds accounting for `trimStartSeconds` and `offsetSeconds`.
+    public static func masterTime(for source: CompositeSource, atNativeSeconds nativeSeconds: Double) -> Double {
+        (nativeSeconds - (source.trimStartSeconds ?? 0)) + source.offsetSeconds
+    }
+
+    internal func isSourceActive(_ source: CompositeSource, at timeSeconds: Double?) -> Bool {
+        guard let timeSeconds else { return true }
+        guard let region = source.region else { return true }
+        let nativeSeconds = Self.nativeTime(for: source, atMasterSeconds: timeSeconds)
+        return region.covers(timeSeconds: nativeSeconds)
+    }
+
+    internal func focusCandidateIDs(at timeSeconds: Double? = nil) -> [String] {
         let screensAndContent = sources
-            .filter { $0.role == .screen || $0.role == .content }
+            .filter { ($0.role == .screen || $0.role == .content) && isSourceActive($0, at: timeSeconds) }
             .map(\.id)
         if !screensAndContent.isEmpty {
             return screensAndContent
         }
-        return sources.filter { $0.role == .camera }.map(\.id)
+        return sources
+            .filter { $0.role == .camera && isSourceActive($0, at: timeSeconds) }
+            .map(\.id)
     }
 
-    internal func defaultFocusSourceID() -> String? {
-        if let screen = sources.first(where: { $0.role == .screen }) {
+    /// Selects the default focus source (`screen`, then `content`, then presenter `camera`),
+    /// optionally scoped to virtual region sources covering master timestamp `timeSeconds`.
+    public func defaultFocusSourceID(at timeSeconds: Double? = nil) -> String? {
+        let activeScreens = sources.filter { $0.role == .screen && isSourceActive($0, at: timeSeconds) }
+        if let screen = activeScreens.first {
             return screen.id
         }
-        if let content = sources.first(where: { $0.role == .content }) {
+        let activeContent = sources.filter { $0.role == .content && isSourceActive($0, at: timeSeconds) }
+        if let content = activeContent.first {
             return content.id
         }
-        return sources.first(where: { $0.role == .camera })?.id
+        if let activeCam = defaultCameraSourceID(at: timeSeconds) {
+            return activeCam
+        }
+        if timeSeconds != nil {
+            if let globalScreen = sources.first(where: { $0.role == .screen && $0.region == nil }) {
+                return globalScreen.id
+            }
+            if let globalContent = sources.first(where: { $0.role == .content && $0.region == nil }) {
+                return globalContent.id
+            }
+        }
+        return nil
     }
 
-    internal func defaultSecondarySourceID(excluding focusID: String?) -> String? {
-        let candidates = sources.filter { ($0.role == .content || $0.role == .screen) && $0.id != focusID }
+    /// Selects the default camera source, preferring a presenter-flagged camera region covering master timestamp `timeSeconds`.
+    public func defaultCameraSourceID(at timeSeconds: Double? = nil) -> String? {
+        let activeCameras = sources.filter { $0.role == .camera && isSourceActive($0, at: timeSeconds) }
+        if let presenter = activeCameras.first(where: { $0.region?.isPresenter == true }) {
+            return presenter.id
+        }
+        if let firstActive = activeCameras.first {
+            return firstActive.id
+        }
+        if timeSeconds != nil {
+            return sources.first(where: { $0.role == .camera && $0.region == nil })?.id
+        }
+        return nil
+    }
+
+    /// Selects the default secondary content/screen source excluding `focusID`, optionally scoped to master timestamp `timeSeconds`.
+    public func defaultSecondarySourceID(excluding focusID: String?, at timeSeconds: Double? = nil) -> String? {
+        let candidates = sources.filter {
+            ($0.role == .content || $0.role == .screen) && $0.id != focusID && isSourceActive($0, at: timeSeconds)
+        }
         return candidates.first?.id
     }
 

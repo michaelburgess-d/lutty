@@ -1209,6 +1209,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
             paletteDestination = destination
             try await applyNavigation(.jumpToPaletteDestination(pageName: destination.pageName))
+            if destination == .compositeRegions {
+                state.view.recordSection = "composite"
+            }
         case .style:
             nav.previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)

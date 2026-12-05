@@ -3617,7 +3617,8 @@
         "composite run",
         "automation validate",
         "composite layout slot set",
-        "composite layout style apply"
+        "composite layout style apply",
+        "composite regions set"
       ],
       "status": "covered",
       "history": "n/a",
@@ -5225,7 +5226,10 @@
         "composite layout part add",
         "composite layout part remove",
         "composite layout style list",
-        "composite layout style apply"
+        "composite layout style apply",
+        "composite regions detect",
+        "composite regions list",
+        "composite regions set"
       ],
       "status": "covered",
       "history": "n/a",
@@ -5612,6 +5616,189 @@
       "status": "partial",
       "history": "n/a",
       "missing": "Interactive drag-to-reorder persists custom tile order per folder; CLI passes explicit order via --files-from.",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.openInComposite",
+      "where": "Sources/LuttyApp/WorkspaceComposite.swift:129",
+      "cli": [
+        "composite new",
+        "composite regions detect"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.presentNewFromSingleRecordingPanel",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:1650",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "macOS NSOpenPanel file picker for choosing a single recording.",
+      "decision": "exempt",
+      "reason": "App-only NSOpenPanel file picker; CLI passes the recording path directly to composite new --recording or composite regions detect."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.newFromSingleRecording",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:1662",
+      "cli": [
+        "composite new",
+        "composite regions detect"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.beginEditingExistingRegions",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:1688",
+      "cli": [
+        "composite regions list",
+        "composite regions set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.redetectRegions",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:1715",
+      "cli": [
+        "composite regions detect"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.cancelRegionDetection",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:1728",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Interactive Cancel button for in-flight region detection task.",
+      "decision": "exempt",
+      "reason": "App-only interactive task cancellation button; CLI detection cancels via SIGINT."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.cancelRegionEditing",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:1736",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Interactive draft overlay dismissal in the Regions editor.",
+      "decision": "exempt",
+      "reason": "App-only interactive region draft dismissal; CLI applies committed region edits atomically via composite regions set."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.commitRegionEdits",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:1905",
+      "cli": [
+        "composite new",
+        "composite regions set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.applyCleanupPreset",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:2001",
+      "cli": [
+        "composite new",
+        "composite regions set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.setHideIgnoredRegions",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:2033",
+      "cli": [
+        "composite new",
+        "composite regions set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.setIgnoreRegionsStyle",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:2050",
+      "cli": [
+        "composite new",
+        "composite regions set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.setCommittedPresenter",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:2061",
+      "cli": [
+        "composite regions set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.setCommittedRegionRole",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:2084",
+      "cli": [
+        "composite regions set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.removeCommittedIgnoreRegion",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:2114",
+      "cli": [
+        "composite regions set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
       "decision": "none",
       "reason": ""
     }
@@ -6756,6 +6943,21 @@
       "id": "composite layout style apply",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "composite regions detect",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "composite regions list",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "composite regions set",
+      "inCapabilities": true,
+      "inCLIdoc": false
     },
     {
       "id": "composite new",

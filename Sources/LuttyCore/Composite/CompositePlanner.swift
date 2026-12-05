@@ -409,9 +409,20 @@ public struct CompositePlan: Equatable, Sendable {
         var result: [CompositeSlotRole: CompositeSlotSample] = [:]
         for plannedSlot in scene.slots {
             guard let sourceID = plannedSlot.sourceID else { continue }
-            if let sample = clock.sampleTime(for: SourceSlotID(sourceID), at: masterTime) {
-                result[plannedSlot.slot.role] = CompositeSlotSample(sourceID: sourceID, sampleTime: sample)
+            guard let sample = clock.sampleTime(for: SourceSlotID(sourceID), at: masterTime) else {
+                continue
             }
+            if let source = project.source(forID: sourceID), let region = source.region {
+                let nativeSeconds = sample.sourceTime.isNumeric
+                    ? sample.sourceTime.seconds
+                    : CompositeProject.nativeTime(for: source, atMasterSeconds: masterTime.seconds)
+                let isTerminalFrame = masterTime == duration
+                    && region.endSeconds.map { abs(nativeSeconds - $0) <= 1e-2 } == true
+                if !region.covers(timeSeconds: nativeSeconds) && !isTerminalFrame {
+                    continue
+                }
+            }
+            result[plannedSlot.slot.role] = CompositeSlotSample(sourceID: sourceID, sampleTime: sample)
         }
         return result
     }
@@ -467,9 +478,33 @@ public enum CompositePlanner {
                 }
                 resolvedDurations[source.id] = dur
                 let segID = Self.deterministicSegmentUUID(forSourceID: source.id)
-                let segments: [TimelineSegment] = dur > .zero
-                    ? [TimelineSegment(id: segID, kind: .clip, startTime: .zero, endTime: dur, sourceStartTime: .zero, sourceEndTime: dur)]
-                    : []
+                let segments: [TimelineSegment]
+                if dur > .zero {
+                    if source.trimStartSeconds != nil || source.trimEndSeconds != nil {
+                        let rawDurSeconds = dur.seconds
+                        let trimStart = min(rawDurSeconds, max(0, source.trimStartSeconds ?? 0))
+                        let trimEnd = min(rawDurSeconds, source.trimEndSeconds ?? rawDurSeconds)
+                        if trimEnd > trimStart + 1e-6 {
+                            let sStart = TimelineEdits.roundedTime(trimStart)
+                            let sEnd = TimelineEdits.roundedTime(trimEnd)
+                            let editedDur = TimelineTimeMath.offset(.zero, from: sStart, to: sEnd)
+                            segments = [TimelineSegment(
+                                id: segID,
+                                kind: .clip,
+                                startTime: .zero,
+                                endTime: editedDur,
+                                sourceStartTime: sStart,
+                                sourceEndTime: sEnd
+                            )]
+                        } else {
+                            segments = [TimelineSegment(id: segID, kind: .clip, startTime: .zero, endTime: dur, sourceStartTime: .zero, sourceEndTime: dur)]
+                        }
+                    } else {
+                        segments = [TimelineSegment(id: segID, kind: .clip, startTime: .zero, endTime: dur, sourceStartTime: .zero, sourceEndTime: dur)]
+                    }
+                } else {
+                    segments = []
+                }
                 timeMap = TimelineTimeMap(segments: segments, sourceDuration: max(.zero, dur))
             }
 
@@ -557,8 +592,9 @@ public enum CompositePlanner {
         // 4. Plan non-overlapping scenes with bound slots, pixel frames (both origins), and focus regions.
         let effectiveScenes: [CompositeScene]
         if sortedScenes.isEmpty {
-            let defaultFocus = project.defaultFocusSourceID()
-            let defaultSecondary = project.defaultSecondarySourceID(excluding: defaultFocus)
+            let defaultFocus = project.defaultFocusSourceID(at: 0)
+            let defaultSecondary = project.defaultSecondarySourceID(excluding: defaultFocus, at: 0)
+            let defaultCamera = project.defaultCameraSourceID(at: 0)
             effectiveScenes = [
                 CompositeScene(
                     id: "scene-1",
@@ -566,6 +602,7 @@ public enum CompositePlanner {
                     layoutID: "presenter",
                     focusSourceID: defaultFocus,
                     secondarySourceID: defaultSecondary,
+                    cameraSourceID: defaultCamera,
                     transitionIn: .cut
                 ),
             ]
@@ -574,7 +611,6 @@ public enum CompositePlanner {
         }
 
         let backgroundSourceID = project.sources.first(where: { $0.role == .background })?.id
-        let cameraSourceID = project.sources.first(where: { $0.role == .camera })?.id
 
         var plannedScenes: [CompositePlannedScene] = []
         plannedScenes.reserveCapacity(effectiveScenes.count)
@@ -608,8 +644,9 @@ public enum CompositePlanner {
                 )
             }
 
-            let resolvedFocusID = scene.focusSourceID ?? project.defaultFocusSourceID()
-            let resolvedSecondaryID = scene.secondarySourceID ?? project.defaultSecondarySourceID(excluding: resolvedFocusID)
+            let resolvedFocusID = scene.focusSourceID ?? project.defaultFocusSourceID(at: scene.startSeconds)
+            let resolvedSecondaryID = scene.secondarySourceID ?? project.defaultSecondarySourceID(excluding: resolvedFocusID, at: scene.startSeconds)
+            let resolvedCameraID = scene.cameraSourceID ?? project.defaultCameraSourceID(at: scene.startSeconds)
 
             let topLeftFrames = layout.resolvedFrames(
                 canvasWidth: Double(canvasSize.width),
@@ -634,7 +671,7 @@ public enum CompositePlanner {
                 case .background:
                     boundSourceID = backgroundSourceID
                 case .camera:
-                    boundSourceID = cameraSourceID
+                    boundSourceID = resolvedCameraID
                 case .focus:
                     boundSourceID = resolvedFocusID
                 case .secondary:
@@ -718,8 +755,22 @@ public enum CompositePlanner {
             rampSeconds: defaultDuckRampSeconds
         )
 
+        // Deduplicate audio voices by canonical parent file URL so sibling virtual regions sharing one recording
+        // never play double audio even when `audioDuplicateOfSourceID` is omitted.
+        let orderedSources: [CompositeSource]
+        if let primaryVoiceID,
+           let primaryIdx = project.sources.firstIndex(where: { $0.id == primaryVoiceID }) {
+            var reordered = project.sources
+            let primary = reordered.remove(at: primaryIdx)
+            reordered.insert(primary, at: 0)
+            orderedSources = reordered
+        } else {
+            orderedSources = project.sources
+        }
+
+        var claimedCanonicalPaths: Set<String> = []
         var voices: [CompositePlannedAudioVoice] = []
-        for source in project.sources {
+        for source in orderedSources {
             let sourceCarriesAudio = source.hasAudio || source.role == .voice || source.role == .music
             guard sourceCarriesAudio, !source.isStillImage else { continue }
 
@@ -751,10 +802,13 @@ public enum CompositePlanner {
             }
             guard enabled else { continue }
 
+            let canonicalPath = source.resolvedURL().standardizedFileURL.path
+            guard claimedCanonicalPaths.insert(canonicalPath).inserted else { continue }
+
             let baseGain = explicitLevel ?? source.audioGain
             guard baseGain.isFinite, baseGain > 0 else { continue }
 
-            let edits = sourceEdits[source.id]?.audioEdits ?? AudioEdits()
+            let edits = sourceEdits[source.id]?.audioEdits ?? source.audioEdits ?? AudioEdits()
             guard !edits.silencesTrack else { continue }
 
             let timeline = clock.source(for: SourceSlotID(source.id))
@@ -762,7 +816,8 @@ public enum CompositePlanner {
             let editedDuration = timeline?.timeMap.editedDuration
                 ?? source.durationSeconds.map { TimelineEdits.roundedTime($0) }
                 ?? totalDuration
-            let timeMap = sourceEdits[source.id]?.timeMap
+            let hasTrim = source.trimStartSeconds != nil || source.trimEndSeconds != nil
+            let timeMap = sourceEdits[source.id]?.timeMap ?? (hasTrim ? timeline?.timeMap : nil)
 
             let shouldDuck = isMusic && !voiceSpans.isEmpty && project.audio.musicDuckDB < 0
             let envelope = shouldDuck ? duckEnvelope : .unity

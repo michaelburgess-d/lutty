@@ -110,6 +110,7 @@ public enum CompositeRender {
 
     /// Inspects every source in `project` on disk for duration, still-image classification,
     /// dimensions, audio tracks, frame rate, and video transfer metadata.
+    /// Sibling virtual region sources pointing to the same canonical file are probed only once.
     public static func probeSourceMetadata(
         for project: CompositeProject,
         baseDirectory: URL? = nil
@@ -117,17 +118,38 @@ public enum CompositeRender {
         let effectiveBase = effectiveBaseDirectory(for: project, override: baseDirectory)
         var probes: [String: CompositeSourceProbe] = [:]
         probes.reserveCapacity(project.sources.count)
+        var cacheByCanonicalPath: [String: CompositeSourceProbe] = [:]
 
         for source in project.sources {
             try Task.checkCancellation()
-            probes[source.id] = try await probeSource(source, baseDirectory: effectiveBase)
+            let url = source.resolvedURL(relativeTo: effectiveBase)
+            let key = "\(url.standardizedFileURL.path)|\(source.isStillImage)"
+            if let cached = cacheByCanonicalPath[key] {
+                probes[source.id] = CompositeSourceProbe(
+                    sourceID: source.id,
+                    url: cached.url,
+                    isStillImage: cached.isStillImage,
+                    duration: cached.isStillImage
+                        ? source.durationSeconds.map { TimelineEdits.roundedTime($0) }
+                        : cached.duration,
+                    naturalSize: cached.naturalSize,
+                    hasVideo: cached.hasVideo,
+                    hasAudio: cached.hasAudio,
+                    nominalFrameRate: cached.nominalFrameRate,
+                    transfer: cached.transfer
+                )
+            } else {
+                let probed = try await probeSource(source, baseDirectory: effectiveBase)
+                cacheByCanonicalPath[key] = probed
+                probes[source.id] = probed
+            }
         }
 
         return probes
     }
 
     /// Inspects every source in `project` individually so a missing or corrupt file does not discard
-    /// probed metadata for valid sibling sources.
+    /// probed metadata for valid sibling sources. Sibling regions sharing one canonical file probe once.
     public static func probeSourceMetadataResilient(
         for project: CompositeProject,
         baseDirectory: URL? = nil
@@ -136,14 +158,41 @@ public enum CompositeRender {
         var probes: [String: CompositeSourceProbe] = [:]
         probes.reserveCapacity(project.sources.count)
         var failures: [(sourceID: String, errorDescription: String)] = []
+        var cacheByCanonicalPath: [String: CompositeSourceProbe] = [:]
+        var failedByCanonicalPath: [String: String] = [:]
 
         for source in project.sources {
             if Task.isCancelled { break }
+            let url = source.resolvedURL(relativeTo: effectiveBase)
+            let key = "\(url.standardizedFileURL.path)|\(source.isStillImage)"
+            if let cached = cacheByCanonicalPath[key] {
+                probes[source.id] = CompositeSourceProbe(
+                    sourceID: source.id,
+                    url: cached.url,
+                    isStillImage: cached.isStillImage,
+                    duration: cached.isStillImage
+                        ? source.durationSeconds.map { TimelineEdits.roundedTime($0) }
+                        : cached.duration,
+                    naturalSize: cached.naturalSize,
+                    hasVideo: cached.hasVideo,
+                    hasAudio: cached.hasAudio,
+                    nominalFrameRate: cached.nominalFrameRate,
+                    transfer: cached.transfer
+                )
+                continue
+            }
+            if let err = failedByCanonicalPath[key] {
+                failures.append((source.id, err))
+                continue
+            }
             do {
-                probes[source.id] = try await probeSource(source, baseDirectory: effectiveBase)
+                let probed = try await probeSource(source, baseDirectory: effectiveBase)
+                cacheByCanonicalPath[key] = probed
+                probes[source.id] = probed
             } catch is CancellationError {
                 break
             } catch {
+                failedByCanonicalPath[key] = error.localizedDescription
                 failures.append((source.id, error.localizedDescription))
             }
         }
@@ -180,27 +229,14 @@ public enum CompositeRender {
             neededSourceIDs.insert(id)
         }
 
-        var descriptors: [CompositionSourceDescriptor] = []
-        var stillImages: [String: CIImage] = [:]
-
-        for sourceID in neededSourceIDs.sorted() {
-            guard let source = plan.project.source(forID: sourceID) else { continue }
-            let url = source.resolvedURL(relativeTo: effectiveBase)
-            let profile = sourceEdits[sourceID]?.inputProfile ?? source.inputProfile ?? .display
-            if source.isStillImage || MediaFormats.isStill(url) {
-                guard let image = loadNormalizedStill(url: url, inputProfile: profile, engine: engine) else {
-                    throw LuttyError.message("Could not decode \(url.lastPathComponent).")
-                }
-                stillImages[sourceID] = image
-            } else if source.role.isVisual {
-                descriptors.append(CompositionSourceDescriptor(
-                    slotID: SourceSlotID(sourceID),
-                    url: url,
-                    inputProfile: profile,
-                    prefer422PixelFormat: plan.project.output.codec.isProRes
-                ))
-            }
-        }
+        let prefer422 = plan.project.output.codec.isProRes
+        let (descriptors, decodeSlotBySourceID, stillImages) = try buildSharedMediaBindings(
+            for: neededSourceIDs.sorted().compactMap { plan.project.source(forID: $0) },
+            baseDirectory: effectiveBase,
+            sourceEdits: sourceEdits,
+            prefer422: prefer422,
+            engine: engine
+        )
 
         let preloadedCardImages = preloadTitleCardImages(
             for: [state.scene, state.outgoingScene].compactMap { $0 },
@@ -222,6 +258,7 @@ public enum CompositeRender {
         let renderer = CompositePlanFrameRenderer(
             plan: plan,
             pool: pool,
+            decodeSlotBySourceID: decodeSlotBySourceID,
             stillImages: stillImages,
             preloadedCardImages: preloadedCardImages,
             preloadedBorderImages: preloadedLayoutAssets.borderImages,
@@ -248,28 +285,16 @@ public enum CompositeRender {
         let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
         let engine = GradeEngine()
 
-        // 1. Open one shared reader pool for all visual video sources and preload still images.
-        var descriptors: [CompositionSourceDescriptor] = []
-        var stillImages: [String: CIImage] = [:]
-
-        for source in plan.project.sources where source.role.isVisual {
-            try Task.checkCancellation()
-            let url = source.resolvedURL(relativeTo: effectiveBase)
-            let profile = sourceEdits[source.id]?.inputProfile ?? source.inputProfile ?? .display
-            if source.isStillImage || MediaFormats.isStill(url) {
-                guard let image = loadNormalizedStill(url: url, inputProfile: profile, engine: engine) else {
-                    throw LuttyError.message("Could not decode \(url.lastPathComponent).")
-                }
-                stillImages[source.id] = image
-            } else {
-                descriptors.append(CompositionSourceDescriptor(
-                    slotID: SourceSlotID(source.id),
-                    url: url,
-                    inputProfile: profile,
-                    prefer422PixelFormat: plan.project.output.codec.isProRes
-                ))
-            }
-        }
+        // 1. Open one shared reader pool for all visual video sources (deduplicated per parent file) and preload stills.
+        let visualSources = plan.project.sources.filter(\.role.isVisual)
+        let prefer422 = plan.project.output.codec.isProRes
+        let (descriptors, decodeSlotBySourceID, stillImages) = try buildSharedMediaBindings(
+            for: visualSources,
+            baseDirectory: effectiveBase,
+            sourceEdits: sourceEdits,
+            prefer422: prefer422,
+            engine: engine
+        )
 
         let preloadedCardImages = preloadTitleCardImages(
             for: plan.scenes,
@@ -318,6 +343,7 @@ public enum CompositeRender {
         let frameRenderer = CompositePlanFrameRenderer(
             plan: plan,
             pool: pool,
+            decodeSlotBySourceID: decodeSlotBySourceID,
             stillImages: stillImages,
             preloadedCardImages: preloadedCardImages,
             preloadedBorderImages: preloadedLayoutAssets.borderImages,
@@ -341,6 +367,90 @@ public enum CompositeRender {
     }
 
     // MARK: - Private Helpers
+
+    private struct SharedDecodeKey: Hashable {
+        let canonicalPath: String
+        let inputProfile: InputProfile
+        let prefer422: Bool
+        let offsetMillis: Int64
+        let trimStartMillis: Int64?
+        let trimEndMillis: Int64?
+        let hasCustomTimeMap: Bool
+    }
+
+    private struct SharedStillKey: Hashable {
+        let canonicalPath: String
+        let inputProfile: InputProfile
+    }
+
+    /// Deduplicates `CompositionSourceDescriptor` entries and still-image loads by canonical parent file path
+    /// so multiple virtual regions carved from one recording share a single decoder in `CompositionSourceReaderPool`.
+    private static func buildSharedMediaBindings(
+        for sources: [CompositeSource],
+        baseDirectory: URL?,
+        sourceEdits: [String: CompositeSourceEditOverrides],
+        prefer422: Bool,
+        engine: GradeEngine
+    ) throws -> (
+        descriptors: [CompositionSourceDescriptor],
+        decodeSlotBySourceID: [String: SourceSlotID],
+        stillImages: [String: CIImage]
+    ) {
+        var descriptors: [CompositionSourceDescriptor] = []
+        var decodeSlotBySourceID: [String: SourceSlotID] = [:]
+        var slotByKey: [SharedDecodeKey: SourceSlotID] = [:]
+        var stillImages: [String: CIImage] = [:]
+        var stillByKey: [SharedStillKey: CIImage] = [:]
+
+        for source in sources {
+            try Task.checkCancellation()
+            let url = source.resolvedURL(relativeTo: baseDirectory)
+            let canonicalPath = url.standardizedFileURL.path
+            let profile = sourceEdits[source.id]?.inputProfile ?? source.inputProfile ?? .display
+
+            if source.isStillImage || MediaFormats.isStill(url) {
+                let key = SharedStillKey(canonicalPath: canonicalPath, inputProfile: profile)
+                if let cached = stillByKey[key] {
+                    stillImages[source.id] = cached
+                } else {
+                    guard let image = loadNormalizedStill(url: url, inputProfile: profile, engine: engine) else {
+                        throw LuttyError.message("Could not decode \(url.lastPathComponent).")
+                    }
+                    stillByKey[key] = image
+                    stillImages[source.id] = image
+                }
+            } else if source.role.isVisual {
+                let offsetMillis = Int64((source.offsetSeconds * 1000.0).rounded())
+                let trimStartMillis = source.trimStartSeconds.map { Int64(($0 * 1000.0).rounded()) }
+                let trimEndMillis = source.trimEndSeconds.map { Int64(($0 * 1000.0).rounded()) }
+                let hasCustomTimeMap = sourceEdits[source.id]?.timeMap != nil
+                let key = SharedDecodeKey(
+                    canonicalPath: canonicalPath,
+                    inputProfile: profile,
+                    prefer422: prefer422,
+                    offsetMillis: offsetMillis,
+                    trimStartMillis: trimStartMillis,
+                    trimEndMillis: trimEndMillis,
+                    hasCustomTimeMap: hasCustomTimeMap
+                )
+                if let sharedSlot = slotByKey[key] {
+                    decodeSlotBySourceID[source.id] = sharedSlot
+                } else {
+                    let slot = SourceSlotID(source.id)
+                    slotByKey[key] = slot
+                    decodeSlotBySourceID[source.id] = slot
+                    descriptors.append(CompositionSourceDescriptor(
+                        slotID: slot,
+                        url: url,
+                        inputProfile: profile,
+                        prefer422PixelFormat: prefer422
+                    ))
+                }
+            }
+        }
+
+        return (descriptors, decodeSlotBySourceID, stillImages)
+    }
 
     private static func effectiveBaseDirectory(for project: CompositeProject, override: URL?) -> URL? {
         if let override {
@@ -504,8 +614,15 @@ public enum CompositeRender {
     /// `CompositionFrameRenderer` adapter pulling frames from `CompositionSourceReaderPool` + still cache
     /// and composing through `CompositeRenderer.compose(...)` (and `crossfade` during transitions).
     private final class CompositePlanFrameRenderer: CompositionFrameRenderer, @unchecked Sendable {
+        private struct DecodedFrameKey: Hashable {
+            let slotID: SourceSlotID
+            let value: CMTimeValue
+            let timescale: CMTimeScale
+        }
+
         let plan: CompositePlan
         let pool: CompositionSourceReaderPool?
+        let decodeSlotBySourceID: [String: SourceSlotID]
         let stillImages: [String: CIImage]
         let preloadedCardImages: [String: CIImage]
         let preloadedBorderImages: [String: CIImage]
@@ -518,6 +635,7 @@ public enum CompositeRender {
         init(
             plan: CompositePlan,
             pool: CompositionSourceReaderPool?,
+            decodeSlotBySourceID: [String: SourceSlotID] = [:],
             stillImages: [String: CIImage],
             preloadedCardImages: [String: CIImage],
             preloadedBorderImages: [String: CIImage] = [:],
@@ -529,6 +647,7 @@ public enum CompositeRender {
         ) {
             self.plan = plan
             self.pool = pool
+            self.decodeSlotBySourceID = decodeSlotBySourceID
             self.stillImages = stillImages
             self.preloadedCardImages = preloadedCardImages
             self.preloadedBorderImages = preloadedBorderImages
@@ -545,11 +664,14 @@ public enum CompositeRender {
                 return CIImage(color: .black).cropped(to: canvas)
             }
 
+            var frameCache: [DecodedFrameKey: CIImage] = [:]
+
             let incomingImage = try renderScene(
                 state.scene,
                 slotSamples: state.slotSamples,
                 masterTime: masterTime,
-                canvas: canvas
+                canvas: canvas,
+                frameCache: &frameCache
             )
 
             if let outgoingScene = state.outgoingScene, state.transitionProgress < 1.0 {
@@ -557,7 +679,8 @@ public enum CompositeRender {
                     outgoingScene,
                     slotSamples: state.outgoingSlotSamples,
                     masterTime: masterTime,
-                    canvas: canvas
+                    canvas: canvas,
+                    frameCache: &frameCache
                 )
                 return CompositeRenderer.crossfade(
                     from: outgoingImage,
@@ -574,7 +697,8 @@ public enum CompositeRender {
             _ scene: CompositePlannedScene,
             slotSamples: [CompositeSlotRole: CompositeSlotSample],
             masterTime: CMTime,
-            canvas: CGRect
+            canvas: CGRect,
+            frameCache: inout [DecodedFrameKey: CIImage]
         ) throws -> CIImage {
             var slotImages: [CompositeSlotRole: CIImage] = [:]
             slotImages.reserveCapacity(slotSamples.count)
@@ -582,7 +706,8 @@ public enum CompositeRender {
             for (role, sample) in slotSamples {
                 if let image = try fetchSourceImage(
                     sourceID: sample.sourceID,
-                    at: sample.sampleTime.sourceTime
+                    at: sample.sampleTime.sourceTime,
+                    frameCache: &frameCache
                 ) {
                     slotImages[role] = image
                 }
@@ -591,7 +716,7 @@ public enum CompositeRender {
             var blurredSources: [String: CIImage] = [:]
             if case let .blurredSource(blurredID) = scene.titleCard?.background {
                 let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)?.sourceTime ?? .zero
-                if let image = try fetchSourceImage(sourceID: blurredID, at: sampleTime) {
+                if let image = try fetchSourceImage(sourceID: blurredID, at: sampleTime, frameCache: &frameCache) {
                     blurredSources[blurredID] = image
                 }
             }
@@ -613,20 +738,49 @@ public enum CompositeRender {
             )
         }
 
-        private func fetchSourceImage(sourceID: String, at sourceTime: CMTime) throws -> CIImage? {
+        private func fetchSourceImage(
+            sourceID: String,
+            at sourceTime: CMTime,
+            frameCache: inout [DecodedFrameKey: CIImage]
+        ) throws -> CIImage? {
             let rawImage: CIImage?
             if let still = stillImages[sourceID] {
                 rawImage = still
             } else if let pool {
-                rawImage = try pool.frame(for: SourceSlotID(sourceID), at: sourceTime)
+                let sharedSlotID = decodeSlotBySourceID[sourceID] ?? SourceSlotID(sourceID)
+                let cacheKey = DecodedFrameKey(
+                    slotID: sharedSlotID,
+                    value: sourceTime.value,
+                    timescale: sourceTime.timescale
+                )
+                if let cached = frameCache[cacheKey] {
+                    rawImage = cached
+                } else if let decoded = try pool.frame(for: sharedSlotID, at: sourceTime) {
+                    frameCache[cacheKey] = decoded
+                    rawImage = decoded
+                } else {
+                    rawImage = nil
+                }
             } else {
                 rawImage = nil
             }
             guard var image = rawImage else { return nil }
 
+            let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : 0
+            if let source = plan.project.source(forID: sourceID) {
+                image = CompositeRenderer.prepareSourceImage(
+                    image,
+                    source: source,
+                    at: timeSeconds,
+                    ignoreRegions: plan.project.ignoreRegions,
+                    hideIgnoredRegions: plan.project.hideIgnoredRegions,
+                    baseDirectory: baseDirectory
+                )
+            }
+
             if let overrides = sourceEdits[sourceID], let grade = overrides.effectiveVisualGrade() {
-                let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : nil
-                image = engine.render(image, with: grade, at: timeSeconds)
+                let gradeTime = sourceTime.isNumeric ? sourceTime.seconds : nil
+                image = engine.render(image, with: grade, at: gradeTime)
                 if image.extent.origin != .zero, !image.extent.isInfinite {
                     image = image.transformed(
                         by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
