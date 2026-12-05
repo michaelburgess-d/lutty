@@ -1,25 +1,103 @@
 import Foundation
 
-/// Groups possible versions using capture metadata already collected by the caller.
+/// Groups possible versions using capture metadata already collected by the caller,
+/// and represents audio/frame-confirmed duplicate and trim relationships.
 public enum MediaVersions {
-    public enum Relation: String, Encodable, Sendable {
+    public enum Relation: String, Codable, Hashable, Sendable {
         case duplicateCandidate = "duplicate-candidate"
         case trimCandidate = "trim-candidate"
+        case duplicate = "duplicate"
+        case trim = "trim"
     }
 
-    public enum Evidence: String, Encodable, Sendable {
+    public enum Evidence: String, Codable, Hashable, Sendable {
         case metadataOnly = "metadata-only"
+        case shazamAndFrames = "shazam-and-frames"
+        case audioEnvelopeAndFrames = "audio-envelope-and-frames"
+        case shazam = "shazam"
+        case audioEnvelope = "audio-envelope"
+        case framesOnly = "frames-only"
+
+        /// Relative confirmation strength for summarizing the strongest evidence across a stack.
+        public var strength: Int {
+            switch self {
+            case .metadataOnly: 0
+            case .framesOnly: 1
+            case .audioEnvelope: 2
+            case .shazam: 3
+            case .audioEnvelopeAndFrames: 4
+            case .shazamAndFrames: 5
+            }
+        }
     }
 
-    public struct Member: Encodable, Equatable, Sendable {
+    /// A confirmed source-time range `[start, end]` in the keeper clip's timeline (seconds).
+    public struct ConfirmedRange: Codable, Equatable, Hashable, Sendable {
+        public let start: Double
+        public let end: Double
+
+        public init(start: Double, end: Double) {
+            self.start = start
+            self.end = end
+        }
+
+        public var isValid: Bool {
+            start.isFinite && end.isFinite && start >= 0 && start < end
+        }
+
+        public var duration: Double {
+            isValid ? end - start : 0
+        }
+    }
+
+    public struct Member: Codable, Equatable, Hashable, Sendable {
         public let file: String
         public let relation: Relation
+        public let range: ConfirmedRange?
+        public let evidence: Evidence?
+        public let audioCorrelation: Double?
+        public let frameMeanDiff: Double?
+
+        public init(
+            file: String,
+            relation: Relation,
+            range: ConfirmedRange? = nil,
+            evidence: Evidence? = nil,
+            audioCorrelation: Double? = nil,
+            frameMeanDiff: Double? = nil
+        ) {
+            self.file = file
+            self.relation = relation
+            self.range = range
+            self.evidence = evidence
+            self.audioCorrelation = audioCorrelation
+            self.frameMeanDiff = frameMeanDiff
+        }
+
+        public var url: URL { URL(fileURLWithPath: file).standardizedFileURL }
+        public var isConfirmedDuplicate: Bool { relation == .duplicate }
+        public var isConfirmedTrim: Bool { relation == .trim }
+        public var isDuplicateLike: Bool { relation == .duplicate || relation == .duplicateCandidate }
+        public var isTrimLike: Bool { relation == .trim || relation == .trimCandidate }
+        public var isConfirmed: Bool { relation == .duplicate || relation == .trim }
     }
 
-    public struct Stack: Encodable, Equatable, Sendable {
+    public struct Stack: Codable, Equatable, Hashable, Sendable {
         public let keeper: String
         public let members: [Member]
-        public let evidence: Evidence = .metadataOnly
+        public let evidence: Evidence
+
+        public init(keeper: String, members: [Member], evidence: Evidence = .metadataOnly) {
+            self.keeper = keeper
+            self.members = members
+            self.evidence = evidence
+        }
+
+        public var keeperURL: URL { URL(fileURLWithPath: keeper).standardizedFileURL }
+
+        public var allURLs: [URL] {
+            [keeperURL] + members.map(\.url)
+        }
     }
 
     private struct Capture: Hashable {

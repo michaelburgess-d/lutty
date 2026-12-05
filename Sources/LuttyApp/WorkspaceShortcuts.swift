@@ -158,10 +158,17 @@ extension Workspace {
         case .nextRetouchSource: selectedRetouchSpotValue != nil
         case .smallerRetouchBrush, .largerRetouchBrush: canRetouch
         case .startRecording: record.canToggleRecording
-        // Cull mode's single keys and ⌥ chords act only in Cull mode on Media (WorkspaceCull.swift).
-        case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+        // Cull mode's single keys and ⌥ chords act only in Cull mode on Media (WorkspaceCull.swift);
+        // G also toggles clip-version stacks on Media, Batch, or when the Grid selector is open.
+        case .toggleGroupStacks:
+            canPerformCullShortcut(.toggleGroupStacks)
+                || (!cullActive && !versions.stacks.isEmpty
+                    && (page == .media || page == .batch || layout.selector == .grid))
+        case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             canPerformCullShortcut(action)
+        case .quickLookOriginal:
+            selection != nil
         case .matchToReference: selection != nil && canEditActiveShotMatch && !shotMatchState.isRunning
         case .toggleMatchReference:
             isComparingMatchReference
@@ -310,9 +317,13 @@ extension Workspace {
         case .toggleInspector: toggleLayoutRegion(.inspector)
         case .toggleTimelineLanes: toggleLayoutRegion(.lanes)
         case .resetUI: resetUI()
-        case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+        case .toggleGroupStacks:
+            if cullActive { performCullShortcut(.toggleGroupStacks) } else { versions.stacksEnabled.toggle() }
+        case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             performCullShortcut(action)
+        case .quickLookOriginal:
+            toggleQuickLookOriginal()
         case .matchToReference: openMatchPicker()
         case .toggleMatchReference: toggleMatchReferenceComparison()
         }
@@ -378,9 +389,18 @@ extension Workspace {
         case .nextRetouchSource: "Select a retouch spot"
         case .smallerRetouchBrush, .largerRetouchBrush: retouchUnavailableReason ?? "Open Picture › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
-        case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+        case .toggleGroupStacks:
+            cullActive ? nil
+                : (!versions.stacks.isEmpty
+                    ? ((page == .media || page == .batch || layout.selector == .grid)
+                        ? nil
+                        : "Open Media, Batch, or the Grid selector to toggle version stacks")
+                    : "Only in Cull mode or when clip version stacks exist")
+        case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             cullShortcutUnavailableReason(action)
+        case .quickLookOriginal:
+            selection == nil ? "Needs selected media" : nil
         case .matchToReference: shotMatchState.isRunning ? "Wait for the current match to finish"
             : selection == nil ? "Needs selected media" : "Move the playhead onto a shot"
         case .toggleMatchReference:
@@ -399,9 +419,16 @@ extension Workspace {
         return nil
     }
 
-    private func navigateMedia(by direction: Int, extending: Bool) {
+    func navigateMedia(by direction: Int, extending: Bool) {
         // Cull mode moves through what its grid shows: the filter's files, one tile per collapsed stack.
         if navigateCull(by: direction, extending: extending) { return }
+        if versionStacksActive, let current = selection {
+            let tiles = versionStackedTiles(for: visibleMedia)
+            if let next = MediaVersions.advanceTarget(from: current, tiles: tiles, stacks: versions.stacks, step: direction) {
+                chooseMedia(next, modifiers: extending ? .shift : [])
+            }
+            return
+        }
         let items = visibleMedia
         guard let selection, let index = items.firstIndex(of: selection) else { return }
         let next = items[min(items.count - 1, max(0, index + direction))]

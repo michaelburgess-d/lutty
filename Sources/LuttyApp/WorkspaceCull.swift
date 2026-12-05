@@ -95,9 +95,15 @@ extension Workspace {
     }
 
     /// The files currently shown in the active media view: Cull's active tiles (including expanded stack members)
-    /// while in Cull mode on Media, otherwise `visibleMedia`.
+    /// while in Cull mode on Media, stacked clip-version tiles when version stacks are active, otherwise `visibleMedia`.
     var shownMedia: [URL] {
-        cullActive ? cull.tiles(for: visibleMedia).map(\.url) : visibleMedia
+        if cullActive {
+            return cull.tiles(for: visibleMedia).map(\.url)
+        }
+        if versionStacksActive {
+            return versionStackedURLs(for: visibleMedia)
+        }
+        return visibleMedia
     }
 
     /// Select N Picks for Batch: the selection becomes every pick, then Batch opens.

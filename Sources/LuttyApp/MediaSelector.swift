@@ -35,12 +35,15 @@ struct MediaSelector: View {
     @StateObject private var interaction = SelectorInteraction()
     /// Cull mode's filter, stacks and quality badges (plan 51).
     @ObservedObject private var cull: CullController
+    /// Clip-version stacks (plan 53).
+    @ObservedObject private var versions: MediaVersionsController
     @FocusState private var gridSearchFocused: Bool
 
     init(workspace: Workspace, height: CGFloat = 0, columnHeight: CGFloat = 0, maximumGridHeight: CGFloat = 0) {
         _workspace = ObservedObject(wrappedValue: workspace)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
         _cull = ObservedObject(wrappedValue: workspace.cull)
+        _versions = ObservedObject(wrappedValue: workspace.versions)
         self.height = height
         self.columnHeight = columnHeight
         self.maximumGridHeight = maximumGridHeight
@@ -406,31 +409,58 @@ struct MediaSelector: View {
 
     private func gridBody(_ media: [URL], role: TraySelectorRole, stacks: [URL: CullTile]) -> some View {
         let exampleSet = Set(workspace.examples)
+        let displayedMedia = (role == .choose && workspace.versionStacksActive)
+            ? workspace.versionStackedURLs(for: media)
+            : media
         return GeometryReader { geometry in
             HStack(alignment: .top, spacing: 0) {
                 // The same column as the strip's, below the resize handle on the grid's top edge.
                 edgeColumn(role, topInset: 9)
                 VStack(spacing: 0) {
-                    gridHeader(media, role: role, compact: geometry.size.width < Self.compactHeaderWidth)
+                    gridHeader(displayedMedia, role: role, compact: geometry.size.width < Self.compactHeaderWidth)
                     Rectangle().fill(LuttyTheme.divider).frame(height: 1).accessibilityHidden(true)
                     if media.isEmpty {
                         noMatches
                     } else {
                         ScrollViewReader { proxy in
                             ScrollView {
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
-                                          alignment: .leading, spacing: 10) {
-                                    ForEach(media, id: \.self) { url in
-                                        gridCell(url, isExample: exampleSet.contains(url), role: role,
-                                                 stack: stacks[url]).id(url)
+                                if role == .choose, !workspace.cullActive,
+                                   let sections = workspace.mediaSections(media) {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        ForEach(sections) { section in
+                                            MediaSectionHeader(
+                                                workspace: workspace,
+                                                collapse: workspace.mediaCatalog.collapse,
+                                                section: section,
+                                                unreadable: section.urls.filter {
+                                                    workspace.mediaCatalog.unreadable.contains($0)
+                                                }.count
+                                            )
+                                            if !workspace.mediaCatalog.collapse.contains(section.id) {
+                                                versionAwareGrid(section.urls, shown: displayedMedia,
+                                                                 exampleSet: exampleSet, role: role)
+                                            }
+                                        }
                                     }
+                                    .padding(10)
+                                } else if role == .choose, !workspace.cullActive {
+                                    versionAwareGrid(media, shown: displayedMedia, exampleSet: exampleSet, role: role)
+                                        .padding(10)
+                                } else {
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
+                                              alignment: .leading, spacing: 10) {
+                                        ForEach(media, id: \.self) { url in
+                                            gridCell(url, shown: displayedMedia, isExample: exampleSet.contains(url),
+                                                     role: role, stack: stacks[url]).id(url)
+                                        }
+                                    }
+                                    .padding(10)
                                 }
-                                .padding(10)
                             }
                             .scrollBounceBehavior(.basedOnSize)
                             .onChange(of: workspace.selection, initial: true) { _, selection in
                                 // No anchor: the grid scrolls only when the current file is out of view.
-                                if let selection, media.contains(selection) { proxy.scrollTo(selection) }
+                                if let selection, displayedMedia.contains(selection) { proxy.scrollTo(selection) }
                             }
                             .onChange(of: tutorials.expected, initial: true) { _, _ in
                                 revealTutorialSample(in: media, role: role, proxy: proxy, anchor: nil)
@@ -458,7 +488,8 @@ struct MediaSelector: View {
         let summary = summary(visible: media, role: role)
         return layout {
             HStack(spacing: 8) {
-                SelectorFilterFields(workspace: workspace, searchFocus: $gridSearchFocused, expands: compact)
+                SelectorFilterFields(workspace: workspace, searchFocus: $gridSearchFocused,
+                                     expands: compact, showOrderControls: role == .choose)
             }
             HStack(spacing: 8) {
                 Text(summary)
@@ -466,6 +497,18 @@ struct MediaSelector: View {
                     .lineLimit(1)
                     .help(summary)
                 Spacer(minLength: 0)
+                if role == .choose, !workspace.cullActive, !versions.stacks.isEmpty {
+                    Toggle(isOn: $versions.stacksEnabled) {
+                        Label("Stacks", systemImage: "film.stack")
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+                    .optionTooltip("Version Stacks",
+                                   detail: "Stack duplicates and trimmed copies under their keeper.",
+                                   action: .toggleGroupStacks)
+                    .accessibilityLabel("Version stacks")
+                }
                 if workspace.activeFiltersIncludeCull {
                     LuttyIconButton(title: "Clear Filters", systemImage: "line.3.horizontal.decrease.circle",
                                     detail: "Show every file in the library. The selection does not change.",
@@ -572,23 +615,73 @@ struct MediaSelector: View {
         workspace.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumGridHeight)
     }
 
+    /// Grid cells for `.choose` outside Cull mode: wraps clip-version stack heads when enabled.
+    @ViewBuilder
+    private func versionAwareGrid(_ urls: [URL], shown: [URL], exampleSet: Set<URL>, role: TraySelectorRole) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
+                  alignment: .leading, spacing: 10) {
+            if versions.stacksEnabled {
+                ForEach(versions.tiles(for: urls), id: \.url) { tile in
+                    versionGridCell(tile, shown: shown, isExample: exampleSet.contains(tile.url), role: role).id(tile.url)
+                }
+            } else {
+                ForEach(urls, id: \.self) { url in
+                    gridTile(url, shown: shown, isExample: exampleSet.contains(url), role: role,
+                             versionMember: versions.member(for: url)).id(url)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func versionGridCell(_ tile: MediaVersionTile, shown: [URL], isExample: Bool, role: TraySelectorRole) -> some View {
+        if tile.isStackHead, let key = tile.stackKey {
+            let stack = versions.stack(for: tile.url)
+            let confirmedTrims = stack?.members.filter(\.isConfirmedTrim).count ?? 0
+            let duplicates = stack.map { s in
+                s.members.filter { MediaVersions.isFlaggedDuplicate($0, in: s) }.count
+            } ?? 0
+            let badge: MediaStackBadge? = tile.isKeeper
+                ? .custom(title: "Keeper", systemImage: "film.stack", color: LuttyTheme.accent)
+                : nil
+            MediaStackTile(
+                count: tile.memberCount,
+                badge: badge,
+                expanded: tile.isExpanded,
+                summary: MediaVersions.stackSummary(
+                    count: tile.memberCount,
+                    keeperTitle: workspace.mediaTitle(stack?.keeperURL ?? tile.url),
+                    mark: workspace.workflow.mark(for: tile.url),
+                    confirmedTrims: confirmedTrims,
+                    duplicates: duplicates
+                ),
+                toggle: { versions.toggleExpanded(key) }
+            ) {
+                gridTile(tile.url, shown: shown, isExample: isExample, role: role, stackHead: true)
+            }
+        } else {
+            gridTile(tile.url, shown: shown, isExample: isExample, role: role, versionMember: tile.member)
+        }
+    }
+
     /// A grid tile, or in Cull mode a burst stack's head with its count and expand pill.
     @ViewBuilder
-    private func gridCell(_ url: URL, isExample: Bool, role: TraySelectorRole, stack: CullTile?) -> some View {
+    private func gridCell(_ url: URL, shown: [URL], isExample: Bool, role: TraySelectorRole, stack: CullTile?) -> some View {
         if let stack, let key = stack.groupKey {
             let best = cull.isBest(url)
             MediaStackTile(count: stack.memberCount, badge: best ? .best : nil, expanded: stack.isExpanded,
                            summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
                                                               mark: workspace.workflow.mark(for: url)),
                            toggle: { cull.toggleExpanded(key) }) {
-                gridTile(url, isExample: isExample, role: role, stackHead: true)
+                gridTile(url, shown: shown, isExample: isExample, role: role, stackHead: true)
             }
         } else {
-            gridTile(url, isExample: isExample, role: role)
+            gridTile(url, shown: shown, isExample: isExample, role: role)
         }
     }
 
-    private func gridTile(_ url: URL, isExample: Bool, role: TraySelectorRole, stackHead: Bool = false) -> some View {
+    private func gridTile(_ url: URL, shown: [URL]? = nil, isExample: Bool, role: TraySelectorRole, stackHead: Bool = false,
+                          versionMember: MediaVersions.Member? = nil) -> some View {
         let title = workspace.mediaTitle(url)
         let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
         let selected = isSelected(url, role: role)
@@ -599,7 +692,7 @@ struct MediaSelector: View {
         let video = GradeEngine.isVideo(url)
         let guided = isGuided(url, role: role)
         return ZStack(alignment: .topTrailing) {
-            Button { activate(url, role: role) } label: {
+            Button { activate(url, role: role, shown: shown) } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     Color.black
                         .aspectRatio(3 / 2, contentMode: .fit)
@@ -621,7 +714,14 @@ struct MediaSelector: View {
                             }
                         }
                         .overlay(alignment: .bottomLeading) {
-                            if mark != .unmarked { cornerGlyph(mark.icon, color: mark == .pick ? .green : .red) }
+                            HStack(spacing: 3) {
+                                if mark != .unmarked { cornerGlyph(mark.icon, color: mark == .pick ? .green : .red) }
+                                if role == .choose, !stackHead, let versionMember {
+                                    MediaVersionMemberPill(member: versionMember)
+                                        .padding(.leading, mark == .unmarked ? 4 : 0)
+                                        .padding(.bottom, 4)
+                                }
+                            }
                         }
                         .overlay(alignment: .bottomTrailing) {
                             if video {
@@ -659,7 +759,7 @@ struct MediaSelector: View {
                                         url: url, title: title,
                                         detail: tooltip(url, origin: origin, role: role, selected: selected),
                                         value: accessibilityValue(url, role: role, origin: origin, guided: guided)))
-            badge(url, role: role, selected: selected, large: true)
+            badge(url, role: role, selected: selected, large: true, shown: shown)
                 .padding(6)
         }
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
@@ -789,6 +889,9 @@ struct MediaSelector: View {
             Divider()
             MediaMarkMenu(current: workspace.workflow.mark(for: url), enabled: workspace.libraryMarksLoaded) { workspace.markMedia($0, urls: [url]) }
             CullGroupMenu(workspace: workspace, cull: cull, url: url)
+            MediaVersionsMenu(workspace: workspace, versions: versions, url: url)
+            Divider()
+            Button("Quick Look Original", systemImage: "eye") { workspace.toggleQuickLookOriginal(url) }
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
             Divider()
@@ -876,6 +979,8 @@ private struct SelectorFilterFields: View {
     var searchFocus: FocusState<Bool>.Binding
     /// Let the search field take the row's spare width.
     var expands = false
+    /// Show shared Sort and Group pickers (enabled for `.choose` tabs such as Media and Batch, never Unify).
+    var showOrderControls = false
 
     var body: some View {
         TextField("Search filenames or places", text: $workspace.mediaSearch)
@@ -890,6 +995,14 @@ private struct SelectorFilterFields: View {
             get: { workspace.workflow.mediaMarkFilter }, set: { workspace.workflow.mediaMarkFilter = $0 }
         ), choices: [.init(nil, "All Marks")] + MediaMark.allCases.map { .init($0, $0.title) }, showsTitle: false)
             .fixedSize()
+        if showOrderControls {
+            LuttyPicker("Sort", selection: $workspace.mediaSort,
+                        choices: MediaSort.allCases.map { .init($0, $0.rawValue) }, showsTitle: false)
+                .fixedSize()
+            LuttyPicker("Group", selection: $workspace.mediaGroup,
+                        choices: MediaGroup.allCases.map { .init($0, $0.rawValue) }, showsTitle: false)
+                .fixedSize()
+        }
     }
 }
 
@@ -908,12 +1021,18 @@ private struct SelectorFilterPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Filter Media").font(LuttyTheme.bodyFont.weight(.semibold))
             VStack(alignment: .leading, spacing: 8) {
-                SelectorFilterFields(workspace: workspace, searchFocus: $searchFocused, expands: true)
+                SelectorFilterFields(workspace: workspace, searchFocus: $searchFocused,
+                                     expands: true, showOrderControls: workspace.traySelectorRole == .choose)
             }
-            let shown = workspace.traySelectorRole == .choose && workspace.cullActive
-                ? cull.tiles(for: workspace.trayMedia,
-                             stacksEnabled: workspace.layout.selector == .grid ? nil : false).count
-                : workspace.trayMedia.count
+            let shown: Int = if workspace.traySelectorRole == .choose && workspace.cullActive {
+                cull.tiles(for: workspace.trayMedia,
+                           stacksEnabled: workspace.layout.selector == .grid ? nil : false).count
+            } else if workspace.traySelectorRole == .choose && workspace.layout.selector == .grid
+                        && workspace.versionStacksActive {
+                workspace.versionStackedURLs(for: workspace.trayMedia).count
+            } else {
+                workspace.trayMedia.count
+            }
             HStack(spacing: 8) {
                 Text("\(shown) shown").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 Spacer(minLength: 0)

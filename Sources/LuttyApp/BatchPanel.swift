@@ -21,12 +21,14 @@ struct BatchPanel: View {
     @ObservedObject private var automation: AutomationWorkspace
     @ObservedObject private var clipboard = EditClipboard.shared
     @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var versions: MediaVersionsController
     @StateObject private var audioMatch = BatchAudioMatchController()
 
     init(workspace: Workspace) {
         self.workspace = workspace
         self.automation = workspace.automation
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _versions = ObservedObject(wrappedValue: workspace.versions)
     }
 
     var body: some View {
@@ -94,6 +96,11 @@ struct BatchPanel: View {
                 .disabled(count == 0)
         }
         currentAsset
+        LuttyPicker("Sort", selection: $workspace.mediaSort,
+                    choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
+        LuttyPicker("Group", selection: $workspace.mediaGroup,
+                    choices: MediaGroup.allCases.map { .init($0, $0.rawValue) })
+        MediaVersionsBar(workspace: workspace, versions: versions)
         PhotosImportControl(workspace: workspace, selectsImported: true) {
             LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, action: workspace.openFolder)
             // Triage first: Media in Cull mode scores, stacks and marks the shoot; Select Picks for Batch comes back.

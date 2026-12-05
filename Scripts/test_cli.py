@@ -5000,11 +5000,159 @@ def settings(cli, root):
     cli.call("settings", "reset", "--all", without_workspace=True)
 
 
+def media_versions(cli, root):
+    help_out = subprocess.run([cli.binary, "media", "versions", "--help"], capture_output=True, text=True, timeout=30)
+    assert help_out.returncode == 0
+    assert "--confirm" in help_out.stdout and "--reject-duplicates" in help_out.stdout and "--record-trim-moments" in help_out.stdout, help_out.stdout
+
+    folder = root / "versions-shoot"
+    folder.mkdir()
+    keeper = folder / "01-keeper.mov"
+    dup = folder / "02-duplicate.mov"
+    trim = folder / "03-trim.mov"
+    short_clip = folder / "04-too-short.mov"
+
+    common_meta = [
+        "-metadata", "date=2026-01-23T12:00:00-08:00",
+        "-metadata", "make=Example",
+        "-metadata", "model=CamPro",
+    ]
+    audio_expr = (
+        "0.04+0.65*(exp(-pow((t-0.45)/0.08,2))+0.85*exp(-pow((t-1.25)/0.06,2))"
+        "+exp(-pow((t-1.80)/0.10,2))+0.8*exp(-pow((t-2.45)/0.07,2)))"
+        "*(sin(2*PI*330*t)+0.5*sin(2*PI*660*t))"
+    )
+
+    def gen_clip(dst, start, dur, meta):
+        video_filter = f"color=c=black:s=64x36:r=30:d={dur},geq=r='mod(round((T+{start})*60)+20,255)':g='mod(round((3.0-(T+{start}))*60)+40,255)':b='mod(round((T+{start})*90)+10,255)'"
+        expr = audio_expr.replace("t-", f"(t+{start})-").replace("*t", f"*(t+{start})")
+        subprocess.run([
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", video_filter,
+            "-f", "lavfi", "-i", f"aevalsrc='{expr}':s=48000:d={dur}",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            *meta, str(dst),
+        ], check=True, timeout=60)
+
+    gen_clip(keeper, 0.0, 3.0, common_meta)
+    gen_clip(dup, 0.0, 3.0, common_meta)
+    gen_clip(trim, 1.0, 1.5, common_meta)
+    gen_clip(short_clip, 0.0, 0.5, [
+        "-metadata", "date=2026-01-23T12:05:00-08:00",
+        "-metadata", "make=Example",
+        "-metadata", "model=CamPro",
+    ])
+    # Make keeper strictly earlier in filesystem creation/mtime order if equal duration tie-breaks.
+    os.utime(keeper, (1700000000, 1700000000))
+    os.utime(dup, (1700000100, 1700000100))
+
+    cli.call("workspace", "init")
+    cli.call("media", "open", folder)
+
+    # Lock-free metadata-only listing writes zero bytes to workspace/lock/cache.
+    cache_dir = root / "isolated-cache"
+    env_cache = {"LUTTY_ANALYSIS_CACHE_DIR": str(cache_dir)}
+    lock_path = Path(str(cli.workspace) + ".lock")
+    lock_path.unlink(missing_ok=True)
+    ws_before = digest(cli.workspace)
+
+    meta_only = cli.call("media", "versions", env_overrides=env_cache)
+    assert len(meta_only["stacks"]) == 1, meta_only
+    assert meta_only["stacks"][0]["evidence"] == "metadata-only"
+    assert not lock_path.exists() and digest(cli.workspace) == ws_before
+    assert not cache_dir.exists()
+
+    # Lock-free --confirm confirms both duplicate and trim with range, still zero writes.
+    confirmed = cli.call("media", "versions", "--confirm", env_overrides=env_cache)
+    assert not lock_path.exists() and digest(cli.workspace) == ws_before
+    assert not cache_dir.exists()
+    stack = confirmed["stacks"][0]
+    by_name = {Path(m["file"]).name: m for m in stack["members"]}
+    assert by_name["02-duplicate.mov"]["relation"] == "duplicate", stack
+    assert by_name["03-trim.mov"]["relation"] == "trim", stack
+    rng = by_name["03-trim.mov"]["range"]
+    assert abs(rng["start"] - 1.0) <= 0.25 and abs(rng["end"] - 2.5) <= 0.25, rng
+
+    # Mutual exclusion check.
+    cli.call("media", "versions", "--reject-duplicates", "--record-trim-moments",
+             expected=("E_USAGE", 2), env_overrides=env_cache)
+
+    # --reject-duplicates --dry-run does not mutate workspace.
+    dry_reject = cli.call("media", "versions", "--reject-duplicates", "--dry-run", env_overrides=env_cache)
+    assert dry_reject["dryRun"] is True and dry_reject["changedCount"] == 1, dry_reject
+    assert digest(cli.workspace) == ws_before
+
+    # --reject-duplicates mutates marks and records undoable media-scope history.
+    applied_reject = cli.call("media", "versions", "--reject-duplicates", env_overrides=env_cache)
+    assert applied_reject["dryRun"] is False and applied_reject["changedCount"] == 1, applied_reject
+    listed_rejects = cli.call("media", "list", "--mark", "reject", env_overrides=env_cache)
+    assert [Path(item["path"]).name for item in listed_rejects["items"]] == ["02-duplicate.mov"], listed_rejects
+    undone_mark = cli.call("history", "undo", "--scope", "media", env_overrides=env_cache)
+    assert undone_mark["edits"][0]["command"] == "media versions", undone_mark
+    assert cli.call("media", "list", "--mark", "reject", env_overrides=env_cache)["count"] == 0
+    cli.call("history", "redo", env_overrides=env_cache)
+    assert cli.call("media", "list", "--mark", "reject", env_overrides=env_cache)["count"] == 1
+
+    # --record-trim-moments --dry-run does not mutate; live call commits .trim moment + deduplicates + undoes cleanly.
+    ws_before_trim = digest(cli.workspace)
+    dry_trim = cli.call("media", "versions", "--record-trim-moments", "--dry-run", env_overrides=env_cache)
+    assert dry_trim["dryRun"] is True and dry_trim["addedMomentsCount"] == 1, dry_trim
+    assert digest(cli.workspace) == ws_before_trim
+
+    applied_trim = cli.call("media", "versions", "--record-trim-moments", env_overrides=env_cache)
+    assert applied_trim["addedMomentsCount"] == 1, applied_trim
+    moments = cli.call("media", "moments", "list", "--file", str(keeper), env_overrides=env_cache)["moments"]
+    assert len(moments) == 1 and moments[0]["origin"] == "trim" and moments[0]["reasons"] == ["trim"], moments
+    # Second call deduplicates cleanly.
+    repeat_trim = cli.call("media", "versions", "--record-trim-moments", env_overrides=env_cache)
+    assert repeat_trim["addedMomentsCount"] == 0, repeat_trim
+    undone_trim = cli.call("history", "undo", "--scope", "timeline", env_overrides=env_cache)
+    assert undone_trim["edits"][0]["command"] == "media versions", undone_trim
+    assert cli.call("media", "moments", "list", "--file", str(keeper), env_overrides=env_cache)["moments"] == []
+
+    # media list --flag too-short and --flag duplicate (including combined filters and lock-free accidental).
+    too_short_items = cli.call("media", "list", "--flag", "too-short", env_overrides=env_cache)["items"]
+    assert [Path(i["path"]).name for i in too_short_items] == ["04-too-short.mov"], too_short_items
+    dup_items = cli.call("media", "list", "--flag", "duplicate", env_overrides=env_cache)["items"]
+    assert [Path(i["path"]).name for i in dup_items] == ["02-duplicate.mov"], dup_items
+
+    # Combined filters (`--mark reject --flag duplicate` and `--search ... --flag duplicate`) must still see the keeper.
+    dup_rejected = cli.call("media", "list", "--mark", "reject", "--flag", "duplicate", env_overrides=env_cache)["items"]
+    assert [Path(i["path"]).name for i in dup_rejected] == ["02-duplicate.mov"], dup_rejected
+    dup_searched = cli.call("media", "list", "--search", "duplicate", "--flag", "duplicate", env_overrides=env_cache)["items"]
+    assert [Path(i["path"]).name for i in dup_searched] == ["02-duplicate.mov"], dup_searched
+
+    # --reject-duplicates respects existing non-reject marks unless --overwrite is passed.
+    cli.call("media", "select", str(dup), env_overrides=env_cache)
+    cli.call("media", "mark", "pick", env_overrides=env_cache)
+    no_overwrite = cli.call("media", "versions", "--reject-duplicates", env_overrides=env_cache)
+    assert no_overwrite["changedCount"] == 0, no_overwrite
+    assert cli.call("media", "list", "--mark", "pick", env_overrides=env_cache)["count"] == 1
+    with_overwrite = cli.call("media", "versions", "--reject-duplicates", "--overwrite", env_overrides=env_cache)
+    assert with_overwrite["changedCount"] == 1 and with_overwrite["overwrite"] is True, with_overwrite
+    assert [Path(i["path"]).name for i in cli.call("media", "list", "--mark", "reject", env_overrides=env_cache)["items"]] == ["02-duplicate.mov"]
+
+    # Lock-free `media list --flag accidental` runs without taking workspace.json.lock.
+    lock_path.unlink(missing_ok=True)
+    ws_before_accidental = digest(cli.workspace)
+    accidental = cli.call("media", "list", "--flag", "accidental", env_overrides=env_cache)
+    assert isinstance(accidental["items"], list)
+    assert not lock_path.exists() and digest(cli.workspace) == ws_before_accidental
+
+    # Scripts/media_versions.py inspection script runs cleanly against the folder.
+    script_out = subprocess.run(
+        [sys.executable, str(ROOT / "Scripts" / "media_versions.py"), "--cli", str(cli.binary), str(folder)],
+        capture_output=True, text=True, timeout=60, env={**os.environ, **env_cache},
+    )
+    assert script_out.returncode == 0, script_out.stderr
+    assert "01-keeper.mov" in script_out.stdout and "03-trim.mov" in script_out.stdout, script_out.stdout
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
-             personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, cli_parity, export_quick,
+             personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick,
              cull, record_cli, models_store, text_tokens, smart_masks, settings]
 
 
@@ -5040,13 +5188,14 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    self_contained = {"contract", "cull", "settings", "cli_parity"}
+    self_contained = {"contract", "cull", "media_versions", "settings", "cli_parity"}
     if not PHOTO.is_file() and any(name not in self_contained for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
+    needs_ffmpeg = options.suite == "full" or any(name == "media_versions" for name, _ in cases)
     if (not shutil.which("ffprobe") and any(name not in self_contained for name, _ in cases)) or (
-        options.suite == "full" and not shutil.which("ffmpeg")
+        needs_ffmpeg and not shutil.which("ffmpeg")
     ):
-        parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the full suite fixtures.")
+        parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0
     for name, case in cases:
         with tempfile.TemporaryDirectory(prefix="lutty-cli-test-") as work:

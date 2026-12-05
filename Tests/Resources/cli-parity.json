@@ -1553,6 +1553,17 @@
       "reason": ""
     },
     {
+      "kind": "shortcutAction",
+      "id": "quickLookOriginal",
+      "where": "Sources/LuttyCore/Shortcuts.swift:145",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Opens macOS Quick Look (QLPreviewPanel) on the selected original file.",
+      "decision": "exempt",
+      "reason": "GUI-only macOS Quick Look preview panel for inspecting unmodified source files; CLI uses media info and media poster."
+    },
+    {
       "kind": "uiAction",
       "id": "open-cleanup",
       "where": "Sources/LuttyCLI/UIActions.swift:760",

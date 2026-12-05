@@ -51,24 +51,31 @@ enum MediaLengthFilter: String, CaseIterable {
 
 }
 
+enum MediaFlagFilter: String, CaseIterable {
+    case any = "Any", tooShort = "Too Short", duplicate = "Duplicate", accidental = "Accidental"
+}
+
 /// The Media inspector's metadata filters. They live only for the session, like search, and are combined with AND.
 /// An active filter needs the catalog: files whose value is unknown, not yet read or unreadable do not match.
 struct MediaFilterState: Equatable {
     var orientation = MediaOrientationFilter.any
     var length = MediaLengthFilter.any
+    var flag = MediaFlagFilter.any
     var hasAudio = false
     var hdr = false
     var hasLocation = false
 
-    var isEmpty: Bool { orientation == .any && length == .any && !hasAudio && !hdr && !hasLocation }
+    var isEmpty: Bool { orientation == .any && length == .any && flag == .any && !hasAudio && !hdr && !hasLocation }
 
     /// The typed core filter, or nil when nothing is active. The bands always form a valid range.
     var filter: MediaGrouping.Filter? {
-        guard !isEmpty else { return nil }
+        guard orientation != .any || length != .any || flag == .tooShort || hasAudio || hdr || hasLocation else {
+            return nil
+        }
         let bounds = length.bounds
         return try? MediaGrouping.Filter(orientation: orientation.value, minSeconds: bounds.min,
                                          maxSeconds: bounds.max, hasAudio: hasAudio, hdr: hdr,
-                                         hasLocation: hasLocation)
+                                         hasLocation: hasLocation, flag: flag == .tooShort ? .tooShort : nil)
     }
 
 }
@@ -176,6 +183,8 @@ final class MediaCatalog: ObservableObject {
     let collapse = MediaSectionCollapse()
 
     private var fingerprints: [URL: UnifyFileFingerprint] = [:]
+    /// URLs currently holding provisional Spotlight metadata that has not yet been confirmed natively.
+    private var provisionalURLs: Set<URL> = []
     private var generation = 0
     private var task: Task<Void, Never>?
     private var publishedRevision = 0
@@ -195,7 +204,7 @@ final class MediaCatalog: ObservableObject {
 
     /// Prunes entries to `files`. When `needed`, revalidates what is stored and reads anything new or changed.
     /// `retryFailed` reads unreadable files again, as on a folder open or add.
-    func refresh(_ files: [URL], needed: Bool, retryFailed: Bool) {
+    func refresh(_ files: [URL], needed: Bool, retryFailed: Bool, folder: URL? = nil) {
         generation += 1
         task?.cancel()
         task = nil
@@ -208,14 +217,22 @@ final class MediaCatalog: ObservableObject {
         for url in removed {
             entries.removeValue(forKey: url)
             fingerprints.removeValue(forKey: url)
+            provisionalURLs.remove(url)
         }
         fingerprints = fingerprints.filter { wanted.contains($0.key) }
+        provisionalURLs = provisionalURLs.filter { wanted.contains($0) }
         let unread = unreadable.filter { wanted.contains($0) }
         if retryFailed { for url in unread { fingerprints.removeValue(forKey: url) } }
         if unread != unreadable { unreadable = unread }
         if !removed.isEmpty { changed(force: true) }
 
         guard needed, !files.isEmpty else {
+            var removedProvisional = false
+            for url in provisionalURLs {
+                if entries.removeValue(forKey: url) != nil { removedProvisional = true }
+            }
+            provisionalURLs.removeAll()
+            if removedProvisional { changed(force: true) }
             if phase != .idle { phase = .idle }
             scheduleVisibleReads()
             return
@@ -237,28 +254,43 @@ final class MediaCatalog: ObservableObject {
             guard let catalog = self else { return }
             await catalog.begin(generation, rereading: stale.map(\.0), missing: missing)
 
-            var start = 0
-            while start < stale.count {
-                guard !Task.isCancelled else { return }
-                let chunk = Array(stale[start..<min(start + 8, stale.count)])
-                start += chunk.count
-                let urls = chunk.map(\.0)
-                var results: [URL: MediaMetadata] = [:]
-                var failed: [URL] = []
-                do {
-                    results = try await MediaMetadataReader.readCatalog(urls)
-                } catch {
-                    // One slow or broken file fails the whole chunk. Read the files singly so the rest still load.
-                    for url in urls {
-                        guard !Task.isCancelled else { return }
-                        do { results[url] = try await MediaMetadataReader.read(url) } catch { failed.append(url) }
-                    }
-                }
-                guard !Task.isCancelled else { return }
-                let prints = Dictionary(chunk, uniquingKeysWith: { first, _ in first })
-                await self?.apply(generation, results: results, failed: failed, fingerprints: prints)
+            // Run Spotlight concurrently alongside native/AnalysisCache reads so warm caches never wait
+            // on Spotlight, while cold folders still benefit from fast provisional metadata.
+            let staleURLs = stale.map(\.0)
+            let spotlightTask: Task<Void, Never>? = staleURLs.isEmpty ? nil : Task.detached(priority: .utility) { [weak self] in
+                let provisional = await SpotlightMetadataReader.readProvisional(staleURLs, in: folder)
+                guard !Task.isCancelled, !provisional.isEmpty else { return }
+                await self?.applyProvisional(generation, results: provisional)
             }
-            await self?.finish(generation)
+
+            await withTaskCancellationHandler {
+                defer { spotlightTask?.cancel() }
+                var start = 0
+                while start < stale.count {
+                    guard !Task.isCancelled else { return }
+                    let chunk = Array(stale[start..<min(start + 8, stale.count)])
+                    start += chunk.count
+                    let urls = chunk.map(\.0)
+                    var results: [URL: MediaMetadata] = [:]
+                    var failed: [URL] = []
+                    do {
+                        results = try await MediaMetadataReader.readCatalog(urls)
+                    } catch {
+                        // One slow or broken file fails the whole chunk. Read the files singly so the rest still load.
+                        for url in urls {
+                            guard !Task.isCancelled else { return }
+                            do { results[url] = try await MediaMetadataReader.read(url) } catch { failed.append(url) }
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                    let prints = Dictionary(chunk, uniquingKeysWith: { first, _ in first })
+                    await self?.apply(generation, results: results, failed: failed, fingerprints: prints)
+                }
+                spotlightTask?.cancel()
+                await self?.finish(generation)
+            } onCancel: {
+                spotlightTask?.cancel()
+            }
         }
     }
 
@@ -269,6 +301,7 @@ final class MediaCatalog: ObservableObject {
             // Never show an old entry for a file that is being read again.
             if entries.removeValue(forKey: url) != nil { removed = true }
             fingerprints.removeValue(forKey: url)
+            provisionalURLs.remove(url)
         }
         var unread = unreadable.subtracting(stale)
         unread.formUnion(missing)
@@ -279,14 +312,30 @@ final class MediaCatalog: ObservableObject {
         if stale.isEmpty { onFinish?() }
     }
 
+    private func applyProvisional(_ generation: Int, results: [URL: MediaMetadata]) {
+        guard generation == self.generation else { return }
+        var added = false
+        for (url, metadata) in results where listed.contains(url) && entries[url] == nil && fingerprints[url] == nil {
+            entries[url] = metadata
+            provisionalURLs.insert(url)
+            added = true
+        }
+        if added { changed(force: true) }
+    }
+
     private func apply(_ generation: Int, results: [URL: MediaMetadata], failed: [URL],
                        fingerprints prints: [URL: UnifyFileFingerprint]) {
         guard generation == self.generation else { return }
         for (url, metadata) in results {
+            provisionalURLs.remove(url)
             entries[url] = metadata
             fingerprints[url] = prints[url]
         }
-        for url in failed { fingerprints[url] = prints[url] }
+        for url in failed {
+            provisionalURLs.remove(url)
+            entries.removeValue(forKey: url)
+            fingerprints[url] = prints[url]
+        }
         if !failed.isEmpty { unreadable.formUnion(failed) }
         if case .reading(let done, let total) = phase {
             phase = .reading(done: min(total, done + results.count + failed.count), total: total)
@@ -376,6 +425,7 @@ final class MediaCatalog: ObservableObject {
         visibleFailed.formUnion(result.requested.filter { result.results[$0] == nil })
         var added = false
         for (url, metadata) in result.results where listed.contains(url) && entries[url] == nil {
+            provisionalURLs.remove(url)
             entries[url] = metadata
             fingerprints[url] = result.fingerprints[url]
             added = true
@@ -420,10 +470,22 @@ private struct MediaBadgeRead: Sendable {
 }
 
 extension Workspace {
+    /// True when the open library contains at least two non-Matroska videos that could form clip-version stacks.
+    var hasVersionableVideoPair: Bool {
+        var count = 0
+        for url in media where MediaFormats.isVideo(url) && !MediaFormats.isMatroska(url) {
+            count += 1
+            if count >= 2 { return true }
+        }
+        return false
+    }
+
     /// Search needs the catalog too once any place name is saved, because it also matches saved place names.
+    /// Multi-video folders always read metadata so clip-version stacks stay discoverable even when displayed flat.
     var mediaCatalogNeeded: Bool {
         mediaSort.needsCatalog || mediaGroup != .none || !mediaFilter.isEmpty
             || (!mediaSearch.isEmpty && !placeNames.savedNames.isEmpty)
+            || hasVersionableVideoPair
     }
 
     /// Called when the media list, examples, sort, group or filter change.
@@ -432,7 +494,10 @@ extension Workspace {
             mediaCatalog.onChange = { [weak self] in self?.mediaCatalogChanged() }
         }
         if mediaCatalog.onFinish == nil {
-            mediaCatalog.onFinish = { [weak self] in self?.resolvePlaceNamesIfNeeded() }
+            mediaCatalog.onFinish = { [weak self] in
+                self?.resolvePlaceNamesIfNeeded()
+                self?.versions.catalogFinished()
+            }
         }
         // Reopening a folder also retries place-name lookups that failed or ran offline this session.
         if retryFailed {
@@ -441,10 +506,11 @@ extension Workspace {
         }
         var seen = Set<URL>()
         let files = (media + examples).filter { seen.insert($0).inserted }
-        mediaCatalog.refresh(files, needed: mediaCatalogNeeded, retryFailed: retryFailed)
+        mediaCatalog.refresh(files, needed: mediaCatalogNeeded, retryFailed: retryFailed, folder: currentFolder)
     }
 
     private func mediaCatalogChanged() {
+        versions.catalogChanged()
         invalidateMediaLists()
         objectWillChange.send()
         if grade.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
@@ -477,6 +543,17 @@ extension Workspace {
     func catalogOrdered(_ urls: [URL]) -> [URL] {
         var items = mediaGroupingItems(urls)
         if let active = mediaFilter.filter { items = items.filter { active.matches($0) } }
+        if mediaFilter.flag == .duplicate || mediaFilter.flag == .accidental {
+            let category: MediaVersions.FlaggedCategory = mediaFilter.flag == .duplicate ? .duplicates : .accidental
+            let allowed = Set(MediaVersions.flaggedURLs(
+                in: items.map(\.url),
+                catalog: mediaCatalog.entries,
+                stacks: versions.stacks,
+                cullAnalyses: cull.analyses,
+                category: category
+            ).map(MediaVersions.normalizedPath))
+            items = items.filter { allowed.contains(MediaVersions.normalizedPath($0.url)) }
+        }
         if mediaGroup == .place {
             return MediaGrouping.placeGroups(items, sortedBy: mediaSort.order).flatMap { $0.items.map(\.url) }
         }
@@ -878,6 +955,9 @@ struct MediaFilterControls: View {
         LuttyPicker("Length", selection: $workspace.mediaFilter.length,
                     choices: MediaLengthFilter.allCases.map { .init($0, $0.rawValue) })
             .optionTooltip("Length", detail: "Each band includes its lower edge and stops just before its upper edge. Stills and files without a known duration don’t match.")
+        LuttyPicker("Flag", selection: $workspace.mediaFilter.flag,
+                    choices: MediaFlagFilter.allCases.map { .init($0, $0.rawValue) })
+            .optionTooltip("Flag", detail: "Filter to sub-second clips, version duplicates, or blurry/utility shots.")
         HStack(spacing: 4) {
             Toggle("Has audio", isOn: $workspace.mediaFilter.hasAudio)
             Toggle("HDR", isOn: $workspace.mediaFilter.hdr)
@@ -899,17 +979,30 @@ struct MediaFilterControls: View {
 /// wording says matches may yet appear.
 struct MediaFilterEmptyStatus: View {
     @ObservedObject var catalog: MediaCatalog
+    @ObservedObject var cull: CullController
+    var flagFilter: MediaFlagFilter = .any
 
     var body: some View {
         let reading: Bool = {
             if case .reading = catalog.phase { return true }
             return false
         }()
-        Text(reading ? "No matching items yet." : "No matching items.")
+        if flagFilter == .accidental && cull.progress.running {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Analyzing for accidental/blurry clips…")
+                    .foregroundStyle(.secondary)
+            }
             .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel(reading ? "No matching items yet. Items appear as capture info is read."
-                                : "No matching items.")
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Analyzing for accidental or blurry clips. Matching items appear as analysis finishes.")
+        } else {
+            Text(reading ? "No matching items yet." : "No matching items.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(reading ? "No matching items yet. Items appear as capture info is read."
+                                    : "No matching items.")
+        }
     }
 }
 

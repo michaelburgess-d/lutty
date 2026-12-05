@@ -141,6 +141,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case recordTab, startRecording, recordCaptureTab, recordCompositeTab, recordStreamTab
     /// Shot Match (plan 31): open the Match reference picker in Styles, and show or hide the viewer's reference comparison.
     case matchToReference, toggleMatchReference
+    /// Plan 53 / 94: preview the selected file's unmodified original in Quick Look (`⌘Y`).
+    case quickLookOriginal
 
     public var id: Self { self }
 
@@ -167,7 +169,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
              .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector,
              .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
-             .previousInGroup, .nextInGroup:
+             .previousInGroup, .nextInGroup, .quickLookOriginal:
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized:
@@ -318,20 +320,21 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .recordStreamTab: "Show Stream"
         case .matchToReference: "Match to Reference"
         case .toggleMatchReference: "Toggle Match Reference View"
+        case .quickLookOriginal: "Quick Look Original"
         }
     }
 
     public var scope: ShortcutScope {
         switch self {
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
-             .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+             .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             .media
-        case .selectVisible, .clearSelection:
+        case .selectVisible, .clearSelection, .toggleGroupStacks:
             .browser
         case .markPick, .markReject, .clearMark, .zoomFit, .zoomActual, .toggleZoom, .compareCreative,
              .compareNormalized, .quickExport, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .enhance,
-             .matchToReference, .toggleMatchReference:
+             .matchToReference, .toggleMatchReference, .quickLookOriginal:
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
@@ -465,6 +468,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .recordStreamTab: [.init("3", .control)]
         case .matchToReference: [.init("m", .option)]
         case .toggleMatchReference: [.init("v", .option)]
+        case .quickLookOriginal: [.init("y", .command)]
         default: []
         }
     }
@@ -517,7 +521,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
                        .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
                        .previousInGroup, .nextInGroup,
-                       .matchToReference, .toggleMatchReference]
+                       .matchToReference, .toggleMatchReference, .quickLookOriginal]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)
@@ -525,7 +529,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         }
         // The shared tray expanded these shortcuts to every page. Keep an existing page-specific
         // binding when both actions had been assigned the same chord on separate pages.
-        for action in [ShortcutAction.selectVisible, .clearSelection] {
+        for action in [ShortcutAction.selectVisible, .clearSelection, .toggleGroupStacks] {
             if let chord = overrides[action.rawValue]?.chord,
                conflicts(for: chord, assigning: action).contains(where: { $0.scope.newlyOverlapsBrowser }) {
                 set(nil, for: action)
