@@ -16,7 +16,7 @@ final class WorkflowStore {
     private let defaults: UserDefaults
     private var saved: Saved
     private var marksTable: MediaMarkTable
-    /// Invoked when live marks change via `applyMarks(_:)` or `mark(_:urls:)` so the library persists them.
+    /// Invoked when live marks change via `applyMarks(_:)` so the library persists them.
     var onMarksChanged: (([String: MediaMark]?) -> Void)?
     let recoveryMessage: String?
     /// The one library filter's mark (`Workspace.libraryFilter`). Session-only, like search and kind.
@@ -40,7 +40,9 @@ final class WorkflowStore {
                     throw LuttyError.message("A saved recipe requires a newer version of Lutty.")
                 }
                 saved = decoded
-                marksTable = decoded.marksMigrated == true ? MediaMarkTable() : MediaMarkTable(decoded.marks)
+                // Live marks stay empty until `loadLibraryMarks()` loads `LibrarySnapshot.marks` and runs
+                // one-time legacy migration from `legacyMarksForMigration`.
+                marksTable = MediaMarkTable()
             } else {
                 saved = Saved()
                 marksTable = MediaMarkTable()
@@ -96,7 +98,9 @@ final class WorkflowStore {
         return urls.filter { mark(for: $0) == filter }
     }
 
-    /// Applies each mark in `changes` and returns the previous mark for every URL whose mark changed.
+    /// Single live write entry point for marks, driven by `WorkspaceMarks` undo/redo
+    /// (`applyMarkChanges` / `applyHistoryMarks`). Applies each mark in `changes` and returns the
+    /// previous mark for every URL whose mark changed.
     @discardableResult
     func applyMarks(_ changes: [URL: MediaMark]) -> [URL: MediaMark] {
         let previous = marksTable.applyMarks(changes)
@@ -104,11 +108,6 @@ final class WorkflowStore {
         markRevision += 1
         onMarksChanged?(marksTable.persistedMarks)
         return previous
-    }
-
-    func mark(_ mark: MediaMark, urls: Set<URL>) {
-        guard !urls.isEmpty else { return }
-        _ = applyMarks(Dictionary(uniqueKeysWithValues: urls.map { ($0, mark) }))
     }
 
     /// Replaces the live observable mark projection from `LibrarySnapshot.marks` without triggering a write.

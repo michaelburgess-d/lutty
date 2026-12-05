@@ -12,9 +12,11 @@ import Vision
 /// storage and bounded concurrency.
 public actor CullAnalyzer {
     public static let featureID = "media.cull"
+    public static let featurePrintFeatureID = "media.feature-print"
     public static let analysisLongEdge = 1024
     public static let minimumEmbeddedLongEdge = 640
     public static let videoSamplePositions: [Double] = [0.10, 0.30, 0.50, 0.70, 0.90]
+    private static let cacheWriteBatchSize = 32
 
     private let cache: AnalysisCache?
     private let maxConcurrency: Int
@@ -57,16 +59,27 @@ public actor CullAnalyzer {
         try Task.checkCancellation()
         let fingerprint = SourceFingerprint(standardized)
         let key = fingerprint.flatMap { Self.cacheKey(for: $0, inputProfile: resolvedInput) }
+        let featurePrintKey = fingerprint.flatMap { Self.featurePrintCacheKey(for: $0, inputProfile: resolvedInput) }
 
         let generation: String?
-        if !force, let cache, let key, let snapshot = try? cache.get([key]) {
-            generation = snapshot.generation
-            if let data = snapshot.hits[key],
-               SourceFingerprint(standardized) == fingerprint,
-               let cached = try? JSONDecoder().decode(CullAnalysis.self, from: data),
-               cached.version == CullAnalysis.currentVersion,
-               !cached.analysisFailed {
-                return cached
+        if !force, let cache, let key {
+            var fetchKeys = [key]
+            if let featurePrintKey { fetchKeys.append(featurePrintKey) }
+            if let snapshot = try? cache.get(fetchKeys) {
+                generation = snapshot.generation
+                if let data = snapshot.hits[key],
+                   let cached = try? JSONDecoder().decode(CullAnalysis.self, from: data),
+                   cached.version == CullAnalysis.currentVersion,
+                   !cached.analysisFailed {
+                    if cached.featurePrintData != nil {
+                        return cached
+                    }
+                    if let featurePrintKey, let fpData = snapshot.hits[featurePrintKey] {
+                        return cached.withFeaturePrintData(fpData)
+                    }
+                }
+            } else {
+                generation = try? cache.generation()
             }
         } else {
             generation = try? cache?.generation()
@@ -82,16 +95,28 @@ public actor CullAnalyzer {
 
         if !analysis.analysisFailed,
            let cache, let key, let generation,
-           SourceFingerprint(standardized) == fingerprint,
-           let payload = try? JSONEncoder().encode(analysis) {
-            try? cache.put(payload, for: key, generation: generation)
+           SourceFingerprint(standardized) == fingerprint {
+            let encoder = JSONEncoder()
+            var entries: [(key: AnalysisCacheKey, payload: Data)] = []
+            if let featurePrintKey, let fpData = analysis.featurePrintData {
+                if let payload = try? encoder.encode(analysis.withFeaturePrintData(nil)) {
+                    entries.append((key, payload))
+                    entries.append((featurePrintKey, fpData))
+                }
+            } else if let payload = try? encoder.encode(analysis) {
+                entries.append((key, payload))
+            }
+            if !entries.isEmpty {
+                try? cache.put(entries, generation: generation)
+            }
         }
         return analysis
     }
 
     /// Analyzes a batch of media URLs with bounded concurrency (default max 2 workers).
     ///
-    /// Cache hits are resolved in one batched SQLite transaction before launching workers.
+    /// Cache hits are resolved in one lock-free SQLite read transaction before launching workers,
+    /// and completed misses are persisted in 32-entry chunks via `AnalysisCache.put(_:generation:)`.
     /// Per-item failures yield `CullAnalysis.failed(...)` and never stall the remaining items.
     public func analyzeBatch(
         _ urls: [URL],
@@ -116,7 +141,12 @@ public actor CullAnalyzer {
         }
 
         // Pre-compute fingerprints and cache keys once.
-        var lookups: [URL: (fingerprint: SourceFingerprint, key: AnalysisCacheKey)] = [:]
+        typealias CacheLookup = (
+            fingerprint: SourceFingerprint,
+            key: AnalysisCacheKey,
+            featurePrintKey: AnalysisCacheKey?
+        )
+        var lookups: [URL: CacheLookup] = [:]
         if cache != nil {
             for url in urls {
                 try Task.checkCancellation()
@@ -124,28 +154,47 @@ public actor CullAnalyzer {
                 let profile = resolvedInputs[url] ?? .display
                 if let fp = SourceFingerprint(standardized),
                    let key = Self.cacheKey(for: fp, inputProfile: profile) {
-                    lookups[url] = (fp, key)
+                    let fpKey = Self.featurePrintCacheKey(for: fp, inputProfile: profile)
+                    lookups[url] = (fp, key, fpKey)
                 }
             }
         }
 
         let generation: String?
         var completed = 0
-        if !force, let cache, !lookups.isEmpty,
-           let snapshot = try? cache.get(lookups.values.map(\.key)) {
-            generation = snapshot.generation
-            let decoder = JSONDecoder()
-            for url in urls {
-                try Task.checkCancellation()
-                guard let lookup = lookups[url],
-                      let data = snapshot.hits[lookup.key],
-                      SourceFingerprint(url.standardizedFileURL) == lookup.fingerprint,
-                      let decoded = try? decoder.decode(CullAnalysis.self, from: data),
-                      decoded.version == CullAnalysis.currentVersion,
-                      !decoded.analysisFailed else { continue }
-                results[url] = decoded
-                completed += 1
-                onProgress?(completed, total, url, decoded)
+        if !force, let cache, !lookups.isEmpty {
+            var keysToFetch: [AnalysisCacheKey] = []
+            keysToFetch.reserveCapacity(lookups.count * 2)
+            for lookup in lookups.values {
+                keysToFetch.append(lookup.key)
+                if let fpKey = lookup.featurePrintKey {
+                    keysToFetch.append(fpKey)
+                }
+            }
+            if let snapshot = try? cache.get(keysToFetch) {
+                generation = snapshot.generation
+                let decoder = JSONDecoder()
+                for url in urls {
+                    try Task.checkCancellation()
+                    guard let lookup = lookups[url],
+                          let data = snapshot.hits[lookup.key],
+                          let decoded = try? decoder.decode(CullAnalysis.self, from: data),
+                          decoded.version == CullAnalysis.currentVersion,
+                          !decoded.analysisFailed else { continue }
+                    let hydrated: CullAnalysis
+                    if decoded.featurePrintData != nil {
+                        hydrated = decoded
+                    } else if let fpKey = lookup.featurePrintKey, let fpData = snapshot.hits[fpKey] {
+                        hydrated = decoded.withFeaturePrintData(fpData)
+                    } else {
+                        continue
+                    }
+                    results[url] = hydrated
+                    completed += 1
+                    onProgress?(completed, total, url, hydrated)
+                }
+            } else {
+                generation = try? cache.generation()
             }
         } else {
             generation = try? cache?.generation()
@@ -161,12 +210,13 @@ public actor CullAnalyzer {
 
         try await withThrowingTaskGroup(of: (URL, CullAnalysis).self) { group in
             var nextIndex = 0
+            var pendingWrites: [PendingCacheWrite] = []
+            pendingWrites.reserveCapacity(Self.cacheWriteBatchSize)
 
             func enqueueNext() {
                 guard nextIndex < misses.count else { return }
                 let target = misses[nextIndex]
                 nextIndex += 1
-                let lookup = lookups[target]
                 let resolvedInput = resolvedInputs[target] ?? .display
                 group.addTask {
                     try Task.checkCancellation()
@@ -176,12 +226,6 @@ public actor CullAnalyzer {
                         engine: engineHandle
                     )
                     try Task.checkCancellation()
-                    if !analysis.analysisFailed,
-                       let cacheHandle, let lookup, let cacheGeneration,
-                       SourceFingerprint(target.standardizedFileURL) == lookup.fingerprint,
-                       let payload = try? JSONEncoder().encode(analysis) {
-                        try? cacheHandle.put(payload, for: lookup.key, generation: cacheGeneration)
-                    }
                     return (target, analysis)
                 }
             }
@@ -195,11 +239,67 @@ public actor CullAnalyzer {
                 results[url] = analysis
                 completed += 1
                 onProgress?(completed, total, url, analysis)
+                if !analysis.analysisFailed,
+                   let lookup = lookups[url],
+                   let cacheHandle,
+                   let cacheGeneration {
+                    pendingWrites.append(PendingCacheWrite(
+                        url: url,
+                        fingerprint: lookup.fingerprint,
+                        key: lookup.key,
+                        featurePrintKey: lookup.featurePrintKey,
+                        analysis: analysis
+                    ))
+                    if pendingWrites.count >= Self.cacheWriteBatchSize {
+                        Self.flushBatchWrites(pendingWrites, to: cacheHandle, generation: cacheGeneration)
+                        pendingWrites.removeAll(keepingCapacity: true)
+                    }
+                }
                 enqueueNext()
+            }
+
+            if !pendingWrites.isEmpty, let cacheHandle, let cacheGeneration {
+                Self.flushBatchWrites(pendingWrites, to: cacheHandle, generation: cacheGeneration)
             }
         }
 
         return results
+    }
+
+    private struct PendingCacheWrite: Sendable {
+        let url: URL
+        let fingerprint: SourceFingerprint
+        let key: AnalysisCacheKey
+        let featurePrintKey: AnalysisCacheKey?
+        let analysis: CullAnalysis
+    }
+
+    private static func flushBatchWrites(
+        _ batch: [PendingCacheWrite],
+        to cache: AnalysisCache,
+        generation: String
+    ) {
+        guard !batch.isEmpty, !Task.isCancelled else { return }
+        let encoder = JSONEncoder()
+        var entries: [(key: AnalysisCacheKey, payload: Data)] = []
+        entries.reserveCapacity(batch.count * 2)
+        for item in batch {
+            guard !Task.isCancelled,
+                  SourceFingerprint(item.url.standardizedFileURL) == item.fingerprint else {
+                continue
+            }
+            if let fpKey = item.featurePrintKey, let fpData = item.analysis.featurePrintData {
+                guard let cullPayload = try? encoder.encode(item.analysis.withFeaturePrintData(nil)) else {
+                    continue
+                }
+                entries.append((item.key, cullPayload))
+                entries.append((fpKey, fpData))
+            } else if let cullPayload = try? encoder.encode(item.analysis) {
+                entries.append((item.key, cullPayload))
+            }
+        }
+        guard !entries.isEmpty else { return }
+        try? cache.put(entries, generation: generation)
     }
 
     /// Maximum side length (in native pixels) decoded by `nativeROISharpness` for bounded 1:1 burst tie-breaks.
@@ -396,10 +496,24 @@ public actor CullAnalyzer {
         let scoringSchemaVersion: Int
     }
 
+    private struct FeaturePrintCacheParameters: Encodable {
+        let longEdge: Int
+        let minimumEmbeddedLongEdge: Int
+        let videoSamplePositions: [Double]
+        let inputProfile: String
+        let featurePrintRevision: Int
+        let format: String
+    }
+
     private static let modelVersion: String = {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let aes = CullScoring.isAestheticsAvailable ? 1 : 0
         return "macOS-\(os.majorVersion).\(os.minorVersion)-fp2-fr3-fcq3-fl3-aes\(aes)"
+    }()
+
+    private static let featurePrintModelVersion: String = {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "macOS-\(os.majorVersion).\(os.minorVersion)-fp2"
     }()
 
     package static func cacheKey(
@@ -425,6 +539,29 @@ public actor CullAnalyzer {
             modelVersion: modelVersion,
             parameters: params,
             schemaVersion: CullAnalysis.currentVersion
+        )
+    }
+
+    /// Shared `media.feature-print` cache key storing raw `"LFP1"` `Float32` embeddings reusable across features.
+    package static func featurePrintCacheKey(
+        for fingerprint: SourceFingerprint,
+        inputProfile: InputProfile = .display
+    ) -> AnalysisCacheKey? {
+        let params = FeaturePrintCacheParameters(
+            longEdge: analysisLongEdge,
+            minimumEmbeddedLongEdge: minimumEmbeddedLongEdge,
+            videoSamplePositions: videoSamplePositions,
+            inputProfile: inputProfile.rawValue,
+            featurePrintRevision: VNGenerateImageFeaturePrintRequestRevision2,
+            format: "LFP1"
+        )
+        return try? AnalysisCacheKey(
+            source: fingerprint,
+            featureID: featurePrintFeatureID,
+            modelID: "apple-vision-feature-print",
+            modelVersion: featurePrintModelVersion,
+            parameters: params,
+            schemaVersion: 1
         )
     }
 
@@ -464,10 +601,8 @@ public actor CullAnalyzer {
     }
 
     private static func resolveCaptureDate(for url: URL) async -> Date? {
-        if let metadata = try? await MediaMetadataReader.read(url), let date = metadata.captureDate {
-            return date
-        }
-        return try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        guard let metadata = try? await MediaMetadataReader.read(url) else { return nil }
+        return metadata.captureDate
     }
 
     // MARK: - Still Decoding
@@ -773,10 +908,7 @@ public actor CullAnalyzer {
 
         var featurePrintData: Data?
         if let observation = featurePrintRequest.results?.first as? VNFeaturePrintObservation {
-            featurePrintData = try? NSKeyedArchiver.archivedData(
-                withRootObject: observation,
-                requiringSecureCoding: true
-            )
+            featurePrintData = CullGrouper.encodeFeaturePrint(observation: observation)
         }
 
         // Run macOS 15+ aesthetics in its own perform call so any failure falls back
@@ -1731,6 +1863,34 @@ public actor CullAnalyzer {
             smoothedLaplacianMeanSq: Float(lapSqSum / n),
             smoothedGradientMeanSq: Float(gradSqSum / n),
             noiseSigma: noiseSigma
+        )
+    }
+}
+
+package extension CullAnalysis {
+    func withFeaturePrintData(_ data: Data?) -> CullAnalysis {
+        CullAnalysis(
+            version: version,
+            aestheticsScore: aestheticsScore,
+            isUtility: isUtility,
+            sharpnessScore: sharpnessScore,
+            faceSharpnessScore: faceSharpnessScore,
+            isBlurry: isBlurry,
+            clippedHighlights: clippedHighlights,
+            crushedShadows: crushedShadows,
+            meanLuminance: meanLuminance,
+            isOverexposed: isOverexposed,
+            isUnderexposed: isUnderexposed,
+            faces: faces,
+            compositeScore: compositeScore,
+            featurePrintData: data,
+            captureDate: captureDate,
+            analysisFailed: analysisFailed,
+            failureReason: failureReason,
+            anyChannelClippedHighlights: anyChannelClippedHighlights,
+            achromaticClippedHighlights: achromaticClippedHighlights,
+            faceMedianLuminance: faceMedianLuminance,
+            faceClippedHighlights: faceClippedHighlights
         )
     }
 }

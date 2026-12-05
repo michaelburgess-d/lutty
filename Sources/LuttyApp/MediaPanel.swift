@@ -393,7 +393,7 @@ private struct MediaTile: View {
                 Button(selected ? "Deselect" : "Select") { workspace.toggleSelection(url, extends: false) }
                 Divider()
             }
-            MediaMarkMenu(current: mark) { workspace.markMedia($0, urls: [url]) }
+            MediaMarkMenu(current: mark, enabled: workspace.libraryMarksLoaded) { workspace.markMedia($0, urls: [url]) }
             CullGroupMenu(workspace: workspace, cull: workspace.cull, url: url)
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url,

@@ -27,7 +27,7 @@ extension Workspace {
 
     /// Marks the selection on Batch; on Media, the selection when the current file is in it, or the current file.
     func markCurrent(_ mark: MediaMark) {
-        guard page == .media || page == .batch else { return }
+        guard libraryMarksLoaded, page == .media || page == .batch else { return }
         let targets = markTargets
         guard !targets.isEmpty else { return }
         let changedCount = targets.count { workflow.mark(for: $0) != mark }
@@ -113,6 +113,7 @@ extension Workspace {
 
 struct MediaMarkMenu: View {
     let current: MediaMark
+    var enabled: Bool = true
     let apply: (MediaMark) -> Void
 
     var body: some View {
@@ -122,7 +123,7 @@ struct MediaMarkMenu: View {
             } label: {
                 Label(mark.title, systemImage: mark.icon)
             }
-            .disabled(mark == current)
+            .disabled(!enabled || mark == current)
         }
     }
 }
@@ -138,9 +139,9 @@ struct CullGroupMenu: View {
         if let group = cull.group(for: url) {
             Divider()
             Button("Pick Best in Group", systemImage: "star") { workspace.cullPickBest(inGroupOf: url) }
-                .disabled(workspace.workflow.mark(for: group.bestURL) == .pick)
+                .disabled(!workspace.libraryMarksLoaded || workspace.workflow.mark(for: group.bestURL) == .pick)
             Button("Reject Others in Group", systemImage: "xmark.circle") { workspace.cullRejectOthers(keeping: url) }
-                .disabled(group.members.allSatisfy { $0 == url || workspace.workflow.mark(for: $0) == .reject })
+                .disabled(!workspace.libraryMarksLoaded || group.members.allSatisfy { $0 == url || workspace.workflow.mark(for: $0) == .reject })
         }
     }
 }

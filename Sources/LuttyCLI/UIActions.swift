@@ -723,33 +723,47 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         cullExpandedGroups = cullExpandedGroups.intersection(keys)
     }
 
-    /// Reads already-cached `media.cull` entries from `AnalysisCache.shared` without running Vision.
+    /// Reads already-cached `media.cull` and `media.feature-print` entries from `AnalysisCache.shared` without running Vision.
     private static func loadCachedCullAnalyses(
         for urls: [URL],
         state: WorkspaceState
     ) async -> [URL: CullAnalysis] {
         guard let cache = AnalysisCache.shared, !urls.isEmpty else { return [:] }
         state.seedCameraLogTags()
-        var lookups: [(url: URL, fingerprint: SourceFingerprint, key: AnalysisCacheKey)] = []
+        var lookups: [(url: URL, key: AnalysisCacheKey, featurePrintKey: AnalysisCacheKey?)] = []
         lookups.reserveCapacity(urls.count)
         for url in urls {
             let inherited = CullCommands.explicitInputProfile(for: url, in: state)
             let resolvedInput = await CullAnalyzer.resolvedInputProfile(for: url, inherited: inherited)
             if let fp = SourceFingerprint(url),
                let key = CullAnalyzer.cacheKey(for: fp, inputProfile: resolvedInput) {
-                lookups.append((url, fp, key))
+                let fpKey = CullAnalyzer.featurePrintCacheKey(for: fp, inputProfile: resolvedInput)
+                lookups.append((url, key, fpKey))
             }
         }
-        guard !lookups.isEmpty, let snapshot = try? cache.get(lookups.map(\.key)) else { return [:] }
+        var keysToFetch: [AnalysisCacheKey] = []
+        keysToFetch.reserveCapacity(lookups.count * 2)
+        for entry in lookups {
+            keysToFetch.append(entry.key)
+            if let fpKey = entry.featurePrintKey {
+                keysToFetch.append(fpKey)
+            }
+        }
+        guard !keysToFetch.isEmpty, let snapshot = try? cache.get(keysToFetch, touchLRU: false) else { return [:] }
         let decoder = JSONDecoder()
         var results: [URL: CullAnalysis] = [:]
         for entry in lookups {
             guard let data = snapshot.hits[entry.key],
-                  SourceFingerprint(entry.url) == entry.fingerprint,
                   let decoded = try? decoder.decode(CullAnalysis.self, from: data),
                   decoded.version == CullAnalysis.currentVersion,
                   !decoded.analysisFailed else { continue }
-            results[entry.url] = decoded
+            if decoded.featurePrintData == nil,
+               let fpKey = entry.featurePrintKey,
+               let fpData = snapshot.hits[fpKey] {
+                results[entry.url] = decoded.withFeaturePrintData(fpData)
+            } else {
+                results[entry.url] = decoded
+            }
         }
         return results
     }

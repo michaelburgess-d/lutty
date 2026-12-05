@@ -1182,13 +1182,272 @@ struct BatchCullingTests {
         #expect(goodFirst.featurePrintData != nil)
         #expect(corruptFirst.analysisFailed)
 
-        // Only valid non-failed analyses are stored in AnalysisCache
-        let stats = try workspace.cache.stats(feature: CullAnalyzer.featureID)
-        #expect(stats.entries == 1)
+        // Only valid non-failed analyses are stored in AnalysisCache (split across media.cull + media.feature-print)
+        let cullStats = try workspace.cache.stats(feature: CullAnalyzer.featureID)
+        let fpStats = try workspace.cache.stats(feature: CullAnalyzer.featurePrintFeatureID)
+        #expect(cullStats.entries == 1)
+        #expect(fpStats.entries == 1)
 
-        // Second call loads identical result from cache
+        // Verify raw LFP1 feature-print header and that media.cull JSON does not duplicate the blob inline.
+        let goodFP = try #require(SourceFingerprint(goodURL))
+        let cullKey = try #require(CullAnalyzer.cacheKey(for: goodFP, inputProfile: .display))
+        let fpKey = try #require(CullAnalyzer.featurePrintCacheKey(for: goodFP, inputProfile: .display))
+        let rawSnap = try workspace.cache.get([cullKey, fpKey], touchLRU: false)
+        let storedCullJSON = try #require(rawSnap.hits[cullKey])
+        let storedCullDecoded = try JSONDecoder().decode(CullAnalysis.self, from: storedCullJSON)
+        #expect(storedCullDecoded.featurePrintData == nil)
+        let storedFPBytes = try #require(rawSnap.hits[fpKey])
+        #expect(Array(storedFPBytes.prefix(4)) == CullGrouper.rawFeaturePrintMagic)
+        #expect(storedFPBytes == goodFirst.featurePrintData)
+
+        // Second call loads identical hydrated result from cache
         let goodCached = try await analyzer.analyze(goodURL, force: false)
         #expect(goodCached == goodFirst)
+        #expect(goodCached.featurePrintData == storedFPBytes)
+    }
+
+    // MARK: - Stage 4: Raw LFP1 Feature Prints, Accelerate sgemm & Undated Clustering (Imaging #9)
+
+    private static func makeDistinctPatternImage(seed: Int, width: Int = 64, height: Int = 64, brightnessShift: CGFloat = 0) -> CGImage {
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: sRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        func clamp(_ v: CGFloat) -> CGFloat { min(1, max(0, v + brightnessShift)) }
+        let hue = CGFloat((seed * 53) % 360) / 360.0
+        let bgR = clamp(0.25 + 0.55 * abs(sin(hue * .pi * 2)))
+        let bgG = clamp(0.25 + 0.55 * abs(sin((hue + 0.33) * .pi * 2)))
+        let bgB = clamp(0.25 + 0.55 * abs(sin((hue + 0.66) * .pi * 2)))
+        ctx.setFillColor(red: bgR, green: bgG, blue: bgB, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        let fgR = clamp(1.0 - bgR * 0.7)
+        let fgG = clamp(1.0 - bgG * 0.7)
+        let fgB = clamp(1.0 - bgB * 0.7)
+        ctx.setFillColor(red: fgR, green: fgG, blue: fgB, alpha: 1)
+
+        switch seed % 6 {
+        case 0:
+            for x in stride(from: 4, to: width, by: 12) {
+                ctx.fill(CGRect(x: x, y: 4, width: 6, height: height - 8))
+            }
+        case 1:
+            for y in stride(from: 4, to: height, by: 12) {
+                ctx.fill(CGRect(x: 4, y: y, width: width - 8, height: 6))
+            }
+        case 2:
+            ctx.fillEllipse(in: CGRect(x: width / 6, y: height / 6, width: width * 2 / 3, height: height * 2 / 3))
+        case 3:
+            ctx.fill(CGRect(x: 0, y: 0, width: width / 2, height: height / 2))
+            ctx.fill(CGRect(x: width / 2, y: height / 2, width: width / 2, height: height / 2))
+        case 4:
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: width / 2, y: 6))
+            ctx.addLine(to: CGPoint(x: width - 6, y: height - 6))
+            ctx.addLine(to: CGPoint(x: 6, y: height - 6))
+            ctx.closePath()
+            ctx.fillPath()
+        default:
+            for row in 0..<4 {
+                for col in 0..<4 where (row + col + seed) % 2 == 0 {
+                    ctx.fill(CGRect(x: col * (width / 4) + 2, y: row * (height / 4) + 2, width: width / 4 - 4, height: height / 4 - 4))
+                }
+            }
+        }
+        return ctx.makeImage()!
+    }
+
+    @Test func sgemmFeaturePrintDistancesMatchVisionRev2WithinTolerance() throws {
+        let images = [
+            Self.makeDistinctPatternImage(seed: 0, width: 128, height: 128),
+            Self.makeDistinctPatternImage(seed: 0, width: 128, height: 128), // identical duplicate
+            Self.makeDistinctPatternImage(seed: 0, width: 128, height: 128, brightnessShift: 0.03),
+            Self.makeDistinctPatternImage(seed: 1, width: 128, height: 128),
+            Self.makeDistinctPatternImage(seed: 2, width: 128, height: 128),
+            Self.makeDistinctPatternImage(seed: 3, width: 128, height: 128),
+        ]
+
+        var observations: [VNFeaturePrintObservation] = []
+        var vectors: [[Float]] = []
+        var lfpPayloads: [Data] = []
+        var legacyPayloads: [Data] = []
+
+        for image in images {
+            let req = VNGenerateImageFeaturePrintRequest()
+            req.revision = VNGenerateImageFeaturePrintRequestRevision2
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([req])
+            let obs = try #require(req.results?.first as? VNFeaturePrintObservation)
+            #expect(obs.elementType == .float)
+            #expect(obs.elementCount == 768)
+            observations.append(obs)
+
+            let lfp = try #require(CullGrouper.encodeFeaturePrint(observation: obs))
+            #expect(Array(lfp.prefix(4)) == CullGrouper.rawFeaturePrintMagic)
+            #expect(lfp.count == 8 + 768 * MemoryLayout<Float>.stride)
+            lfpPayloads.append(lfp)
+
+            let vec = try #require(CullGrouper.decodeFeaturePrintVector(lfp))
+            #expect(vec.count == 768)
+            vectors.append(vec)
+
+            let legacy = try NSKeyedArchiver.archivedData(withRootObject: obs, requiringSecureCoding: true)
+            legacyPayloads.append(legacy)
+        }
+
+        let n = vectors.count
+        let sgemmMatrix = CullGrouper.sgemmPairwiseDistances(vectors: vectors)
+        #expect(sgemmMatrix.count == n * n)
+
+        var maxErr: Float = 0
+        for i in 0..<n {
+            for j in (i + 1)..<n {
+                var visionDist: Float = 0
+                try observations[i].computeDistance(&visionDist, to: observations[j])
+                let sgemmDist = sgemmMatrix[i * n + j]
+                let err = abs(visionDist - sgemmDist)
+                maxErr = max(maxErr, err)
+                #expect(err < 1e-5)
+
+                // Verify direct LFP1 and mixed LFP1/legacy pairwise distance helpers match Vision too.
+                let directDist = try #require(CullGrouper.visionFeatureDistance(lfpPayloads[i], lfpPayloads[j]))
+                let mixedDist = try #require(CullGrouper.visionFeatureDistance(lfpPayloads[i], legacyPayloads[j]))
+                #expect(abs(visionDist - directDist) < 1e-5)
+                #expect(abs(visionDist - mixedDist) < 1e-5)
+            }
+        }
+        #expect(maxErr < 1e-5)
+    }
+
+    @Test func undatedPNGsWithIdenticalMtimeStayUndatedAndClusterBeyond32Positions() async throws {
+        let workspace = try TempWorkspace()
+        defer { workspace.cleanup() }
+
+        let fixedMtime = Date(timeIntervalSince1970: 1_700_000_000)
+        let total = 40
+        var urls: [URL] = []
+        urls.reserveCapacity(total)
+
+        for idx in 0..<total {
+            let url = workspace.directory.appendingPathComponent(String(format: "img_%03d.png", idx))
+            let image: CGImage
+            if idx == 0 {
+                image = Self.makeDistinctPatternImage(seed: 100, brightnessShift: 0.0)
+            } else if idx == 39 {
+                // Near-duplicate of img_000 placed 39 positions away (> maxDatedNeighborsPerSide = 32).
+                image = Self.makeDistinctPatternImage(seed: 100, brightnessShift: 0.02)
+            } else {
+                image = Self.makeDistinctPatternImage(seed: idx + 1)
+            }
+            try Self.writePNG(image, to: url)
+            try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: url.path)
+            urls.append(url)
+        }
+
+        let analyzer = CullAnalyzer(cache: workspace.cache, maxConcurrency: 4)
+        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+        #expect(analyses.count == total)
+
+        // None of the undated PNGs may inherit filesystem mtime as captureDate.
+        for url in urls {
+            let analysis = try #require(analyses[url])
+            #expect(!analysis.analysisFailed)
+            #expect(analysis.captureDate == nil)
+            #expect(analysis.featurePrintData != nil)
+        }
+
+        let groups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
+        let burstGroup = groups.first { $0.members.contains(urls[0]) && $0.members.contains(urls[39]) }
+        #expect(burstGroup != nil)
+    }
+
+    @Test func multiProbeLSHHandlesOver5000UndatedEmbeddingsDeterministically() {
+        let total = 5_020
+        let dim = 64
+        var state: UInt64 = 0x1234_5678_9ABC_DEF0
+        func nextUnitVector() -> [Float] {
+            var v = [Float](repeating: 0, count: dim)
+            var sumSq: Float = 0
+            for k in 0..<dim {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                z = z ^ (z >> 31)
+                let f = Float(Int64(bitPattern: z) >> 40) / Float(1 << 23)
+                v[k] = f
+                sumSq += f * f
+            }
+            let inv = 1.0 / sqrt(max(1e-12, sumSq))
+            for k in 0..<dim { v[k] *= inv }
+            return v
+        }
+
+        var urls: [URL] = []
+        urls.reserveCapacity(total)
+        var analyses: [URL: CullAnalysis] = [:]
+        analyses.reserveCapacity(total)
+
+        // Embed 4 3-frame bursts with wide ±1 EV luminance variation at far-apart indices.
+        var burstAnchors: [[Float]] = []
+        for _ in 0..<4 { burstAnchors.append(nextUnitVector()) }
+        var burstSlots: [Int: (burst: Int, frame: Int)] = [:]
+        for b in 0..<4 {
+            burstSlots[b] = (b, 0)
+            burstSlots[1_700 + b] = (b, 1)
+            burstSlots[3_400 + b] = (b, 2)
+        }
+
+        for idx in 0..<total {
+            let url = URL(fileURLWithPath: String(format: "/lsh/item_%05d.jpg", idx))
+            urls.append(url)
+            let vec: [Float]
+            let luma: Float
+            if let slot = burstSlots[idx] {
+                let noise = nextUnitVector()
+                var combined = [Float](repeating: 0, count: dim)
+                var sumSq: Float = 0
+                for k in 0..<dim {
+                    let val = burstAnchors[slot.burst][k] + 0.08 * noise[k]
+                    combined[k] = val
+                    sumSq += val * val
+                }
+                let inv = 1.0 / sqrt(max(1e-12, sumSq))
+                for k in 0..<dim { combined[k] *= inv }
+                vec = combined
+                luma = [0.20, 0.50, 0.80][slot.frame]
+            } else {
+                vec = nextUnitVector()
+                luma = 0.50
+            }
+            analyses[url] = CullAnalysis(
+                sharpnessScore: 0.8,
+                isBlurry: false,
+                clippedHighlights: 0,
+                crushedShadows: 0,
+                meanLuminance: luma,
+                isOverexposed: false,
+                isUnderexposed: false,
+                compositeScore: Float(idx % 10) / 10.0,
+                featurePrintData: CullGrouper.encodeFeaturePrint(floats: vec),
+                captureDate: nil
+            )
+        }
+
+        let groups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
+        for b in 0..<4 {
+            let expected: Set<URL> = [urls[b], urls[1_700 + b], urls[3_400 + b]]
+            let matched = groups.contains { Set($0.members) == expected }
+            #expect(matched)
+        }
+
+        // Deterministic across reversed input order.
+        let reversedGroups = CullGrouper.group(urls: Array(urls.reversed()), analyses: analyses, sensitivity: .normal)
+        #expect(reversedGroups == groups)
     }
 
     // MARK: - Canonical Video Decode & InputProfile Cache Key (Stage 3 / Imaging #7)

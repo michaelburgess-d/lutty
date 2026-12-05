@@ -115,9 +115,9 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
     public let faces: [CullFace]
     /// Composite cull score in `[0, 1]` (UI displays `0.0–10.0`).
     public let compositeScore: Float
-    /// Archived `VNFeaturePrintObservation` (Revision 2) for burst clustering.
+    /// Raw Float32 feature-print payload (`"LFP1"`) or legacy archived `VNFeaturePrintObservation` (Revision 2) for burst clustering.
     public let featurePrintData: Data?
-    /// Capture timestamp (EXIF / QuickTime creation date, falling back to file modification date).
+    /// Capture timestamp from embedded EXIF or QuickTime metadata, or `nil` when absent (no filesystem `mtime` fallback).
     public let captureDate: Date?
     /// True when decoding or analysis failed for this item so batch runs never stall.
     public let analysisFailed: Bool

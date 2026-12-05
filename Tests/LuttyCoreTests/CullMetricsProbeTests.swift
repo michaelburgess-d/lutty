@@ -8,6 +8,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+import Vision
 import simd
 @testable import LuttyCore
 
@@ -697,7 +698,310 @@ struct CullMetricsProbeTests {
         print(lines.joined(separator: "\n"))
     }
 
-    // MARK: - Section 4: Grouping (Stage 4 — to be implemented in Stage 4)
+    // MARK: - Section 4: Burst Grouping & Performance
+
+    private static func makeBurstPatternImage(
+        motif: Int,
+        width: Int = 64,
+        height: Int = 64,
+        brightnessShift: CGFloat = 0
+    ) -> CGImage {
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: sRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        func clamp(_ v: CGFloat) -> CGFloat { min(1, max(0, v + brightnessShift)) }
+
+        var state = UInt64(bitPattern: Int64(motif)) &* 0x9E37_79B9_7F4A_7C15 &+ 0xD1B5_4A32_D192_ED03
+        func nextUnit() -> CGFloat {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            z = z ^ (z >> 31)
+            return CGFloat(Double(z >> 11) / Double(1 << 53))
+        }
+
+        let bgR = clamp(0.15 + 0.70 * nextUnit())
+        let bgG = clamp(0.15 + 0.70 * nextUnit())
+        let bgB = clamp(0.15 + 0.70 * nextUnit())
+        ctx.setFillColor(red: bgR, green: bgG, blue: bgB, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        for _ in 0..<5 {
+            let r = clamp(0.10 + 0.85 * nextUnit())
+            let g = clamp(0.10 + 0.85 * nextUnit())
+            let b = clamp(0.10 + 0.85 * nextUnit())
+            ctx.setFillColor(red: r, green: g, blue: b, alpha: 1)
+            let x = nextUnit() * CGFloat(width - 16)
+            let y = nextUnit() * CGFloat(height - 16)
+            let w = 10 + nextUnit() * CGFloat(width / 2)
+            let h = 10 + nextUnit() * CGFloat(height / 2)
+            if nextUnit() < 0.5 {
+                ctx.fill(CGRect(x: x, y: y, width: w, height: h))
+            } else {
+                ctx.fillEllipse(in: CGRect(x: x, y: y, width: w, height: h))
+            }
+        }
+        return ctx.makeImage()!
+    }
+
+    @Test func section4BurstGroupingAndPerformanceProbe() async throws {
+        var lines: [String] = []
+        lines.append("\n=== Cull Metrics Probe — Section 4: Burst Grouping & Performance ===")
+
+        // (a) 200 undated PNGs on disk with identical mtime, containing 10 3-frame bursts interleaved > 32 apart.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-cull-group-probe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fixedMtime = Date(timeIntervalSince1970: 1_700_000_000)
+        let totalPNGs = 200
+        let burstCountA = 10
+        var burstIndexMap: [Int: (burst: Int, frame: Int)] = [:]
+        for b in 0..<burstCountA {
+            burstIndexMap[b] = (b, 0)
+            burstIndexMap[b + 65] = (b, 1)
+            burstIndexMap[b + 130] = (b, 2)
+        }
+
+        var pngURLs: [URL] = []
+        pngURLs.reserveCapacity(totalPNGs)
+        for idx in 0..<totalPNGs {
+            let url = dir.appendingPathComponent(String(format: "undated_%03d.png", idx))
+            let img: CGImage
+            if let slot = burstIndexMap[idx] {
+                let shift = CGFloat(slot.frame) * 0.012
+                img = Self.makeBurstPatternImage(motif: 10_000 + slot.burst, brightnessShift: shift)
+            } else {
+                img = Self.makeBurstPatternImage(motif: 20_000 + idx)
+            }
+            try Self.writePNG(img, to: url)
+            try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: url.path)
+            pngURLs.append(url)
+        }
+
+        let cache = AnalysisCache(directory: dir.appendingPathComponent("cache", isDirectory: true))
+        let analyzer = CullAnalyzer(cache: cache, maxConcurrency: 4)
+        let pngAnalyses = try await analyzer.analyzeBatch(pngURLs, force: true)
+        #expect(pngAnalyses.count == totalPNGs)
+        #expect(pngAnalyses.values.allSatisfy { !$0.analysisFailed && $0.captureDate == nil && $0.featurePrintData != nil })
+
+        let pngGroups = CullGrouper.group(urls: pngURLs, analyses: pngAnalyses, sensitivity: .normal)
+        var recoveredBursts = 0
+        for b in 0..<burstCountA {
+            let expectedMembers = [pngURLs[b], pngURLs[b + 65], pngURLs[b + 130]]
+            if pngGroups.contains(where: { group in
+                let set = Set(group.members)
+                return expectedMembers.allSatisfy { set.contains($0) }
+            }) {
+                recoveredBursts += 1
+            }
+        }
+        let clusterRecall = Double(recoveredBursts) / Double(burstCountA)
+        lines.append(String(
+            format: "(a) 200 undated PNGs (same mtime, 10x3 bursts >32 apart): clusterRecall=%.4f (%d/%d), totalGroups=%d",
+            clusterRecall, recoveredBursts, burstCountA, pngGroups.count
+        ))
+        #expect(clusterRecall == 1.0)
+
+        // (b) 2,000 synthetic 768-D "LFP1" embeddings (100 5-frame bursts + 1,500 distractors with ±1 EV luminance).
+        let synthTotal = 2_000
+        let dim = 768
+        let burstCountB = 100
+        let burstSizeB = 5
+        var rngState: UInt64 = 0x51C0_FFEE_2026_0004
+        func nextUniform() -> Double {
+            rngState &+= 0x9E37_79B9_7F4A_7C15
+            var z = rngState
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            z = z ^ (z >> 31)
+            return Double(z >> 11) / Double(1 << 53)
+        }
+        func nextUnitVector() -> [Float] {
+            var v = [Float](repeating: 0, count: dim)
+            var i = 0
+            var sumSq: Float = 0
+            while i < dim {
+                let u1 = max(1e-12, nextUniform())
+                let u2 = nextUniform()
+                let r = sqrt(-2.0 * log(u1))
+                let theta = 2.0 * Double.pi * u2
+                let a = Float(r * cos(theta))
+                let b = Float(r * sin(theta))
+                v[i] = a
+                sumSq += a * a
+                if i + 1 < dim {
+                    v[i + 1] = b
+                    sumSq += b * b
+                }
+                i += 2
+            }
+            let inv = 1.0 / sqrt(max(1e-12, sumSq))
+            for k in 0..<dim { v[k] *= inv }
+            return v
+        }
+
+        var anchors: [[Float]] = []
+        anchors.reserveCapacity(burstCountB)
+        for _ in 0..<burstCountB { anchors.append(nextUnitVector()) }
+
+        var synthURLs: [URL] = []
+        synthURLs.reserveCapacity(synthTotal)
+        var synthAnalyses: [URL: CullAnalysis] = [:]
+        synthAnalyses.reserveCapacity(synthTotal)
+        var truthBurstOf: [URL: Int] = [:]
+
+        // Interleave the 100 5-frame bursts across indices [0, 400, 800, 1200, 1600] + b.
+        var slotMap: [Int: (burst: Int, frame: Int)] = [:]
+        for b in 0..<burstCountB {
+            for f in 0..<burstSizeB {
+                slotMap[f * 400 + b] = (b, f)
+            }
+        }
+        let lumaBracket: [Float] = [0.20, 0.35, 0.50, 0.65, 0.80]
+
+        for idx in 0..<synthTotal {
+            let url = URL(fileURLWithPath: String(format: "/probe/emb_%04d.jpg", idx))
+            synthURLs.append(url)
+            let vec: [Float]
+            let luma: Float
+            if let slot = slotMap[idx] {
+                let noise = nextUnitVector()
+                var combined = [Float](repeating: 0, count: dim)
+                var sumSq: Float = 0
+                for k in 0..<dim {
+                    let val = anchors[slot.burst][k] + 0.14 * noise[k]
+                    combined[k] = val
+                    sumSq += val * val
+                }
+                let inv = 1.0 / sqrt(max(1e-12, sumSq))
+                for k in 0..<dim { combined[k] *= inv }
+                vec = combined
+                luma = lumaBracket[slot.frame]
+                truthBurstOf[url] = slot.burst
+            } else {
+                vec = nextUnitVector()
+                luma = 0.20 + Float(nextUniform()) * 0.60
+            }
+            synthAnalyses[url] = CullAnalysis(
+                sharpnessScore: 0.8,
+                isBlurry: false,
+                clippedHighlights: 0,
+                crushedShadows: 0,
+                meanLuminance: luma,
+                isOverexposed: false,
+                isUnderexposed: false,
+                compositeScore: Float((idx * 17) % 100) / 100.0,
+                featurePrintData: CullGrouper.encodeFeaturePrint(floats: vec),
+                captureDate: nil
+            )
+        }
+
+        // Warm feature-print cache once (matching CullController sensitivity slider regroup).
+        let fpCache = CullFeaturePrintCache()
+        _ = CullGrouper.group(urls: synthURLs, analyses: synthAnalyses, sensitivity: .normal, featurePrints: fpCache)
+
+        let clock = ContinuousClock()
+        var regroupMs: [Double] = []
+        var finalGroups: [CullGroup] = []
+        for _ in 0..<5 {
+            let start = clock.now
+            finalGroups = CullGrouper.group(
+                urls: synthURLs,
+                analyses: synthAnalyses,
+                sensitivity: .normal,
+                featurePrints: fpCache
+            )
+            let elapsed = start.duration(to: clock.now)
+            let ms = Double(elapsed.components.seconds) * 1_000.0
+                + Double(elapsed.components.attoseconds) / 1e15
+            regroupMs.append(ms)
+        }
+        let sortedMs = regroupMs.sorted()
+        let medianMs = sortedMs[sortedMs.count / 2]
+
+        // Pairwise F1 over predicted groups vs ground-truth 100x5 bursts.
+        let totalTruePairs = burstCountB * (burstSizeB * (burstSizeB - 1) / 2)
+        var tp = 0
+        var fp = 0
+        for group in finalGroups {
+            let members = group.members
+            for i in 0..<members.count {
+                let bi = truthBurstOf[members[i]]
+                for j in (i + 1)..<members.count {
+                    let bj = truthBurstOf[members[j]]
+                    if let bi, let bj, bi == bj {
+                        tp += 1
+                    } else {
+                        fp += 1
+                    }
+                }
+            }
+        }
+        let fn = totalTruePairs - tp
+        let precision = (tp + fp) > 0 ? Double(tp) / Double(tp + fp) : 0
+        let recall = totalTruePairs > 0 ? Double(tp) / Double(totalTruePairs) : 0
+        let f1 = (precision + recall) > 0 ? (2.0 * precision * recall) / (precision + recall) : 0
+
+        lines.append(String(
+            format: "(b) 2,000x768 LFP1 regroup (100x5 ±1 EV bursts): F1=%.4f (P=%.4f R=%.4f TP=%d FP=%d FN=%d) | median=%.2f ms (runs: %@)",
+            f1, precision, recall, tp, fp, fn, medianMs,
+            regroupMs.map { String(format: "%.2f", $0) }.joined(separator: ", ")
+        ))
+        #expect(f1 >= 0.98)
+        #expect(medianMs < 15.0)
+
+        // (c) Compare cblas_sgemm distances vs VNFeaturePrintObservation.computeDistance across real Vision Rev 2 prints.
+        let realImages: [CGImage] = [
+            Self.makeCheckerboard(width: 128, height: 128),
+            Self.makeCheckerboard(width: 128, height: 128),
+            Self.makeSlantedEdge(width: 128, height: 128),
+            Self.makeShallowDOF(width: 128, height: 128),
+            Self.makeReceipt(),
+            Self.makeBurstPatternImage(motif: 42, width: 128, height: 128),
+            Self.makeBurstPatternImage(motif: 42, width: 128, height: 128, brightnessShift: 0.03),
+            Self.makeBurstPatternImage(motif: 99, width: 128, height: 128),
+        ]
+        var realObs: [VNFeaturePrintObservation] = []
+        var realVecs: [[Float]] = []
+        for img in realImages {
+            let req = VNGenerateImageFeaturePrintRequest()
+            req.revision = VNGenerateImageFeaturePrintRequestRevision2
+            try VNImageRequestHandler(cgImage: img, options: [:]).perform([req])
+            let obs = try #require(req.results?.first as? VNFeaturePrintObservation)
+            let lfp = try #require(CullGrouper.encodeFeaturePrint(observation: obs))
+            let vec = try #require(CullGrouper.decodeFeaturePrintVector(lfp))
+            realObs.append(obs)
+            realVecs.append(vec)
+        }
+        let sgemmDistances = CullGrouper.sgemmPairwiseDistances(vectors: realVecs)
+        var maxAbsErr: Float = 0
+        var pairCount = 0
+        for i in 0..<realObs.count {
+            for j in (i + 1)..<realObs.count {
+                var vd: Float = 0
+                try realObs[i].computeDistance(&vd, to: realObs[j])
+                let sd = sgemmDistances[i * realObs.count + j]
+                maxAbsErr = max(maxAbsErr, abs(vd - sd))
+                pairCount += 1
+            }
+        }
+        lines.append(String(
+            format: "(c) cblas_sgemm vs Vision Rev 2 computeDistance (%d pairs, %d-D): maxAbsError=%.3e",
+            pairCount, realVecs[0].count, maxAbsErr
+        ))
+        #expect(maxAbsErr < 1e-5)
+
+        print(lines.joined(separator: "\n"))
+    }
 
     // MARK: - Section 5: Face / EAR / Composite & macOS 14 Fallback
 

@@ -10,11 +10,13 @@ import UniformTypeIdentifiers
 /// Saved edits: the library snapshot, per-file grades, folder defaults and relinking.
 @MainActor
 extension Workspace {
+    @discardableResult
     func loadLibrary() async -> Bool {
         let loaded: LibrarySnapshot
         do {
             loaded = try await LibraryStore.shared.load()
         } catch {
+            saveEnabled = false
             libraryMarksLoaded = true
             libraryRecoveryMessage = "Could not read the Lutty library. Library changes last only for this session. "
                 + error.localizedDescription
@@ -59,7 +61,11 @@ extension Workspace {
             missingFiles.append(missing)
         }
         await addAndWait(snapshot.styles.map { URL(fileURLWithPath: $0) }, styleOnly: true)
-        if changed { libraryRevision += 1 }
+        saveEnabled = true
+        if changed {
+            libraryRevision += 1
+            scheduleLibraryWrite()
+        }
         if let collision { status = collision }
         return true
     }
