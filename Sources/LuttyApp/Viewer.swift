@@ -433,6 +433,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let headroom: CGFloat
         let anchor: PictureAnchor
         let backingScale: CGFloat
+        /// Shot Match reference comparison (`ViewerReferenceOverlay.swift`); monitoring only, not part of the grade.
+        let referenceCompare: ViewerReferenceCompare?
     }
 
     init(workspace: Workspace) {
@@ -625,12 +627,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         let panScaleY = view.bounds.height > 0 ? bounds.height / view.bounds.height : backingScale
         let pixelPan = CGSize(width: workspace.pan.width * panScaleX, height: workspace.pan.height * panScaleY)
         scheduleMetricsUpdate(for: view)
+        let referenceCompare = workspace.viewerReferenceComparison
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
            lastRender.size == bounds.size, lastRender.backingScale == backingScale,
            lastRender.usesLanczos == usesLanczos, lastPan == pixelPan,
            lastRender.pictureOwner == pictureOwner, lastRender.shotPictureDelta == shotPictureDelta,
-           lastRender.shotMatch == effectiveShotMatch,
+           lastRender.shotMatch == effectiveShotMatch, lastRender.referenceCompare == referenceCompare,
            workspace.grade.textOverlays.isEmpty || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
@@ -730,7 +733,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, overlays: overlays, fullResolution: fullResolution,
                             viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom,
-                            anchor: anchor, backingScale: backingScale)
+                            anchor: anchor, backingScale: backingScale,
+                            referenceCompare: exportPlan == nil ? referenceCompare : nil)
         lastOverlayTime = time
         lastPan = pixelPan
         if requestedFrame != key {
@@ -776,6 +780,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       pictureAnchor: anchor,
                                       pictureOwner: pictureOwner,
                                       backingScale: backingScale)
+        let frameCompare = key.referenceCompare
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {
@@ -838,7 +843,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let commands = submission.commands
                 let graphStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
                 if trace != nil { profile?.record("viewer.queue", trace: trace, since: queuedAt, page: page) }
-                let display = frame.image(using: engine)
+                let display = ViewerReferenceCompare.image(frame: frame, compare: frameCompare, engine: engine)
                 guard renderVersion.withLock({ $0.source == version.source }) else {
                     if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
                     discard()

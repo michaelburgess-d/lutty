@@ -99,6 +99,7 @@ enum LuttySectionRegistry {
         .group("styleLayers.settings", .page(.looks), .defaults(StyleLayerMenu.settingsExpandedKey)),
         .group("styles.layer.texture", .page(.looks)),
         .group("styles.autoNotes", .page(.looks)),
+        .group("styles.matchFineTune", .page(.looks)),
     ]
 
     private static let picture: [LuttySectionEntry] = [
@@ -162,6 +163,7 @@ enum LuttySectionRegistry {
         .section("batch.selection", .page(.batch)),
         .section("batch.apply", .page(.batch)),
         .section("batch.audio", .page(.batch)),
+        .section("batch.match", .page(.batch)),
         .section("batch.export", .page(.batch)),
     ]
 

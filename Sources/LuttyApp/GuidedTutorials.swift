@@ -58,6 +58,13 @@ enum TutorialTarget: Hashable {
     case saveWorkflow
     /// Apply ▸ Selection committed on the tutorial's samples. As the last step, it finishes the tutorial.
     case runWorkflow
+    /// Styles' Match to… opened its reference picker. Mark the Match to… button.
+    case openMatchPicker
+    /// A Shot Match reference was chosen and the match started. The picker is a popover, so the Match to… button
+    /// carries the marker; the reference's tile in the tray is highlighted as a sample.
+    case selectMatchReference
+    /// A Strength drag on the Match Layer card ended. As the last step, it finishes the tutorial.
+    case adjustMatchStrength
 
     var area: TutorialArea {
         switch self {
@@ -85,7 +92,8 @@ enum TutorialTarget: Hashable {
     /// the tray, or that start background work, leave the rest of the window usable.
     var blocksOtherControls: Bool {
         switch self {
-        case .split, .export, .select, .reelAdd, .batchExport, .reelExport: false
+        // The Match picker is a popover in its own window, which the spotlight would otherwise cover.
+        case .split, .export, .select, .reelAdd, .batchExport, .reelExport, .selectMatchReference: false
         default: true
         }
     }
@@ -126,6 +134,9 @@ extension TutorialTarget {
         case .pause: .init(.pause)
         case .saveWorkflow: .init(.saveWorkflow)
         case .runWorkflow: .init(.runWorkflow)
+        case .openMatchPicker: .init(.openMatchPicker)
+        case .selectMatchReference: .init(.selectMatchReference)
+        case .adjustMatchStrength: .init(.adjustMatchStrength)
         }
     }
 
@@ -176,6 +187,9 @@ extension TutorialTarget {
         case .pause: self = .pause
         case .saveWorkflow: self = .saveWorkflow
         case .runWorkflow: self = .runWorkflow
+        case .openMatchPicker: self = .openMatchPicker
+        case .selectMatchReference: self = .selectMatchReference
+        case .adjustMatchStrength: self = .adjustMatchStrength
         }
     }
 }

@@ -713,6 +713,8 @@ struct MediaSelector: View {
             MediaMarkMenu(current: workspace.workflow.mark(for: url)) { workspace.markMedia($0, urls: [url]) }
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
+            Divider()
+            ShotMatchTileMenuItems(workspace: workspace, url: url)
         }
     }
 

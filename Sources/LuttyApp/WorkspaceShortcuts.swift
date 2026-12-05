@@ -90,6 +90,11 @@ extension Workspace {
                 cancelTutorial()
                 return true
             }
+            // Escape ends the Shot Match reference comparison, like its Done button. The Match Layer stays.
+            if isComparingMatchReference, event.window === NSApp.mainWindow, NSApp.modalWindow == nil {
+                endMatchReferenceComparison()
+                return true
+            }
         }
         if handleRetouchEditorKey(event) { return true }
         guard let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) else { return false }
@@ -139,6 +144,8 @@ extension Workspace {
         case .nextRetouchSource: selectedRetouchSpotValue != nil
         case .smallerRetouchBrush, .largerRetouchBrush: canRetouch
         case .startRecording: record.canToggleRecording
+        case .matchToReference: selection != nil && canEditActiveShotMatch && !shotMatchState.isRunning
+        case .toggleMatchReference: isComparingMatchReference || activeShotMatch != nil
         default: true
         }
     }
@@ -282,6 +289,8 @@ extension Workspace {
         case .toggleInspector: toggleLayoutRegion(.inspector)
         case .toggleTimelineLanes: toggleLayoutRegion(.lanes)
         case .resetUI: resetUI()
+        case .matchToReference: openMatchPicker()
+        case .toggleMatchReference: toggleMatchReferenceComparison()
         }
     }
 
@@ -344,6 +353,9 @@ extension Workspace {
         case .nextRetouchSource: "Select a retouch spot"
         case .smallerRetouchBrush, .largerRetouchBrush: retouchUnavailableReason ?? "Open Picture › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
+        case .matchToReference: shotMatchState.isRunning ? "Wait for the current match to finish"
+            : selection == nil ? "Needs selected media" : "Move the playhead onto a shot"
+        case .toggleMatchReference: "Apply a Shot Match first"
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
     }

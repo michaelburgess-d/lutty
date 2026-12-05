@@ -11,7 +11,9 @@ struct TutorialGuideTests {
     ]
 
     @Test func guidesKeepTheHelpOrderAndIds() {
-        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify"])
+        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify", "shot-match"])
+        #expect(TutorialGuide.shotMatch.title == "Match Two Shots")
+        #expect(TutorialGuide.shotMatch.subtitle == "Align colour and exposure to a reference")
         #expect(TutorialGuide.batch.title == "Edit Many at Once")
         #expect(TutorialGuide.batch.subtitle == "Select, apply and export together")
         #expect(TutorialGuide.workflows.title == "Record a Workflow")
@@ -36,6 +38,12 @@ struct TutorialGuideTests {
         #expect(TutorialGuide.unify.steps.map(\.action.id) == [
             "tab:unify", "reel-add:3", "reel-style:memories", "reel-draft", "reel-export",
         ])
+        #expect(TutorialGuide.shotMatch.steps.map(\.action.id) == [
+            "tab:media", "example:video", "tab:looks", "open-match-picker", "select-match-reference",
+            "adjust-match-strength",
+        ])
+        #expect(TutorialGuide.shotMatch.steps[4].samples == ["Sony-RX100V-Flower"])
+        #expect(TutorialGuide.shotMatch.steps.dropFirst(3).allSatisfy { $0.requiredPage == "looks" })
         #expect(UnifyStyle(rawValue: "memories") == .memories)
         #expect(StockLook(rawValue: "warm") == .warm)
     }
@@ -45,7 +53,8 @@ struct TutorialGuideTests {
             .select: "select", .applyKind: "apply-kind", .apply: "apply", .batchPreset: "batch-preset",
             .batchExport: "batch-export", .reelAdd: "reel-add", .reelStyle: "reel-style", .reelDraft: "reel-draft",
             .reelExport: "reel-export", .record: "record", .pause: "pause", .saveWorkflow: "save-workflow",
-            .runWorkflow: "run-workflow",
+            .runWorkflow: "run-workflow", .openMatchPicker: "open-match-picker",
+            .selectMatchReference: "select-match-reference", .adjustMatchStrength: "adjust-match-strength",
         ]
         for (kind, raw) in expected { #expect(kind.rawValue == raw) }
         #expect(Set(TutorialAction.Kind.allCases.map(\.rawValue)).count == TutorialAction.Kind.allCases.count)

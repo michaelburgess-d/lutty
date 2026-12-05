@@ -137,6 +137,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case resetUI
     /// Plan 82: Go to Record, start or stop a recording, and the Record tab's three subtabs.
     case recordTab, startRecording, recordCaptureTab, recordCompositeTab, recordStreamTab
+    /// Shot Match (plan 31): open the Match reference picker in Styles, and show or hide the viewer's reference comparison.
+    case matchToReference, toggleMatchReference
 
     public var id: Self { self }
 
@@ -174,7 +176,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture,
              .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush:
             .picture
-        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .matchToReference,
+             .toggleMatchReference:
             .styles
         case .addTitle, .addText, .addWatermark, .deleteOverlay:
             .text
@@ -302,6 +305,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .recordCaptureTab: "Show Capture"
         case .recordCompositeTab: "Show Composite"
         case .recordStreamTab: "Show Stream"
+        case .matchToReference: "Match to Reference"
+        case .toggleMatchReference: "Toggle Match Reference View"
         }
     }
 
@@ -312,7 +317,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .selectVisible, .clearSelection:
             .browser
         case .markPick, .markReject, .clearMark, .zoomFit, .zoomActual, .toggleZoom, .compareCreative,
-             .compareNormalized, .quickExport, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .enhance:
+             .compareNormalized, .quickExport, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .enhance,
+             .matchToReference, .toggleMatchReference:
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
@@ -436,6 +442,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .recordCaptureTab: [.init("1", .control)]
         case .recordCompositeTab: [.init("2", .control)]
         case .recordStreamTab: [.init("3", .control)]
+        case .matchToReference: [.init("m", .option)]
+        case .toggleMatchReference: [.init("v", .option)]
         default: []
         }
     }
@@ -485,7 +493,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .freezeFrame, .detectShots,
                        .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes,
                        .markPick, .markReject, .clearMark,
-                       .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab]
+                       .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
+                       .matchToReference, .toggleMatchReference]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

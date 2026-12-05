@@ -66,6 +66,10 @@ struct ShotMatchWorkspaceState: Equatable {
     var showSpinner = false
     /// True while the user is clicking a Filmstrip/library tile to choose a match reference.
     var pickReferenceMode = false
+    /// Styles' Match to… popover is open (`openMatchPicker()`, `⌥M`, `ui action open-match-picker`).
+    var isPickerPresented = false
+    /// A reference chosen with the media selector's Use as Match Reference, offered first in the picker.
+    var pendingReference: URL?
     var errorMessage: String?
     var lastSummary: String?
 
@@ -173,7 +177,9 @@ extension Workspace {
 
         cancelShotMatchWork(finishDetail: nil)
         shotMatchState.pickReferenceMode = false
+        shotMatchState.isPickerPresented = false
         shotMatchState.errorMessage = nil
+        shotMatchState.lastSummary = nil
         shotMatchState.phase = .matchingSingle
         shotMatchState.showSpinner = false
 
@@ -372,6 +378,8 @@ extension Workspace {
     func cancelShotMatch() {
         guard shotMatchState.isRunning else { return }
         cancelShotMatchWork(finishDetail: "Cancelled. Nothing was changed.")
+        shotMatchState.errorMessage = nil
+        shotMatchState.lastSummary = "Shot Match cancelled. Nothing was changed."
         status = "Shot Match cancelled."
     }
 

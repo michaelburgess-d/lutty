@@ -486,7 +486,8 @@ def preview_and_tutorial(cli, root):
     def tutorial(*args, **kwargs):
         return cli.call("tutorial", *args, without_workspace=True, **kwargs)
 
-    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo", "batch", "workflows", "unify"]
+    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == [
+        "video", "photo", "batch", "workflows", "unify", "shot-match"]
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -3338,6 +3339,26 @@ def shot_match(cli, root):
     assert validated["version"] == 11, validated
     cli.call("automation", "apply", wf_path, "--file", target)
     assert cli.call("grade", "match", "show", "--file", target)["match"] == restored_show["match"]
+
+    # 10. UI parity actions: the Match picker opens Styles; the reference comparison needs a Match Layer.
+    cli.call("media", "select", target)
+    picker = cli.call("ui", "action", "open-match-picker")["state"]
+    assert picker["page"] == "looks" and picker["matchPicker"] is True and picker.get("matchReference") is None
+    compare = cli.call("ui", "action", "toggle-match-reference")["state"]
+    assert compare["matchReference"] == "side-by-side" and compare["matchPicker"] is False
+    toggled = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "toggle-match-reference", "value": None},
+        {"action": "toggle-match-reference", "value": None},
+    ]))["state"]
+    assert toggled.get("matchReference") is None
+    keyed = cli.call("ui", "action", "key", "--value", json.dumps({"key": "v", "option": True}))["state"]
+    assert keyed["shortcutAction"] == "toggleMatchReference" and keyed["matchReference"] == "side-by-side"
+    keyed = cli.call("ui", "action", "key", "--value", json.dumps({"key": "m", "option": True}))["state"]
+    assert keyed["shortcutAction"] == "matchToReference" and keyed["matchPicker"] is True
+    cli.call("media", "select", second)
+    cli.call("edit", "recipe", json.dumps({"shotMatch": None}))
+    unmatched = cli.call("ui", "action", "toggle-match-reference")["state"]
+    assert unmatched.get("matchReference") is None
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
