@@ -21,7 +21,11 @@ extension WorkspaceOperation {
             rows.append(["file": file, "applied": RecipeGroup.allCases.filter(applied.contains).map(\.rawValue),
                          "skipped": RecipeGroup.allCases.filter(skipped.contains).map(\.rawValue)])
             if !dryRun, let recipe, !applied.isEmpty {
-                edits[file] = try await recipe.apply(to: state.decision(file), state: state, file: file, isVideo: isVideo)
+                let original = state.decision(file)
+                let edited = try await recipe.apply(to: original, state: state, file: file, isVideo: isVideo)
+                if !WorkspaceHistory.decisionsEqual(original, edited) {
+                    edits[file] = edited
+                }
             }
         }
         let output: [String: Any] = ["source": source, "dryRun": dryRun, "items": rows]
@@ -167,6 +171,8 @@ extension WorkspaceOperation {
                 case .audio:
                     decision.audio = result.after.audio
                 }
+            }
+            if !WorkspaceHistory.decisionsEqual(original, decision) {
                 changed = true
                 next.decisions[file] = decision
             }

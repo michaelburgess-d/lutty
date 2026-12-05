@@ -1,6 +1,15 @@
 import Foundation
 import LuttyCore
 
+extension Look: Equatable {
+    static func == (lhs: Look, rhs: Look) -> Bool {
+        lhs.path == rhs.path && lhs.title == rhs.title && lhs.status == rhs.status && lhs.reason == rhs.reason &&
+            lhs.role == rhs.role && lhs.gamut == rhs.gamut && lhs.applied == rhs.applied && lhs.skipped == rhs.skipped &&
+            lhs.approximated == rhs.approximated && lhs.analysis == rhs.analysis &&
+            lhs.suggestedRole == rhs.suggestedRole && lhs.warnings == rhs.warnings
+    }
+}
+
 /// CLI history stays with the workspace so separate invocations share the same edit journal.
 struct WorkspaceHistory: Codable {
     private static let limit = 100
@@ -28,75 +37,325 @@ struct WorkspaceHistory: Codable {
             decision.cropVariants = cropVariants
             decision.geometry = geometry
         }
+
+        func normalizedEquals(_ other: Self) -> Bool {
+            let lhsCrop = crop == "Original" ? "original" : crop
+            let rhsCrop = other.crop == "Original" ? "original" : other.crop
+            return lhsCrop == rhsCrop &&
+                rectangle == other.rectangle &&
+                customCropRatio == other.customCropRatio &&
+                (cropVariants ?? [:]) == (other.cropVariants ?? [:]) &&
+                (geometry ?? PictureGeometry()).normalized == (other.geometry ?? PictureGeometry()).normalized
+        }
     }
 
-    fileprivate enum DecisionDomain: CaseIterable, Hashable {
+    struct InputState: Codable, Equatable {
+        let input: String
+        let inputLut: String?
+        let rendering: String?
+
+        init(_ decision: Decision) {
+            input = decision.input
+            inputLut = decision.inputLut
+            rendering = decision.rendering
+        }
+
+        func apply(to decision: inout Decision) {
+            decision.input = input
+            decision.inputLut = inputLut
+            decision.rendering = rendering
+        }
+
+        func normalizedEquals(_ other: Self) -> Bool {
+            input == other.input && inputLut == other.inputLut &&
+                (rendering ?? LogRendering.standard.rawValue) == (other.rendering ?? LogRendering.standard.rawValue)
+        }
+    }
+
+    struct AutoState: Codable, Equatable {
+        let auto: String
+        let autoBiasBaseline: PictureAdjustments?
+
+        init(_ decision: Decision) {
+            auto = decision.auto
+            autoBiasBaseline = decision.autoBiasBaseline
+        }
+
+        func apply(to decision: inout Decision) {
+            decision.auto = auto
+            decision.autoBiasBaseline = autoBiasBaseline
+        }
+    }
+
+    struct StylesState: Codable, Equatable {
+        let look: String?
+        let strength: Double
+        let styleLayers: [StyleLayerDecision]?
+
+        init(_ decision: Decision) {
+            look = decision.look
+            strength = decision.strength
+            styleLayers = decision.styleLayers
+        }
+
+        func apply(to decision: inout Decision) {
+            decision.look = look
+            decision.strength = strength
+            decision.styleLayers = styleLayers
+        }
+
+        func normalizedEquals(_ other: Self) -> Bool {
+            look == other.look && strength == other.strength && (styleLayers ?? []) == (other.styleLayers ?? [])
+        }
+    }
+
+    struct RemovedLook: Codable, Equatable {
+        let index: Int
+        let look: Look
+    }
+
+    fileprivate enum DecisionDomain: String, CaseIterable, Hashable, Codable {
         case input, auto, autoBias, styles, picture, shotGrades, retouch, crop, text, timeline, audio
+
+        static func normalizedTimeline(_ timeline: TimelineEdits?) -> TimelineEdits {
+            var value = timeline ?? TimelineEdits()
+            value.rippleDelete = true
+            return value
+        }
 
         func equals(_ lhs: Decision, _ rhs: Decision) -> Bool {
             switch self {
             case .input:
-                lhs.input == rhs.input && lhs.inputLut == rhs.inputLut && lhs.rendering == rhs.rendering
+                InputState(lhs).normalizedEquals(InputState(rhs))
             case .auto:
-                lhs.auto == rhs.auto && lhs.autoBiasBaseline == rhs.autoBiasBaseline
+                // Keep autoBiasBaseline raw: nil and all-zero mean different things for Personal Auto saving.
+                AutoState(lhs) == AutoState(rhs)
             case .autoBias:
                 lhs.autoBias == rhs.autoBias
             case .styles:
-                lhs.look == rhs.look && lhs.strength == rhs.strength && lhs.styleLayers == rhs.styleLayers
+                StylesState(lhs).normalizedEquals(StylesState(rhs))
             case .picture:
-                lhs.picture == rhs.picture
+                (lhs.picture ?? PictureAdjustments()) == (rhs.picture ?? PictureAdjustments())
             case .shotGrades:
-                lhs.shotGrades == rhs.shotGrades
+                (lhs.shotGrades ?? ShotGrades()) == (rhs.shotGrades ?? ShotGrades())
             case .retouch:
-                lhs.retouch == rhs.retouch
+                (lhs.retouch ?? []) == (rhs.retouch ?? [])
             case .crop:
-                lhs.crop == rhs.crop && lhs.rectangle == rhs.rectangle &&
-                    lhs.customCropRatio == rhs.customCropRatio &&
-                    lhs.cropVariants == rhs.cropVariants && lhs.geometry == rhs.geometry
+                CropState(lhs).normalizedEquals(CropState(rhs))
             case .text:
-                lhs.textOverlays == rhs.textOverlays
+                (lhs.textOverlays ?? []) == (rhs.textOverlays ?? [])
             case .timeline:
-                lhs.timeline == rhs.timeline
+                Self.normalizedTimeline(lhs.timeline) == Self.normalizedTimeline(rhs.timeline)
             case .audio:
-                lhs.audio == rhs.audio
+                (lhs.audio ?? AudioEdits()) == (rhs.audio ?? AudioEdits())
             }
         }
 
-        func copy(from source: Decision, to target: inout Decision) {
-            switch self {
-            case .input:
-                target.input = source.input
-                target.inputLut = source.inputLut
-                target.rendering = source.rendering
-            case .auto:
-                target.auto = source.auto
-                target.autoBiasBaseline = source.autoBiasBaseline
-            case .autoBias:
-                target.autoBias = source.autoBias
-            case .styles:
-                target.look = source.look
-                target.strength = source.strength
-                target.styleLayers = source.styleLayers
-            case .picture:
-                target.picture = source.picture
-            case .shotGrades:
-                target.shotGrades = source.shotGrades
-            case .retouch:
-                target.retouch = source.retouch
-            case .crop:
-                target.crop = source.crop
-                target.rectangle = source.rectangle
-                target.customCropRatio = source.customCropRatio
-                target.cropVariants = source.cropVariants
-                target.geometry = source.geometry
-            case .text:
-                target.textOverlays = source.textOverlays
-            case .timeline:
-                target.timeline = source.timeline
-            case .audio:
-                target.audio = source.audio
+        func delta(from before: Decision, to after: Decision) -> DomainDelta? {
+            guard !equals(before, after) else { return nil }
+            return switch self {
+            case .input: .input(before: InputState(before), after: InputState(after))
+            case .auto: .auto(before: AutoState(before), after: AutoState(after))
+            case .autoBias: .autoBias(before: before.autoBias, after: after.autoBias)
+            case .styles: .styles(before: StylesState(before), after: StylesState(after))
+            case .picture: .picture(before: before.picture, after: after.picture)
+            case .shotGrades: .shotGrades(before: before.shotGrades, after: after.shotGrades)
+            case .retouch: .retouch(before: before.retouch, after: after.retouch)
+            case .crop: .crop(before: CropState(before), after: CropState(after))
+            case .text: .text(before: before.textOverlays, after: after.textOverlays)
+            case .timeline: .timeline(before: before.timeline, after: after.timeline)
+            case .audio: .audio(before: before.audio, after: after.audio)
             }
         }
+    }
+
+    enum DomainDelta: Codable {
+        case input(before: InputState, after: InputState)
+        case auto(before: AutoState, after: AutoState)
+        case autoBias(before: AutoBias?, after: AutoBias?)
+        case styles(before: StylesState, after: StylesState)
+        case picture(before: PictureAdjustments?, after: PictureAdjustments?)
+        case shotGrades(before: ShotGrades?, after: ShotGrades?)
+        case retouch(before: [RetouchSpot]?, after: [RetouchSpot]?)
+        case crop(before: CropState, after: CropState)
+        case text(before: [TextOverlay]?, after: [TextOverlay]?)
+        case timeline(before: TimelineEdits?, after: TimelineEdits?)
+        case audio(before: AudioEdits?, after: AudioEdits?)
+
+        private enum CodingKeys: String, CodingKey {
+            case domain, before, after
+        }
+
+        fileprivate var domain: DecisionDomain {
+            switch self {
+            case .input: .input
+            case .auto: .auto
+            case .autoBias: .autoBias
+            case .styles: .styles
+            case .picture: .picture
+            case .shotGrades: .shotGrades
+            case .retouch: .retouch
+            case .crop: .crop
+            case .text: .text
+            case .timeline: .timeline
+            case .audio: .audio
+            }
+        }
+
+        static func diff(from before: Decision, to after: Decision) -> [DomainDelta] {
+            DecisionDomain.allCases.compactMap { $0.delta(from: before, to: after) }
+        }
+
+        var changesTimedText: Bool {
+            guard case .text(let before, let after) = self else { return false }
+            return WorkspaceHistory.timedOverlaysChanged(before, after)
+        }
+
+        var beforeLookPaths: Set<String> {
+            switch self {
+            case .styles(let before, _):
+                var paths = Set((before.styleLayers ?? []).compactMap(\.styleKey))
+                if let look = before.look { paths.insert(look) }
+                return paths
+            case .input(let before, _):
+                return before.inputLut.map { [$0] } ?? []
+            default:
+                return []
+            }
+        }
+
+        func matches(_ decision: Decision, direction: EditDirection) -> Bool {
+            switch self {
+            case .input(let before, let after):
+                InputState(decision).normalizedEquals(direction == .undo ? after : before)
+            case .auto(let before, let after):
+                AutoState(decision) == (direction == .undo ? after : before)
+            case .autoBias(let before, let after):
+                decision.autoBias == (direction == .undo ? after : before)
+            case .styles(let before, let after):
+                StylesState(decision).normalizedEquals(direction == .undo ? after : before)
+            case .picture(let before, let after):
+                (decision.picture ?? PictureAdjustments()) == ((direction == .undo ? after : before) ?? PictureAdjustments())
+            case .shotGrades(let before, let after):
+                (decision.shotGrades ?? ShotGrades()) == ((direction == .undo ? after : before) ?? ShotGrades())
+            case .retouch(let before, let after):
+                (decision.retouch ?? []) == ((direction == .undo ? after : before) ?? [])
+            case .crop(let before, let after):
+                CropState(decision).normalizedEquals(direction == .undo ? after : before)
+            case .text(let before, let after):
+                (decision.textOverlays ?? []) == ((direction == .undo ? after : before) ?? [])
+            case .timeline(let before, let after):
+                DecisionDomain.normalizedTimeline(decision.timeline) ==
+                    DecisionDomain.normalizedTimeline(direction == .undo ? after : before)
+            case .audio(let before, let after):
+                (decision.audio ?? AudioEdits()) == ((direction == .undo ? after : before) ?? AudioEdits())
+            }
+        }
+
+        func apply(_ direction: EditDirection, to decision: inout Decision) {
+            switch self {
+            case .input(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
+            case .auto(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
+            case .autoBias(let before, let after): decision.autoBias = direction == .undo ? before : after
+            case .styles(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
+            case .picture(let before, let after): decision.picture = direction == .undo ? before : after
+            case .shotGrades(let before, let after): decision.shotGrades = direction == .undo ? before : after
+            case .retouch(let before, let after): decision.retouch = direction == .undo ? before : after
+            case .crop(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
+            case .text(let before, let after): decision.textOverlays = direction == .undo ? before : after
+            case .timeline(let before, let after): decision.timeline = direction == .undo ? before : after
+            case .audio(let before, let after): decision.audio = direction == .undo ? before : after
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let domain = try container.decode(DecisionDomain.self, forKey: .domain)
+            switch domain {
+            case .input:
+                self = .input(before: try container.decode(InputState.self, forKey: .before),
+                              after: try container.decode(InputState.self, forKey: .after))
+            case .auto:
+                self = .auto(before: try container.decode(AutoState.self, forKey: .before),
+                             after: try container.decode(AutoState.self, forKey: .after))
+            case .autoBias:
+                self = .autoBias(before: try container.decodeIfPresent(AutoBias.self, forKey: .before),
+                                 after: try container.decodeIfPresent(AutoBias.self, forKey: .after))
+            case .styles:
+                self = .styles(before: try container.decode(StylesState.self, forKey: .before),
+                               after: try container.decode(StylesState.self, forKey: .after))
+            case .picture:
+                self = .picture(before: try container.decodeIfPresent(PictureAdjustments.self, forKey: .before),
+                                after: try container.decodeIfPresent(PictureAdjustments.self, forKey: .after))
+            case .shotGrades:
+                self = .shotGrades(before: try container.decodeIfPresent(ShotGrades.self, forKey: .before),
+                                   after: try container.decodeIfPresent(ShotGrades.self, forKey: .after))
+            case .retouch:
+                self = .retouch(before: try container.decodeIfPresent([RetouchSpot].self, forKey: .before),
+                                after: try container.decodeIfPresent([RetouchSpot].self, forKey: .after))
+            case .crop:
+                self = .crop(before: try container.decode(CropState.self, forKey: .before),
+                             after: try container.decode(CropState.self, forKey: .after))
+            case .text:
+                self = .text(before: try container.decodeIfPresent([TextOverlay].self, forKey: .before),
+                             after: try container.decodeIfPresent([TextOverlay].self, forKey: .after))
+            case .timeline:
+                self = .timeline(before: try container.decodeIfPresent(TimelineEdits.self, forKey: .before),
+                                 after: try container.decodeIfPresent(TimelineEdits.self, forKey: .after))
+            case .audio:
+                self = .audio(before: try container.decodeIfPresent(AudioEdits.self, forKey: .before),
+                              after: try container.decodeIfPresent(AudioEdits.self, forKey: .after))
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(domain, forKey: .domain)
+            switch self {
+            case .input(let before, let after):
+                try container.encode(before, forKey: .before)
+                try container.encode(after, forKey: .after)
+            case .auto(let before, let after):
+                try container.encode(before, forKey: .before)
+                try container.encode(after, forKey: .after)
+            case .autoBias(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            case .styles(let before, let after):
+                try container.encode(before, forKey: .before)
+                try container.encode(after, forKey: .after)
+            case .picture(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            case .shotGrades(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            case .retouch(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            case .crop(let before, let after):
+                try container.encode(before, forKey: .before)
+                try container.encode(after, forKey: .after)
+            case .text(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            case .timeline(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            case .audio(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            }
+        }
+    }
+
+    static func decisionsEqual(_ lhs: Decision, _ rhs: Decision) -> Bool {
+        DecisionDomain.allCases.allSatisfy { $0.equals(lhs, rhs) }
+    }
+
+    private static func decisionsDiffer(_ before: WorkspaceState, _ after: WorkspaceState) -> Bool {
+        let files = Set(before.decisions.keys).union(after.decisions.keys)
+        return files.contains { !decisionsEqual(before.decision($0), after.decision($0)) }
     }
 
     private struct FileFootprint {
@@ -148,10 +407,6 @@ struct WorkspaceHistory: Codable {
             case .shotGrades: .shotGrades
             case .moments, .mark: nil
             }
-        }
-
-        func conflicts(with other: Field) -> Bool {
-            (self == .timeline && other == .shotGrades) || (self == .shotGrades && other == .timeline)
         }
 
         init?(command: String) {
@@ -223,7 +478,8 @@ struct WorkspaceHistory: Codable {
                 state.setMark(mark, files: [file])
                 return
             }
-            if removeIfDefault, decision == AdditionalCommands.defaultDecision(file, state: state) {
+            if removeIfDefault,
+               WorkspaceHistory.decisionsEqual(decision, AdditionalCommands.defaultDecision(file, state: state)) {
                 state.decisions[file] = nil
             } else {
                 state.decisions[file] = decision
@@ -246,22 +502,58 @@ struct WorkspaceHistory: Codable {
 
     struct CompoundPatch: Codable {
         var file: String
-        let before: Decision
-        let after: Decision
+        let deltas: [DomainDelta]
         let hadDecision: Bool
         var beforeMoments: ClipMoments? = nil
         var afterMoments: ClipMoments? = nil
 
+        private enum CodingKeys: String, CodingKey {
+            case file, deltas, before, after, hadDecision, beforeMoments, afterMoments
+        }
+
+        init(file: String, deltas: [DomainDelta], hadDecision: Bool,
+             beforeMoments: ClipMoments? = nil, afterMoments: ClipMoments? = nil) {
+            self.file = file
+            self.deltas = deltas
+            self.hadDecision = hadDecision
+            self.beforeMoments = beforeMoments
+            self.afterMoments = afterMoments
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            file = try container.decode(String.self, forKey: .file)
+            hadDecision = try container.decode(Bool.self, forKey: .hadDecision)
+            beforeMoments = try container.decodeIfPresent(ClipMoments.self, forKey: .beforeMoments)
+            afterMoments = try container.decodeIfPresent(ClipMoments.self, forKey: .afterMoments)
+            // Legacy compound entries (from 16db769) stored full before/after Decision objects; convert on decode.
+            if container.contains(.before), container.contains(.after) {
+                let before = try container.decode(Decision.self, forKey: .before)
+                let after = try container.decode(Decision.self, forKey: .after)
+                deltas = DomainDelta.diff(from: before, to: after)
+            } else {
+                deltas = try container.decodeIfPresent([DomainDelta].self, forKey: .deltas) ?? []
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(file, forKey: .file)
+            if !deltas.isEmpty { try container.encode(deltas, forKey: .deltas) }
+            try container.encode(hadDecision, forKey: .hadDecision)
+            try container.encodeIfPresent(beforeMoments, forKey: .beforeMoments)
+            try container.encodeIfPresent(afterMoments, forKey: .afterMoments)
+        }
+
         var changesMoments: Bool { beforeMoments != nil || afterMoments != nil }
 
-        fileprivate var changedDomains: [DecisionDomain] {
-            DecisionDomain.allCases.filter { !$0.equals(before, after) }
-        }
+        fileprivate var changedDomains: [DecisionDomain] { deltas.map(\.domain) }
     }
 
     enum Kind {
         case field(Field, [Patch])
-        case compound(scope: EditScope, label: String, patches: [CompoundPatch])
+        case compound(scope: EditScope, label: String, patches: [CompoundPatch],
+                      isFullReset: Bool = false, removedLooks: [RemovedLook] = [])
     }
 
     struct Entry: Codable {
@@ -270,7 +562,7 @@ struct WorkspaceHistory: Codable {
         var kind: Kind
 
         private enum CodingKeys: String, CodingKey {
-            case sequence, command, field, patches, scope, label, compoundPatches
+            case sequence, command, field, patches, scope, label, compoundPatches, isFullReset, removedLooks
         }
 
         init(sequence: Int, command: String, field: Field, patches: [Patch]) {
@@ -279,10 +571,12 @@ struct WorkspaceHistory: Codable {
             kind = .field(field, patches)
         }
 
-        init(sequence: Int, command: String, scope: EditScope, label: String, patches: [CompoundPatch]) {
+        init(sequence: Int, command: String, scope: EditScope, label: String, patches: [CompoundPatch],
+             isFullReset: Bool = false, removedLooks: [RemovedLook] = []) {
             self.sequence = sequence
             self.command = command
-            kind = .compound(scope: scope, label: label, patches: patches)
+            kind = .compound(scope: scope, label: label, patches: patches,
+                             isFullReset: isFullReset, removedLooks: removedLooks)
         }
 
         init(from decoder: Decoder) throws {
@@ -293,7 +587,10 @@ struct WorkspaceHistory: Codable {
                 let rawScope = try container.decodeIfPresent(String.self, forKey: .scope)
                 let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
                 let label = try container.decodeIfPresent(String.self, forKey: .label) ?? command
-                kind = .compound(scope: scope, label: label, patches: compoundPatches)
+                let isFullReset = try container.decodeIfPresent(Bool.self, forKey: .isFullReset) ?? (command == "edit reset")
+                let removedLooks = try container.decodeIfPresent([RemovedLook].self, forKey: .removedLooks) ?? []
+                kind = .compound(scope: scope, label: label, patches: compoundPatches,
+                                 isFullReset: isFullReset, removedLooks: removedLooks)
             } else {
                 let field = try container.decode(Field.self, forKey: .field)
                 let patches = try container.decode([Patch].self, forKey: .patches)
@@ -309,39 +606,65 @@ struct WorkspaceHistory: Codable {
             case .field(let field, let patches):
                 try container.encode(field, forKey: .field)
                 try container.encode(patches, forKey: .patches)
-            case .compound(let scope, let label, let patches):
+            case .compound(let scope, let label, let patches, let isFullReset, let removedLooks):
                 try container.encode(scope.rawValue, forKey: .scope)
                 try container.encode(label, forKey: .label)
                 try container.encode(patches, forKey: .compoundPatches)
+                if isFullReset { try container.encode(true, forKey: .isFullReset) }
+                if !removedLooks.isEmpty { try container.encode(removedLooks, forKey: .removedLooks) }
             }
         }
 
         var scope: EditScope {
             switch kind {
             case .field(let field, _): field.scope
-            case .compound(let scope, _, _): scope
+            case .compound(let scope, _, _, _, _): scope
             }
         }
 
         var files: [String] {
             switch kind {
             case .field(_, let patches): patches.map(\.file)
-            case .compound(_, _, let patches): patches.map(\.file)
+            case .compound(_, _, let patches, _, _): patches.map(\.file)
             }
         }
 
-        var isFullReset: Bool { command == "edit reset" }
+        var isFullReset: Bool {
+            if case .compound(_, _, _, let isFullReset, _) = kind { return isFullReset }
+            return false
+        }
 
         var isMark: Bool {
             if case .field(.mark, _) = kind { return true }
             return false
         }
 
+        private var removedLookPaths: Set<String> {
+            if case .compound(_, _, _, _, let removedLooks) = kind {
+                return Set(removedLooks.map(\.look.path))
+            }
+            return []
+        }
+
+        private func restoredLookPaths(for file: String) -> Set<String> {
+            switch kind {
+            case .field(.styles, let patches):
+                guard let patch = patches.first(where: { $0.file == file }),
+                      case .styles(let layers) = patch.before else { return [] }
+                return Set((layers ?? []).compactMap(\.styleKey))
+            case .field:
+                return []
+            case .compound(_, _, let patches, _, _):
+                guard let patch = patches.first(where: { $0.file == file }) else { return [] }
+                return patch.deltas.reduce(into: Set<String>()) { $0.formUnion($1.beforeLookPaths) }
+            }
+        }
+
         var summary: [String: Any] {
             switch kind {
             case .field(let field, let patches):
                 ["sequence": sequence, "command": command, "scope": field.scope.rawValue, "files": patches.map(\.file)]
-            case .compound(let scope, let label, let patches):
+            case .compound(let scope, let label, let patches, _, _):
                 ["sequence": sequence, "command": command, "label": label, "scope": scope.rawValue,
                  "files": patches.map(\.file)]
             }
@@ -354,11 +677,12 @@ struct WorkspaceHistory: Codable {
                     patches[index].file = new
                 }
                 kind = .field(field, patches)
-            case .compound(let scope, let label, var patches):
+            case .compound(let scope, let label, var patches, let isFullReset, let removedLooks):
                 for index in patches.indices where patches[index].file == old {
                     patches[index].file = new
                 }
-                kind = .compound(scope: scope, label: label, patches: patches)
+                kind = .compound(scope: scope, label: label, patches: patches,
+                                 isFullReset: isFullReset, removedLooks: removedLooks)
             }
         }
 
@@ -366,8 +690,8 @@ struct WorkspaceHistory: Codable {
             switch kind {
             case .field(let field, let patches):
                 field == .timeline && patches.contains { $0.file == file }
-            case .compound(_, _, let patches):
-                patches.contains { $0.file == file && $0.before.timeline != $0.after.timeline }
+            case .compound(_, _, let patches, _, _):
+                patches.contains { $0.file == file && $0.deltas.contains { $0.domain == .timeline } }
             }
         }
 
@@ -387,11 +711,10 @@ struct WorkspaceHistory: Codable {
                 return FileFootprint(domains: domains, touchesMoments: field == .moments,
                                      touchesMarks: field == .mark,
                                      changesTimedText: changesTimedText, isFullReset: false)
-            case .compound(_, _, let patches):
+            case .compound(_, _, let patches, let isFullReset, _):
                 guard let patch = patches.first(where: { $0.file == file }) else { return nil }
                 let domains = isFullReset ? Set(DecisionDomain.allCases) : Set(patch.changedDomains)
-                let changesTimedText = domains.contains(.text) &&
-                    WorkspaceHistory.timedOverlaysChanged(patch.before.textOverlays, patch.after.textOverlays)
+                let changesTimedText = patch.deltas.contains(where: \.changesTimedText)
                 return FileFootprint(domains: domains, touchesMoments: patch.changesMoments,
                                      touchesMarks: false,
                                      changesTimedText: changesTimedText, isFullReset: isFullReset)
@@ -399,10 +722,9 @@ struct WorkspaceHistory: Codable {
         }
 
         func conflicts(with other: Entry, on file: String) -> Bool {
-            if case .field(let ours, let ourPatches) = kind, case .field(let theirs, let theirPatches) = other.kind {
-                guard ourPatches.contains(where: { $0.file == file }),
-                      theirPatches.contains(where: { $0.file == file }) else { return false }
-                return ours.conflicts(with: theirs)
+            if !other.removedLookPaths.isEmpty,
+               !restoredLookPaths(for: file).isDisjoint(with: other.removedLookPaths) {
+                return true
             }
             guard let ours = footprint(for: file), let theirs = other.footprint(for: file) else { return false }
             return ours.conflicts(with: theirs)
@@ -443,7 +765,7 @@ struct WorkspaceHistory: Codable {
         switch later.kind {
         case .field(let field, _):
             "The saved \(field.scope.title) values changed after this edit."
-        case .compound(_, let label, _):
+        case .compound(_, let label, _, _, _):
             "Undo “\(label)” first because it changes the same edits."
         }
     }
@@ -455,11 +777,11 @@ struct WorkspaceHistory: Codable {
         case "edit reset":
             (.media, "Reset Edits")
         case "edit recipe":
-            (.batch, "Apply Recipe")
+            (.batch, editRecipeLabel(for: command))
         case "edit copy-from":
             (.batch, command["groups"] != nil ? "Paste Edits Special" : "Paste Edits")
         case "edit enhance":
-            patches.count > 1 ? (.batch, "Enhance Selection") : (.media, "Enhance")
+            editEnhanceSpec(for: command, patches: patches)
         case "look apply":
             (.styles, "Apply Styles to Media")
         case "look select":
@@ -481,24 +803,53 @@ struct WorkspaceHistory: Codable {
         }
     }
 
-    private static func lookSelectLabel(after: WorkspaceState, patches: [CompoundPatch]) -> String {
-        guard patches.count == 1, let patch = patches.first else { return "Adjust Style" }
-        if patch.before.look == patch.after.look { return "Adjust Style" }
-        guard let key = patch.after.look else { return "Clear Style" }
+    private static func editEnhanceSpec(for command: Invocation, patches: [CompoundPatch]) -> (scope: EditScope, label: String) {
+        let batchScope = (command["scope"].map { $0 != "current" } ?? false) || patches.count > 1
+        if command["off"] != nil {
+            return (batchScope ? .batch : .styles, "Enhance Color Off")
+        }
+        if command["on"] != nil {
+            return (batchScope ? .batch : .styles, "Enhance Color On")
+        }
+        return batchScope ? (.batch, "Enhance Selection") : (.media, "Enhance")
+    }
+
+    private static func editRecipeLabel(for command: Invocation) -> String {
+        if let encoded = try? command.arguments.first ?? BatchInput.jsonOption(command, name: "recipe"),
+           let object = try? JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any],
+           object["version"] != nil,
+           let name = (object["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            return "Apply \(name)"
+        }
+        return "Apply Recipe"
+    }
+
+    private static func lookSelectLabel(after afterState: WorkspaceState, patches: [CompoundPatch]) -> String {
+        guard patches.count == 1, let patch = patches.first,
+              case .styles(let before, let after) = patch.deltas.first(where: { $0.domain == .styles }) else {
+            return "Adjust Style"
+        }
+        if before.look == after.look { return "Adjust Style" }
+        guard let key = after.look else { return "Clear Style" }
         if let stock = StockLook(rawValue: key) { return "Choose \(stock.title)" }
-        if let imported = after.looks.first(where: { $0.path == key }) { return "Choose \(imported.title)" }
+        if let imported = afterState.looks.first(where: { $0.path == key }) { return "Choose \(imported.title)" }
         return "Choose Style"
     }
 
     private static func gradeInputLabel(patches: [CompoundPatch]) -> String {
-        guard patches.count == 1, let patch = patches.first else { return "Change Input Profile" }
+        guard patches.count == 1, let patch = patches.first,
+              case .input(let before, let after) = patch.deltas.first(where: { $0.domain == .input }) else {
+            return "Change Input Profile"
+        }
         let raw = InputProfile.cameraRaw.rawValue
-        if patch.before.input != patch.after.input, patch.before.input == raw || patch.after.input == raw {
+        if before.input != after.input, before.input == raw || after.input == raw {
             return "Change RAW Rendering"
         }
-        if patch.before.input == patch.after.input, patch.before.inputLut == patch.after.inputLut,
-           patch.before.rendering != patch.after.rendering {
-            return patch.after.input == raw ? "Change RAW Rendering" : "Change Log Rendering"
+        let standard = LogRendering.standard.rawValue
+        if before.input == after.input, before.inputLut == after.inputLut,
+           (before.rendering ?? standard) != (after.rendering ?? standard) {
+            return after.input == raw ? "Change RAW Rendering" : "Change Log Rendering"
         }
         return "Change Input Profile"
     }
@@ -546,6 +897,7 @@ struct WorkspaceHistory: Codable {
         let id = command.command.id
         // Relink already migrated every reference while the workspace was locked.
         if id == "workspace relink" || command["dry-run"] != nil { return }
+        before.seedCameraLogTags()
 
         if let field = Field(command: id) {
             var files = Set(before.decisions.keys).union(after.decisions.keys)
@@ -572,17 +924,16 @@ struct WorkspaceHistory: Codable {
                 return Patch(file: file, before: old, after: new, hadDecision: before.decisions[file] != nil,
                              companionShotGrades: companion)
             }
-            guard !patches.isEmpty else { return }
-            var history = before.history ?? WorkspaceHistory()
-            let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
-            guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
-            history.sequence = nextSequence
-            history.append(Entry(sequence: history.sequence, command: id, field: field, patches: patches))
-            after.history = history
-            return
-        }
-
-        if compoundCommands.contains(id) {
+            if !patches.isEmpty {
+                var history = before.history ?? WorkspaceHistory()
+                let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
+                guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
+                history.sequence = nextSequence
+                history.append(Entry(sequence: history.sequence, command: id, field: field, patches: patches))
+                after.history = history
+                return
+            }
+        } else if compoundCommands.contains(id) {
             var files = Set(before.decisions.keys).union(after.decisions.keys)
             if let beforeMoments = before.momentsByFile { files.formUnion(beforeMoments.keys) }
             if let afterMoments = after.momentsByFile { files.formUnion(afterMoments.keys) }
@@ -592,39 +943,51 @@ struct WorkspaceHistory: Codable {
                 // Moments are tracked separately via momentsByFile so legacy Decision.moments never causes a diff.
                 oldDecision.moments = nil
                 newDecision.moments = nil
+                let deltas = DomainDelta.diff(from: oldDecision, to: newDecision)
                 let oldMoments = before.moments(for: file)
                 let newMoments = after.moments(for: file)
-                let decisionChanged = DecisionDomain.allCases.contains { !$0.equals(oldDecision, newDecision) }
                 let momentsChanged = oldMoments != newMoments
-                guard decisionChanged || momentsChanged else { return nil }
+                guard !deltas.isEmpty || momentsChanged else { return nil }
                 return CompoundPatch(
                     file: file,
-                    before: oldDecision,
-                    after: newDecision,
+                    deltas: deltas,
                     hadDecision: before.decisions[file] != nil,
                     beforeMoments: momentsChanged ? oldMoments : nil,
                     afterMoments: momentsChanged ? newMoments : nil
                 )
             }
-            guard !patches.isEmpty else { return }
-            let (scope, label) = compoundSpec(for: command, output: output, after: after, patches: patches)
-            var history = before.history ?? WorkspaceHistory()
-            let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
-            guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
-            history.sequence = nextSequence
-            history.append(Entry(sequence: history.sequence, command: id, scope: scope, label: label, patches: patches))
-            after.history = history
-            return
+            let removedLooks: [RemovedLook]
+            if id == "look remove" {
+                let remaining = Set(after.looks.map(\.path))
+                removedLooks = before.looks.enumerated().compactMap { index, look in
+                    remaining.contains(look.path) ? nil : RemovedLook(index: index, look: look)
+                }
+            } else {
+                removedLooks = []
+            }
+            if !patches.isEmpty || !removedLooks.isEmpty {
+                let (scope, label) = compoundSpec(for: command, output: output, after: after, patches: patches)
+                var history = before.history ?? WorkspaceHistory()
+                let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
+                guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
+                history.sequence = nextSequence
+                history.append(Entry(sequence: history.sequence, command: id, scope: scope, label: label,
+                                     patches: patches, isFullReset: id == "edit reset", removedLooks: removedLooks))
+                after.history = history
+                return
+            }
         }
 
         // A change outside this journal can invalidate the assumptions of a pending redo.
         if after.history?.undone.isEmpty == false,
-           before.decisions != after.decisions || before.momentsByFile != after.momentsByFile || before.marks != after.marks {
+           decisionsDiffer(before, after) || before.momentsByFile != after.momentsByFile ||
+               before.marks != after.marks || before.looks != after.looks {
             after.history?.undone.removeAll()
         }
     }
 
     static func run(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
+        state.seedCameraLogTags()
         var history = state.history ?? WorkspaceHistory()
         let action = command.command.id
         if action == "history list" { return (history.listing, nil) }
@@ -683,7 +1046,7 @@ struct WorkspaceHistory: Codable {
                     value.apply(to: &next, file: patch.file, removeIfDefault: direction == .undo && !patch.hadDecision,
                                 companionShotGrades: companionValue)
                 }
-            case .compound(let scope, _, let patches):
+            case .compound(let scope, _, let patches, _, let removedLooks):
                 for patch in patches {
                     guard registered.contains(patch.file) else {
                         throw CLIError.failed("E_HISTORY", "An item in this edit is outside the open workspace.")
@@ -695,12 +1058,9 @@ struct WorkspaceHistory: Codable {
                        }) {
                         throw CLIError.failed("E_HISTORY", conflictMessage(for: later))
                     }
-                    let domains = entry.isFullReset ? DecisionDomain.allCases : patch.changedDomains
-                    let expectedDecision = direction == .undo ? patch.after : patch.before
-                    let targetDecision = direction == .undo ? patch.before : patch.after
-                    if !domains.isEmpty {
+                    if !patch.deltas.isEmpty {
                         let currentDecision = next.decision(patch.file)
-                        guard domains.allSatisfy({ $0.equals(currentDecision, expectedDecision) }) else {
+                        guard patch.deltas.allSatisfy({ $0.matches(currentDecision, direction: direction) }) else {
                             throw CLIError.failed("E_HISTORY", "The saved \(scope.title) values changed after this edit.")
                         }
                     }
@@ -710,11 +1070,11 @@ struct WorkspaceHistory: Codable {
                             throw CLIError.failed("E_HISTORY", "The saved \(EditScope.timeline.title) values changed after this edit.")
                         }
                     }
-                    if !domains.isEmpty {
+                    if !patch.deltas.isEmpty {
                         var updated = next.decision(patch.file)
-                        for domain in domains { domain.copy(from: targetDecision, to: &updated) }
+                        for delta in patch.deltas { delta.apply(direction, to: &updated) }
                         if direction == .undo, !patch.hadDecision,
-                           updated == AdditionalCommands.defaultDecision(patch.file, state: next) {
+                           Self.decisionsEqual(updated, AdditionalCommands.defaultDecision(patch.file, state: next)) {
                             next.decisions[patch.file] = nil
                         } else {
                             next.decisions[patch.file] = updated
@@ -723,6 +1083,26 @@ struct WorkspaceHistory: Codable {
                     if patch.changesMoments {
                         let targetMoments = (direction == .undo ? patch.beforeMoments : patch.afterMoments) ?? ClipMoments()
                         next.setMoments(targetMoments, for: patch.file)
+                    }
+                }
+                if !removedLooks.isEmpty {
+                    if direction == .undo {
+                        guard removedLooks.allSatisfy({ removed in
+                            !next.looks.contains(where: { $0.path == removed.look.path })
+                        }) else {
+                            throw CLIError.failed("E_HISTORY", "The saved \(scope.title) values changed after this edit.")
+                        }
+                        for removed in removedLooks.sorted(by: { $0.index < $1.index }) {
+                            next.looks.insert(removed.look, at: min(removed.index, next.looks.count))
+                        }
+                    } else {
+                        guard removedLooks.allSatisfy({ removed in
+                            next.looks.contains(where: { $0 == removed.look })
+                        }) else {
+                            throw CLIError.failed("E_HISTORY", "The saved \(scope.title) values changed after this edit.")
+                        }
+                        let paths = Set(removedLooks.map(\.look.path))
+                        next.looks.removeAll { paths.contains($0.path) }
                     }
                 }
             }

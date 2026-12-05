@@ -1939,8 +1939,10 @@ def history_compound(cli, root):
 
     first = root / "first.png"
     second = root / "second.png"
+    third = root / "third.png"
     tiny_png(first, (36, 60, 120))
     tiny_png(second, (150, 110, 75))
+    tiny_png(third, (90, 120, 95))
     clip = root / "clip.mp4"
     if shutil.which("ffmpeg"):
         subprocess.run([
@@ -1957,12 +1959,18 @@ def history_compound(cli, root):
         "0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n"
         "0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n"
     )
+    cube2 = root / "second-look.cube"
+    cube2.write_text(
+        "TITLE \"Custom Cool\"\nLUT_3D_SIZE 2\n"
+        "0.0 0.0 0.0\n0.9 0.0 0.0\n0.0 0.9 0.0\n0.9 0.9 0.0\n"
+        "0.0 0.0 1.0\n0.9 0.0 1.0\n0.0 0.9 1.0\n0.9 0.9 1.0\n"
+    )
 
     cli.call("workspace", "init")
-    cli.call("media", "add", first, second, clip)
+    cli.call("media", "add", first, second, third, clip)
     cli.call("media", "select", first)
 
-    # 1. edit reset: single transaction, blocks scoped undo of earlier Picture & Styles edits, undo/redo restores exact state
+    # 1. edit reset: single transaction, sparse deltas + isFullReset, blocks scoped undo, undo/redo restores exact state
     cli.call("picture", "crop", "--aspect", "4:5")
     cli.call("picture", "set", '{"warmth":0.3}')
     before_reset = cli.call("grade", "show", "--file", first)
@@ -1971,6 +1979,14 @@ def history_compound(cli, root):
     top = cli.call("history", "list")["undo"][0]
     assert top["command"] == "edit reset" and top["label"] == "Reset Edits"
     assert top["scope"] == "media" and top["files"] == [str(first)], top
+
+    # Verify sparse journal encoding: isFullReset=True, deltas only for changed domains, no full Decision before/after
+    raw_ws = json.loads(cli.workspace.read_text())
+    reset_entry = raw_ws["state"]["history"]["applied"][-1]
+    assert reset_entry.get("isFullReset") is True, reset_entry
+    reset_patch = reset_entry["compoundPatches"][0]
+    assert "before" not in reset_patch and "after" not in reset_patch, reset_patch
+    assert set(d["domain"] for d in reset_patch["deltas"]) == {"auto", "picture", "crop"}, reset_patch["deltas"]
 
     # Scoped undo of earlier Picture or Styles edits after edit reset on the same file must be refused
     before_refusal = digest(cli.workspace)
@@ -1985,18 +2001,17 @@ def history_compound(cli, root):
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", first) == after_reset
 
-    # No-op edit reset records nothing and preserves pending redo
-    cli.call("history", "undo")
+    # No-op edit reset records nothing and preserves a populated redo stack
+    cli.call("picture", "set", '{"exposure":0.2}')
+    cli.call("history", "undo")  # now redo has picture set, and first is already in reset state
     hist_with_redo = cli.call("history", "list")
     assert len(hist_with_redo["redo"]) == 1
-    cli.call("edit", "reset")  # real reset clears redo, then second reset is a no-op
-    cli.call("history", "undo")
-    cli.call("history", "redo")
-    seq_after_reset = cli.call("history", "list")["undo"][0]["sequence"]
+    before_noop_digest = digest(cli.workspace)
     cli.call("edit", "reset")  # already reset -> no-op
-    assert cli.call("history", "list")["undo"][0]["sequence"] == seq_after_reset
+    assert cli.call("history", "list") == hist_with_redo
+    assert digest(cli.workspace) == before_noop_digest
 
-    # 2. edit recipe on two files (--scope selection): one transaction, undo/redo restores both
+    # 2. edit recipe on two files (--scope selection): one transaction, undo/redo, multi-file atomicity, named recipe
     cli.call("media", "select", first, second)
     before_recipe = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
     cli.call("edit", "recipe", '{"picture":{"contrast":0.25},"look":"warm"}', "--scope", "selection")
@@ -2005,19 +2020,58 @@ def history_compound(cli, root):
     top = cli.call("history", "list")["undo"][0]
     assert top["command"] == "edit recipe" and top["label"] == "Apply Recipe"
     assert top["scope"] == "batch" and top["files"] == sorted([str(first), str(second)]), top
+
+    # Verify sparse journal encoding on edit recipe
+    raw_ws = json.loads(cli.workspace.read_text())
+    recipe_entry = raw_ws["state"]["history"]["applied"][-1]
+    assert "isFullReset" not in recipe_entry
+    for p in recipe_entry["compoundPatches"]:
+        assert "before" not in p and "after" not in p, p
+        assert set(d["domain"] for d in p["deltas"]) == {"styles", "picture"}, p["deltas"]
+
+    # Multi-file atomicity: tamper with file 2 of the two-file edit recipe; undo fails and file 1 is untouched
+    saved_ws_text = cli.workspace.read_text()
+    tampered_ws = json.loads(saved_ws_text)
+    tampered_ws["state"]["decisions"][str(second)]["picture"]["contrast"] = 0.77
+    cli.workspace.write_text(json.dumps(tampered_ws))
+    tampered_digest = digest(cli.workspace)
+    cli.call("history", "undo", expected=("E_HISTORY", 1))
+    assert digest(cli.workspace) == tampered_digest
+    assert cli.call("grade", "show", "--file", first) == after_recipe[first]
+    cli.workspace.write_text(saved_ws_text)
+
     cli.call("history", "undo")
     assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == before_recipe
     cli.call("history", "redo")
     assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == after_recipe
 
-    # 3. edit copy-from (--dry-run records nothing; live run records one transaction)
+    # Named portable recipe via --recipe-file records "Apply <name>"
+    recipe_file = root / "warm-portrait.json"
+    cli.call("media", "select", first)
+    cli.call("recipe", "save", "Warm Portrait", recipe_file)
+    cli.call("media", "select", third)
+    before_named = cli.call("grade", "show", "--file", third)
+    cli.call("edit", "recipe", "--recipe-file", recipe_file, "--scope", "current")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "edit recipe" and top["label"] == "Apply Warm Portrait"
+    assert top["scope"] == "batch" and top["files"] == [str(third)], top
+    cli.call("history", "undo")
+    assert cli.call("grade", "show", "--file", third) == before_named
+    assert cli.call("media", "info", third)["edited"] is False
+
+    # 3. edit copy-from (--dry-run preserves redo; live run records Paste Edits / Paste Edits Special)
     cli.call("media", "select", first)
     cli.call("picture", "set", '{"exposure":0.4}')
     cli.call("media", "select", second)
     before_copy = cli.call("grade", "show", "--file", second)
+    # Put an entry on redo before --dry-run check
+    cli.call("picture", "set", '{"shadows":0.1}')
+    cli.call("history", "undo")
     before_dry_copy = cli.call("history", "list")
+    assert len(before_dry_copy["redo"]) == 1
     cli.call("edit", "copy-from", first, "--scope", "current", "--dry-run")
     assert cli.call("history", "list") == before_dry_copy
+
     cli.call("edit", "copy-from", first, "--scope", "current")
     after_copy = cli.call("grade", "show", "--file", second)
     assert after_copy["picture"]["exposure"] == 0.4
@@ -2029,15 +2083,43 @@ def history_compound(cli, root):
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", second) == after_copy
 
-    # 4. look select, look apply (--dry-run & live), look remove (decision part only)
+    # edit copy-from --groups records Paste Edits Special
+    cli.call("media", "select", third)
+    before_special = cli.call("grade", "show", "--file", third)
+    cli.call("edit", "copy-from", first, "--groups", "picture", "--scope", "current")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "edit copy-from" and top["label"] == "Paste Edits Special"
+    assert top["scope"] == "batch" and top["files"] == [str(third)], top
+    cli.call("history", "undo")
+    assert cli.call("grade", "show", "--file", third) == before_special
+    assert cli.call("media", "info", third)["edited"] is False
+
+    # 4. look select (Choose / Adjust Style / Clear Style), look apply (--dry-run preserves redo), look remove (library + decisions)
     cli.call("look", "import", cube)
+    cli.call("look", "import", cube2)
     cli.call("media", "select", first)
     before_select = cli.call("grade", "show", "--file", first)
     cli.call("look", "select", "Custom Warm", "--strength", "0.75")
     after_select = cli.call("grade", "show", "--file", first)
     assert after_select["look"] == str(cube) and after_select["strength"] == 0.75
     top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "look select" and top["scope"] == "styles" and top["files"] == [str(first)], top
+    assert top["command"] == "look select" and top["label"] == "Choose Custom Warm"
+    assert top["scope"] == "styles" and top["files"] == [str(first)], top
+
+    # Adjust Style (strength only, same look)
+    cli.call("look", "select", "Custom Warm", "--strength", "0.5")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "look select" and top["label"] == "Adjust Style" and top["scope"] == "styles", top
+    cli.call("history", "undo")
+    assert cli.call("grade", "show", "--file", first) == after_select
+
+    # Clear Style
+    cli.call("look", "select", "original")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "look select" and top["label"] == "Clear Style" and top["scope"] == "styles", top
+    cli.call("history", "undo")
+    assert cli.call("grade", "show", "--file", first) == after_select
+
     cli.call("history", "undo")
     assert cli.call("grade", "show", "--file", first) == before_select
     cli.call("history", "redo")
@@ -2045,9 +2127,14 @@ def history_compound(cli, root):
 
     cli.call("media", "select", second, first)  # current is first (source), selection has both
     before_apply = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
+    # Put an entry on redo before look apply --dry-run
+    cli.call("picture", "set", '{"vibrance":0.1}', "--file", first)
+    cli.call("history", "undo")
     hist_before_dry_apply = cli.call("history", "list")
+    assert len(hist_before_dry_apply["redo"]) == 1
     cli.call("look", "apply", "--scope", "selection", "--dry-run")
     assert cli.call("history", "list") == hist_before_dry_apply
+
     cli.call("look", "apply", "--scope", "selection")
     after_apply = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
     assert after_apply[second]["look"] == str(cube) and after_apply[second]["strength"] == 0.75
@@ -2059,26 +2146,72 @@ def history_compound(cli, root):
     cli.call("history", "redo")
     assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == after_apply
 
+    # look remove restores both decisions AND look library entry at its original index
     before_remove = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
+    before_looks = [item["path"] for item in cli.call("look", "list") if item["path"] in (str(cube), str(cube2))]
+    assert before_looks == [str(cube), str(cube2)]
     cli.call("look", "remove", "Custom Warm")
     after_remove = {f: cli.call("grade", "show", "--file", f) for f in (first, second)}
     assert all("look" not in after_remove[f] for f in (first, second))
+    cli.call("look", "inspect", "Custom Warm", expected=("E_LOOK", 1))
     top = cli.call("history", "list")["undo"][0]
     assert top["command"] == "look remove" and top["label"] == "Remove Style"
     assert top["scope"] == "styles" and top["files"] == sorted([str(first), str(second)]), top
+
     cli.call("history", "undo")
     assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == before_remove
+    # After undoing look remove, look inspect and edit copy-from must both succeed, and original index is restored
+    inspected = cli.call("look", "inspect", "Custom Warm")
+    assert inspected["path"] == str(cube) and inspected["title"] == "Custom Warm", inspected
+    restored_looks = [item["path"] for item in cli.call("look", "list") if item["path"] in (str(cube), str(cube2))]
+    assert restored_looks == [str(cube), str(cube2)]
+    cli.call("media", "select", third)
+    cli.call("edit", "copy-from", first, "--groups", "styles", "--scope", "current")
+    assert cli.call("grade", "show", "--file", third)["look"] == str(cube)
+    cli.call("history", "undo")  # undo the copy-from so redo stack is clean -> actually redo look remove needs redo stack!
+    # Re-run look remove + undo + redo cleanly
+    cli.call("look", "remove", "Custom Warm")
+    cli.call("history", "undo")
+    assert cli.call("look", "inspect", "Custom Warm")["path"] == str(cube)
     cli.call("history", "redo")
     assert {f: cli.call("grade", "show", "--file", f) for f in (first, second)} == after_remove
+    cli.call("look", "inspect", "Custom Warm", expected=("E_LOOK", 1))
 
-    # 5. grade input and grade auto on video
+    # Removing an unused look clears redo (so a pending look select cannot re-apply a deleted look) and is undoable
+    cli.call("media", "select", first)
+    cli.call("look", "select", "Custom Cool")
+    cli.call("history", "undo")  # Custom Cool is now unused, and redo holds look select Custom Cool
+    assert len(cli.call("history", "list")["redo"]) == 1
+    cli.call("look", "remove", "Custom Cool")
+    assert cli.call("history", "list")["redo"] == []
+    cli.call("history", "redo", expected=("E_HISTORY", 1))
+    cli.call("history", "undo")
+    assert cli.call("look", "inspect", "Custom Cool")["path"] == str(cube2)
+
+    # look import clears a pending redo (outside journal change to state.looks)
+    cli.call("history", "redo")  # removes Custom Cool; redo is empty
+    cli.call("history", "undo")  # restores Custom Cool; redo now has Remove Style
+    assert len(cli.call("history", "list")["redo"]) == 1
+    cli.call("look", "import", cube)
+    assert cli.call("history", "list")["redo"] == []
+
+    # 5. grade input (Change Input Profile & Change Log Rendering) and grade auto on video
     cli.call("media", "select", clip)
     before_input = cli.call("grade", "show", "--file", clip)
     cli.call("grade", "input", "slog3-cine", "--rendering", "punchy")
     after_input = cli.call("grade", "show", "--file", clip)
     assert after_input["input"] == "slog3Cine" and after_input["rendering"] == "punchy"
     top = cli.call("history", "list")["undo"][0]
-    assert top["command"] == "grade input" and top["scope"] == "styles" and top["files"] == [str(clip)], top
+    assert top["command"] == "grade input" and top["label"] == "Change Input Profile"
+    assert top["scope"] == "styles" and top["files"] == [str(clip)], top
+
+    cli.call("grade", "input", "slog3-cine", "--rendering", "neutral")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "grade input" and top["label"] == "Change Log Rendering"
+    assert top["scope"] == "styles" and top["files"] == [str(clip)], top
+    cli.call("history", "undo")
+    assert cli.call("grade", "show", "--file", clip) == after_input
+
     cli.call("history", "undo")
     assert cli.call("grade", "show", "--file", clip) == before_input
     cli.call("history", "redo")
@@ -2095,12 +2228,16 @@ def history_compound(cli, root):
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", clip) == after_auto
 
-    # 6. style auto (--dry-run records nothing; live run records one transaction)
+    # 6. style auto (--dry-run preserves redo; Auto Style Controls & Auto Tone / Auto Temperature labels)
     cli.call("media", "select", first)
     before_style_auto = cli.call("grade", "show", "--file", first)
+    cli.call("picture", "set", '{"highlights":0.1}')
+    cli.call("history", "undo")
     hist_before_dry_style = cli.call("history", "list")
+    assert len(hist_before_dry_style["redo"]) == 1
     cli.call("style", "auto", "--dry-run")
     assert cli.call("history", "list") == hist_before_dry_style
+
     cli.call("style", "auto")
     after_style_auto = cli.call("grade", "show", "--file", first)
     assert after_style_auto != before_style_auto
@@ -2109,18 +2246,36 @@ def history_compound(cli, root):
     assert top["scope"] == "styles" and top["files"] == [str(first)], top
     cli.call("history", "undo")
     assert cli.call("grade", "show", "--file", first) == before_style_auto
+
+    # Auto Tone (or Auto Temperature) label check
+    cli.call("style", "auto", "--controls", "tone")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "style auto" and top["label"] == "Auto Tone" and top["scope"] == "styles", top
+    cli.call("history", "undo")
+    cli.call("style", "auto", "--controls", "temperature")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "style auto" and top["label"] == "Auto Temperature" and top["scope"] == "styles", top
+    cli.call("history", "undo")
+    assert cli.call("grade", "show", "--file", first) == before_style_auto
+    cli.call("style", "auto")
+    cli.call("history", "undo")
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", first) == after_style_auto
 
-    # 7. edit enhance (--dry-run & preference-only --off frame record nothing; live colour enhance records one transaction)
+    # 7. edit enhance (--dry-run & --off frame preserve redo; Enhance / Enhance Selection / Enhance Color Off & On)
     cli.call("media", "select", second)
     cli.call("picture", "reset")
     cli.call("grade", "auto", "default")
     before_enhance = cli.call("grade", "show", "--file", second)
+    # Put an entry on redo before --dry-run and --off frame checks
+    cli.call("picture", "set", '{"warmth":0.1}')
+    cli.call("history", "undo")
     hist_before_enhance = cli.call("history", "list")
+    assert len(hist_before_enhance["redo"]) == 1
     cli.call("edit", "enhance", "--steps", "colour", "--dry-run")
     cli.call("edit", "enhance", "--off", "frame")
     assert cli.call("history", "list") == hist_before_enhance
+
     cli.call("edit", "enhance", "--steps", "colour")
     after_enhance = cli.call("grade", "show", "--file", second)
     assert after_enhance["auto"] == "auto"
@@ -2131,6 +2286,31 @@ def history_compound(cli, root):
     assert cli.call("grade", "show", "--file", second) == before_enhance
     cli.call("history", "redo")
     assert cli.call("grade", "show", "--file", second) == after_enhance
+
+    # Enhance Color Off (single file -> scope styles) and Enhance Color On (single file -> scope styles)
+    cli.call("edit", "enhance", "--off", "colour")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "edit enhance" and top["label"] == "Enhance Color Off"
+    assert top["scope"] == "styles" and top["files"] == [str(second)], top
+    cli.call("edit", "enhance", "--on", "colour")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "edit enhance" and top["label"] == "Enhance Color On"
+    assert top["scope"] == "styles" and top["files"] == [str(second)], top
+
+    # Enhance Selection with non-current --scope even when only 1 file changes, and Enhance Color Off with multi-target scope
+    cli.call("media", "select", first)
+    cli.call("picture", "reset")
+    cli.call("grade", "auto", "default")
+    cli.call("media", "select", first, second)  # second already auto="auto"; first is auto="default"
+    cli.call("edit", "enhance", "--steps", "colour", "--scope", "selection")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "edit enhance" and top["label"] == "Enhance Selection"
+    assert top["scope"] == "batch" and top["files"] == [str(first)], top
+    cli.call("edit", "enhance", "--off", "colour", "--scope", "selection")
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "edit enhance" and top["label"] == "Enhance Color Off"
+    assert top["scope"] == "batch" and top["files"] == sorted([str(first), str(second)]), top
+    cli.call("history", "undo")
 
     # 8. auto bias update
     cli.call("auto", "bias", "set", '{"warmth":0.15}', without_workspace=True)
@@ -2186,15 +2366,165 @@ def history_compound(cli, root):
     assert cli.call("grade", "show", "--file", clip) == after_auto_dec
     assert cli.call("media", "moments", "list", "--file", clip)["moments"] == after_auto_moments
 
-    # 10. Precondition check on compound entry refuses rather than clobbering external edit
-    raw_ws = json.loads(cli.workspace.read_text())
+    # 10. Precondition check on compound entry refuses rather than clobbering external edit on touched domain
+    saved_ws_text = cli.workspace.read_text()
+    raw_ws = json.loads(saved_ws_text)
     raw_ws["state"]["decisions"][str(clip)]["picture"]["exposure"] = -0.25
     cli.workspace.write_text(json.dumps(raw_ws))
     tampered_digest = digest(cli.workspace)
     cli.call("history", "undo", expected=("E_HISTORY", 1))
     assert digest(cli.workspace) == tampered_digest
+    cli.workspace.write_text(saved_ws_text)
 
-    # 11. Older workspace JSON with only single-field entries still loads and undoes cleanly
+    # 11. Scoped undo & tampering edge cases on isolated workspace
+    edge_ws = root / "edge-workspace.json"
+    edge_cli = CLI(cli.binary, edge_ws)
+    edge_cli.call("workspace", "init")
+    edge_cli.call("media", "add", first, second, third, clip)
+    edge_cli.call("media", "select", first)
+
+    # 11a. Scoped undo of a non-conflicting domain succeeds after a compound edit and keeps the later edit
+    edge_cli.call("picture", "crop", "--aspect", "4:5")
+    edge_cli.call("edit", "recipe", '{"picture":{"contrast":0.3}}')
+    edge_cli.call("history", "undo", "--scope", "picture")
+    after_nonconflict = edge_cli.call("grade", "show", "--file", first)
+    assert after_nonconflict["crop"] == "original" and after_nonconflict["picture"]["contrast"] == 0.3
+
+    # 11b. Tampering with an unrelated domain still lets the compound undo run
+    edge_cli.call("edit", "recipe", '{"look":"warm"}')
+    raw_edge = json.loads(edge_ws.read_text())
+    raw_edge["state"]["decisions"][str(first)]["crop"] = "16:9"  # unrelated to styles-only recipe
+    edge_ws.write_text(json.dumps(raw_edge))
+    edge_cli.call("history", "undo")
+    after_tamper_undo = edge_cli.call("grade", "show", "--file", first)
+    assert "look" not in after_tamper_undo and after_tamper_undo["crop"] == "16:9"
+
+    # 11c. Non-reset compound edit blocks a conflicting scoped undo
+    edge_cli.call("picture", "set", '{"warmth":0.2}')
+    edge_cli.call("edit", "recipe", '{"picture":{"contrast":0.45}}')
+    before_conflict_digest = digest(edge_ws)
+    err = edge_cli.call("history", "undo", "--scope", "styles", expected=("E_HISTORY", 1))
+    assert "Apply Recipe" in err, err
+    assert digest(edge_ws) == before_conflict_digest
+
+    # 11d. Marks don't conflict with edit reset or compound edits
+    edge_cli.call("media", "select", second)
+    edge_cli.call("picture", "set", '{"warmth":0.2}')
+    edge_cli.call("media", "mark", "pick")
+    edge_cli.call("edit", "reset")
+    assert edge_cli.call("media", "info", second)["mark"] == "pick"
+    edge_cli.call("history", "undo", "--scope", "media")  # undoes edit reset
+    assert edge_cli.call("media", "info", second)["mark"] == "pick"
+    assert edge_cli.call("picture", "show", "--file", second)["picture"]["warmth"] == 0.2
+    edge_cli.call("edit", "recipe", '{"look":"warm"}')
+    edge_cli.call("media", "mark", "reject")
+    # Scoped undo of batch succeeds across later mark on same file; mark is preserved
+    edge_cli.call("history", "undo", "--scope", "batch")
+    assert "look" not in edge_cli.call("grade", "show", "--file", second)
+    assert edge_cli.call("media", "info", second)["mark"] == "reject"
+
+    # 11e. history undo --to spanning field and compound entries in the same scope
+    edge_cli.call("media", "select", second)
+    before_span = edge_cli.call("grade", "show", "--file", second)
+    edge_cli.call("picture", "set", '{"exposure":0.15}')
+    span_start = edge_cli.call("history", "list")["undo"][0]["sequence"]
+    edge_cli.call("look", "select", "warm")
+    edge_cli.call("picture", "set", '{"contrast":0.2}')
+    edge_cli.call("history", "undo", "--scope", "styles", "--to", span_start)
+    assert edge_cli.call("grade", "show", "--file", second) == before_span
+
+    # 11f. workspace relink with compound entries (both undo and redo stacks)
+    rel_src = root / "relink-src.png"
+    rel_dst = root / "relink-dst.png"
+    tiny_png(rel_src, (80, 90, 100))
+    edge_cli.call("media", "add", rel_src)
+    edge_cli.call("media", "select", rel_src)
+    edge_cli.call("edit", "recipe", '{"look":"warm"}')
+    edge_cli.call("edit", "recipe", '{"picture":{"exposure":0.3}}')
+    edge_cli.call("history", "undo")  # exposure recipe is on redo, look recipe is on undo
+    rel_src.rename(rel_dst)
+    edge_cli.call("workspace", "relink", rel_src, rel_dst)
+    relinked_hist = edge_cli.call("history", "list")
+    assert all(str(rel_src) not in e["files"] for stack in relinked_hist.values() for e in stack)
+    assert any(str(rel_dst) in e["files"] and e["command"] == "edit recipe" for e in relinked_hist["undo"])
+    assert any(str(rel_dst) in e["files"] and e["command"] == "edit recipe" for e in relinked_hist["redo"])
+    edge_cli.call("history", "redo")
+    assert edge_cli.call("grade", "show", "--file", rel_dst)["picture"]["exposure"] == 0.3
+    edge_cli.call("history", "undo")
+    assert "picture" not in edge_cli.call("grade", "show", "--file", rel_dst)
+    assert edge_cli.call("grade", "show", "--file", rel_dst)["look"] == "warm"
+
+    # 11g. Timeline <-> timed-text field conflict (item 4): timed text blocks timeline undo; untimed text does not
+    edge_cli.call("media", "select", clip)
+    edge_cli.call("timeline", "split", "0.5")
+    edge_cli.call("text", "add", "--content", "Timed", "--start", "0", "--end", "0.5")
+    before_tl_refusal = digest(edge_ws)
+    edge_cli.call("history", "undo", "--scope", "timeline", expected=("E_HISTORY", 1))
+    assert digest(edge_ws) == before_tl_refusal
+    edge_cli.call("history", "undo", "--scope", "text")
+    edge_cli.call("text", "add", "--content", "Always")
+    edge_cli.call("history", "undo", "--scope", "timeline")
+    assert "timeline" not in edge_cli.call("grade", "show", "--file", clip)
+    assert len(edge_cli.call("text", "list", "--file", clip)["overlays"]) == 1
+
+    # 11h. Normalised no-ops (item 2) and no-op write guards (item 8): record nothing, keep redo, keep edited=False
+    edge_cli.call("media", "select", third)
+    assert edge_cli.call("media", "info", third)["edited"] is False
+    # Ensure a redo entry exists before testing all normalised no-ops
+    edge_cli.call("picture", "set", '{"warmth":0.1}', "--file", second)
+    edge_cli.call("history", "undo")
+    before_norm_hist = edge_cli.call("history", "list")
+    assert len(before_norm_hist["redo"]) >= 1
+    before_norm_digest = digest(edge_ws)
+    edge_cli.call("edit", "recipe", '{"picture":{"exposure":0}}')
+    edge_cli.call("edit", "recipe", '{"styleLayers":[]}')
+    edge_cli.call("edit", "recipe", '{"textOverlays":[]}')
+    edge_cli.call("edit", "recipe", '{"audio":{}}')
+    edge_cli.call("edit", "recipe", '{"geometry":{}}')
+    edge_cli.call("look", "select", "original")
+    edge_cli.call("grade", "auto", "default")
+    assert edge_cli.call("media", "info", third)["edited"] is False
+    assert edge_cli.call("history", "list") == before_norm_hist
+    assert digest(edge_ws) == before_norm_digest
+
+    # rendering nil vs "standard" and timeline rippleDelete noise on uncut timeline are no-ops too
+    edge_cli.call("media", "select", clip)
+    edge_cli.call("grade", "input", "slog3-cine")
+    edge_cli.call("picture", "set", '{"warmth":0.1}', "--file", second)
+    edge_cli.call("history", "undo")
+    hist_before_std = edge_cli.call("history", "list")
+    assert len(hist_before_std["redo"]) >= 1
+    edge_cli.call("grade", "input", "slog3-cine", "--rendering", "standard")
+    assert edge_cli.call("history", "list") == hist_before_std
+
+    # Uncut timeline with rippleDelete=false and empty cropVariants={} vs nil
+    raw_edge = json.loads(edge_ws.read_text())
+    raw_edge["state"]["decisions"][str(clip)]["timeline"] = {
+        "sections": [{"id": "00000000-0000-0000-0000-000000000000", "start": 0, "disposition": "keep"}],
+        "rippleDelete": False,
+    }
+    raw_edge["state"]["decisions"][str(clip)]["cropVariants"] = {}
+    edge_ws.write_text(json.dumps(raw_edge))
+    edge_cli.call("edit", "recipe", '{"picture":{"exposure":0}}')
+    assert edge_cli.call("history", "list") == hist_before_std
+
+    # 11i. Camera log tags seeded on edit enhance --off/--on and history undo (item 3)
+    cam_ws = root / "cam-tag-workspace.json"
+    cam_cli = CLI(cli.binary, cam_ws)
+    cam_cli.call("workspace", "init")
+    cam_cli.call("media", "add", clip)
+    cam_cli.call("media", "select", clip)
+    raw_cam = json.loads(cam_ws.read_text())
+    raw_cam["state"]["cameraLogTags"][str(clip)]["profile"] = "appleLog"
+    cam_ws.write_text(json.dumps(raw_cam))
+    cam_cli.call("edit", "enhance", "--off", "colour")
+    after_cam_off = cam_cli.call("grade", "show", "--file", clip)
+    assert after_cam_off["input"] == "appleLog" and after_cam_off["auto"] == "off", after_cam_off
+    cam_cli.call("history", "undo")
+    cam_info = cam_cli.call("media", "info", clip)
+    assert cam_info["edited"] is False and cam_info["input"] == "appleLog", cam_info
+
+    # 12. Older workspace JSON (single-field entries AND legacy 16db769 full-Decision compound entries) still load and undo cleanly
     legacy_ws = root / "legacy-workspace.json"
     legacy_cli = CLI(cli.binary, legacy_ws)
     legacy_cli.call("workspace", "init")
@@ -2205,9 +2535,34 @@ def history_compound(cli, root):
     legacy_entry = payload["state"]["history"]["applied"][0]
     assert set(legacy_entry.keys()) == {"sequence", "command", "field", "patches"}, legacy_entry
     assert "compoundPatches" not in legacy_entry and "label" not in legacy_entry and "scope" not in legacy_entry
+    # Append a legacy 16db769 full-Decision compound entry
+    before_dec = dict(payload["state"]["decisions"][str(first)])
+    after_dec = dict(before_dec)
+    after_dec["look"] = "warm"
+    payload["state"]["decisions"][str(first)] = after_dec
+    payload["state"]["history"]["sequence"] = 2
+    payload["state"]["history"]["applied"].append({
+        "sequence": 2,
+        "command": "look select",
+        "scope": "styles",
+        "label": "Choose Warm",
+        "compoundPatches": [{
+            "file": str(first),
+            "before": before_dec,
+            "after": after_dec,
+            "hadDecision": True,
+        }],
+    })
     legacy_ws.write_text(json.dumps(payload))
     listed = legacy_cli.call("history", "list")
-    assert len(listed["undo"]) == 1 and listed["undo"][0]["command"] == "picture set"
+    assert len(listed["undo"]) == 2
+    assert listed["undo"][0]["command"] == "look select" and listed["undo"][0]["label"] == "Choose Warm"
+    assert listed["undo"][1]["command"] == "picture set"
+    legacy_cli.call("history", "undo")
+    assert "look" not in legacy_cli.call("grade", "show", "--file", first)
+    legacy_cli.call("history", "redo")
+    assert legacy_cli.call("grade", "show", "--file", first)["look"] == "warm"
+    legacy_cli.call("history", "undo")
     legacy_cli.call("history", "undo")
     assert legacy_cli.call("picture", "show", "--file", first)["picture"]["warmth"] == 0
 

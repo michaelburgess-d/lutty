@@ -43,6 +43,7 @@ struct WorkspaceOperation {
             return try await MediaPlacesCommands.run(command, state: state)
         }
         if id == "edit enhance" {
+            state.seedCameraLogTags()
             return try await enhance()
         }
         if id == "auto bias save-from" {
@@ -158,12 +159,19 @@ struct WorkspaceOperation {
             let recipe = try EditRecipe(encoded, groups: command["groups"], state: state)
             let files = try state.scope(command["scope"] ?? "current")
             var edits: [Decision] = []
+            var changed = false
             for file in files {
-                let edit = try await recipe.apply(to: state.decision(file), state: state, file: file)
-                state.decisions[file] = edit
-                edits.append(edit)
+                let original = state.decision(file)
+                let edit = try await recipe.apply(to: original, state: state, file: file)
+                if !WorkspaceHistory.decisionsEqual(original, edit) {
+                    state.decisions[file] = edit
+                    changed = true
+                    edits.append(edit)
+                } else {
+                    edits.append(original)
+                }
             }
-            return (["files": files, "edits": try json(edits)], state)
+            return (["files": files, "edits": try json(edits)], changed ? state : nil)
         case "edit copy-from":
             return try await copyEdits(dryRun: false)
         case "automation preview", "automation apply":
@@ -172,14 +180,20 @@ struct WorkspaceOperation {
         case "edit reset":
             let file = try state.item(command["file"])
             // As the app's Reset Edits: the inherited input, otherwise the camera tag or the file's default.
+            let original = state.decision(file)
             var reset = AdditionalCommands.defaultDecision(file, state: state)
             reset.auto = AutoMode.off.rawValue
-            state.decisions[file] = reset
-            if file == state.current {
+            let decisionChanged = !WorkspaceHistory.decisionsEqual(original, reset)
+            var transportChanged = false
+            if decisionChanged {
+                state.decisions[file] = reset
+            }
+            if file == state.current, state.transport.time != 0 || state.transport.playing {
                 state.transport.time = 0
                 state.transport.playing = false
+                transportChanged = true
             }
-            return (try json(reset), state)
+            return (try json(decisionChanged ? reset : original), decisionChanged || transportChanged ? state : nil)
         case "recipe save":
             let file = try state.item()
             let groups = try EditRecipe.groups(command["groups"], fallback: [.styles, .picture])
