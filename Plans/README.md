@@ -19,7 +19,7 @@ The next backlog includes the remaining workflow plans, the selected editing and
 
 | Plan | User value | Primary UI | Models or APIs | Plan dependencies | In-flight prerequisites | Size |
 |---|---|---|---|---|---|---|
-| [00 · On-device ML foundation](00-ml-foundation-NEXT.md) | Install local models and manage analysis from one place. | Settings › Models, inline prompts, Jobs | Core ML, URLSession, SQLite, Apple asset APIs | — | B12/B7 for the existing RNNoise entry only | L |
+| [00 · On-device ML foundation](00-ml-foundation-NEXT.md) | Install local models and manage analysis from one place. | Settings › Models, inline prompts, Jobs | Core ML, URLSession, SQLite, Apple asset APIs | — | Stage 1 model store and Settings › Models landed; ModelRuntime next | L |
 | [10 · Smart Masks](10-smart-masks-NEXT.md) | Isolate a person, subject or clicked object for a style. | Styles › Style Layers › Mask, viewer prompt overlay | Vision, Apple SAM 2.1 Small Core ML | 00; 30/41 optional for cuts and stabilisation | B3 neutral input, B9 viewer geometry, B11 parity | L |
 | [11 · Depth Effects](11-depth-effects-NEXT.md) | Add depth-based blur, haze and masks. | Picture › Depth Effects, Styles › Mask | Depth Anything V2 Small Core ML, Vision flow | 00; 10 for Depth mask; 30/41/61 optional | B3 scene spine, B8 HDR, B11 parity | L |
 | [31 · Shot Matching](31-shot-matching-NEXT.md) | Match a shot’s colour and exposure to a reference with editable controls. | Styles beside Auto, viewer reference comparison | Oklab/MKL, Accelerate, Vision faces | 00; 30 for per-shot attachment; 60 optional | B3 Oklab and scene spine, B5 input LUT classification, B8/B11 | M |

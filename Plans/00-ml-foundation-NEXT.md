@@ -2,6 +2,8 @@
 
 Lutty's on-device ML foundation provides one shared model manager (`ModelStore`), a content-keyed `AnalysisCache` shared between the GUI app and `lutty-cli`, a thermal- and battery-aware `AnalysisScheduler` wired into the existing Jobs tray, and reusable UI building blocks so every ML feature downloads models inline, runs privately on this Mac, and stays distinct from cloud AI Generation.
 
+**Status (5 December 2026):** Stage 1 is complete. The inventory, `ModelStore`, pinned downloads of `sam2.1-small` and `depth-anything-v2-small`, and `models list|fetch|remove|verify` have landed. The Stage 3 analysis cache serves capture metadata. Stage 5's first slice has landed: `ModelStoreController`, Settings › Models with Verify Installed and Licences & Acknowledgements, `InlineModelDownloadPrompt`, `ModelActionButton`, `OnDeviceBadge` and **Model Download** jobs. This slice departs from the plan in three ways. The manifest is Swift code with notices in `ModelNotices.swift`. Files are pinned per file to Apple's Hugging Face revisions until Lutty release assets exist. The transport is an ephemeral URLSession with Range resume. Next: `ModelRuntime`, the analysis scheduler and large cache payloads as features need them, then compute-unit and cache settings. See [OPEN_ISSUES](../OPEN_ISSUES.md#on-device-ml-foundation).
+
 ## Experience
 
 ### Where it lives and why

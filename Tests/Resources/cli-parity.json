@@ -4966,6 +4966,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "models fetch",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "models remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "models verify",
       "inCapabilities": true,
       "inCLIdoc": true
