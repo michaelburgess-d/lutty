@@ -20,6 +20,7 @@ extension Workspace {
             return false
         }
         snapshot = loaded
+        placeNames.load(from: loaded.placeNames)
         recentFolders = loaded.recentFolders.map { URL(fileURLWithPath: $0) }
         let moves = await Task.detached(priority: .utility) {
             let momentPaths = loaded.momentsByFile.map { Array($0.keys) } ?? []
@@ -187,6 +188,14 @@ extension Workspace {
         records[key] = record.isEmpty ? nil : record
         snapshot.enhanceByFile = records.isEmpty ? nil : records
         enhancePreferenceRevision += 1
+        scheduleLibraryWrite()
+    }
+
+    /// Saves resolved place names to the library snapshot. Separate from edits so Undo and rendering never read them.
+    func persistPlaceNames(_ dictionary: [String: String]?) {
+        let normalized = dictionary.flatMap { $0.isEmpty ? nil : $0 }
+        guard snapshot.placeNames != normalized else { return }
+        snapshot.placeNames = normalized
         scheduleLibraryWrite()
     }
 

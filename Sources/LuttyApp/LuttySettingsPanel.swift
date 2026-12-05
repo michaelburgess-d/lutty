@@ -36,7 +36,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .shortcuts: "Record, import and export keyboard shortcuts."
         case .interface: "Theme, tooltips, layout and developer options."
-        case .editing: "Enhance, style previews, My Auto and media tools."
+        case .editing: "Enhance, style previews, My Auto, place names and media tools."
         case .ai: "The models AI Generation offers."
         }
     }
@@ -48,6 +48,8 @@ struct LuttySettingsPanel: View {
     @Binding var section: SettingsSection
     /// Supplies the model catalogs and saved choices for AI Generation.
     @ObservedObject var generation: GenerationWorkspace
+    /// Saved place names, for the Place Names count and Clear button. Reads never start a lookup.
+    @ObservedObject var placeNames: PlaceNameStore
     /// False in capture sessions, which never list models from the network.
     var loadsModels = true
     /// The workspace's layout (`Workspace.layout`): the person's saved layout, or a capture's own copy.
@@ -594,11 +596,58 @@ struct LuttySettingsPanel: View {
             LuttyDisclosure("My Auto", id: "settings.editing.myAuto", systemImage: "wand.and.stars") {
                 PersonalAutoSettings(showsTitle: false)
             }
+            LuttyDisclosure("Place Names", id: "settings.editing.places", systemImage: "mappin.and.ellipse") {
+                placeNamesSettings
+            }
             LuttyDisclosure("Media Tools", id: "settings.editing.mediaTools", systemImage: "wrench.and.screwdriver") {
                 VStack(alignment: .leading, spacing: 10) {
                     FFmpegControls(settings: settings)
                 }
             }
+        }
+    }
+
+    /// Opt-in reverse geocoding for Media's Place group, Day and Event headers, tile tooltips and search. Off by
+    /// default; nothing is sent while it is off or during a capture.
+    private var placeNamesSettings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // The tooltip also gives VoiceOver its hint.
+            Toggle("Look up place names", isOn: $settings.lookUpPlaceNames)
+                .optionTooltip("Look Up Place Names",
+                               detail: "Names places for Media’s Place group, Day and Event headers, tooltips and search.")
+                .accessibilityIdentifier("lutty.settings.places.toggle")
+            Text("Sends each clip location, rounded to about 100 m, to Apple to get its name.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(Self.savedPlaceNamesText(placeNames.savedCount))
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+            if placeNames.isResolving {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Looking up place names…").foregroundStyle(LuttyTheme.secondary)
+                }
+                .font(LuttyTheme.secondaryFont)
+                .accessibilityElement(children: .combine)
+            }
+            LuttyIconButton(title: "Clear Saved Place Names", systemImage: "trash",
+                            detail: placeNames.savedCount == 0 ? "No saved place names to clear."
+                                : "Remove saved place names from the library. Names are looked up again the next "
+                                + "time a folder opens.",
+                            role: .destructive, showsTitle: true) {
+                Task { await placeNames.clearSavedNames() }
+            }
+            .disabled(placeNames.savedCount == 0)
+            .accessibilityIdentifier("lutty.settings.places.clear")
+        }
+    }
+
+    private static func savedPlaceNamesText(_ count: Int) -> String {
+        switch count {
+        case 0: "No saved place names."
+        case 1: "1 saved place name."
+        default: "\(count) saved place names."
         }
     }
 

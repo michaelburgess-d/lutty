@@ -206,6 +206,14 @@ struct MediaPlacesTests {
         let legacyData = try JSONEncoder().encode(LegacySnapshot())
         let decodedLegacy = try JSONDecoder().decode(TypedWorkspaceSnapshot.self, from: legacyData)
         #expect(decodedLegacy.placeNames == nil)
+        let decodedLegacyLibrary = try JSONDecoder().decode(ModernLibrarySnapshot.self, from: legacyData)
+        #expect(decodedLegacyLibrary.placeNames == nil)
+
+        // Empty dictionary decodes and normalizes to nil persistedDictionary.
+        let emptyDictData = try JSONEncoder().encode(ModernLibrarySnapshot(placeNames: [:]))
+        let decodedEmptyLibrary = try JSONDecoder().decode(ModernLibrarySnapshot.self, from: emptyDictData)
+        #expect(MediaPlaces.SavedNames(decodedEmptyLibrary.placeNames).isEmpty)
+        #expect(MediaPlaces.SavedNames(decodedEmptyLibrary.placeNames).persistedDictionary == nil)
 
         // SavedNames sanitizes persisted dictionaries and matches raw [String: String] wire format.
         let coord = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.66, longitude: -117.33))
@@ -234,6 +242,211 @@ struct MediaPlacesTests {
         saved.clear()
         #expect(saved.isEmpty)
         #expect(saved.persistedDictionary == nil)
+    }
+
+    // MARK: - Nearest Saved Name & Group Place Labels
+
+    @Test func nearestSavedNamePrefersExactHitRespectsRadiusAndBreaksTiesCanonically() throws {
+        let origin = try #require(MediaPlaces.Coordinate(latitude: 0.0, longitude: 0.0))
+        let originRounded = origin.rounded
+
+        // Empty saved names always returns nil.
+        let empty = MediaPlaces.SavedNames()
+        #expect(empty.nearestName(for: origin) == nil)
+        #expect(empty.nearestName(for: originRounded) == nil)
+
+        // Exact rounded hit takes priority over nearby entries.
+        let neighborRounded = try #require(MediaPlaces.RoundedCoordinate(latitude: 0.0, longitude: 0.001))
+        var exactAndNeighbor = MediaPlaces.SavedNames()
+        exactAndNeighbor.setName("Origin", for: originRounded)
+        exactAndNeighbor.setName("Neighbor", for: neighborRounded)
+
+        let roundsToOrigin = try #require(MediaPlaces.Coordinate(latitude: 0.0, longitude: 0.0004))
+        #expect(exactAndNeighbor.nearestName(for: roundsToOrigin) == "Origin")
+        #expect(exactAndNeighbor.nearestName(for: originRounded) == "Origin")
+        #expect(exactAndNeighbor.nearestName(for: neighborRounded) == "Neighbor")
+
+        // Nearby match within 2 km succeeds; just outside 2 km returns nil.
+        var originOnly = MediaPlaces.SavedNames()
+        originOnly.setName("Origin", for: originRounded)
+
+        let justInsideLon = 1.999 / MediaPlaces.earthRadiusKilometers / (Double.pi / 180.0)
+        let justOutsideLon = 2.001 / MediaPlaces.earthRadiusKilometers / (Double.pi / 180.0)
+        let justInside = try #require(MediaPlaces.Coordinate(latitude: 0.0, longitude: justInsideLon))
+        let justOutside = try #require(MediaPlaces.Coordinate(latitude: 0.0, longitude: justOutsideLon))
+        #expect(originOnly.nearestName(for: justInside) == "Origin")
+        #expect(originOnly.nearestName(for: justOutside) == nil)
+
+        // RoundedCoordinate overload checks exact match then proximity radius (~1.89 km vs ~2.0015 km).
+        let roundedInside = try #require(MediaPlaces.RoundedCoordinate(latitude: 0.0, longitude: 0.017))
+        let roundedOutside = try #require(MediaPlaces.RoundedCoordinate(latitude: 0.0, longitude: 0.018))
+        #expect(originOnly.nearestName(for: roundedInside) == "Origin")
+        #expect(originOnly.nearestName(for: roundedOutside) == nil)
+
+        // Equidistant tie-break picks smaller RoundedCoordinate canonically (latitude then longitude).
+        let west = try #require(MediaPlaces.RoundedCoordinate(latitude: 0.0, longitude: -0.010))
+        let east = try #require(MediaPlaces.RoundedCoordinate(latitude: 0.0, longitude: 0.010))
+        var eastWest = MediaPlaces.SavedNames()
+        eastWest.setName("East", for: east)
+        eastWest.setName("West", for: west)
+        #expect(eastWest.nearestName(for: origin) == "West")
+        #expect(eastWest.nearestName(for: originRounded) == "West")
+
+        let south = try #require(MediaPlaces.RoundedCoordinate(latitude: -0.010, longitude: 0.0))
+        let north = try #require(MediaPlaces.RoundedCoordinate(latitude: 0.010, longitude: 0.0))
+        var northSouth = MediaPlaces.SavedNames()
+        northSouth.setName("North", for: north)
+        northSouth.setName("South", for: south)
+        #expect(northSouth.nearestName(for: origin) == "South")
+        #expect(northSouth.nearestName(for: originRounded) == "South")
+
+        // Invalid, negative, NaN and infinite radii always return nil.
+        for badRadius in [-0.001, -2.0, Double.nan, .infinity, -.infinity] {
+            #expect(originOnly.nearestName(for: origin, withinKilometers: badRadius) == nil)
+            #expect(originOnly.nearestName(for: justInside, withinKilometers: badRadius) == nil)
+            #expect(originOnly.nearestName(for: originRounded, withinKilometers: badRadius) == nil)
+            #expect(originOnly.nearestName(for: roundedInside, withinKilometers: badRadius) == nil)
+        }
+    }
+
+    @Test func groupPlaceLabelSummarizesSavedPlacesWithoutReturningRawCoordinates() throws {
+        let sd = try #require(MediaPlaces.Coordinate(latitude: 32.715, longitude: -117.161))
+        let sdNearby = try #require(MediaPlaces.Coordinate(latitude: 32.716, longitude: -117.162))
+        let sdLower = try #require(MediaPlaces.Coordinate(latitude: 32.900, longitude: -117.100))
+        let laJolla = try #require(MediaPlaces.Coordinate(latitude: 32.832, longitude: -117.271))
+        let coronado = try #require(MediaPlaces.Coordinate(latitude: 32.685, longitude: -117.183))
+        let pacific = try #require(MediaPlaces.Coordinate(latitude: 32.600, longitude: -117.500))
+        let northSea = try #require(MediaPlaces.Coordinate(latitude: 56.000, longitude: 3.000))
+        let atlantic = try #require(MediaPlaces.Coordinate(latitude: 35.000, longitude: -40.000))
+        let alreadyQualified = try #require(MediaPlaces.Coordinate(latitude: 32.500, longitude: -117.600))
+        let unnamed = try #require(MediaPlaces.Coordinate(latitude: 34.052, longitude: -118.244))
+
+        var saved = MediaPlaces.SavedNames()
+        saved.setName("San Diego", for: sd.rounded)
+        saved.setName("san diego", for: sdLower.rounded)
+        saved.setName("La Jolla", for: laJolla.rounded)
+        saved.setName("Coronado", for: coronado.rounded)
+        saved.setName("Pacific Ocean", for: pacific.rounded)
+        saved.setName("North Sea", for: northSea.rounded)
+        saved.setName("Atlantic Ocean", for: atlantic.rounded)
+        saved.setName("Pacific Ocean, near San Diego", for: alreadyQualified.rounded)
+
+        // Empty and unnamed inputs never return raw coordinates.
+        #expect(MediaPlaces.groupPlaceLabel(for: [MediaPlaces.Coordinate](), savedNames: saved) == nil)
+        #expect(MediaPlaces.groupPlaceLabel(for: [unnamed], savedNames: saved) == nil)
+        #expect(
+            MediaPlaces.groupPlaceLabel(
+                for: [
+                    MediaGrouping.Item(url: URL(fileURLWithPath: "/no-gps.mov")),
+                    locatedItem("/unnamed.mov", latitude: unnamed.latitude, longitude: unnamed.longitude),
+                ],
+                savedNames: saved
+            ) == nil
+        )
+
+        // Single place (including proximity match within 2 km and mixed with unnamed/unlocated items).
+        #expect(MediaPlaces.groupPlaceLabel(for: [sdNearby], savedNames: saved) == "San Diego")
+        #expect(
+            MediaPlaces.groupPlaceLabel(
+                for: [
+                    MediaGrouping.Item(url: URL(fileURLWithPath: "/no-gps.mov")),
+                    locatedItem("/unnamed.mov", latitude: unnamed.latitude, longitude: unnamed.longitude),
+                    locatedItem("/sd.mov", latitude: sdNearby.latitude, longitude: sdNearby.longitude),
+                ],
+                savedNames: saved
+            ) == "San Diego"
+        )
+
+        // Ocean + town in either order uses ", near ".
+        #expect(MediaPlaces.groupPlaceLabel(for: [pacific, sd], savedNames: saved) == "Pacific Ocean, near San Diego")
+        #expect(MediaPlaces.groupPlaceLabel(for: [sd, pacific], savedNames: saved) == "Pacific Ocean, near San Diego")
+        #expect(MediaPlaces.groupPlaceLabel(for: [northSea, sd], savedNames: saved) == "North Sea, near San Diego")
+        #expect(MediaPlaces.groupPlaceLabel(for: [sd, northSea], savedNames: saved) == "North Sea, near San Diego")
+
+        // Already-qualified ", near " name is never double-qualified.
+        #expect(MediaPlaces.groupPlaceLabel(for: [alreadyQualified], savedNames: saved) == "Pacific Ocean, near San Diego")
+        #expect(
+            MediaPlaces.groupPlaceLabel(for: [alreadyQualified, laJolla], savedNames: saved)
+                == "Pacific Ocean, near San Diego, La Jolla"
+        )
+        #expect(
+            MediaPlaces.groupPlaceLabel(for: [laJolla, alreadyQualified], savedNames: saved)
+                == "La Jolla, Pacific Ocean, near San Diego"
+        )
+        #expect(
+            MediaPlaces.groupPlaceLabel(for: [pacific, alreadyQualified], savedNames: saved)
+                == "Pacific Ocean, Pacific Ocean, near San Diego"
+        )
+        #expect(
+            MediaPlaces.groupPlaceLabel(for: [alreadyQualified, pacific], savedNames: saved)
+                == "Pacific Ocean, near San Diego, Pacific Ocean"
+        )
+        #expect(
+            MediaPlaces.groupPlaceLabel(for: [pacific, alreadyQualified, northSea], savedNames: saved)
+                == "Pacific Ocean +2"
+        )
+        #expect(
+            MediaPlaces.groupPlaceLabel(for: [pacific, alreadyQualified, laJolla], savedNames: saved)
+                == "Pacific Ocean, near La Jolla +1"
+        )
+
+        // Two towns or two oceans join with comma.
+        #expect(MediaPlaces.groupPlaceLabel(for: [sd, laJolla], savedNames: saved) == "San Diego, La Jolla")
+        #expect(MediaPlaces.groupPlaceLabel(for: [pacific, northSea], savedNames: saved) == "Pacific Ocean, North Sea")
+
+        // Three or more places summarize concisely.
+        #expect(MediaPlaces.groupPlaceLabel(for: [sd, laJolla, coronado], savedNames: saved) == "San Diego +2")
+        #expect(
+            MediaPlaces.groupPlaceLabel(for: [pacific, sd, laJolla], savedNames: saved)
+                == "Pacific Ocean, near San Diego +1"
+        )
+        #expect(MediaPlaces.groupPlaceLabel(for: [pacific, northSea, atlantic], savedNames: saved) == "Pacific Ocean +2")
+
+        // Case-insensitive duplicates collapse while preserving first-appearance casing.
+        #expect(MediaPlaces.groupPlaceLabel(for: [sd, sdLower], savedNames: saved) == "San Diego")
+        #expect(MediaPlaces.groupPlaceLabel(for: [sdLower, sd], savedNames: saved) == "san diego")
+        #expect(MediaPlaces.groupPlaceLabel(for: [sdLower, sd, laJolla], savedNames: saved) == "san diego, La Jolla")
+    }
+
+    @Test func lookupServiceReplaceClearAndDisablePreservePersistenceInvariants() async throws {
+        let sanDiego = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
+        let la = try #require(MediaPlaces.RoundedCoordinate(latitude: 34.052, longitude: -118.244))
+        let resolver = StubPlaceNameResolver(responses: [
+            sanDiego: [.success(MediaPlaces.Placemark(locality: "San Diego"))],
+            la: [.success(MediaPlaces.Placemark(locality: "Los Angeles"))],
+        ])
+        let service = MediaPlaces.LookupService(
+            configuration: MediaPlaces.LookupConfiguration(isEnabled: false, requestInterval: .zero),
+            resolver: resolver,
+            sleep: { _ in }
+        )
+
+        // Replacing saved names populates persisted storage while disabled lookup still issues zero requests.
+        let loaded = MediaPlaces.SavedNames(["32.66,-117.33": "San Diego"])
+        await service.replaceSavedNames(loaded)
+        #expect(await service.persistedSavedNames() == ["32.660,-117.330": "San Diego"])
+
+        let disabledReport = try await service.resolve([sanDiego, la])
+        #expect(disabledReport.requestsAttempted == 0)
+        #expect(await resolver.requestedCoordinates().isEmpty)
+        #expect(disabledReport.entries.map(\.status) == [.cached("San Diego"), .skippedDisabled])
+
+        // Enabling resolves only uncached coordinates, then clearing yields nil persisted dictionary.
+        await service.setEnabled(true)
+        let enabledReport = try await service.resolve([sanDiego, la])
+        #expect(enabledReport.requestsAttempted == 1)
+        #expect(await resolver.requestedCoordinates() == [la])
+        #expect(await service.persistedSavedNames() == [
+            "32.660,-117.330": "San Diego",
+            "34.052,-118.244": "Los Angeles",
+        ])
+
+        await service.clearSavedNames()
+        #expect(await service.persistedSavedNames() == nil)
+        await service.setEnabled(false)
+        let afterDisableAndClear = try await service.resolve([sanDiego, la])
+        #expect(afterDisableAndClear.requestsAttempted == 0)
+        #expect(afterDisableAndClear.entries.map(\.status) == [.skippedDisabled, .skippedDisabled])
     }
 
     // MARK: - Opt-In Default Disabled, One Request Per Cluster, Cache Reuse & Clear

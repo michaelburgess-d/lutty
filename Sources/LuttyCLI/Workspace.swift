@@ -111,6 +111,8 @@ struct WorkspaceState: Codable {
     var inheritedDefaults: [String: AdditionalCommands.Defaults]?
     /// Camera log tags by file, with the file revision each was read from (`CameraTagIngest`).
     var cameraLogTags: [String: PreviewMedia.CameraLogTags.Record]?
+    /// Saved place names keyed by rounded cluster-centre coordinates (`MediaPlaces.RoundedCoordinate.storageKey`).
+    var placeNames: [String: String]?
     var styleURLs: [URL] { looks.filter { $0.status != "unsupported" }.map { URL(fileURLWithPath: $0.path) } }
     var files: [String] = []
     var dropped: [String] = []
@@ -130,7 +132,7 @@ struct WorkspaceState: Codable {
 
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
-        case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile
+        case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
     }
 
     struct Filter: Codable {
@@ -300,6 +302,12 @@ struct WorkspaceState: Codable {
         var updated = marks ?? [:]
         for file in files { updated[file] = mark == .unmarked ? nil : mark }
         marks = updated
+    }
+
+    var savedPlaceNames: MediaPlaces.SavedNames { MediaPlaces.SavedNames(placeNames) }
+
+    mutating func setSavedPlaceNames(_ savedNames: MediaPlaces.SavedNames) {
+        placeNames = savedNames.persistedDictionary
     }
 
     mutating func select(_ files: [String], extend: Bool = false) {

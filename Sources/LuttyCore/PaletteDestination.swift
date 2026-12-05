@@ -70,11 +70,12 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .normalizeLoudness: synonyms = ["volume", "lufs"]
         case .autoFrame: synonyms = ["level", "straighten"]
         case .keyboardSettings: synonyms = ["shortcuts", "keys"]
-        case .toolSettings: synonyms = ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance"]
+        case .toolSettings: synonyms = ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance",
+                                        "place names", "locations"]
         case .appearanceSettings: synonyms = ["appearance", "theme", "tooltips", "layout", "developer mode"]
         case .generationSettings: synonyms = ["ai generation", "models"]
         case .mediaSort: synonyms = ["capture date", "order", "duration"]
-        case .mediaGroup: synonyms = ["camera", "day", "event"]
+        case .mediaGroup: synonyms = ["camera", "day", "event", "place", "location"]
         default: synonyms = []
         }
         let pageKeyword = pageName == "looks" ? "styles" : pageName

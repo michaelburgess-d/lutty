@@ -38,6 +38,9 @@ struct WorkspaceOperation {
             let catalog = try await MediaMetadataReader.readCatalog(files, cache: nil)
             return (["stacks": try json(MediaVersions.candidates(catalog))], nil)
         }
+        if id == "media places" {
+            return try await MediaPlacesCommands.run(command, state: state)
+        }
         if id == "edit enhance" {
             return try await enhance()
         }
@@ -108,6 +111,10 @@ struct WorkspaceOperation {
                 info["fileCreated"] = metadata.fileCreationDate.map(dateFormat.format)
                 info["latitude"] = metadata.latitude
                 info["longitude"] = metadata.longitude
+                if let coordinate = MediaPlaces.Coordinate(metadata),
+                   let place = state.savedPlaceNames.nearestName(for: coordinate) {
+                    info["place"] = place
+                }
                 info["orientation"] = metadata.orientation?.rawValue
                 info["transfer"] = metadata.transfer?.rawValue
                 info["audioTracks"] = try metadata.audioTracks.map(json)
@@ -336,25 +343,61 @@ struct WorkspaceOperation {
         } else {
             order = MediaGrouping.Sort(rawValue: state.filter.sort) ?? .name
         }
-        let grouping = try command["group"].flatMap { value in
-            let name = try command.choice(value, from: MediaGrouping.Mode.allCases.map(\.rawValue), label: "group")
-            return MediaGrouping.Mode(rawValue: name)
+        let groupChoice = try command["group"].map { value in
+            try command.choice(value, from: ["day", "event", "place", "camera", "orientation"], label: "group")
         }
+        let groupByPlace = groupChoice == "place"
+        let grouping = groupChoice.flatMap(MediaGrouping.Mode.init(rawValue:))
         var filter = state.filter
         try filter.update(command, includeSort: false)
         let metadataFilter = try mediaListMetadataFilter()
-        if metadataFilter.isEmpty, grouping == nil, order == .name || order == .modified {
+        let savedNames = state.savedPlaceNames
+        let searchByPlace = !filter.search.isEmpty && !savedNames.isEmpty
+        if metadataFilter.isEmpty, grouping == nil, !groupByPlace, !searchByPlace, order == .name || order == .modified {
             filter.sort = order.rawValue
             return try listing(filter)
         }
 
+        let searchQuery = filter.search
+        if searchByPlace {
+            filter.search = ""
+        }
         filter.sort = "name"
         let files = state.filtered(using: filter).map { URL(fileURLWithPath: $0) }
         let metadata = try await MediaMetadataReader.readCatalog(files)
         let items = files.map { file in
             let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             return MediaGrouping.Item(url: file, modificationDate: modified, metadata: metadata[file])
-        }.filter(metadataFilter.matches)
+        }.filter { item in
+            guard metadataFilter.matches(item) else { return false }
+            guard searchByPlace else { return true }
+            if item.url.lastPathComponent.localizedCaseInsensitiveContains(searchQuery) { return true }
+            return MediaPlaces.Coordinate(item.metadata)
+                .flatMap { savedNames.nearestName(for: $0) }?
+                .localizedCaseInsensitiveContains(searchQuery) == true
+        }
+        if groupByPlace {
+            let placeGroups = MediaGrouping.placeGroups(items, sortedBy: order)
+            var listing = try listing(files: placeGroups.flatMap { $0.items.map(\.url.path) })
+            listing["groups"] = try placeGroups.map { group -> [String: Any] in
+                let title = group.center.map {
+                    savedNames.nearestName(for: $0) ?? MediaPlaces.coordinateFallback($0)
+                } ?? MediaPlaces.noLocationTitle
+                var entry: [String: Any] = [
+                    "title": title,
+                    "count": group.count,
+                    "seconds": group.seconds,
+                    "items": try group.items.map { try mediaInfo($0.url.path) },
+                ]
+                if let center = group.center {
+                    entry["key"] = center.storageKey
+                    entry["latitude"] = center.latitude
+                    entry["longitude"] = center.longitude
+                }
+                return entry
+            }
+            return listing
+        }
         if let grouping {
             let groups = MediaGrouping.group(items, by: grouping, sortedBy: order, fallbackTimeZone: .current)
             var listing = try listing(files: groups.flatMap { $0.items.map(\.url.path) })

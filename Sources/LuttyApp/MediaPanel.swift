@@ -39,11 +39,15 @@ enum MediaSort: String, CaseIterable {
 struct MediaPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var settings = LuttySettings.shared
+    /// Saved place names and lookup progress, for Group: Place's status and place search. Reads never start a lookup.
+    @ObservedObject private var placeNames: PlaceNameStore
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _placeNames = ObservedObject(wrappedValue: workspace.placeNames)
     }
 
     var body: some View {
@@ -80,7 +84,7 @@ struct MediaPanel: View {
             FolderEnhanceToggle(workspace: workspace)
         }
         LuttyDisclosure("Search & Filter", id: "media.filter") {
-            TextField("Search filenames", text: $workspace.mediaSearch)
+            TextField("Search filenames or places", text: $workspace.mediaSearch)
                 .focused($searchFocused)
                 .onAppear {
                     // A search-focus request that opened this section is consumed once the field is mounted.
@@ -97,6 +101,16 @@ struct MediaPanel: View {
             LuttyPicker("Group", selection: $workspace.mediaGroup,
                         choices: MediaGroup.allCases.map { .init($0, $0.rawValue) })
                 .paletteTarget(.mediaGroup)
+            if workspace.mediaGroup == .place && !settings.lookUpPlaceNames {
+                PlaceNameLookupPrompt(settings: settings)
+            } else if workspace.mediaGroup == .place && placeNames.isResolving {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Looking up place names…").foregroundStyle(.secondary)
+                }
+                .font(LuttyTheme.secondaryFont)
+                .accessibilityElement(children: .combine)
+            }
             LuttyPicker("Mark", selection: Binding(
                 get: { workspace.workflow.mediaMarkFilter },
                 set: { workspace.workflow.mediaMarkFilter = $0 }
@@ -142,9 +156,15 @@ struct MediaPanel: View {
         let exampleSet = Set(workspace.examples)
         let folderMedia = workspace.visibleMedia.filter { !exampleSet.contains($0) }
         let filtering = !workspace.mediaFilter.isEmpty
+        let hasFolderMedia = workspace.media.contains { !exampleSet.contains($0) }
         // While filtering, a folder can show nothing until its info is read, so keep the heading and status.
-        let filteredOut = folderMedia.isEmpty && filtering && workspace.media.contains { !exampleSet.contains($0) }
-        if !folderMedia.isEmpty || filteredOut {
+        let filteredOut = folderMedia.isEmpty && filtering && hasFolderMedia
+        // A search matches saved place names through each file's location, so it can likewise match nothing until
+        // the folder's info is read.
+        let searchingPlaces = folderMedia.isEmpty && !workspace.mediaSearch.isEmpty && placeNames.savedCount > 0
+            && workspace.mediaCatalog.phase != .finished && hasFolderMedia
+        let showsEmptyStatus = filteredOut || searchingPlaces
+        if !folderMedia.isEmpty || showsEmptyStatus {
             LuttyDisclosure(workspace.currentFolder?.lastPathComponent ?? "Opened media", id: "media.folder",
                             detail: "\(folderMedia.count)") {
                 if workspace.mediaCatalogNeeded {
@@ -152,7 +172,7 @@ struct MediaPanel: View {
                                        files: filtering ? workspace.media.filter { !exampleSet.contains($0) } : folderMedia,
                                        filtering: filtering)
                 }
-                if filteredOut {
+                if showsEmptyStatus {
                     MediaFilterEmptyStatus(catalog: workspace.mediaCatalog)
                 }
                 if let sections = workspace.mediaSections(folderMedia) {
@@ -314,7 +334,8 @@ private struct MediaTile: View {
                                    targets: selectable ? workspace.editPasteTargets(clicked: url) : [])
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, url: url, title: workspace.mediaTitle(url),
+        .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
+                                    url: url, title: workspace.mediaTitle(url),
                                     detail: url.lastPathComponent, value: ([selected ? "Selected" : ""]
                                         + (mark == .unmarked ? [] : [mark.title])).filter { !$0.isEmpty }
                                         .joined(separator: ", ")))
@@ -336,5 +357,45 @@ private struct MediaTile: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(selected ? "Deselect" : "Select"): \(workspace.mediaTitle(url))")
+    }
+}
+
+/// A one-click opt-in for place-name lookups, shown inside a section where a place view needs names: under Group
+/// when it is Place, and in Info for a clip with a location. It says what is sent before anything is.
+struct PlaceNameLookupPrompt: View {
+    @ObservedObject var settings: LuttySettings
+    /// Info's shorter form, without the heading.
+    var compact = false
+
+    var body: some View {
+        let content = VStack(alignment: .leading, spacing: 6) {
+            if !compact {
+                Label("Place names are off", systemImage: "mappin.slash")
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+            }
+            Text("Turning this on sends each clip location, rounded to about 100 m, to Apple to get its name.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            // Prominent under Group: Place, where it is the section's next step; plain in Info, among the facts.
+            LuttyIconButton(title: "Turn On Place Names", systemImage: "mappin.and.ellipse",
+                            detail: "Look up and save names for clip locations. Turn it off in Settings › Editing › "
+                                + "Place Names.",
+                            prominent: !compact, showsTitle: true) {
+                settings.lookUpPlaceNames = true
+            }
+            .accessibilityIdentifier("lutty.media.places.turnOn")
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { LuttyTheme.optionSurface(selected: false) }
+        .accessibilityElement(children: .contain)
+        // The full form's visible heading already names the group; only the compact form, without one, needs a label.
+        if compact {
+            content.accessibilityLabel("Place names are off")
+        } else {
+            content
+        }
     }
 }

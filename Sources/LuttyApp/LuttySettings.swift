@@ -53,6 +53,8 @@ final class LuttySettings: ObservableObject {
         var layout: LayoutPreferences? = nil
         /// 1 once the panels' earlier per-section `@AppStorage` keys were folded into the section sets (plan 57).
         var sectionStateVersion: Int? = nil
+        /// Opt-in reverse-geocoding of rounded media coordinates into saved place names (plan 53). Off by default.
+        var lookUpPlaceNames: Bool? = nil
     }
 
     private let defaults: UserDefaults
@@ -66,6 +68,8 @@ final class LuttySettings: ObservableObject {
     @Published private(set) var ffprobePath: String?
     /// Shows each major component's Swift type name at its corner (`DeveloperLabels.swift`). Off by default.
     @Published var developerMode: Bool { didSet { save() } }
+    /// Opt-in reverse-geocoding of rounded media coordinates into saved place names (plan 53). Off by default.
+    @Published var lookUpPlaceNames: Bool { didSet { save() } }
     /// The left column's layout (plan 56). A setting, not an edit: it is not undoable and Automation does not
     /// record it. The CLI keeps its own copy in its view state.
     @Published var layout: LayoutPreferences {
@@ -110,6 +114,7 @@ final class LuttySettings: ObservableObject {
         ffmpegPath = stored.ffmpegPath
         ffprobePath = stored.ffprobePath
         developerMode = stored.developerMode ?? false
+        lookUpPlaceNames = stored.lookUpPlaceNames ?? false
         // Before plan 56 the selector's one or two rows were saved on their own as `LuttyPreviewGallery`.
         layout = (stored.layout ?? LayoutPreferences(gallery: defaults.string(forKey: "LuttyPreviewGallery")
             .flatMap(PreviewGallery.init(rawValue:)))).normalized()
@@ -187,7 +192,8 @@ final class LuttySettings: ObservableObject {
                                     ffmpegPath: ffmpegPath, ffprobePath: ffprobePath,
                                     collapsedSections: collapsedSections.isEmpty ? nil : collapsedSections,
                                     expandedSections: expandedSections.isEmpty ? nil : expandedSections,
-                                    developerMode: developerMode, layout: layout, sectionStateVersion: 1)
+                                    developerMode: developerMode, layout: layout, sectionStateVersion: 1,
+                                    lookUpPlaceNames: lookUpPlaceNames)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: storageKey)
         }

@@ -57,6 +57,9 @@ struct LibrarySnapshot: Codable, Sendable {
     /// Per-file Enhance preferences by standardized path, such as a Frame or Audio opt-out. Separate from `edits`,
     /// so Undo and rendering never read them. Nil when empty, so older snapshots keep their shape.
     var enhanceByFile: [String: EnhanceRecord]?
+    /// Saved place names keyed by canonical rounded coordinate (`MediaPlaces.RoundedCoordinate.storageKey`).
+    /// Nil when empty so older libraries decode unchanged.
+    var placeNames: [String: String]? = nil
 }
 
 actor LibraryStore {

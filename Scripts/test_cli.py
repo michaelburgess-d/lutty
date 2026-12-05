@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,42 @@ def probe(path):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).digest()
+
+
+def write_jpeg_with_gps(path, latitude=None, longitude=None):
+    """Write a minimal valid 1x1 JPEG with optional EXIF APP1 GPS tags readable by ImageIO."""
+    body = bytes.fromhex(
+        "ffdb004300" + "08" * 64 +
+        "ffc0000b080001000101011100" +
+        "ffc40014000100000000000000000000000000000000" +
+        "ffc40014100100000000000000000000000000000000" +
+        "ffda0008010100003f007fffd9"
+    )
+    app1 = b""
+    if latitude is not None and longitude is not None:
+        def dms_rationals(degrees):
+            total_micro_sec = round(abs(degrees) * 3600 * 1_000_000)
+            deg, rem = divmod(total_micro_sec, 3600 * 1_000_000)
+            minutes, micro_sec = divmod(rem, 60 * 1_000_000)
+            return struct.pack(">IIIIII", deg, 1, minutes, 1, micro_sec, 1_000_000)
+
+        lat_ref = b"S\x00\x00\x00" if latitude < 0 else b"N\x00\x00\x00"
+        lon_ref = b"W\x00\x00\x00" if longitude < 0 else b"E\x00\x00\x00"
+        tiff = (
+            b"MM\x00\x2a\x00\x00\x00\x08"
+            + struct.pack(">HHHIII", 1, 0x8825, 4, 1, 26, 0)
+            + struct.pack(">H", 4)
+            + struct.pack(">HHI", 0x0001, 2, 2) + lat_ref
+            + struct.pack(">HHII", 0x0002, 5, 3, 80)
+            + struct.pack(">HHI", 0x0003, 2, 2) + lon_ref
+            + struct.pack(">HHII", 0x0004, 5, 3, 104)
+            + struct.pack(">I", 0)
+            + dms_rationals(latitude)
+            + dms_rationals(longitude)
+        )
+        payload = b"Exif\x00\x00" + tiff
+        app1 = b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    path.write_bytes(b"\xff\xd8" + app1 + body)
 
 
 def contract(cli, root):
@@ -1494,11 +1531,154 @@ def crop_geometry_history(cli, root):
     assert after_independent["picture"]["contrast"] == 0.3
 
 
+def media_places(cli, root):
+    places_help = subprocess.run([cli.binary, "media", "places", "--help"], capture_output=True, text=True, timeout=30)
+    assert places_help.returncode == 0 and places_help.stdout.strip() == "media places [--resolve] [--clear]", places_help.stdout
+    list_help = subprocess.run([cli.binary, "media", "list", "--help"], capture_output=True, text=True, timeout=30)
+    assert list_help.returncode == 0 and "[--group day|event|place|camera|orientation]" in list_help.stdout, list_help.stdout
+
+    folder = root / "places"
+    folder.mkdir()
+    sd_a = folder / "01-sd-a.jpg"
+    sd_b = folder / "02-sd-b.jpg"
+    la = folder / "03-la.jpg"
+    unlocated = folder / "04-unlocated.jpg"
+    write_jpeg_with_gps(sd_a, 32.71512, -117.16114)
+    write_jpeg_with_gps(sd_b, 32.71601, -117.16201)
+    write_jpeg_with_gps(la, 34.05223, -118.24368)
+    write_jpeg_with_gps(unlocated)
+
+    cli.call("workspace", "init")
+    cli.call("media", "open", folder)
+    lock_path = Path(str(cli.workspace) + ".lock")
+    lock_path.unlink(missing_ok=True)
+    before = digest(cli.workspace)
+
+    fixture_path = root / "places-fixture.json"
+    request_log_path = root / "places-requests.jsonl"
+    env_overrides = {
+        "LUTTY_PLACES_RESOLVER_FIXTURE": str(fixture_path),
+        "LUTTY_PLACES_REQUEST_LOG": str(request_log_path),
+    }
+
+    plain = cli.call("media", "places", env_overrides=env_overrides)
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == before
+    assert not request_log_path.exists()
+    assert not (root / "analysis").exists()
+    assert plain["requestsAttempted"] == 0 and plain["savedCount"] == 0 and plain["unlocatedCount"] == 1, plain
+    assert len(plain["places"]) == 2, plain
+    cluster_keys = [place["key"] for place in plain["places"]]
+    assert cluster_keys == ["32.716,-117.162", "34.052,-118.244"], plain
+    assert [place["count"] for place in plain["places"]] == [2, 1], plain
+    assert [place["name"] for place in plain["places"]] == ["32.72° N, 117.16° W", "34.05° N, 118.24° W"], plain
+    assert all(place["savedName"] is None for place in plain["places"]), plain
+    assert set(plain["places"][0]["items"]) == {str(sd_a), str(sd_b)}, plain
+    assert plain["places"][1]["items"] == [str(la)], plain
+
+    cli.call("media", "places", "--resolve", expected=("E_PLACES", 1), env_overrides=env_overrides)
+    fixture_path.write_text("{not-json")
+    cli.call("media", "places", "--resolve", expected=("E_PLACES", 1), env_overrides=env_overrides)
+    assert digest(cli.workspace) == before and not request_log_path.exists()
+
+    fixture_path.write_text(json.dumps({
+        cluster_keys[0]: {"locality": "San Diego"},
+        cluster_keys[1]: "Los Angeles",
+    }))
+
+    grouped_before = cli.call("media", "list", "--group", "place", env_overrides=env_overrides)
+    assert not request_log_path.exists()
+    assert digest(cli.workspace) == before
+    assert [group["title"] for group in grouped_before["groups"]] == [
+        "32.72° N, 117.16° W", "34.05° N, 118.24° W", "No location",
+    ], grouped_before
+    assert [group["count"] for group in grouped_before["groups"]] == [2, 1, 1], grouped_before
+    assert grouped_before["groups"][0]["key"] == cluster_keys[0]
+    assert grouped_before["groups"][1]["key"] == cluster_keys[1]
+    assert "key" not in grouped_before["groups"][2]
+    assert [item["path"] for item in grouped_before["groups"][2]["items"]] == [str(unlocated)]
+
+    info_before = cli.call("media", "info", sd_a, env_overrides=env_overrides)
+    assert not request_log_path.exists()
+    assert abs(info_before["latitude"] - 32.71512) < 1e-5
+    assert abs(info_before["longitude"] - (-117.16114)) < 1e-5
+    assert "place" not in info_before, info_before
+
+    lock_path.unlink(missing_ok=True)
+    cli.call("media", "places", "--resolve", "--clear", expected=("E_USAGE", 2), env_overrides=env_overrides)
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == before
+    assert not request_log_path.exists()
+
+    resolved = cli.call("media", "places", "--resolve", env_overrides=env_overrides)
+    assert resolved["requestsAttempted"] == 2 and resolved["savedCount"] == 2 and resolved["unlocatedCount"] == 1, resolved
+    assert [place["savedName"] for place in resolved["places"]] == ["San Diego", "Los Angeles"], resolved
+    assert [place["name"] for place in resolved["places"]] == ["San Diego", "Los Angeles"], resolved
+
+    raw_log = request_log_path.read_text()
+    log_lines = [line for line in raw_log.splitlines() if line.strip()]
+    assert len(log_lines) == 2, log_lines
+    logged = [json.loads(line) for line in log_lines]
+    for entry in logged:
+        assert set(entry.keys()) == {"key", "latitude", "longitude"}, entry
+        assert entry["key"] == f"{entry['latitude']:.3f},{entry['longitude']:.3f}", entry
+    assert [entry["key"] for entry in logged] == cluster_keys, logged
+    for forbidden in ("32.71512", "-117.16114", "32.71601", "-117.16201", "34.05223", "-118.24368",
+                      sd_a.name, sd_b.name, la.name, unlocated.name, str(folder)):
+        assert forbidden not in raw_log, (forbidden, raw_log)
+
+    after_first_resolve = digest(cli.workspace)
+    resolved_again = cli.call("media", "places", "--resolve", env_overrides=env_overrides)
+    assert resolved_again["requestsAttempted"] == 0 and resolved_again["savedCount"] == 2, resolved_again
+    assert [place["savedName"] for place in resolved_again["places"]] == ["San Diego", "Los Angeles"], resolved_again
+    assert digest(cli.workspace) == after_first_resolve
+    assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
+
+    grouped_after = cli.call("media", "list", "--group", "place", env_overrides=env_overrides)
+    assert [group["title"] for group in grouped_after["groups"]] == ["San Diego", "Los Angeles", "No location"], grouped_after
+    assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
+
+    located_groups = cli.call("media", "list", "--group", "place", "--has-location", env_overrides=env_overrides)
+    assert [group["title"] for group in located_groups["groups"]] == ["San Diego", "Los Angeles"], located_groups
+    assert located_groups["count"] == 3, located_groups
+    assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
+
+    by_place = cli.call("media", "list", "--search", "San Diego", env_overrides=env_overrides)
+    assert [item["path"] for item in by_place["items"]] == [str(sd_a), str(sd_b)], by_place
+    by_coord = cli.call("media", "list", "--search", "32.72", env_overrides=env_overrides)
+    assert by_coord["items"] == [] and by_coord["count"] == 0, by_coord
+    assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
+
+    assert cli.call("media", "info", sd_a, env_overrides=env_overrides)["place"] == "San Diego"
+    assert cli.call("media", "info", sd_b, env_overrides=env_overrides)["place"] == "San Diego"
+    assert cli.call("media", "info", la, env_overrides=env_overrides)["place"] == "Los Angeles"
+    assert "place" not in cli.call("media", "info", unlocated, env_overrides=env_overrides)
+    assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
+
+    cleared = cli.call("media", "places", "--clear", env_overrides=env_overrides)
+    assert cleared["requestsAttempted"] == 0 and cleared["savedCount"] == 0 and cleared["clearedCount"] == 2, cleared
+    assert all(place["savedName"] is None for place in cleared["places"]), cleared
+    assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
+
+    after_clear = digest(cli.workspace)
+    cleared_again = cli.call("media", "places", "--clear", env_overrides=env_overrides)
+    assert cleared_again["requestsAttempted"] == 0 and cleared_again["savedCount"] == 0 and cleared_again["clearedCount"] == 0, cleared_again
+    assert digest(cli.workspace) == after_clear
+    assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
+
+    plain_after_clear = cli.call("media", "places", env_overrides=env_overrides)
+    assert plain_after_clear["requestsAttempted"] == 0 and plain_after_clear["savedCount"] == 0, plain_after_clear
+    assert [place["name"] for place in plain_after_clear["places"]] == ["32.72° N, 117.16° W", "34.05° N, 118.24° W"]
+    assert all(place["savedName"] is None for place in plain_after_clear["places"])
+    assert "place" not in cli.call("media", "info", sd_a, env_overrides=env_overrides)
+    assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
-             automation_enhance, crop_geometry_history]
+             automation_enhance, crop_geometry_history, media_places]
 
 
 def main():

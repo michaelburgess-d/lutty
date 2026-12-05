@@ -190,6 +190,7 @@ enum LuttySectionRegistry {
             .section("settings.editing.enhance", .settings(.editing)),
             .section("settings.editing.styles", .settings(.editing)),
             .section("settings.editing.myAuto", .settings(.editing)),
+            .section("settings.editing.places", .settings(.editing)),
             .section("settings.editing.mediaTools", .settings(.editing)),
             .section("settings.ai.search", .settings(.ai)),
         ]

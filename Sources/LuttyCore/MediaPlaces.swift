@@ -245,6 +245,46 @@ public enum MediaPlaces {
             name(for: coordinate.rounded)
         }
 
+        /// Returns the saved name for `coordinate`, preferring an exact rounded match and otherwise
+        /// picking the closest saved entry within `withinKilometers` (breaking ties canonically by
+        /// `RoundedCoordinate`).
+        public func nearestName(
+            for coordinate: Coordinate,
+            withinKilometers: Double = MediaPlaces.clusterRadiusKilometers
+        ) -> String? {
+            guard withinKilometers.isFinite, withinKilometers >= 0 else { return nil }
+            if let exact = name(for: coordinate) { return exact }
+            guard !entries.isEmpty else { return nil }
+
+            var best: (coordinate: RoundedCoordinate, distance: Double, name: String)?
+            for (key, value) in entries {
+                guard let candidate = RoundedCoordinate(storageKey: key),
+                      MediaPlaces.isWithinDistance(coordinate, candidate.coordinate, kilometers: withinKilometers) else {
+                    continue
+                }
+                let distance = MediaPlaces.distanceKilometers(coordinate, candidate.coordinate)
+                if let current = best {
+                    if distance < current.distance || (distance == current.distance && candidate < current.coordinate) {
+                        best = (candidate, distance, value)
+                    }
+                } else {
+                    best = (candidate, distance, value)
+                }
+            }
+            return best?.name
+        }
+
+        /// Returns the saved name for `coordinate`, preferring an exact key match and otherwise
+        /// picking the closest saved entry within `withinKilometers`.
+        public func nearestName(
+            for coordinate: RoundedCoordinate,
+            withinKilometers: Double = MediaPlaces.clusterRadiusKilometers
+        ) -> String? {
+            guard withinKilometers.isFinite, withinKilometers >= 0 else { return nil }
+            if let exact = name(for: coordinate) { return exact }
+            return nearestName(for: coordinate.coordinate, withinKilometers: withinKilometers)
+        }
+
         public mutating func setName(_ name: String?, for coordinate: RoundedCoordinate) {
             let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
             if let trimmed, !trimmed.isEmpty {
@@ -510,6 +550,73 @@ public enum MediaPlaces {
     /// Returns the saved place name when known, otherwise the coordinate fallback text.
     public static func displayName(for coordinate: Coordinate, savedNames: SavedNames) -> String {
         displayName(for: coordinate.rounded, savedNames: savedNames)
+    }
+
+    /// Summarizes saved place names across a Day or Event group's items without returning raw coordinates.
+    public static func groupPlaceLabel(
+        for items: [MediaGrouping.Item],
+        savedNames: SavedNames,
+        withinKilometers: Double = clusterRadiusKilometers
+    ) -> String? {
+        groupPlaceLabel(
+            for: items.compactMap { Coordinate($0.metadata) },
+            savedNames: savedNames,
+            withinKilometers: withinKilometers
+        )
+    }
+
+    /// Summarizes saved place names across a group's coordinates without returning raw coordinates.
+    public static func groupPlaceLabel(
+        for coordinates: [Coordinate],
+        savedNames: SavedNames,
+        withinKilometers: Double = clusterRadiusKilometers
+    ) -> String? {
+        var unique: [String] = []
+        var seenLowercased: Set<String> = []
+        for coordinate in coordinates {
+            guard let raw = savedNames.nearestName(for: coordinate, withinKilometers: withinKilometers) else {
+                continue
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seenLowercased.insert(trimmed.lowercased()).inserted {
+                unique.append(trimmed)
+            }
+        }
+
+        switch unique.count {
+        case 0:
+            return nil
+        case 1:
+            return unique[0]
+        case 2:
+            let firstIsOcean = isSeaOrOceanName(unique[0])
+            let secondIsOcean = isSeaOrOceanName(unique[1])
+            if firstIsOcean != secondIsOcean {
+                let ocean = firstIsOcean ? unique[0] : unique[1]
+                let town = firstIsOcean ? unique[1] : unique[0]
+                if !isQualifiedPlaceName(town) {
+                    return "\(ocean), near \(town)"
+                }
+            }
+            return "\(unique[0]), \(unique[1])"
+        default:
+            if isSeaOrOceanName(unique[0]),
+               let town = unique.dropFirst().first(where: { !isSeaOrOceanName($0) && !isQualifiedPlaceName($0) }) {
+                return "\(unique[0]), near \(town) +\(unique.count - 2)"
+            }
+            return "\(unique[0]) +\(unique.count - 1)"
+        }
+    }
+
+    static func isQualifiedPlaceName(_ name: String) -> Bool {
+        name.lowercased().contains(", near ")
+    }
+
+    static func isSeaOrOceanName(_ name: String) -> Bool {
+        guard !isQualifiedPlaceName(name) else { return false }
+        let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized.hasSuffix(" ocean") || normalized.hasSuffix(" sea")
     }
 
     // MARK: - Deterministic 2 km Clustering

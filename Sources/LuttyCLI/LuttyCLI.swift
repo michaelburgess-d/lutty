@@ -224,6 +224,9 @@ struct LuttyCLI {
         }
         guard let workspace else { throw CLIError.usage("Provide --workspace FILE before the command.") }
         let id = command.command.id
+        if id == "media places", command["resolve"] != nil, command["clear"] != nil {
+            throw CLIError.usage("Use either --resolve or --clear, not both.")
+        }
         if id == "export wait" {
             let seconds = try command.number(command["seconds"] ?? "30", in: 0...86_400, label: "seconds")
             let path = WorkspaceState.path(workspace)
@@ -232,7 +235,8 @@ struct LuttyCLI {
             return ["jobs": try json(jobs), "failures": jobs.filter { $0.status == "failed" }.count]
         }
         let path = WorkspaceState.path(workspace)
-        if id == "media versions" || id == "media moments list" || id == "picture retouch list" ||
+        if id == "media versions" || (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
+            id == "media moments list" || id == "picture retouch list" ||
             id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "history list" ||
             (["edit copy-from", "edit enhance", "picture set", "picture reset"].contains(id) && command["dry-run"] != nil) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))

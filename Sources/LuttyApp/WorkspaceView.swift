@@ -216,6 +216,7 @@ struct WorkspaceView: View {
             BatchPanel(workspace: workspace).devLabel("BatchPanel", .above)
         case .settings:
             LuttySettingsPanel(section: $navigation.settingsSection, generation: workspace.generation,
+                               placeNames: workspace.placeNames,
                                loadsModels: !workspace.isCaptureSession,
                                layoutPreferences: Binding(get: { workspace.layout }, set: { workspace.layout = $0 }))
                 .devLabel("LuttySettingsPanel", .above)

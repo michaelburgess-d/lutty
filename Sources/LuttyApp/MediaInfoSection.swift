@@ -8,7 +8,14 @@ import SwiftUI
 struct MediaInfoSection: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
+    /// Saved place names for the Place row. Reads never start a lookup; the lookup task below asks for one.
+    @ObservedObject private var placeNames: PlaceNameStore
     @StateObject private var presentation = Presentation()
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _placeNames = ObservedObject(wrappedValue: workspace.placeNames)
+    }
 
     private final class Presentation: ObservableObject {
         @Published var loaded: Loaded?
@@ -32,6 +39,13 @@ struct MediaInfoSection: View {
         let outcome: Outcome
     }
 
+    /// When a place-name lookup for the shown clip may be wanted: open, with a location, and lookups on.
+    private struct PlaceLookup: Hashable {
+        let info: Key
+        let coordinate: MediaPlaces.Coordinate?
+        let enabled: Bool
+    }
+
     private var key: Key {
         let file = workspace.selection
         return Key(file: file, modified: file.flatMap { workspace.mediaDates[$0] },
@@ -41,12 +55,29 @@ struct MediaInfoSection: View {
 
     var body: some View {
         let key = key
+        let coordinate = loadedCoordinate(key)
+        let lookup = PlaceLookup(info: key, coordinate: coordinate, enabled: settings.lookUpPlaceNames)
         LuttyDisclosure("Info", id: "media.info") {
             VStack(alignment: .leading, spacing: 4) {
                 if let loaded = presentation.loaded, loaded.key == key {
                     switch loaded.outcome {
                     case .info(let metadata):
-                        MediaInfoRows(metadata: metadata)
+                        let savedPlace = coordinate.flatMap { placeNames.savedName(for: $0) }
+                        MediaInfoRows(metadata: metadata, placeName: savedPlace)
+                        // A saved name shows whether lookups are on or off, so the opt-in is only for unnamed places.
+                        if coordinate != nil, savedPlace == nil {
+                            if !settings.lookUpPlaceNames {
+                                PlaceNameLookupPrompt(settings: settings, compact: true)
+                                    .padding(.top, 4)
+                            } else if placeNames.isResolving {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Looking up place name…").foregroundStyle(.secondary)
+                                }
+                                .padding(.top, 4)
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
                     case .failed(let message):
                         Text("Couldn’t read info: \(message)")
                             .foregroundStyle(.secondary)
@@ -63,6 +94,23 @@ struct MediaInfoSection: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: key) { await load(key) }
+        .task(id: lookup) { lookUpPlace(lookup) }
+    }
+
+    /// The location of the clip whose info is shown, or nil while reading, on failure or without one.
+    private func loadedCoordinate(_ key: Key) -> MediaPlaces.Coordinate? {
+        guard let loaded = presentation.loaded, loaded.key == key, case .info(let metadata) = loaded.outcome else {
+            return nil
+        }
+        return MediaPlaces.Coordinate(metadata)
+    }
+
+    /// Asks for the shown clip's place name when Info is open, lookups are on, this is not a capture and no saved
+    /// name covers it. The store sends nothing while lookups are off.
+    private func lookUpPlace(_ lookup: PlaceLookup) {
+        guard lookup.info.expanded, let coordinate = lookup.coordinate, lookup.enabled, !workspace.isCaptureSession,
+              placeNames.savedName(for: coordinate) == nil else { return }
+        placeNames.resolveIfNeeded(for: coordinate)
     }
 
     private func load(_ key: Key) async {
@@ -83,9 +131,10 @@ struct MediaInfoSection: View {
 
 private struct MediaInfoRows: View {
     let metadata: MediaMetadata
+    var placeName: String?
 
     var body: some View {
-        let rows = MediaInfoFormatting.rows(metadata)
+        let rows = MediaInfoFormatting.rows(metadata, placeName: placeName)
         if rows.isEmpty {
             Text("No details available for this file.").foregroundStyle(.secondary)
         } else {
@@ -117,7 +166,8 @@ enum MediaInfoFormatting {
         var note: String?
     }
 
-    static func rows(_ metadata: MediaMetadata, currentZone: TimeZone = .current) -> [Row] {
+    /// `placeName` is a saved place name, shown as a Place row above Coordinates when it is not empty.
+    static func rows(_ metadata: MediaMetadata, placeName: String? = nil, currentZone: TimeZone = .current) -> [Row] {
         var rows: [Row] = []
         if let date = metadata.captureDate {
             rows.append(captured(date, offset: metadata.utcOffsetSeconds,
@@ -141,6 +191,9 @@ enum MediaInfoFormatting {
         }
         if let bytes = metadata.fileSize {
             rows.append(Row(title: "File Size", value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
+        }
+        if let place = placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
+            rows.append(Row(title: "Place", value: place))
         }
         if let latitude = metadata.latitude, let longitude = metadata.longitude {
             rows.append(Row(title: "Coordinates", value: coordinateText(latitude: latitude, longitude: longitude)))

@@ -3,13 +3,15 @@ import LuttyCore
 import SwiftUI
 
 enum MediaGroup: String, CaseIterable {
-    case none = "None", day = "Day", event = "Event", camera = "Camera", orientation = "Orientation"
+    case none = "None", day = "Day", event = "Event", place = "Place", camera = "Camera", orientation = "Orientation"
 
+    /// The core grouping mode, or nil for None and for Place, which groups by `MediaGrouping.placeGroups`.
     var mode: MediaGrouping.Mode? {
         switch self {
         case .none: nil
         case .day: .day
         case .event: .event
+        case .place: nil
         case .camera: .camera
         case .orientation: .orientation
         }
@@ -86,12 +88,30 @@ extension MediaSort {
     var needsCatalog: Bool { self != .name && self != .modified }
 }
 
+/// Identifies a Media grid section: a core group, or a Place group, whose keys are separate in `MediaGrouping`.
+enum MediaSectionKey: Hashable, Sendable {
+    case standard(MediaGrouping.Group.Key)
+    case place(MediaGrouping.PlaceGroup.Key)
+}
+
 /// One heading and its items in the Media inspector grid.
 struct MediaSection: Identifiable {
-    let id: MediaGrouping.Group.Key
+    let id: MediaSectionKey
+    /// The heading: a day, an event's span, a place, a camera or an orientation.
     let title: String
     let urls: [URL]
     let seconds: Double
+    /// Day and Event groups' saved place names, such as "Lisbon" or "Lisbon +2", drawn on their own line so they
+    /// stay legible in a narrow inspector. Nil without a saved name; never coordinates.
+    var placeSubtitle: String? = nil
+
+    /// The title with its place names, such as "12 May 2025 · Lisbon", for tooltips.
+    var fullTitle: String { placeSubtitle.map { "\(title) · \($0)" } ?? title }
+
+    /// The title with its place names for VoiceOver, with "+2" read as "and 2 more places".
+    var spokenTitle: String {
+        placeSubtitle.map { "\(title), \(MediaSectionTitle.spokenPlace($0))" } ?? title
+    }
 
     var countText: String { urls.count == 1 ? "1 item" : "\(urls.count) items" }
 
@@ -135,6 +155,8 @@ final class MediaCatalog: ObservableObject {
         let group: MediaGroup
         let sort: MediaSort
         let filter: MediaFilterState
+        /// Saved place names change Place, Day and Event titles without changing the catalog.
+        let placeNamesRevision: Int
     }
 
     @Published private(set) var phase = Phase.idle
@@ -144,6 +166,7 @@ final class MediaCatalog: ObservableObject {
     /// Bumped whenever `entries` changes, so cached orders and sections are rebuilt.
     private(set) var revision = 0
     var onChange: (@MainActor () -> Void)?
+    var onFinish: (@MainActor () -> Void)?
     var sectionCache: (key: SectionKey, sections: [MediaSection])?
     /// Bumped whenever new entries are published, so duration badges and tile tooltips redraw. Unlike `onChange`,
     /// it never re-sorts the list, so badge reads for the default Name order stay cheap.
@@ -253,6 +276,7 @@ final class MediaCatalog: ObservableObject {
         if unreadChanged { unreadable = unread }
         if removed || unreadChanged { changed(force: true) }
         phase = stale.isEmpty ? .finished : .reading(done: 0, total: stale.count)
+        if stale.isEmpty { onFinish?() }
     }
 
     private func apply(_ generation: Int, results: [URL: MediaMetadata], failed: [URL],
@@ -275,6 +299,7 @@ final class MediaCatalog: ObservableObject {
         task = nil
         phase = .finished
         if publishedRevision != revision { publish() }
+        onFinish?()
         scheduleVisibleReads()
     }
 
@@ -395,13 +420,22 @@ private struct MediaBadgeRead: Sendable {
 }
 
 extension Workspace {
-    var mediaCatalogNeeded: Bool { mediaSort.needsCatalog || mediaGroup != .none || !mediaFilter.isEmpty }
+    /// Search needs the catalog too once any place name is saved, because it also matches saved place names.
+    var mediaCatalogNeeded: Bool {
+        mediaSort.needsCatalog || mediaGroup != .none || !mediaFilter.isEmpty
+            || (!mediaSearch.isEmpty && !placeNames.savedNames.isEmpty)
+    }
 
     /// Called when the media list, examples, sort, group or filter change.
     func refreshMediaCatalog(retryFailed: Bool = false) {
         if mediaCatalog.onChange == nil {
             mediaCatalog.onChange = { [weak self] in self?.mediaCatalogChanged() }
         }
+        if mediaCatalog.onFinish == nil {
+            mediaCatalog.onFinish = { [weak self] in self?.resolvePlaceNamesIfNeeded() }
+        }
+        // Reopening a folder also retries place-name lookups that failed or ran offline this session.
+        if retryFailed { placeNames.resetSessionAttempts() }
         var seen = Set<URL>()
         let files = (media + examples).filter { seen.insert($0).inserted }
         mediaCatalog.refresh(files, needed: mediaCatalogNeeded, retryFailed: retryFailed)
@@ -410,6 +444,21 @@ extension Workspace {
     private func mediaCatalogChanged() {
         invalidateMediaLists()
         objectWillChange.send()
+    }
+
+    /// Asks for names of the places in the loaded capture info, when lookups are on and a catalog-backed view
+    /// has finished reading. Never called from a view body; the store skips saved, queued and already-tried places,
+    /// and sends nothing while lookups are off or in a capture.
+    func resolvePlaceNamesIfNeeded() {
+        guard !isCaptureSession, placeNames.isLookupEnabled, mediaCatalog.phase == .finished,
+              !mediaCatalog.entries.isEmpty, mediaCatalogNeeded else { return }
+        var seen = Set<URL>()
+        let items = (media + examples).compactMap { url -> MediaGrouping.Item? in
+            guard seen.insert(url).inserted, let metadata = mediaCatalog.metadata(for: url) else { return nil }
+            return MediaGrouping.Item(url: url, modificationDate: mediaDates[url], metadata: metadata)
+        }
+        guard !items.isEmpty else { return }
+        placeNames.resolveIfNeeded(for: items)
     }
 
     func mediaGroupingItems(_ urls: [URL]) -> [MediaGrouping.Item] {
@@ -422,22 +471,39 @@ extension Workspace {
     func catalogOrdered(_ urls: [URL]) -> [URL] {
         var items = mediaGroupingItems(urls)
         if let active = mediaFilter.filter { items = items.filter { active.matches($0) } }
+        if mediaGroup == .place {
+            return MediaGrouping.placeGroups(items, sortedBy: mediaSort.order).flatMap { $0.items.map(\.url) }
+        }
         guard let mode = mediaGroup.mode else { return MediaGrouping.sort(items, by: mediaSort.order).map(\.url) }
         return MediaGrouping.group(items, by: mode, sortedBy: mediaSort.order, fallbackTimeZone: .current)
             .flatMap { $0.items.map(\.url) }
     }
 
     /// Sections for the grid, or nil when Group is None.
+    /// Reads saved place names only; it never starts a lookup (`resolvePlaceNamesIfNeeded` does, outside views).
     func mediaSections(_ urls: [URL]) -> [MediaSection]? {
-        guard let mode = mediaGroup.mode else { return nil }
+        guard mediaGroup != .none else { return nil }
         let key = MediaCatalog.SectionKey(urls: urls, revision: mediaCatalog.revision, group: mediaGroup,
-                                          sort: mediaSort, filter: mediaFilter)
+                                          sort: mediaSort, filter: mediaFilter,
+                                          placeNamesRevision: placeNames.revision)
         if let cached = mediaCatalog.sectionCache, cached.key == key { return cached.sections }
-        let groups = MediaGrouping.group(mediaGroupingItems(urls), by: mode, sortedBy: mediaSort.order,
-                                         fallbackTimeZone: .current)
-        let sections = groups.map { group in
-            MediaSection(id: group.key, title: MediaSectionTitle.title(group), urls: group.items.map(\.url),
-                         seconds: group.seconds)
+        let sections: [MediaSection]
+        if mediaGroup == .place {
+            sections = MediaGrouping.placeGroups(mediaGroupingItems(urls), sortedBy: mediaSort.order).map { group in
+                let title = group.center.map { placeNames.displayName(for: $0) } ?? MediaPlaces.noLocationTitle
+                return MediaSection(id: .place(group.key), title: title, urls: group.items.map(\.url),
+                                    seconds: group.seconds)
+            }
+        } else if let mode = mediaGroup.mode {
+            let savedNames = placeNames.savedNames
+            sections = MediaGrouping.group(mediaGroupingItems(urls), by: mode, sortedBy: mediaSort.order,
+                                           fallbackTimeZone: .current).map { group in
+                let parts = MediaSectionTitle.parts(group, savedNames: savedNames)
+                return MediaSection(id: .standard(group.key), title: parts.title, urls: group.items.map(\.url),
+                                    seconds: group.seconds, placeSubtitle: parts.place)
+            }
+        } else {
+            return nil
         }
         mediaCatalog.sectionCache = (key, sections)
         return sections
@@ -446,13 +512,13 @@ extension Workspace {
 
 /// Which Media group headers are collapsed.
 final class MediaSectionCollapse: ObservableObject {
-    @Published private(set) var keys: Set<MediaGrouping.Group.Key> = []
+    @Published private(set) var keys: Set<MediaSectionKey> = []
 
-    func contains(_ key: MediaGrouping.Group.Key) -> Bool { keys.contains(key) }
-    func toggle(_ key: MediaGrouping.Group.Key) {
+    func contains(_ key: MediaSectionKey) -> Bool { keys.contains(key) }
+    func toggle(_ key: MediaSectionKey) {
         if keys.contains(key) { keys.remove(key) } else { keys.insert(key) }
     }
-    func expand(_ key: MediaGrouping.Group.Key) {
+    func expand(_ key: MediaSectionKey) {
         if keys.contains(key) { keys.remove(key) }
     }
 }
@@ -484,25 +550,45 @@ extension Workspace {
 }
 
 enum MediaSectionTitle {
-    static func title(_ group: MediaGrouping.Group, currentZone: TimeZone = .current) -> String {
+    /// Day and Event titles add the group's saved place names, such as "12 May 2025 · Lisbon". Unnamed places add
+    /// nothing; a title never shows coordinates.
+    static func title(_ group: MediaGrouping.Group, savedNames: MediaPlaces.SavedNames = .init(),
+                      currentZone: TimeZone = .current) -> String {
+        let split = parts(group, savedNames: savedNames, currentZone: currentZone)
+        return split.place.map { "\(split.title) · \($0)" } ?? split.title
+    }
+
+    /// The heading and, for Day and Event groups, the group's saved place names, kept apart so the header can draw
+    /// the place on its own line.
+    static func parts(_ group: MediaGrouping.Group, savedNames: MediaPlaces.SavedNames = .init(),
+                      currentZone: TimeZone = .current) -> (title: String, place: String?) {
         switch group.key {
-        case .all: return "All Media"
-        case .undated: return "Undated"
+        case .all: return ("All Media", nil)
+        case .undated: return ("Undated", nil)
         case .day(let day):
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? currentZone
             let components = DateComponents(era: day.era, year: day.year, month: day.month, day: day.day, hour: 12)
-            guard let date = calendar.date(from: components) else {
-                return String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
-            }
-            return date.formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: calendar.timeZone))
+            let dayTitle = calendar.date(from: components).map {
+                $0.formatted(Date.FormatStyle(date: .long, time: .omitted, timeZone: calendar.timeZone))
+            } ?? String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
+            return (dayTitle, MediaPlaces.groupPlaceLabel(for: group.items, savedNames: savedNames))
         case .event(let first):
-            return eventTitle(group.items, currentZone: currentZone) ?? "From \(first.lastPathComponent)"
+            let span = eventTitle(group.items, currentZone: currentZone) ?? "From \(first.lastPathComponent)"
+            return (span, MediaPlaces.groupPlaceLabel(for: group.items, savedNames: savedNames))
         case .camera(let make, let model):
-            return MediaInfoFormatting.cameraText(make: make, model: model) ?? "Unknown Camera"
+            return (MediaInfoFormatting.cameraText(make: make, model: model) ?? "Unknown Camera", nil)
         case .orientation(let value):
-            return value?.rawValue.capitalized ?? "Unknown Orientation"
+            return (value?.rawValue.capitalized ?? "Unknown Orientation", nil)
         }
+    }
+
+    /// A place label for VoiceOver: "Lisbon +2" reads as "Lisbon and 2 more places", "Lisbon +1" as "Lisbon and
+    /// 1 more place". The compact "+N" stays on screen.
+    static func spokenPlace(_ label: String) -> String {
+        guard let range = label.range(of: #" \+(\d+)$"#, options: .regularExpression),
+              let count = Int(label[range].dropFirst(2)) else { return label }
+        return "\(label[..<range.lowerBound]) and \(count) more \(count == 1 ? "place" : "places")"
     }
 
     /// The event's capture span, shown in the first clip's own time zone when it stored one.
@@ -520,7 +606,9 @@ enum MediaSectionTitle {
 
 /// A group heading in the Media grid: collapse, select-all checkbox, title, item count and total duration. The title
 /// is a VoiceOver header carrying the counts; the controls are separate elements beside it. In a narrow inspector
-/// the title truncates first and the counts and controls keep their size.
+/// the title truncates first and the counts and controls keep their size. A Day or Event group's saved place names
+/// get their own line under the title, so they stay legible at the inspector's narrowest; hovering either line
+/// shows the whole title.
 struct MediaSectionHeader: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var collapse: MediaSectionCollapse
@@ -531,52 +619,66 @@ struct MediaSectionHeader: View {
         let collapsed = collapse.contains(section.id)
         let selected = MediaSectionCoverage(section.urls, in: workspace.batchSelection)
         let details = [section.countText, section.durationText].compactMap { $0 }.joined(separator: " · ")
-        HStack(spacing: 4) {
-            Button { collapse.toggle(section.id) } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .rotationEffect(.degrees(collapsed ? 0 : 90))
-                    .frame(width: 16, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(LuttyTheme.secondary)
-            .accessibilityLabel(collapsed ? "Expand \(section.title)" : "Collapse \(section.title)")
-            .optionTooltip(collapsed ? "Expand Group" : "Collapse Group",
-                           detail: "Shows or hides this group’s items. Selected items stay selected.")
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                Button { collapse.toggle(section.id) } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(collapsed ? 0 : 90))
+                        .frame(width: 16, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityLabel(collapsed ? "Expand \(section.spokenTitle)" : "Collapse \(section.spokenTitle)")
+                .optionTooltip(collapsed ? "Expand Group" : "Collapse Group",
+                               detail: "Shows or hides this group’s items. Selected items stay selected.")
 
-            Button { workspace.toggleMediaSectionSelection(section.urls) } label: {
-                Image(systemName: checkboxSymbol(selected))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(selected == .empty ? LuttyTheme.secondary : LuttyTheme.accent)
-                    .frame(width: 20, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(section.urls.isEmpty)
-            .accessibilityLabel("Select \(section.title)")
-            .accessibilityAddTraits(.isToggle)
-            .accessibilityValue(selectionValue(selected))
-            .accessibilityHint(selected == .full ? "Deselects this group’s items. Other selected items stay selected."
-                               : "Selects every item shown in this group. Other selected items stay selected.")
-            .optionTooltip(selected == .full ? "Deselect Group" : "Select Group",
-                           detail: "Applies to the items shown in this group. Other selected items stay selected; Command-click, Shift-click and the tiles' checks work as before.")
+                Button { workspace.toggleMediaSectionSelection(section.urls) } label: {
+                    Image(systemName: checkboxSymbol(selected))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(selected == .empty ? LuttyTheme.secondary : LuttyTheme.accent)
+                        .frame(width: 20, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(section.urls.isEmpty)
+                .accessibilityLabel("Select \(section.spokenTitle)")
+                .accessibilityAddTraits(.isToggle)
+                .accessibilityValue(selectionValue(selected))
+                .accessibilityHint(selected == .full ? "Deselects this group’s items. Other selected items stay selected."
+                                   : "Selects every item shown in this group. Other selected items stay selected.")
+                .optionTooltip(selected == .full ? "Deselect Group" : "Select Group",
+                               detail: "Applies to the items shown in this group. Other selected items stay selected; Command-click, Shift-click and the tiles' checks work as before.")
 
-            Text(section.title)
-                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityLabel(section.title)
-                .accessibilityValue(spokenDetails(selected: selected, collapsed: collapsed))
-            Spacer(minLength: 4)
-            Text(details)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize()
-                .accessibilityHidden(true)
+                Text(section.title)
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .optionTooltip(section.fullTitle, detail: details)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityLabel(section.spokenTitle)
+                    .accessibilityValue(spokenDetails(selected: selected, collapsed: collapsed))
+                Spacer(minLength: 4)
+                Text(details)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+            if let place = section.placeSubtitle {
+                // Lined up with the title text: past the 16 pt chevron and 20 pt checkbox and their 4 pt gaps.
+                Text(place)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .optionTooltip(section.fullTitle, detail: details)
+                    .accessibilityHidden(true)
+                    .padding(.leading, 44)
+            }
         }
         .padding(.top, 6)
         .accessibilityElement(children: .contain)
@@ -675,10 +777,11 @@ struct MediaDurationBadge: View {
     }
 }
 
-/// Facts for a media tile's tooltip: capture time, duration, size and camera, from catalog entries already read.
-/// Never the file name, which the tooltip already shows, and never coordinates.
+/// Facts for a media tile's tooltip: capture time, duration, size, camera and saved place name, from catalog entries
+/// already read. Never the file name, which the tooltip already shows, and never coordinates.
 enum MediaTileFacts {
-    static func line(_ metadata: MediaMetadata?, currentZone: TimeZone = .current) -> String? {
+    static func line(_ metadata: MediaMetadata?, placeName: String? = nil,
+                     currentZone: TimeZone = .current) -> String? {
         guard let metadata else { return nil }
         var parts: [String] = []
         if let date = metadata.captureDate {
@@ -691,6 +794,7 @@ enum MediaTileFacts {
             parts.append(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
         }
         if let camera = MediaInfoFormatting.cameraText(make: metadata.make, model: metadata.model) { parts.append(camera) }
+        if let place = placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty { parts.append(place) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
@@ -700,6 +804,8 @@ enum MediaTileFacts {
 /// accessibility value of its own; pass it as `value`.
 struct MediaFactsTooltip: ViewModifier {
     @ObservedObject var catalog: MediaCatalog
+    /// Saved place names only; a tooltip never starts a lookup.
+    @ObservedObject var placeNames: PlaceNameStore
     let url: URL
     let title: String
     let detail: String
@@ -707,7 +813,8 @@ struct MediaFactsTooltip: ViewModifier {
 
     func body(content: Content) -> some View {
         let metadata = catalog.metadata(for: url)
-        let facts = MediaTileFacts.line(metadata)
+        let placeName = placeNames.savedName(for: metadata)
+        let facts = MediaTileFacts.line(metadata, placeName: placeName)
         let duration = GradeEngine.isVideo(url) ? MediaDurationBadgeText.spoken(metadata) : nil
         content
             .accessibilityValue([value.isEmpty ? nil : value, duration].compactMap { $0 }.joined(separator: ", "))

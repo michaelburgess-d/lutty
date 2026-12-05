@@ -243,7 +243,17 @@ final class Workspace: ObservableObject {
     @Published var showExamples = true
     /// The one library filter's search text and kind, with `workflow.mediaMarkFilter` its mark (`libraryFilter`).
     /// Media's inspector and the media selector's filters edit the same values; `visibleMedia` lists what they match.
-    @Published var mediaSearch = "" { didSet { invalidateMediaLists() } }
+    @Published var mediaSearch = "" {
+        didSet {
+            invalidateMediaLists()
+            // Search also matches saved place names, which need capture info. Read it only when search starts or
+            // ends, not on every keystroke.
+            if mediaSearch.isEmpty != oldValue.isEmpty,
+               !placeNames.savedNames.isEmpty || mediaCatalog.phase != .idle {
+                refreshMediaCatalog()
+            }
+        }
+    }
     @Published var mediaKind = MediaKind.all { didSet { invalidateMediaLists() } }
     @Published var mediaSort = MediaSort.name { didSet { mediaOrderChanged(oldValue != mediaSort) } }
     @Published var mediaGroup = MediaGroup.none { didSet { mediaOrderChanged(oldValue != mediaGroup) } }
@@ -251,6 +261,10 @@ final class Workspace: ObservableObject {
     @Published var mediaFilter = MediaFilterState() { didSet { mediaOrderChanged(oldValue != mediaFilter) } }
     /// Capture metadata for the catalog-backed sorts, groups and filters, loaded only while one is chosen.
     let mediaCatalog = MediaCatalog()
+    /// Saved place names and opt-in serial reverse-geocoding for rounded media coordinates (plan 53).
+    let placeNames = PlaceNameStore()
+    private var placeNameSettingsObserver: AnyCancellable?
+    private var placeNameRevisionObserver: AnyCancellable?
     @Published var includeSubfolders = false
     @Published var styleSearch = ""
     /// Focus Search (⌘F), for the one search field it targets. That field clears it once it has focused.
@@ -288,6 +302,9 @@ final class Workspace: ObservableObject {
         guard changed else { return }
         invalidateMediaLists()
         refreshMediaCatalog()
+        if !isCaptureSession, placeNames.isLookupEnabled, mediaCatalog.phase == .finished, mediaCatalogNeeded {
+            resolvePlaceNamesIfNeeded()
+        }
     }
 
     var visibleMedia: [URL] {
@@ -337,9 +354,20 @@ final class Workspace: ObservableObject {
 
     private func filteredMedia(_ urls: [URL]) -> [URL] {
         // Mark filtering is cached separately in `visibleMedia`, because marks change without a list change.
-        let filter = LibraryFilter(search: mediaSearch, kind: mediaKind.filterKind)
+        let filter = LibraryFilter(search: "", kind: mediaKind.filterKind)
+        let search = mediaSearch
+        let searchesPlaces = !search.isEmpty && !placeNames.savedNames.isEmpty
         let filtered = urls.filter { url in
-            filter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked)
+            guard filter.matches(name: url.lastPathComponent, isVideo: GradeEngine.isVideo(url), mark: .unmarked) else {
+                return false
+            }
+            guard !search.isEmpty else { return true }
+            if url.lastPathComponent.localizedCaseInsensitiveContains(search) { return true }
+            // Only saved place names match, never coordinates.
+            guard searchesPlaces, let place = placeNames.savedName(for: mediaCatalog.metadata(for: url)) else {
+                return false
+            }
+            return place.localizedCaseInsensitiveContains(search)
         }
         // Name and Modified without a group or metadata filter keep the immediate scan-based order.
         if mediaCatalogNeeded { return catalogOrdered(filtered) }
@@ -1022,6 +1050,35 @@ final class Workspace: ObservableObject {
     init() {
         layoutObserver = LuttySettings.shared.$layout.dropFirst().removeDuplicates()
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.objectWillChange.send() } }
+        let launchedForCapture = captureLayout != nil
+        placeNames.onPersist = { [weak self] dictionary in
+            guard let self, !self.isCaptureSession, !launchedForCapture else { return }
+            self.persistPlaceNames(dictionary)
+        }
+        placeNames.setLookupEnabled(!launchedForCapture && !isCaptureSession && LuttySettings.shared.lookUpPlaceNames)
+        placeNameSettingsObserver = LuttySettings.shared.$lookUpPlaceNames.dropFirst().removeDuplicates()
+            .sink { [weak self] enabled in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.placeNames.setLookupEnabled(!launchedForCapture && !self.isCaptureSession && enabled)
+                    if enabled, !launchedForCapture, !self.isCaptureSession { self.resolvePlaceNamesIfNeeded() }
+                }
+            }
+        // A new or cleared place name changes headers, tooltips and search matches.
+        placeNameRevisionObserver = placeNames.$revision.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.mediaCatalog.sectionCache = nil
+                    self.invalidateMediaLists()
+                    if self.mediaCatalogNeeded, self.mediaCatalog.phase == .idle {
+                        self.refreshMediaCatalog()
+                    } else if !self.mediaCatalogNeeded, self.mediaCatalog.phase != .idle {
+                        self.refreshMediaCatalog()
+                    }
+                    self.objectWillChange.send()
+                }
+            }
         // Workflows' "Use in Batch" sets the Batch workflow, so Batch's Apply picker shows Workflow.
         batchWorkflowWatch = automation.$batchWorkflowID.dropFirst().removeDuplicates()
             .sink { [weak self] id in

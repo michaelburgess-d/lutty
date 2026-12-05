@@ -260,7 +260,8 @@ struct MediaSelector: View {
         let detail = active
             ? "The filter hides part of the library on every tab. Click to change it, or right-click to clear it; the "
                 + "selection does not change." + (hidden > 0 ? " \(hidden) selected file\(hidden == 1 ? " is" : "s are") hidden." : "")
-            : "Search by name and show one kind or mark. The filter applies on every tab; the selection does not change."
+            : "Search by name or place and show one kind or mark. The filter applies on every tab; the selection does "
+                + "not change."
         return TrayIconButton(title: active ? "Filter Media · Filtered" : "Filter Media",
                               systemImage: active ? "line.3.horizontal.decrease.circle.fill"
                                   : "line.3.horizontal.decrease.circle",
@@ -352,7 +353,8 @@ struct MediaSelector: View {
         .accessibilityLabel(title)
         .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, url: url, title: title,
+        .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
+                                    url: url, title: title,
                                     detail: tooltip(url, origin: origin, role: role, selected: selected),
                                     value: accessibilityValue(url, role: role, origin: origin, guided: guided)))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
@@ -577,7 +579,8 @@ struct MediaSelector: View {
             .accessibilityLabel(title)
             .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, url: url, title: title,
+            .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
+                                        url: url, title: title,
                                         detail: tooltip(url, origin: origin, role: role, selected: selected),
                                         value: accessibilityValue(url, role: role, origin: origin, guided: guided)))
             badge(url, role: role, selected: selected, large: true)
@@ -788,10 +791,10 @@ private struct SelectorFilterFields: View {
     var expands = false
 
     var body: some View {
-        TextField("Search filenames", text: $workspace.mediaSearch)
+        TextField("Search filenames or places", text: $workspace.mediaSearch)
             .focused(searchFocus)
             .frame(minWidth: 110, maxWidth: expands ? .infinity : 220)
-            .help("Show only files whose names contain this text. Every tab uses the same filter.")
+            .help("Show only files whose names or saved place names contain this text. Every tab uses the same filter.")
             .accessibilityIdentifier("lutty.tray.search")
         LuttyPicker("Media kind", selection: $workspace.mediaKind,
                     choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, showsTitle: false)
