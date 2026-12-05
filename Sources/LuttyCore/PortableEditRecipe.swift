@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
-    case styles, picture, crop, auto, audio, text, match
+    case styles, picture, crop, auto, audio, text, match, retouch
 
     public var title: String {
         switch self {
@@ -13,6 +13,7 @@ public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
         case .audio: "Audio"
         case .text: "Text and Watermarks"
         case .match: "Shot Match"
+        case .retouch: "Retouch Spots & Strokes"
         }
     }
 }
@@ -29,8 +30,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     /// style layers and Shot Match. Version 6 adds adjustment brush layers and tonal-range RGB controls.
     /// Version 7 adds optional video stabilisation settings under Picture.
     /// Version 8 adds Depth Effects (Lens Blur & Atmospheric Haze) and Depth Masks.
+    /// Version 9 adds optional Retouch spots and brush/patch operations under the `.retouch` group.
     /// New recipes use the oldest format that can represent their edits.
-    public static let currentVersion = 8
+    public static let currentVersion = 9
     package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto, .match]
 
     public let id: UUID
@@ -48,6 +50,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var text: [TextOverlay]?
     /// Editable Shot Match layer (version 5). Omitted when nil so v1–v4 recipes keep their exact shape.
     private var shotMatch: ShotMatchLayer?
+    /// Legacy retouch spots and Plan 14 retouch brush/patch operations (version 9, `.retouch` group).
+    private var retouch: [RetouchSpot]?
+    private var retouchOperations: [RetouchOperation]?
     /// Captures strict decode validation errors for `shotMatch` so `prepared(...)` rejects out-of-range values.
     private var shotMatchValidationError: String? = nil
     /// Copy uses the aspect choice alone and invalidates any measured Auto adjustment on the target.
@@ -62,6 +67,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, version, styleLayers, picture, stabilisation, crop, auto, autoBias, audio, text, shotMatch
+        case retouch, retouchOperations
         case copiedEdits, references, look, lutDependencies
     }
 
@@ -85,12 +91,17 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             shotMatch = nil
             shotMatchValidationError = nil
         }
+        retouch = try fields.decodeIfPresent([RetouchSpot].self, forKey: .retouch)
+        retouchOperations = try fields.decodeIfPresent([RetouchOperation].self, forKey: .retouchOperations)
         copiedEdits = try fields.decodeIfPresent(Bool.self, forKey: .copiedEdits)
         references = try fields.decodeIfPresent([String: String].self, forKey: .references)
         look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
         // A newer envelope without its newer features can still be written in an older format.
-        if version == 8 && !usesDepth {
+        if version == 9 && retouch == nil && retouchOperations == nil {
+            version = 8
+        }
+        if version == 8 && !usesDepth && retouch == nil && retouchOperations == nil {
             if stabilisation != nil {
                 version = 7
             } else if usesAdjustmentLayers || usesTonalRGB {
@@ -104,7 +115,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             } else {
                 version = look == nil && lutDependencies == nil ? 1 : 2
             }
-        } else if version == 7 && stabilisation == nil && !usesDepth {
+        } else if version == 7 && stabilisation == nil && !usesDepth && retouch == nil && retouchOperations == nil {
             if usesAdjustmentLayers || usesTonalRGB {
                 version = 6
             } else if usesSmartMasks || shotMatch != nil {
@@ -204,6 +215,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if audio != nil { groups.insert(.audio) }
         if text != nil { groups.insert(.text) }
         if shotMatch != nil { groups.insert(.match) }
+        if retouch != nil || retouchOperations != nil { groups.insert(.retouch) }
         return groups
     }
 
@@ -266,9 +278,21 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             shotMatch = match
             version = max(version, 5)
         }
+        if groups.contains(.retouch) {
+            if !grade.retouch.isEmpty || !grade.retouchOperations.isEmpty {
+                try Self.validateRetouchSpots(grade.retouch)
+                try RetouchOperation.validateList(grade.retouchOperations)
+                retouch = grade.retouch
+                retouchOperations = grade.retouchOperations
+                version = max(version, 9)
+            }
+        }
         guard groups.contains(.styles) else {
             if groups == [.match], shotMatch == nil {
                 throw LuttyError.message("This item has no Shot Match to include in the recipe.")
+            }
+            if groups == [.retouch], retouch == nil, retouchOperations == nil {
+                throw LuttyError.message("This item has no retouch edits to include in the recipe.")
             }
             return
         }
@@ -375,6 +399,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         guard version >= 8 || !usesDepth else {
             throw LuttyError.message("Depth effects and depth masks need a version 8 recipe.")
         }
+        guard version >= 9 || (retouch == nil && retouchOperations == nil) else {
+            throw LuttyError.message("Retouch spots and strokes need a version 9 recipe.")
+        }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
         var layers: [StyleLayerDecision]?
@@ -470,12 +497,19 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         let overlays = groups.contains(.text) ? text : nil
         if let overlays { try Self.validateText(overlays) }
         let resolvedMatch = groups.contains(.match) ? shotMatch : nil
+        let hasRetouchPayload = groups.contains(.retouch) && (retouch != nil || retouchOperations != nil)
+        let resolvedRetouch = hasRetouchPayload ? (retouch ?? []) : nil
+        if let resolvedRetouch { try Self.validateRetouchSpots(resolvedRetouch) }
+        let resolvedRetouchOperations = hasRetouchPayload ? (retouchOperations ?? []) : nil
+        if let resolvedRetouchOperations { try RetouchOperation.validateList(resolvedRetouchOperations) }
         return Prepared(layers: layers, creative: creative, styles: resolvedStyles,
                         picture: groups.contains(.picture) ? picture : nil,
                         stabilisation: resolvedStabilisation,
                         framing: framing, auto: groups.contains(.auto) ? auto : nil,
                         autoBias: groups.contains(.auto) ? autoBias : nil, audio: sound,
-                        text: overlays, shotMatch: resolvedMatch, resetsAutoAdjustment: copiedEdits == true)
+                        text: overlays, shotMatch: resolvedMatch,
+                        retouch: resolvedRetouch, retouchOperations: resolvedRetouchOperations,
+                        resetsAutoAdjustment: copiedEdits == true)
     }
 
     public func applying(to grade: Grade, groups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Grade {
@@ -509,6 +543,8 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         fileprivate let audio: AudioEdits?
         fileprivate let text: [TextOverlay]?
         fileprivate let shotMatch: ShotMatchLayer?
+        fileprivate let retouch: [RetouchSpot]?
+        fileprivate let retouchOperations: [RetouchOperation]?
         fileprivate let resetsAutoAdjustment: Bool
 
         public var runsAutoFrame: Bool { framing?.autoFrame == true }
@@ -523,16 +559,23 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             if audio != nil && isVideo { groups.insert(.audio) }
             if text != nil { groups.insert(.text) }
             if shotMatch != nil { groups.insert(.match) }
+            if (retouch != nil && !isVideo) || retouchOperations != nil { groups.insert(.retouch) }
             return groups
         }
 
         /// The target's own settings outside the recipe's groups are kept, including saved per-aspect crops when
         /// the recipe's crop has none.
         public func applying(to existing: Grade) -> Grade {
-            applying(to: existing, isVideo: true)
+            applying(to: existing, mediaIsVideo: nil)
         }
 
-        package func applying(to existing: Grade, isVideo: Bool) -> Grade {
+        public func applying(to existing: Grade, isVideo: Bool) -> Grade {
+            applying(to: existing, mediaIsVideo: isVideo)
+        }
+
+        private func applying(to existing: Grade, mediaIsVideo: Bool?) -> Grade {
+            let includeVideoOnly = mediaIsVideo ?? true
+            let includeStillOnly = !(mediaIsVideo ?? false)
             var grade = existing
             if let layers {
                 grade.look = creative?.style
@@ -541,13 +584,19 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 grade.layerStyles.merge(styles) { _, resolved in resolved }
             }
             if let picture { grade.picture = picture }
-            if let stabilisation, isVideo {
+            if let stabilisation, includeVideoOnly {
                 grade.stabilisation = stabilisation
                 grade.stabilisationSolution = nil
             }
-            if let audio, isVideo { grade.audio = audio }
+            if let audio, includeVideoOnly { grade.audio = audio }
             if let text { grade.textOverlays = text }
             if let shotMatch { grade.shotMatch = shotMatch }
+            if let retouch, includeStillOnly { grade.retouch = retouch }
+            if let retouchOperations {
+                grade.retouchOperations = (mediaIsVideo == false)
+                    ? retouchOperations.filter { !$0.isTimed }
+                    : retouchOperations
+            }
             if let framing {
                 grade.crop = framing.aspect
                 grade.customCropRatio = framing.customRatio
@@ -571,6 +620,13 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             if let autoBias { grade.autoBias = autoBias.value }
             return grade
         }
+    }
+
+    private static func validateRetouchSpots(_ spots: [RetouchSpot]) throws {
+        guard spots.count <= RetouchSpot.maximumCount, Set(spots.map(\.id)).count == spots.count else {
+            throw LuttyError.message("The recipe contains too many or duplicate retouch spots.")
+        }
+        for spot in spots { try spot.validate() }
     }
 
     private static func validateText(_ overlays: [TextOverlay]) throws {

@@ -173,20 +173,127 @@ public struct ShotMatchOptions: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Per-tonal-zone (shadows, midtones, highlights) Oklab `(a, b)` MKL chroma transfer parameters
+/// for split-toning preservation in `ShotMatchParameters`.
+public struct ShotMatchSplitToneZones: Codable, Equatable, Hashable, Sendable {
+    public struct Zone: Codable, Equatable, Hashable, Sendable {
+        /// Row-major 2x2 Oklab `(a, b)` MKL matrix `[m00, m01, m10, m11]`.
+        public var mklMatrix: [Double] {
+            didSet { mklMatrix = ShotMatchParameters.sanitizeMKLMatrix(mklMatrix) }
+        }
+        /// Source (post-EV/WB target) zone Oklab `(a, b)` mean `[a, b]`.
+        public var meanSrcAB: [Double] {
+            didSet { meanSrcAB = ShotMatchParameters.sanitizeAB(meanSrcAB) }
+        }
+        /// Reference zone Oklab `(a, b)` mean `[a, b]`.
+        public var meanRefAB: [Double] {
+            didSet { meanRefAB = ShotMatchParameters.sanitizeAB(meanRefAB) }
+        }
+
+        public init(
+            mklMatrix: [Double] = ShotMatchParameters.identityMKLMatrix,
+            meanSrcAB: [Double] = [0, 0],
+            meanRefAB: [Double] = [0, 0]
+        ) {
+            self.mklMatrix = ShotMatchParameters.sanitizeMKLMatrix(mklMatrix)
+            self.meanSrcAB = ShotMatchParameters.sanitizeAB(meanSrcAB)
+            self.meanRefAB = ShotMatchParameters.sanitizeAB(meanRefAB)
+        }
+
+        public static let identity = Zone()
+
+        public func hasColorEffect(eps: Double = 1e-6) -> Bool {
+            for i in 0..<4 {
+                if abs(mklMatrix[i] - ShotMatchParameters.identityMKLMatrix[i]) > eps { return true }
+            }
+            if abs(meanSrcAB[0] - meanRefAB[0]) > eps || abs(meanSrcAB[1] - meanRefAB[1]) > eps {
+                return true
+            }
+            return false
+        }
+
+        public var isIdentity: Bool { !hasColorEffect() }
+
+        private enum CodingKeys: String, CodingKey {
+            case mklMatrix, meanSrcAB, meanRefAB
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(
+                mklMatrix: try container.decodeIfPresent([Double].self, forKey: .mklMatrix) ?? ShotMatchParameters.identityMKLMatrix,
+                meanSrcAB: try container.decodeIfPresent([Double].self, forKey: .meanSrcAB) ?? [0, 0],
+                meanRefAB: try container.decodeIfPresent([Double].self, forKey: .meanRefAB) ?? [0, 0]
+            )
+        }
+    }
+
+    public var shadows: Zone
+    public var midtones: Zone
+    public var highlights: Zone
+
+    public init(
+        shadows: Zone = .identity,
+        midtones: Zone = .identity,
+        highlights: Zone = .identity
+    ) {
+        self.shadows = shadows
+        self.midtones = midtones
+        self.highlights = highlights
+    }
+
+    public static let identity = ShotMatchSplitToneZones()
+
+    public func hasColorEffect(eps: Double = 1e-6) -> Bool {
+        shadows.hasColorEffect(eps: eps)
+            || midtones.hasColorEffect(eps: eps)
+            || highlights.hasColorEffect(eps: eps)
+    }
+
+    public var isIdentity: Bool { !hasColorEffect() }
+
+    /// Smooth Oklab `L` partition-of-unity tonal zone weights `(wS, wM, wH)` with `wS + wM + wH == 1`.
+    public static func zoneWeights(lightness l: Double) -> (shadows: Double, midtones: Double, highlights: Double) {
+        let wS = 1.0 - smoothstep(0.18, 0.45, l)
+        let wH = smoothstep(0.55, 0.82, l)
+        let wM = max(0.0, 1.0 - wS - wH)
+        return (wS, wM, wH)
+    }
+
+    static func zoneWeights(lightness l: Float) -> (shadows: Float, midtones: Float, highlights: Float) {
+        let wS: Float = 1.0 - smoothstepF(0.18, 0.45, l)
+        let wH: Float = smoothstepF(0.55, 0.82, l)
+        let wM: Float = max(0.0, 1.0 - wS - wH)
+        return (wS, wM, wH)
+    }
+
+    private static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        let t = min(1.0, max(0.0, (x - edge0) / (edge1 - edge0)))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    private static func smoothstepF(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+        let t = min(Float(1.0), max(Float(0.0), (x - edge0) / (edge1 - edge0)))
+        return t * t * (3.0 - 2.0 * t)
+    }
+}
+
 /// Editable numerical parameters of a computed shot match.
 ///
 /// Computed baseline fields hold the solver output; `exposureEVDelta`, `warmthDelta`, `tintDelta`,
 /// and `contrastDelta` hold user fine-tune offsets so inline resets return cleanly to the solved match.
-/// `warmth`, `tint`, and `contrast` use Lutty's `PictureAdjustments` normalized `-1...1` basis.
+/// `contrast` uses Lutty's `PictureAdjustments` normalized `-1...1` basis; `warmth` and `tint` use the
+/// widened `-2...2` white-balance basis so strong tungsten-to-daylight shifts resolve without clamping.
 public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
     public static let exposureRange: ClosedRange<Double> = -3.5...3.5
     public static let effectiveExposureRange: ClosedRange<Double> = -4.0...4.0
     /// Delta range spanning any baseline in `exposureRange` to any target in `effectiveExposureRange`.
     public static let exposureDeltaRange: ClosedRange<Double> = -7.5...7.5
     public static let bipolarRange: ClosedRange<Double> = -1.0...1.0
+    public static let whiteBalanceBaselineRange: ClosedRange<Double> = -2.0...2.0
     public static let effectiveWhiteBalanceRange: ClosedRange<Double> = -2.0...2.0
-    /// Delta range spanning any baseline in `bipolarRange` to any target in `effectiveWhiteBalanceRange`.
-    public static let whiteBalanceDeltaRange: ClosedRange<Double> = -3.0...3.0
+    /// Delta range spanning any baseline in `whiteBalanceBaselineRange` to any target in `effectiveWhiteBalanceRange`.
+    public static let whiteBalanceDeltaRange: ClosedRange<Double> = -4.0...4.0
     /// Delta range spanning any baseline in `bipolarRange` to any target in `bipolarRange`.
     public static let contrastDeltaRange: ClosedRange<Double> = -2.0...2.0
     public static let chromaMeanRange: ClosedRange<Double> = -0.5...0.5
@@ -206,10 +313,10 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         didSet { exposureEV = Self.clamp(exposureEV, to: Self.exposureRange) }
     }
     public var warmth: Double {
-        didSet { warmth = Self.clamp(warmth, to: Self.bipolarRange) }
+        didSet { warmth = Self.clamp(warmth, to: Self.whiteBalanceBaselineRange) }
     }
     public var tint: Double {
-        didSet { tint = Self.clamp(tint, to: Self.bipolarRange) }
+        didSet { tint = Self.clamp(tint, to: Self.whiteBalanceBaselineRange) }
     }
     public var contrast: Double {
         didSet { contrast = Self.clamp(contrast, to: Self.bipolarRange) }
@@ -230,6 +337,9 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
     public var meanRefAB: [Double] {
         didSet { meanRefAB = Self.sanitizeAB(meanRefAB) }
     }
+    /// Optional 3-zone (shadows, midtones, highlights) Oklab MKL split-toning parameters.
+    /// Omitted from JSON when `nil` so legacy recipes and workflows stay backward-compatible.
+    public var splitToneZones: ShotMatchSplitToneZones?
     /// Skin locus centre in Oklab `[L, a, b]`.
     public var skinCenterLab: [Double] {
         didSet { skinCenterLab = Self.sanitizeSkinCenter(skinCenterLab) }
@@ -262,6 +372,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         mklMatrix: [Double] = ShotMatchParameters.identityMKLMatrix,
         meanSrcAB: [Double] = [0, 0],
         meanRefAB: [Double] = [0, 0],
+        splitToneZones: ShotMatchSplitToneZones? = nil,
         skinCenterLab: [Double] = ShotMatchParameters.defaultSkinCenterLab,
         skinWeight: Double = 0,
         exposureEVDelta: Double = 0,
@@ -270,13 +381,14 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         contrastDelta: Double = 0
     ) {
         self.exposureEV = Self.clamp(exposureEV, to: Self.exposureRange)
-        self.warmth = Self.clamp(warmth, to: Self.bipolarRange)
-        self.tint = Self.clamp(tint, to: Self.bipolarRange)
+        self.warmth = Self.clamp(warmth, to: Self.whiteBalanceBaselineRange)
+        self.tint = Self.clamp(tint, to: Self.whiteBalanceBaselineRange)
         self.contrast = Self.clamp(contrast, to: Self.bipolarRange)
         self.toneCurveL = Self.sanitizeToneCurve(toneCurveL)
         self.mklMatrix = Self.sanitizeMKLMatrix(mklMatrix)
         self.meanSrcAB = Self.sanitizeAB(meanSrcAB)
         self.meanRefAB = Self.sanitizeAB(meanRefAB)
+        self.splitToneZones = splitToneZones
         self.skinCenterLab = Self.sanitizeSkinCenter(skinCenterLab)
         self.skinWeight = Self.clamp(skinWeight, to: 0...1)
         self.exposureEVDelta = Self.clamp(exposureEVDelta, to: Self.exposureDeltaRange)
@@ -353,6 +465,9 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
 
     /// True when the post-scene colour component (Oklab MKL chroma, excluding scene WB) is non-identity.
     func hasPostSceneColorEffect(eps: Double = 1e-6) -> Bool {
+        if let splitToneZones {
+            return splitToneZones.hasColorEffect(eps: eps)
+        }
         for i in 0..<4 {
             if abs(mklMatrix[i] - Self.identityMKLMatrix[i]) > eps { return true }
         }
@@ -384,7 +499,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case exposureEV, warmth, tint, contrast
-        case toneCurveL, mklMatrix, meanSrcAB, meanRefAB, skinCenterLab, skinWeight
+        case toneCurveL, mklMatrix, meanSrcAB, meanRefAB, splitToneZones, skinCenterLab, skinWeight
         case exposureEVDelta, warmthDelta, tintDelta, contrastDelta
     }
 
@@ -399,6 +514,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
             mklMatrix: try container.decodeIfPresent([Double].self, forKey: .mklMatrix) ?? Self.identityMKLMatrix,
             meanSrcAB: try container.decodeIfPresent([Double].self, forKey: .meanSrcAB) ?? [0, 0],
             meanRefAB: try container.decodeIfPresent([Double].self, forKey: .meanRefAB) ?? [0, 0],
+            splitToneZones: try container.decodeIfPresent(ShotMatchSplitToneZones.self, forKey: .splitToneZones),
             skinCenterLab: try container.decodeIfPresent([Double].self, forKey: .skinCenterLab) ?? Self.defaultSkinCenterLab,
             skinWeight: try container.decodeIfPresent(Double.self, forKey: .skinWeight) ?? 0,
             exposureEVDelta: try container.decodeIfPresent(Double.self, forKey: .exposureEVDelta) ?? 0,
@@ -418,6 +534,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         try container.encode(mklMatrix, forKey: .mklMatrix)
         try container.encode(meanSrcAB, forKey: .meanSrcAB)
         try container.encode(meanRefAB, forKey: .meanRefAB)
+        try container.encodeIfPresent(splitToneZones, forKey: .splitToneZones)
         if skinWeight > 0 || skinCenterLab != Self.defaultSkinCenterLab {
             try container.encode(skinCenterLab, forKey: .skinCenterLab)
         }
@@ -444,7 +561,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    private static func sanitizeMKLMatrix(_ values: [Double]) -> [Double] {
+    static func sanitizeMKLMatrix(_ values: [Double]) -> [Double] {
         guard values.count == 4, values.allSatisfy(\.isFinite) else {
             return identityMKLMatrix
         }
@@ -457,7 +574,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         return values.map { min(3.0, max(-3.0, $0)) }
     }
 
-    private static func sanitizeAB(_ values: [Double]) -> [Double] {
+    static func sanitizeAB(_ values: [Double]) -> [Double] {
         guard values.count == 2, values.allSatisfy(\.isFinite) else {
             return [0, 0]
         }
@@ -682,12 +799,12 @@ enum ShotMatchOklab {
         )
     }
 
-    /// Estimates Lutty `PictureAdjustments` `(warmth, tint)` in `-1...1` that adapt `sourceRGB` chromaticity
-    /// toward `referenceRGB` using Bradford chromatic adaptation projected onto Lutty's WB basis.
+    /// Estimates Lutty white-balance `(warmth, tint)` in `whiteBalanceBaselineRange` (`-2...2`) that adapt
+    /// `sourceRGB` chromaticity toward `referenceRGB` using Bradford chromatic adaptation projected onto Lutty's WB basis.
     static func solveWhiteBalance(sourceRGB: SIMD3<Double>, referenceRGB: SIMD3<Double>) -> (warmth: Double, tint: Double) {
         let srcY = luma(sourceRGB)
         let refY = luma(referenceRGB)
-        guard srcY > 1e-5, refY > 1e-5 else { return (0, 0) }
+        guard srcY.isFinite, refY.isFinite, srcY > 1e-5, refY > 1e-5 else { return (0, 0) }
         let srcNorm = simd_max(sourceRGB / srcY, SIMD3(repeating: 1e-4))
         let refNorm = simd_max(referenceRGB / refY, SIMD3(repeating: 1e-4))
         let srcLMS = simd_max(xyzToBradfordLMS(linearRGBToXYZ(srcNorm)), SIMD3(repeating: 1e-4))
@@ -698,16 +815,17 @@ enum ShotMatchOklab {
         let adaptedWhite = simd_max(xyzToLinearRGB(bradfordLMSToXYZ(whiteLMS * lmsGain)), SIMD3(repeating: 1e-4))
         let redOverBlue = adaptedWhite.x / adaptedWhite.z
         let greenOverMagenta = adaptedWhite.y / (adaptedWhite.x * adaptedWhite.z).squareRoot()
-        // Exact inverse of `PictureAdjustments.whiteBalanceGains`:
+        // Exact inverse of `PictureAdjustments.whiteBalanceGains` across `-2...2` (all factors >= 0.56):
         // R/B = (1 + 0.20 w) / (1 - 0.22 w) = redOverBlue
         // G/sqrt(R*B) = (1 - 0.08 m) / ((1 + 0.20 m) * sqrt((1 + 0.20 w)(1 - 0.22 w))) = greenOverMagenta
         // Multiply by sqrt((1 + 0.20 w)(1 - 0.22 w)) so warmth does not cross-couple into tint.
+        let wbRange = ShotMatchParameters.whiteBalanceBaselineRange
         let rawWarmth = (redOverBlue - 1.0) / (0.20 + 0.22 * redOverBlue)
-        let warmth = rawWarmth.isFinite ? min(1, max(-1, rawWarmth)) : 0
+        let warmth = rawWarmth.isFinite ? min(wbRange.upperBound, max(wbRange.lowerBound, rawWarmth)) : 0
         let warmthCoupling = max(1e-4, (1.0 + 0.20 * warmth) * (1.0 - 0.22 * warmth)).squareRoot()
         let decoupledGreenOverMagenta = greenOverMagenta * warmthCoupling
         let rawTint = (1.0 - decoupledGreenOverMagenta) / (0.08 + 0.20 * decoupledGreenOverMagenta)
-        let tint = rawTint.isFinite ? min(1, max(-1, rawTint)) : 0
+        let tint = rawTint.isFinite ? min(wbRange.upperBound, max(wbRange.lowerBound, rawTint)) : 0
         return (warmth, tint)
     }
 }

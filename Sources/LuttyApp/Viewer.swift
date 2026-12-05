@@ -10,10 +10,12 @@ import os
 struct Viewer: NSViewRepresentable {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var stabilisationSession: StabilisationSession
+    @ObservedObject private var retouchSession: RetouchSession
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _stabilisationSession = ObservedObject(wrappedValue: workspace.stabilisationSession)
+        _retouchSession = ObservedObject(wrappedValue: workspace.retouchSession)
     }
 
     func makeCoordinator() -> Renderer { Renderer(workspace: workspace) }
@@ -49,6 +51,8 @@ struct Viewer: NSViewRepresentable {
         _ = workspace.activeGeometry // Observe draft-only geometry while the canvas is open.
         _ = workspace.cropRegion.rect // Text is laid out in the draft crop while the whole canvas is shown.
         _ = stabilisationSession.solutionRevision
+        _ = retouchSession.liveStrokeRevision
+        _ = retouchSession.temporaryCompareActive
         view.showCaptureSnapshot(workspace.captureImage)
         context.coordinator.updateDrawing(in: view)
     }
@@ -441,6 +445,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let shotPictureDelta: ShotPictureDelta?
         let shotMatch: ShotMatchLayer?
         let retouch: [RetouchSpot]
+        let retouchOperations: [RetouchOperation]
+        let activeRetouchOperation: RetouchOperation?
+        let activeRetouchRevision: UInt64
+        let retouchCompare: Bool
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
         let mattes: SmartMatteSet
@@ -666,6 +674,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hasTrackedDepthMap = workspace.hasTrackedDepthMap
         let activeDepthOverlay = workspace.viewerDepthOverlay
         let interactiveDepthNow = workspace.depthSession.interactiveDepth || workspace.scrubbing
+        let retouchCompare = workspace.retouchEditing && workspace.retouchSession.temporaryCompareActive
+        let activeRetouchOperation = workspace.retouchEditing && !retouchCompare
+            ? workspace.retouchSession.activeOperation : nil
+        let activeRetouchRevision = workspace.retouchSession.liveStrokeRevision
+        let hasTimedRetouch = workspace.grade.retouchOperations.contains(where: \.isTimed)
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
            lastRender.size == bounds.size, lastRender.backingScale == backingScale,
@@ -675,11 +688,13 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.maskTrackRevision == maskTrackRevision,
            lastRender.hoverPreviewRevision == hoverPreviewRevision,
            lastRender.stabilisationSolutionRevision == stabRevision,
+           lastRender.activeRetouchRevision == activeRetouchRevision,
+           lastRender.retouchCompare == retouchCompare,
            (!workspace.grade.stabilisation.enabled || lastRender.sourceTime == sourceTime),
            lastRender.depthRevision == depthRevision,
            lastRender.depthOverlay == activeDepthOverlay,
            lastRender.interactiveDepth == interactiveDepthNow,
-           (workspace.grade.textOverlays.isEmpty && !hasTrackedSmartMask && !hasTrackedDepthMap) || lastOverlayTime == time { return }
+           (workspace.grade.textOverlays.isEmpty && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
         if !workspace.isVideo {
@@ -788,6 +803,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let maskOverlay = exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
             ? workspace.viewerMaskOverlay : nil
+        if retouchCompare {
+            let savedAuto = grade.autoAdjustment
+            grade.retouch = []
+            grade.retouchOperations = []
+            grade.autoAdjustment = savedAuto
+        }
         let activeStabilisationWarp = source.map {
             grade.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: $0.extent)
         } ?? .identity
@@ -816,6 +837,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                             shotPictureDelta: shotPictureDelta,
                             shotMatch: grade.effectiveShotMatch(for: pictureOwner),
                             retouch: grade.retouch,
+                            retouchOperations: grade.retouchOperations,
+                            activeRetouchOperation: activeRetouchOperation,
+                            activeRetouchRevision: activeRetouchRevision,
+                            retouchCompare: retouchCompare,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, mattes: grade.smartMattes, maskOverlay: maskOverlay,
@@ -868,8 +893,31 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let submission = Submission(layer: layer, commands: commands, pixelFormat: view.colorPixelFormat,
                                     surface: surface)
+        var renderGrade = workspace.showingTimelineGap ? workspace.gapGrade(from: grade) : grade
+        let savedRenderAuto = renderGrade.autoAdjustment
+        let incrementalRetouch: (fingerprint: String, spots: [RetouchSpot], completed: [RetouchOperation], active: RetouchOperation)?
+        if let activeRetouchOperation, !workspace.showingTimelineGap, exportPlan == nil {
+            let canUseBakeCache = !sourceIsHDR && renderGrade.input != .cameraRaw && !renderGrade.input.isLog
+                && (!renderGrade.retouch.isEmpty || !renderGrade.retouchOperations.isEmpty)
+            if canUseBakeCache, let asset = workspace.selection {
+                let sourceTimeMs = sourceTime.flatMap { $0.isNumeric ? Int64(($0.seconds * 1000.0).rounded()) : nil } ?? -1
+                let fp = "\(asset.path)#\(workspace.frameRevision)#\(fullResolution ? 1 : 0)#\(renderGrade.input.rawValue)#\(sourceTimeMs)"
+                incrementalRetouch = (fp, renderGrade.retouch, renderGrade.retouchOperations, activeRetouchOperation)
+                renderGrade.retouch = []
+                renderGrade.retouchOperations = []
+                renderGrade.autoAdjustment = savedRenderAuto
+            } else {
+                incrementalRetouch = nil
+                if renderGrade.retouchOperations.count < RetouchOperation.maximumCount {
+                    renderGrade.retouchOperations.append(activeRetouchOperation)
+                    renderGrade.autoAdjustment = savedRenderAuto
+                }
+            }
+        } else {
+            incrementalRetouch = nil
+        }
         let frame = ViewerRenderFrame(source: source,
-                                      grade: workspace.showingTimelineGap ? workspace.gapGrade(from: grade) : grade,
+                                      grade: renderGrade,
                                       time: time, bounds: bounds, zoom: zoom, pan: pan,
                                       usesLanczos: usesLanczos, exportPlan: exportPlan,
                                       showFullCanvas: workspace.cropEditing || workspace.brushEditing,
@@ -880,7 +928,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       maskOverlay: maskOverlay,
                                       sourceTime: workspace.showingTimelineGap ? .invalid : sourceTime,
                                       depthOverlay: depthOverlay,
-                                      interactiveDepth: interactiveDepth)
+                                      interactiveDepth: interactiveDepth,
+                                      sourceIsHDR: workspace.showingTimelineGap ? false : sourceIsHDR)
         let frameCompare = key.referenceCompare
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
@@ -944,11 +993,45 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let commands = submission.commands
                 let graphStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
                 if trace != nil { profile?.record("viewer.queue", trace: trace, since: queuedAt, page: page) }
+                let effectiveFrame: ViewerRenderFrame
+                if let inc = incrementalRetouch, let baseSource = frame.source {
+                    let baked = RetouchBakeCache.shared.renderWithActiveOperation(
+                        source: baseSource,
+                        sourceFingerprint: inc.fingerprint,
+                        spots: inc.spots,
+                        completedOperations: inc.completed,
+                        activeOperation: inc.active,
+                        at: frame.time,
+                        engine: engine
+                    )
+                    effectiveFrame = ViewerRenderFrame(
+                        source: baked,
+                        grade: frame.grade,
+                        time: frame.time,
+                        bounds: frame.bounds,
+                        zoom: frame.zoom,
+                        pan: frame.pan,
+                        usesLanczos: frame.usesLanczos,
+                        exportPlan: frame.exportPlan,
+                        showFullCanvas: frame.showFullCanvas,
+                        sourceScale: frame.sourceScale,
+                        pictureAnchor: frame.pictureAnchor,
+                        pictureOwner: frame.pictureOwner,
+                        backingScale: frame.backingScale,
+                        maskOverlay: frame.maskOverlay,
+                        sourceTime: frame.sourceTime,
+                        depthOverlay: frame.depthOverlay,
+                        interactiveDepth: frame.interactiveDepth,
+                        sourceIsHDR: frame.sourceIsHDR
+                    )
+                } else {
+                    effectiveFrame = frame
+                }
                 let output: ViewerOutput
                 let snapshot: CGImage?
-                if let frameCompare, frame.exportPlan == nil {
+                if let frameCompare, effectiveFrame.exportPlan == nil {
                     output = ViewerReferenceCompare.output(
-                        frame: frame,
+                        frame: effectiveFrame,
                         compare: frameCompare,
                         liveIsHDR: sourceIsHDR,
                         surface: submission.surface,
@@ -965,12 +1048,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                     if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
                     snapshot = capturePixels
                         ? engine.context.createCGImage(
-                            ViewerReferenceCompare.image(frame: frame, compare: frameCompare, engine: engine),
+                            ViewerReferenceCompare.image(frame: effectiveFrame, compare: frameCompare, engine: engine),
                             from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB
                         )
                         : nil
                 } else {
-                    let display = frame.image(using: engine)
+                    let display = effectiveFrame.image(using: engine)
                     guard renderVersion.withLock({ $0.source == version.source }) else {
                         if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
                         discard()
@@ -981,7 +1064,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         ? engine.context.createCGImage(display, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
                         : nil
                     output = submission.surface.output(display, sourceIsHDR: sourceIsHDR,
-                                                       exportPlan: frame.exportPlan, headroom: headroom,
+                                                       exportPlan: effectiveFrame.exportPlan, headroom: headroom,
                                                        viewing: viewing)
                 }
                 let encodeStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }

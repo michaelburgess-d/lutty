@@ -650,6 +650,7 @@ extension Workspace {
             shotMatch: edit.shotMatch,
             picture: edit.picture,
             retouch: edit.retouch,
+            retouchOperations: edit.retouchOperations,
             styleLayers: edit.styleLayers,
             textOverlays: edit.textOverlays,
             timeline: edit.timeline,
@@ -726,6 +727,7 @@ extension Workspace {
         restored.shotMatch = edit.shotMatch
         restored.picture = edit.picture ?? PictureAdjustments()
         restored.retouch = edit.retouch ?? []
+        restored.retouchOperations = edit.retouchOperations ?? []
         restored.styleLayers = edit.styleLayers ?? []
         restored.textOverlays = edit.textOverlays ?? []
         restored.timeline = edit.timeline ?? TimelineEdits()
@@ -950,6 +952,7 @@ extension Workspace {
             shotMatch: decision.shotMatch,
             picture: decision.picture,
             retouch: decision.retouch.isEmpty ? nil : decision.retouch,
+            retouchOperations: decision.retouchOperations.isEmpty ? nil : decision.retouchOperations,
             styleLayers: decision.styleLayers,
             textOverlays: decision.textOverlays,
             timeline: decision.timeline,

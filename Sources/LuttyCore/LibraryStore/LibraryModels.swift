@@ -252,6 +252,7 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
         public var shotMatch: ShotMatchLayer?
         public var picture: PictureAdjustments?
         public var retouch: [RetouchSpot]?
+        public var retouchOperations: [RetouchOperation]?
         public var styleLayers: [StyleLayerDecision]?
         public var textOverlays: [TextOverlay]?
         public var timeline: TimelineEdits?
@@ -280,6 +281,7 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             shotMatch: ShotMatchLayer? = nil,
             picture: PictureAdjustments? = nil,
             retouch: [RetouchSpot]? = nil,
+            retouchOperations: [RetouchOperation]? = nil,
             styleLayers: [StyleLayerDecision]? = nil,
             textOverlays: [TextOverlay]? = nil,
             timeline: TimelineEdits? = nil,
@@ -306,6 +308,7 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             self.shotMatch = shotMatch
             self.picture = picture
             self.retouch = retouch
+            self.retouchOperations = retouchOperations
             self.styleLayers = styleLayers
             self.textOverlays = textOverlays
             self.timeline = timeline
@@ -334,6 +337,7 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             case shotMatch
             case picture
             case retouch
+            case retouchOperations
             case styleLayers
             case textOverlays
             case timeline
@@ -364,6 +368,7 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             shotMatch = try container.decodeIfPresent(ShotMatchLayer.self, forKey: .shotMatch)
             picture = try container.decodeIfPresent(PictureAdjustments.self, forKey: .picture)
             retouch = try container.decodeIfPresent([RetouchSpot].self, forKey: .retouch)
+            retouchOperations = try container.decodeIfPresent([RetouchOperation].self, forKey: .retouchOperations)
             styleLayers = try container.decodeIfPresent([StyleLayerDecision].self, forKey: .styleLayers)
             textOverlays = try container.decodeIfPresent([TextOverlay].self, forKey: .textOverlays)
             timeline = try container.decodeIfPresent(TimelineEdits.self, forKey: .timeline)
@@ -399,6 +404,7 @@ public struct LibrarySnapshot: Codable, Sendable, Equatable {
             try container.encodeIfPresent(shotMatch, forKey: .shotMatch)
             try container.encodeIfPresent(picture, forKey: .picture)
             try container.encodeIfPresent(retouch, forKey: .retouch)
+            try container.encodeIfPresent(retouchOperations, forKey: .retouchOperations)
             try container.encodeIfPresent(styleLayers, forKey: .styleLayers)
             try container.encodeIfPresent(textOverlays, forKey: .textOverlays)
             try container.encodeIfPresent(timeline, forKey: .timeline)

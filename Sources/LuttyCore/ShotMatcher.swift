@@ -105,7 +105,7 @@ public struct ShotMatcher: Sendable {
     public static let cacheModelID = "oklab-mkl-vision"
     public static let cacheModelVersion = "1"
     public static let cacheSchemaVersion = 2
-    public static let statsRevision = 3
+    public static let statsRevision = 4
     public static let maxProxyLongEdge: CGFloat = 384
     static let maxStoredSamples = 4_096
     static let minVideoPerFrameSamples = 2_048
@@ -348,9 +348,11 @@ public struct ShotMatcher: Sendable {
         targetImage: CIImage,
         targetGrade: Grade = Grade(),
         targetPictureOwner: UUID? = nil,
+        targetIsHDR: Bool = false,
         referenceImage: CIImage,
         referenceGrade: Grade = Grade(),
         referencePictureOwner: UUID? = nil,
+        referenceIsHDR: Bool = false,
         reference: ShotMatchReference = ShotMatchReference(),
         options: ShotMatchOptions = ShotMatchOptions(),
         skinAwareMode: ShotMatchSkinAwareMode = .auto,
@@ -361,9 +363,14 @@ public struct ShotMatcher: Sendable {
             referenceImage,
             with: referenceGrade,
             mode: reference.referenceMode,
-            pictureOwner: referencePictureOwner
+            pictureOwner: referencePictureOwner,
+            sourceIsHDR: referenceIsHDR
         )
-        let refStats = try extractProxyStats(from: [renderedReference], allowVision: allowVision)
+        let refStats = try extractProxyStats(
+            from: [renderedReference],
+            sourceIsHDR: referenceIsHDR,
+            allowVision: allowVision
+        )
         try Task.checkCancellation()
 
         let parameters: ShotMatchParameters
@@ -378,6 +385,7 @@ public struct ShotMatcher: Sendable {
             let sceneStats = try extractProxyStats(
                 from: [scenePair.sceneLight],
                 visionGuides: [scenePair.visionGuide],
+                sourceIsHDR: false,
                 allowVision: allowVision
             )
             var opts = options
@@ -411,10 +419,12 @@ public struct ShotMatcher: Sendable {
                 targetImage,
                 with: targetGrade,
                 sceneMatch: stage1Layer,
-                pictureOwner: targetPictureOwner
+                pictureOwner: targetPictureOwner,
+                sourceIsHDR: targetIsHDR
             )
             let postSceneStats = try extractProxyStats(
                 from: [renderedPostScene],
+                sourceIsHDR: targetIsHDR,
                 allowVision: allowVision && sceneStats.facesDetected > 0
             )
             targetFacesDetected = max(sceneStats.facesDetected, postSceneStats.facesDetected)
@@ -432,10 +442,15 @@ public struct ShotMatcher: Sendable {
             let renderedTarget = engine.renderForShotMatchTarget(
                 targetImage,
                 with: targetGrade,
-                pictureOwner: targetPictureOwner
+                pictureOwner: targetPictureOwner,
+                sourceIsHDR: targetIsHDR
             )
             try Task.checkCancellation()
-            let tgtStats = try extractProxyStats(from: [renderedTarget], allowVision: allowVision)
+            let tgtStats = try extractProxyStats(
+                from: [renderedTarget],
+                sourceIsHDR: targetIsHDR,
+                allowVision: allowVision
+            )
             targetFacesDetected = tgtStats.facesDetected
             var opts = options
             opts.skinAware = Self.resolveSkinAware(
@@ -499,6 +514,7 @@ public struct ShotMatcher: Sendable {
         let spanEndMs: Int64?
         let maxFrames: Int
         let gradeHash: String
+        let sourceIsHDR: Bool
         let statsRevision: Int
     }
 
@@ -513,6 +529,7 @@ public struct ShotMatcher: Sendable {
         let cacheHit: Bool
         let gradeHash: String
         let prepared: Grade
+        let sourceIsHDR: Bool
         let shotSectionID: UUID?
         let sourceFramesForPostScene: [SourceFrameSample]
     }
@@ -542,6 +559,22 @@ public struct ShotMatcher: Sendable {
             prepared = try await engine.preparedGrade(for: standardized, with: input.grade)
         }
         try Task.checkCancellation()
+
+        // Resolve HDR transfer state for videos so solver and kernel decode/encode with the exact same transfer.
+        let sourceIsHDR: Bool
+        if !isVideo || prepared.input.isLog {
+            sourceIsHDR = false
+        } else if prepared.input.hdrTransferOverride != nil {
+            sourceIsHDR = true
+        } else {
+            let asset = try? await MediaFormats.prepareVideoAsset(standardized)
+            let track = try? await asset?.loadTracks(withMediaType: .video).first
+            let descriptions = (try? await track?.load(.formatDescriptions)) ?? []
+            sourceIsHDR = ViewerSurface.isHighDynamicRange(
+                sourceIsTaggedHDR: VideoTransfer.of(descriptions).isHDR,
+                input: prepared.input
+            )
+        }
 
         // Resolve span (for multi-frame video sampling) before building cache key so key captures PTS / span.
         var spanStart: Double?
@@ -601,6 +634,7 @@ public struct ShotMatcher: Sendable {
                 spanEndMs: spanEnd.map { Int64(($0 * 1000.0).rounded()) },
                 maxFrames: maxFrames,
                 gradeHash: gradeHash,
+                sourceIsHDR: sourceIsHDR,
                 statsRevision: Self.statsRevision
             )
             cacheKey = try? AnalysisCacheKey(
@@ -629,6 +663,7 @@ public struct ShotMatcher: Sendable {
                     cacheHit: true,
                     gradeHash: gradeHash,
                     prepared: prepared,
+                    sourceIsHDR: sourceIsHDR,
                     shotSectionID: effectiveOwner,
                     sourceFramesForPostScene: []
                 )
@@ -662,7 +697,8 @@ public struct ShotMatcher: Sendable {
                     role: role,
                     referenceMode: referenceMode,
                     time: nil,
-                    pictureOwner: effectiveOwner
+                    pictureOwner: effectiveOwner,
+                    sourceIsHDR: sourceIsHDR
                 )
                 renderedFrames.append(rendered)
             }
@@ -685,7 +721,7 @@ public struct ShotMatcher: Sendable {
                     guard seenTimes.insert(quantized).inserted else { continue }
                     let owner = effectiveOwner ?? frame.pictureOwner
                     if useSceneLightSampling {
-                        let pair = engine.renderForShotMatchTargetSceneLight(frame.image, with: prepared, pictureOwner: owner)
+                        let pair = engine.renderForShotMatchTargetSceneLight(frame.image, with: prepared, at: frame.time, pictureOwner: owner)
                         renderedFrames.append(pair.sceneLight)
                         visionGuides.append(pair.visionGuide)
                         if needsGPUPostScene {
@@ -698,7 +734,8 @@ public struct ShotMatcher: Sendable {
                             role: role,
                             referenceMode: referenceMode,
                             time: frame.time,
-                            pictureOwner: owner
+                            pictureOwner: owner,
+                            sourceIsHDR: sourceIsHDR
                         )
                         renderedFrames.append(rendered)
                     }
@@ -718,7 +755,7 @@ public struct ShotMatcher: Sendable {
                     let fallback = try await engine.editedVideoFrameWithOwner(from: standardized, at: 0, with: prepared)
                     let owner = effectiveOwner ?? fallback.pictureOwner
                     if useSceneLightSampling {
-                        let pair = engine.renderForShotMatchTargetSceneLight(fallback.image, with: prepared, pictureOwner: owner)
+                        let pair = engine.renderForShotMatchTargetSceneLight(fallback.image, with: prepared, at: fallback.time, pictureOwner: owner)
                         renderedFrames.append(pair.sceneLight)
                         visionGuides.append(pair.visionGuide)
                         if needsGPUPostScene {
@@ -731,7 +768,8 @@ public struct ShotMatcher: Sendable {
                             role: role,
                             referenceMode: referenceMode,
                             time: fallback.time,
-                            pictureOwner: owner
+                            pictureOwner: owner,
+                            sourceIsHDR: sourceIsHDR
                         ))
                     }
                 } catch {
@@ -744,6 +782,7 @@ public struct ShotMatcher: Sendable {
         let stats = try extractProxyStats(
             from: renderedFrames,
             visionGuides: useSceneLightSampling ? visionGuides : nil,
+            sourceIsHDR: useSceneLightSampling ? false : sourceIsHDR,
             allowVision: true
         )
         if let activeCache, let key = cacheKey, !needsGPUPostScene,
@@ -756,6 +795,7 @@ public struct ShotMatcher: Sendable {
             cacheHit: false,
             gradeHash: gradeHash,
             prepared: prepared,
+            sourceIsHDR: sourceIsHDR,
             shotSectionID: effectiveOwner,
             sourceFramesForPostScene: sourceFramesForPostScene
         )
@@ -800,10 +840,15 @@ public struct ShotMatcher: Sendable {
                     with: prepared,
                     sceneMatch: stage1Layer,
                     at: frame.time,
-                    pictureOwner: frame.owner
+                    pictureOwner: frame.owner,
+                    sourceIsHDR: targetExtracted.sourceIsHDR
                 ))
             }
-            let postStats = try extractProxyStats(from: renderedPost, allowVision: targetFacesDetected > 0)
+            let postStats = try extractProxyStats(
+                from: renderedPost,
+                sourceIsHDR: targetExtracted.sourceIsHDR,
+                allowVision: targetFacesDetected > 0
+            )
             postSamples = postStats.samples
         } else {
             // Fast, pixel-exact CPU mirror of `developScene` when there is no spatial bloom or lens correction.
@@ -838,18 +883,26 @@ public struct ShotMatcher: Sendable {
         role: ShotMatchSampleRole,
         referenceMode: ShotMatchReference.Mode?,
         time: Double?,
-        pictureOwner: UUID?
+        pictureOwner: UUID?,
+        sourceIsHDR: Bool = false
     ) -> CIImage {
         switch role {
         case .target:
-            return engine.renderForShotMatchTarget(image, with: grade, at: time, pictureOwner: pictureOwner)
+            return engine.renderForShotMatchTarget(
+                image,
+                with: grade,
+                at: time,
+                pictureOwner: pictureOwner,
+                sourceIsHDR: sourceIsHDR
+            )
         case .reference:
             return engine.renderForShotMatchReference(
                 image,
                 with: grade,
                 mode: referenceMode ?? .graded,
                 at: time,
-                pictureOwner: pictureOwner
+                pictureOwner: pictureOwner,
+                sourceIsHDR: sourceIsHDR
             )
         }
     }
@@ -917,6 +970,7 @@ public struct ShotMatcher: Sendable {
     private func extractProxyStats(
         from images: [CIImage],
         visionGuides: [CIImage]? = nil,
+        sourceIsHDR: Bool = false,
         allowVision: Bool
     ) throws -> ShotMatchFrameStats {
         guard !images.isEmpty else {
@@ -979,7 +1033,9 @@ public struct ShotMatcher: Sendable {
                 let alpha = rgba[base + 3]
                 guard alpha > 0.01 else { continue }
                 let enc = SIMD3<Float>(rgba[base] / alpha, rgba[base + 1] / alpha, rgba[base + 2] / alpha)
-                let lin = ColourReference.linear(enc)
+                let lin = sourceIsHDR
+                    ? HDRToneMapping.extendedLinear(working: enc, sourceIsHDR: true)
+                    : ColourReference.linear(enc)
                 if lin.x.isFinite, lin.y.isFinite, lin.z.isFinite {
                     linearPixels[i] = lin
                     validMask[i] = true
@@ -1390,6 +1446,21 @@ public struct ShotMatcher: Sendable {
             eigenvalueRange: ShotMatchParameters.mklEigenvalueRange
         )
 
+        let splitToneZones = solveSplitToneZones(
+            tgtOklab: tgtOklab,
+            tgtWeights: tgtWeights,
+            targetPostSamples: targetPostSamples,
+            refOklab: refOklab,
+            refWeights: refWeights,
+            referenceSamples: referenceSamples,
+            toneCurveL: toneCurveL,
+            globalMeanSrc: meanSrc,
+            globalCovSrc: covSrc,
+            globalMeanRef: meanRef,
+            globalCovRef: covRef,
+            globalMKL: mkl
+        )
+
         return ShotMatchParameters(
             exposureEV: exposureEV,
             warmth: warmth,
@@ -1399,8 +1470,165 @@ public struct ShotMatcher: Sendable {
             mklMatrix: mkl.rowMajor,
             meanSrcAB: [meanSrc.x, meanSrc.y],
             meanRefAB: [meanRef.x, meanRef.y],
+            splitToneZones: splitToneZones,
             skinCenterLab: skinCenterLab,
             skinWeight: skinWeightScore
+        )
+    }
+
+    private struct ZoneMomentsSummary {
+        let mean: SIMD2<Double>
+        let covariance: ShotMatchMatrix2x2
+        let totalWeight: Double
+        let effectiveCount: Double
+    }
+
+    /// Solves 3-zone (shadows, midtones, highlights) Oklab MKL transforms using smooth partition-of-unity `L`
+    /// weights, shrinking sparse zones smoothly toward the global moments so single-tone images never invent casts.
+    private static func solveSplitToneZones(
+        tgtOklab: [SIMD3<Double>],
+        tgtWeights: [Double],
+        targetPostSamples: [ShotMatchSample],
+        refOklab: [SIMD3<Double>],
+        refWeights: [Double],
+        referenceSamples: [ShotMatchSample],
+        toneCurveL: [Double],
+        globalMeanSrc: SIMD2<Double>,
+        globalCovSrc: ShotMatchMatrix2x2,
+        globalMeanRef: SIMD2<Double>,
+        globalCovRef: ShotMatchMatrix2x2,
+        globalMKL: ShotMatchMatrix2x2
+    ) -> ShotMatchSplitToneZones {
+        let curveSpline = ShotMatchPCHIP(
+            x: ShotMatchParameters.toneCurveKnotPositions,
+            y: toneCurveL,
+            slopeRange: ShotMatchParameters.toneCurveSlopeRange
+        )
+
+        var totalValidTgtW = 0.0
+        var tgtZoneWeightsS = [Double](repeating: 0, count: tgtOklab.count)
+        var tgtZoneWeightsM = [Double](repeating: 0, count: tgtOklab.count)
+        var tgtZoneWeightsH = [Double](repeating: 0, count: tgtOklab.count)
+        for i in tgtOklab.indices {
+            let baseW = tgtWeights[i]
+            guard baseW > 0, isValidStatsPixel(rgb: targetPostSamples[i].rgb, lab: tgtOklab[i]) else { continue }
+            totalValidTgtW += baseW
+            let mappedL = curveSpline.evaluate(tgtOklab[i].x)
+            let (wS, wM, wH) = ShotMatchSplitToneZones.zoneWeights(lightness: mappedL)
+            tgtZoneWeightsS[i] = baseW * wS
+            tgtZoneWeightsM[i] = baseW * wM
+            tgtZoneWeightsH[i] = baseW * wH
+        }
+
+        var totalValidRefW = 0.0
+        var refZoneWeightsS = [Double](repeating: 0, count: refOklab.count)
+        var refZoneWeightsM = [Double](repeating: 0, count: refOklab.count)
+        var refZoneWeightsH = [Double](repeating: 0, count: refOklab.count)
+        for i in refOklab.indices {
+            let baseW = refWeights[i]
+            guard baseW > 0, isValidStatsPixel(rgb: referenceSamples[i].rgb, lab: refOklab[i]) else { continue }
+            totalValidRefW += baseW
+            let (wS, wM, wH) = ShotMatchSplitToneZones.zoneWeights(lightness: refOklab[i].x)
+            refZoneWeightsS[i] = baseW * wS
+            refZoneWeightsM[i] = baseW * wM
+            refZoneWeightsH[i] = baseW * wH
+        }
+
+        func zoneMoments(_ labs: [SIMD3<Double>], weights: [Double]) -> ZoneMomentsSummary {
+            var sumA = 0.0
+            var sumB = 0.0
+            var sumW = 0.0
+            var sumW2 = 0.0
+            for i in labs.indices {
+                let w = weights[i]
+                guard w > 1e-9 else { continue }
+                let lab = labs[i]
+                sumA += lab.y * w
+                sumB += lab.z * w
+                sumW += w
+                sumW2 += w * w
+            }
+            guard sumW > 1e-9 else {
+                return ZoneMomentsSummary(
+                    mean: .zero,
+                    covariance: ShotMatchMatrix2x2(symmetric: 0, b: 0, c: 0),
+                    totalWeight: 0,
+                    effectiveCount: 0
+                )
+            }
+            let muA = sumA / sumW
+            let muB = sumB / sumW
+            var c00 = 0.0
+            var c01 = 0.0
+            var c11 = 0.0
+            for i in labs.indices {
+                let w = weights[i]
+                guard w > 1e-9 else { continue }
+                let da = labs[i].y - muA
+                let db = labs[i].z - muB
+                c00 += w * da * da
+                c01 += w * da * db
+                c11 += w * db * db
+            }
+            let nEff = (sumW * sumW) / max(sumW2, 1e-18)
+            return ZoneMomentsSummary(
+                mean: SIMD2(muA, muB),
+                covariance: ShotMatchMatrix2x2(symmetric: c00 / sumW, b: c01 / sumW, c: c11 / sumW),
+                totalWeight: sumW,
+                effectiveCount: nEff
+            )
+        }
+
+        func blendMatrix(_ a: ShotMatchMatrix2x2, _ b: ShotMatchMatrix2x2, t: Double) -> ShotMatchMatrix2x2 {
+            let keep = 1.0 - t
+            return ShotMatchMatrix2x2(
+                symmetric: keep * a.m00 + t * b.m00,
+                b: keep * a.m01 + t * b.m01,
+                c: keep * a.m11 + t * b.m11
+            )
+        }
+
+        func solveZone(tgtZoneW: [Double], refZoneW: [Double]) -> ShotMatchSplitToneZones.Zone {
+            guard totalValidTgtW > 1e-9, totalValidRefW > 1e-9 else {
+                return ShotMatchSplitToneZones.Zone(
+                    mklMatrix: globalMKL.rowMajor,
+                    meanSrcAB: [globalMeanSrc.x, globalMeanSrc.y],
+                    meanRefAB: [globalMeanRef.x, globalMeanRef.y]
+                )
+            }
+            let src = zoneMoments(tgtOklab, weights: tgtZoneW)
+            let ref = zoneMoments(refOklab, weights: refZoneW)
+            let fracTgt = src.totalWeight / totalValidTgtW
+            let fracRef = ref.totalWeight / totalValidRefW
+            let conf = smoothstep(0.01, 0.06, min(fracTgt, fracRef))
+                * smoothstep(4.0, 24.0, min(src.effectiveCount, ref.effectiveCount))
+            if conf <= 1e-9 {
+                return ShotMatchSplitToneZones.Zone(
+                    mklMatrix: globalMKL.rowMajor,
+                    meanSrcAB: [globalMeanSrc.x, globalMeanSrc.y],
+                    meanRefAB: [globalMeanRef.x, globalMeanRef.y]
+                )
+            }
+            let covSrcEff = blendMatrix(globalCovSrc, src.covariance, t: conf)
+            let covRefEff = blendMatrix(globalCovRef, ref.covariance, t: conf)
+            let meanSrcEff = globalMeanSrc + (src.mean - globalMeanSrc) * conf
+            let meanRefEff = globalMeanRef + (ref.mean - globalMeanRef) * conf
+            let mklZone = ShotMatchMKL.solve(
+                sourceCovariance: covSrcEff,
+                referenceCovariance: covRefEff,
+                eigenvalueRange: ShotMatchParameters.mklEigenvalueRange
+            )
+            return ShotMatchSplitToneZones.Zone(
+                mklMatrix: mklZone.rowMajor,
+                meanSrcAB: [meanSrcEff.x, meanSrcEff.y],
+                meanRefAB: [meanRefEff.x, meanRefEff.y]
+            )
+        }
+
+        return ShotMatchSplitToneZones(
+            shadows: solveZone(tgtZoneW: tgtZoneWeightsS, refZoneW: refZoneWeightsS),
+            midtones: solveZone(tgtZoneW: tgtZoneWeightsM, refZoneW: refZoneWeightsM),
+            highlights: solveZone(tgtZoneW: tgtZoneWeightsH, refZoneW: refZoneWeightsH)
         )
     }
 
@@ -1680,9 +1908,11 @@ public extension GradeEngine {
     func renderForShotMatchTargetSceneLight(
         _ sourceImage: CIImage,
         with sourceGrade: Grade,
+        at time: Double? = nil,
         pictureOwner: UUID? = nil
     ) -> (sceneLight: CIImage, visionGuide: CIImage) {
-        let image = retouched(sourceImage, spots: sourceGrade.retouch)
+        let image = retouched(sourceImage, spots: sourceGrade.retouch,
+                              operations: sourceGrade.retouchOperations, at: time)
         var grade = sourceGrade
         grade.shotMatch = nil
         var auto: AutoAdjustment?
@@ -1721,9 +1951,11 @@ public extension GradeEngine {
         sceneMatch: ShotMatchLayer?,
         at time: Double? = nil,
         sourceScale: CGFloat = 1,
-        pictureOwner: UUID? = nil
+        pictureOwner: UUID? = nil,
+        sourceIsHDR: Bool = false
     ) -> CIImage {
-        let image = retouched(sourceImage, spots: sourceGrade.retouch)
+        let image = retouched(sourceImage, spots: sourceGrade.retouch,
+                              operations: sourceGrade.retouchOperations, at: time)
         var grade = sourceGrade
         grade.shotMatch = nil
 
@@ -1772,7 +2004,8 @@ public extension GradeEngine {
         with sourceGrade: Grade,
         at time: Double? = nil,
         sourceScale: CGFloat = 1,
-        pictureOwner: UUID? = nil
+        pictureOwner: UUID? = nil,
+        sourceIsHDR: Bool = false
     ) -> CIImage {
         if sourceGrade.rendersScene {
             return renderForShotMatchTargetPostScene(
@@ -1781,10 +2014,12 @@ public extension GradeEngine {
                 sceneMatch: nil,
                 at: time,
                 sourceScale: sourceScale,
-                pictureOwner: pictureOwner
+                pictureOwner: pictureOwner,
+                sourceIsHDR: sourceIsHDR
             )
         }
-        let image = retouched(sourceImage, spots: sourceGrade.retouch)
+        let image = retouched(sourceImage, spots: sourceGrade.retouch,
+                              operations: sourceGrade.retouchOperations, at: time)
         var grade = sourceGrade
         grade.shotMatch = nil
         grade.look = nil
@@ -1820,7 +2055,8 @@ public extension GradeEngine {
         mode: ShotMatchReference.Mode,
         at time: Double? = nil,
         sourceScale: CGFloat = 1,
-        pictureOwner: UUID? = nil
+        pictureOwner: UUID? = nil,
+        sourceIsHDR: Bool = false
     ) -> CIImage {
         switch mode {
         case .graded:
@@ -1830,10 +2066,12 @@ public extension GradeEngine {
                 at: time,
                 showFullCanvas: false,
                 sourceScale: sourceScale,
-                pictureOwner: pictureOwner
+                pictureOwner: pictureOwner,
+                sourceIsHDR: sourceIsHDR
             ).picture
         case .source:
-            let image = retouched(sourceImage, spots: sourceGrade.retouch)
+            let image = retouched(sourceImage, spots: sourceGrade.retouch,
+                                  operations: sourceGrade.retouchOperations, at: time)
             var neutral = Grade()
             neutral.input = sourceGrade.input
             neutral.rendering = sourceGrade.rendering
@@ -1893,6 +2131,7 @@ public extension GradeEngine {
             let rendering: LogRendering
             let technicalLookIdentity: String?
             let retouch: [RetouchSpot]
+            let retouchOperations: [RetouchOperation]?
             let geometry: PictureGeometry
             let crop: String
             let cropRectangle: [Double]?
@@ -2031,6 +2270,7 @@ public extension GradeEngine {
             rendering: grade.rendering,
             technicalLookIdentity: effectiveTechnicalLook?.canonicalIdentity,
             retouch: grade.retouch,
+            retouchOperations: grade.retouchOperations.isEmpty ? nil : grade.retouchOperations,
             geometry: grade.geometry.normalized,
             crop: grade.crop.rawValue,
             cropRectangle: rect,

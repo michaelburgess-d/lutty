@@ -90,19 +90,33 @@ public extension GradeEngine {
 
     func videoFrame(from url: URL, at seconds: Double, input: InputProfile) async throws
         -> (image: CIImage, time: Double) {
+        let frame = try await videoFrameWithHDR(from: url, at: seconds, input: input)
+        return (frame.image, frame.time)
+    }
+
+    package func videoFrameWithHDR(from url: URL, at seconds: Double, input: InputProfile) async throws
+        -> (image: CIImage, time: Double, hasHDRTransfer: Bool) {
         let asset = try await MediaFormats.prepareVideoAsset(url)
-        return try await videoFrame(from: asset, at: seconds, input: input)
+        return try await videoFrameWithHDR(from: asset, at: seconds, input: input)
     }
 
     func videoFrame(from asset: AVURLAsset, at seconds: Double, input: InputProfile) async throws
         -> (image: CIImage, time: Double) {
+        let frame = try await videoFrameWithHDR(from: asset, at: seconds, input: input)
+        return (frame.image, frame.time)
+    }
+
+    package func videoFrameWithHDR(from asset: AVURLAsset, at seconds: Double, input: InputProfile) async throws
+        -> (image: CIImage, time: Double, hasHDRTransfer: Bool) {
         try await videoFrame(asset, at: seconds, input: input, on: MediaReaderQueue("video.frame"))
     }
 
     private func videoFrame(_ asset: AVURLAsset, at seconds: Double, input: InputProfile,
-                            on queue: isolated MediaReaderQueue) async throws -> (image: CIImage, time: Double) {
+                            on queue: isolated MediaReaderQueue) async throws
+        -> (image: CIImage, time: Double, hasHDRTransfer: Bool) {
         let (reader, output, track) = try await videoReader(asset, on: queue)
-        let (naturalSize, orientation) = try await track.load(.naturalSize, .preferredTransform)
+        let (naturalSize, orientation, descriptions) = try await track.load(.naturalSize, .preferredTransform, .formatDescriptions)
+        let hasHDRTransfer = VideoTransfer.of(descriptions).isHDR
         let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: orientation)
         if seconds > 0 {
             let time = CMTime(seconds: seconds, preferredTimescale: 60_000)
@@ -114,7 +128,7 @@ public extension GradeEngine {
             throw reader.error ?? LuttyError.message("Could not decode the first video frame.")
         }
         reader.cancelReading()
-        return (geometry.present(pixels, using: self, input: input), sample.presentationTimeStamp.seconds)
+        return (geometry.present(pixels, using: self, input: input), sample.presentationTimeStamp.seconds, hasHDRTransfer)
     }
 
     static func videoInfo(_ url: URL) async throws -> (duration: Double, fps: Double) {
@@ -244,7 +258,8 @@ public extension GradeEngine {
                   CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
                   let buffer else { throw LuttyError.message("Could not allocate an export frame.") }
             let image = geometry.present(pixels, using: self, input: grade.input)
-            let result = render(image, with: grade, at: time.seconds, sourceTime: pts)
+            let sourceIsHDR = Self.receivesHDRInputTransform(pixels, input: grade.input)
+            let result = render(image, with: grade, at: time.seconds, sourceTime: pts, sourceIsHDR: sourceIsHDR)
             // Same Lanczos minification and 8-bit dither as the production video path.
             let scaled = ProductionExport.resample(result, to: CGSize(width: width, height: height))
             let quantized = ExportDither.apply8Bit(scaled, in: Self.rec709, seed: frameIndex)

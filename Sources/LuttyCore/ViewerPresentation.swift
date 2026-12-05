@@ -366,12 +366,15 @@ public struct ViewerRenderFrame: Sendable {
     public let depthOverlay: DepthOverlay?
     /// True during continuous depth slider drags or timeline scrubbing for fast interactive bokeh preview.
     public let interactiveDepth: Bool
+    /// True when `source` came through the HLG/PQ HDR input transform (`HDRTransform.working`).
+    public let sourceIsHDR: Bool
 
     public init(source: CIImage?, grade: Grade, time: Double?, bounds: CGRect, zoom: Double, pan: CGSize,
                 usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false,
                 sourceScale: CGFloat = 1, pictureAnchor: PictureAnchor = .bottom,
                 pictureOwner: UUID? = nil, backingScale: CGFloat = 1, maskOverlay: StyleMaskOverlay? = nil,
-                sourceTime: CMTime? = nil, depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false) {
+                sourceTime: CMTime? = nil, depthOverlay: DepthOverlay? = nil,
+                interactiveDepth: Bool = false, sourceIsHDR: Bool = false) {
         self.source = source
         self.sourceScale = sourceScale
         self.grade = grade
@@ -389,6 +392,7 @@ public struct ViewerRenderFrame: Sendable {
         self.sourceTime = sourceTime
         self.depthOverlay = depthOverlay
         self.interactiveDepth = interactiveDepth
+        self.sourceIsHDR = sourceIsHDR
     }
 
     private static func sanitizedBackingScale(_ backingScale: CGFloat) -> CGFloat {
@@ -416,7 +420,8 @@ public struct ViewerRenderFrame: Sendable {
             let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas,
                                        sourceScale: sourceScale, pictureOwner: pictureOwner,
                                        maskOverlay: maskOverlay, sourceTime: sourceTime,
-                                       depthOverlay: depthOverlay, interactiveDepth: interactiveDepth)
+                                       depthOverlay: depthOverlay, interactiveDepth: interactiveDepth,
+                                       sourceIsHDR: sourceIsHDR)
             guard usesLanczos,
                   let fit = PictureFit(extent: graded.extent, in: bounds.size, zoom: zoom, pan: pan,
                                        anchor: pictureAnchor),
@@ -435,7 +440,7 @@ public struct ViewerRenderFrame: Sendable {
         let preview = ProductionExport.renderPreview(source, plan: exportPlan, grade: grade,
                                                      engine: engine, time: time, size: frame.size,
                                                      sourceScale: sourceScale, pictureOwner: pictureOwner,
-                                                     sourceTime: sourceTime)
+                                                     sourceTime: sourceTime, sourceIsHDR: sourceIsHDR)
         var backing = outline.composited(over: workspaceFill)
         if exportPlan.preservesAlpha,
            let pattern = Self.transparencyPattern(origin: frame.origin, backingScale: backingScale) {

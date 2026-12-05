@@ -121,6 +121,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case split, freezeFrame, openSegmentSpeed, resetSegmentSpeed, detectShots, deleteSection, rippleDelete, resetCuts
     case crop, commitCrop, cancelCrop, cropLeft, cropRight, cropUp, cropDown, nudgeLeft, nudgeRight, nudgeUp, nudgeDown
     case retouch, nextRetouchSource, smallerRetouchBrush, largerRetouchBrush
+    case retouchSofterBrush, retouchHarderBrush, toggleRetouchAligned, retouchFindDust, nextRetouchTool
     case rotateLeft, rotateRight, flipHorizontal, flipVertical, resetGeometry, autoFrame
     case resetPicture, disableStyle, toggleBrush, undoStroke, moveStyleUp, moveStyleDown
     case addTitle, addText, addWatermark, deleteOverlay
@@ -204,8 +205,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
              .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture,
-             .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .toggleStabilisation,
-             .pickFocusPoint, .toggleDepthOverlay:
+             .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,
+             .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool,
+             .toggleStabilisation, .pickFocusPoint, .toggleDepthOverlay:
             .picture
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .matchToReference,
              .toggleMatchReference, .toggleMaskOverlay, .invertMask:
@@ -291,6 +293,11 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nextRetouchSource: "Next Retouch Source"
         case .smallerRetouchBrush: "Decrease Retouch Size"
         case .largerRetouchBrush: "Increase Retouch Size"
+        case .retouchSofterBrush: "Decrease Retouch Hardness"
+        case .retouchHarderBrush: "Increase Retouch Hardness"
+        case .toggleRetouchAligned: "Toggle Retouch Alignment"
+        case .retouchFindDust: "Find Dust Spots"
+        case .nextRetouchTool: "Next Retouch Tool"
         case .commitCrop: "Apply Crop"
         case .cancelCrop: "Cancel Crop"
         case .cropLeft: "Move Crop Left"
@@ -400,7 +407,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture, .retouch,
              .pickFocusPoint, .toggleDepthOverlay:
             .picture
-        case .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush: .retouch
+        case .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,
+             .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool: .retouch
         case .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft,
              .nudgeRight, .nudgeUp, .nudgeDown:
             .crop
@@ -429,7 +437,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         switch self {
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .previousFrame, .nextFrame,
              .previousInGroup, .nextInGroup,
-             .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown:
+             .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
+             .smallerRetouchBrush, .largerRetouchBrush, .retouchSofterBrush, .retouchHarderBrush:
             true
         default: false
         }
@@ -492,6 +501,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nextRetouchSource: [.init("/")]
         case .smallerRetouchBrush: [.init("[")]
         case .largerRetouchBrush: [.init("]")]
+        case .retouchSofterBrush: [.init("[", .shift)]
+        case .retouchHarderBrush: [.init("]", .shift)]
         case .autoFrame: [.init("c", .shift)]
         case .rotateLeft: [.init("r", .command)]
         case .rotateRight: [.init("r", [.command, .option])]
@@ -592,7 +603,9 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab,
                        .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .commandPalette,
                        .addMoment, .findMoments, .previousMoment, .nextMoment, .dismissMoment, .enhance,
-                       .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .freezeFrame, .detectShots,
+                       .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,
+                       .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool,
+                       .freezeFrame, .detectShots,
                        .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes,
                        .markPick, .markReject, .clearMark,
                        .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,

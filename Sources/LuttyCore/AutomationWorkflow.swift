@@ -23,7 +23,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 14 adds video stabilisation settings.
     /// Version 15 adds speed ramps, audio pitch modes, slow-motion methods, and high-FPS conform.
     /// Version 16 adds Depth Effects (Lens Blur & Atmospheric Haze) and Depth Masks.
-    public static let currentVersion = 16
+    /// Version 17 adds retouch brush, patch, and timed video retouch operations.
+    public static let currentVersion = 17
 
     public enum MomentsAction: Codable, Equatable, Sendable {
         case findMoments(force: Bool = false)
@@ -75,6 +76,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: \.changesRetouchOperations) { return 17 }
         if steps.contains(where: \.usesDepth) { return 16 }
         if steps.contains(where: \.usesSpeedRampOrConform) { return 15 }
         if steps.contains(where: \.changesStabilisation) { return 14 }
@@ -113,6 +115,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledStabilisation: Bool
     private let mislabelledSpeedRampConformSteps: Bool
     private let mislabelledDepthSteps: Bool
+    private let mislabelledRetouchOperations: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -146,6 +149,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledStabilisation = false
         self.mislabelledSpeedRampConformSteps = false
         self.mislabelledDepthSteps = false
+        self.mislabelledRetouchOperations = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -186,6 +190,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledStabilisation = false
             mislabelledSpeedRampConformSteps = false
             mislabelledDepthSteps = false
+            mislabelledRetouchOperations = false
             return
         }
         if declaredVersion >= 6 {
@@ -227,6 +232,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledStabilisation = declaredVersion < 14 && steps.contains(where: \.changesStabilisation)
         mislabelledSpeedRampConformSteps = declaredVersion < 15 && steps.contains(where: \.usesSpeedRampOrConform)
         mislabelledDepthSteps = declaredVersion < 16 && steps.contains(where: \.usesDepth)
+        mislabelledRetouchOperations = declaredVersion < 17 && steps.contains(where: \.changesRetouchOperations)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -246,7 +252,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// True when a moment add or range edit may need the full source duration as a CMTime.
     public var requiresExactSourceDuration: Bool { steps.contains(where: \.requiresExactSourceDuration) }
     public var hasMomentSteps: Bool { steps.contains(where: \.hasMomentOperations) }
-    package var hasRetouchSteps: Bool { steps.contains(where: \.changesRetouch) }
+    package var hasRetouchSteps: Bool { steps.contains(where: { $0.changesRetouch || $0.changesRetouchOperations }) }
     public var momentStepCount: Int { steps.count(where: \.hasMomentOperations) }
     public var gradeStepCount: Int { steps.count(where: \.hasGradeOperations) }
 
@@ -344,6 +350,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledDepthSteps else {
             throw LuttyError.message("Depth effects and depth masks need a version 16 workflow.")
+        }
+        guard !mislabelledRetouchOperations else {
+            throw LuttyError.message("Retouch brush and patch steps need a version 17 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -724,6 +733,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let picture: [String: Double]?
     private let depth: DepthChange?
     private let retouch: RetouchChange?
+    private let retouchOperations: RetouchOperationsChange?
     private let crop: CropChange?
     private let stabilisation: StabilisationSettings?
     private let auto: AutoMode?
@@ -755,7 +765,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, title, picture, depth, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
-        case styles, text, timeline, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, dependencyNames, lutDependencies
+        case styles, text, timeline, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, retouchOperations, dependencyNames, lutDependencies
     }
 
     public init(from decoder: Decoder) throws {
@@ -778,6 +788,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         picture = try fields.decodeIfPresent([String: Double].self, forKey: .picture)
         depth = try DepthChange(from: fields, forKey: .depth)
         retouch = fields.contains(.retouch) ? try fields.decode(RetouchChange.self, forKey: .retouch) : nil
+        retouchOperations = fields.contains(.retouchOperations) ? try fields.decode(RetouchOperationsChange.self, forKey: .retouchOperations) : nil
         crop = try fields.decodeIfPresent(CropChange.self, forKey: .crop)
         stabilisation = try fields.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
         auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
@@ -805,6 +816,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var recordsLUTs: Bool { lutDependencies != nil }
     fileprivate var changesAutoBias: Bool { autoBias != nil }
     fileprivate var changesRetouch: Bool { retouch != nil }
+    fileprivate var changesRetouchOperations: Bool { retouchOperations != nil }
     fileprivate var usesExactTimelineTimes: Bool { timeline?.usesExactTimes == true }
     fileprivate var usesSpeedRampOrConform: Bool { timeline?.usesSpeedRampOrConform == true }
     fileprivate var changesShotGrades: Bool { shotGrades != nil }
@@ -969,6 +981,24 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
     }
 
+    private struct RetouchOperationsChange: Codable, Sendable {
+        let before: [RetouchOperation]
+        let after: [RetouchOperation]
+
+        func validate() throws {
+            guard before != after else { throw LuttyError.message("A retouch operations step needs a change.") }
+            try RetouchOperation.validateList(before)
+            try RetouchOperation.validateList(after)
+        }
+
+        func apply(to grade: inout Grade) throws {
+            guard grade.retouchOperations == before || grade.retouchOperations == after else {
+                throw LuttyError.message("The media has other retouch operations. Start with the recorded operations before replaying this step.")
+            }
+            grade.retouchOperations = after
+        }
+    }
+
     public struct EnhanceRequest: Codable, Sendable {
         public let steps: [EnhanceStep]
         /// Fallback for a target whose loudness is set to Automatic. Absent means Podcast.
@@ -1057,7 +1087,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public var requiresVideo: Bool {
         timeline != nil || shotGrades != nil || audio != nil || stabilisation != nil || moments != nil ||
             input.flatMap(InputProfile.init(rawValue:))?.requiresVideo == true ||
-            text?.upserts.contains { $0.start != nil || $0.end != nil } == true
+            text?.upserts.contains { $0.start != nil || $0.end != nil } == true ||
+            retouchOperations?.after.contains(where: \.isTimed) == true
     }
 
     public var requiresSourceDuration: Bool {
@@ -1142,6 +1173,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         self.momentsAction = momentsAction
         self.enhance = enhance
         retouch = before.retouch == after.retouch ? nil : RetouchChange(before: before.retouch, after: after.retouch)
+        retouchOperations = before.retouchOperations == after.retouchOperations ? nil : RetouchOperationsChange(before: before.retouchOperations, after: after.retouchOperations)
         let changedPicture = Self.pictureFields.compactMap { field -> (String, Double)? in
             let value = after.picture[keyPath: field.keyPath]
             return before.picture[keyPath: field.keyPath] == value ? nil : (field.name, value)
@@ -1244,7 +1276,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var hasGradeOperations: Bool {
         picture != nil || depth != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
-            timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || reelCover != nil || styleAuto != nil || enhance != nil || changesRetouch
+            timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || reelCover != nil || styleAuto != nil || enhance != nil || changesRetouch || changesRetouchOperations
     }
 
     private var isEmpty: Bool { !hasGradeOperations && moments == nil && momentsAction == nil }
@@ -1324,6 +1356,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             throw LuttyError.message("The workflow contains invalid stabilisation settings.")
         }
         try retouch?.validate()
+        try retouchOperations?.validate()
         try timeline?.validate()
         try shotGrades?.validate()
         try shotMatch?.validate()
@@ -1334,6 +1367,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                            isVideo: Bool, sourceDuration: Double?) throws {
         guard isVideo || !requiresVideo else { throw LuttyError.message("This edit requires a video.") }
         try retouch?.apply(to: &grade, isVideo: isVideo)
+        try retouchOperations?.apply(to: &grade)
         // RAW scene development applies only to stills; a video keeps its input. Rendering falls back to
         // Display for a still that is not a Sony RAW.
         if let input, let profile = InputProfile(rawValue: input), grade.input != profile,

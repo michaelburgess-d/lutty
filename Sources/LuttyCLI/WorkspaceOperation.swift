@@ -19,7 +19,7 @@ struct WorkspaceOperation {
             return try await StabilisationCommands.run(command, state: state)
         }
         if id.hasPrefix("picture retouch ") {
-            return try RetouchCommands.run(command, state: state)
+            return try await RetouchCommands.run(command, state: state)
         }
         if id == "text list" {
             return try await TextCommands.run(command, state: state)

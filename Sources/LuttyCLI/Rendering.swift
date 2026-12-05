@@ -22,6 +22,8 @@ struct Render {
         var pictureOwner: UUID?
         /// For a still, the input it was developed for, which its rendering must use.
         var stillInput: InputProfile?
+        /// True when the decoded video frame carries HDR highlights (`HDRTransform.working`).
+        var sourceIsHDR = false
     }
 
     func frame(_ path: String, at time: Double?, grade: Grade, scrub: Bool = false) async throws -> Frame {
@@ -32,23 +34,43 @@ struct Render {
         guard MediaFiles.isMedia(source) else { throw CLIError.failed("E_MEDIA", "Unsupported source file.") }
         if GradeEngine.isVideo(source) {
             if grade.timeline.changesPlayback || !grade.shotGrades.isEmpty || grade.stabilisation.enabled {
-                let frame = try await engine.editedVideoFrameWithSourceTime(from: source, at: time ?? 0, with: grade)
+                let frame = try await engine.editedVideoFrameWithHDR(from: source, at: time ?? 0, with: grade)
+                let sourceIsHDR = !frame.isGap && ViewerSurface.isHighDynamicRange(
+                    sourceIsTaggedHDR: frame.hasHDRTransfer,
+                    input: grade.input
+                )
                 return Frame(image: frame.image, time: frame.time, sourceTime: frame.sourceTime,
-                             isGap: frame.isGap, pictureOwner: frame.pictureOwner)
+                             isGap: frame.isGap, pictureOwner: frame.pictureOwner, sourceIsHDR: sourceIsHDR)
             }
             if let time {
                 if scrub {
-                    let result = try await VideoScrubber(source: source, input: grade.input).frame(at: time, precision: .exact)
+                    let result = try await VideoScrubber(source: source, input: grade.input).frameWithHDR(at: time, precision: .exact)
+                    let sourceIsHDR = ViewerSurface.isHighDynamicRange(
+                        sourceIsTaggedHDR: result.hasHDRTransfer,
+                        input: grade.input
+                    )
                     return Frame(image: result.image, time: result.time,
-                                 sourceTime: CMTime(seconds: result.time, preferredTimescale: TimelineEdits.timeScale))
+                                 sourceTime: CMTime(seconds: result.time, preferredTimescale: TimelineEdits.timeScale),
+                                 sourceIsHDR: sourceIsHDR)
                 }
                 let timeline = try await VideoFrameTimeline.load(from: source)
                 let result = try await timeline.frameWithTimestamp(at: time, input: grade.input)
-                return Frame(image: result.image, time: result.time.seconds, sourceTime: result.time)
+                let hasHDRTransfer = await timeline.hasHDRTransfer
+                let sourceIsHDR = ViewerSurface.isHighDynamicRange(
+                    sourceIsTaggedHDR: hasHDRTransfer,
+                    input: grade.input
+                )
+                return Frame(image: result.image, time: result.time.seconds, sourceTime: result.time,
+                             sourceIsHDR: sourceIsHDR)
             }
-            let first = try await engine.videoFrame(from: source, at: 0, input: grade.input)
+            let first = try await engine.videoFrameWithHDR(from: source, at: 0, input: grade.input)
+            let sourceIsHDR = ViewerSurface.isHighDynamicRange(
+                sourceIsTaggedHDR: first.hasHDRTransfer,
+                input: grade.input
+            )
             return Frame(image: first.image, time: first.time,
-                         sourceTime: CMTime(seconds: first.time, preferredTimescale: TimelineEdits.timeScale))
+                         sourceTime: CMTime(seconds: first.time, preferredTimescale: TimelineEdits.timeScale),
+                         sourceIsHDR: sourceIsHDR)
         }
         if time != nil { throw CLIError.usage("A frame time requires a video.") }
         let input = grade.input.supported(for: source)
@@ -73,7 +95,8 @@ struct Render {
         return engine.render(frame.image, with: result, at: frame.time,
                              includeText: includeText,
                              pictureOwner: frame.isGap ? nil : frame.pictureOwner,
-                             sourceTime: frame.isGap ? .invalid : frame.sourceTime)
+                             sourceTime: frame.isGap ? .invalid : frame.sourceTime,
+                             sourceIsHDR: frame.isGap ? false : frame.sourceIsHDR)
     }
 
     @discardableResult

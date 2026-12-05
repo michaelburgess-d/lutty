@@ -215,6 +215,8 @@ extension Workspace {
         repairStyleSelection()
         if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) { selectedTextOverlay = nil }
         if !timelineSegments.contains(where: { $0.id == selectedTimelineSegment }) { selectedTimelineSegment = nil }
+        if !grade.retouch.contains(where: { $0.id == selectedRetouchSpot }) { selectedRetouchSpot = nil }
+        if !grade.retouchOperations.contains(where: { $0.id == selectedRetouchOperation }) { selectedRetouchOperation = nil }
         syncMatchReferenceSession()
     }
 
@@ -466,7 +468,8 @@ extension Workspace {
                         if next.input == current.input, next.autoMode == current.autoMode,
                            next.technicalLook?.id == current.technicalLook?.id,
                            next.geometry.rawLensCorrection == current.geometry.rawLensCorrection,
-                           next.retouch == current.retouch {
+                           next.retouch == current.retouch,
+                           next.retouchOperations == current.retouchOperations {
                             next.autoAdjustment = current.autoAdjustment
                         }
                         grades[url] = next

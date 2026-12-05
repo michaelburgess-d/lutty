@@ -123,6 +123,7 @@ enum LuttySectionRegistry {
         .section("picture.depth", .page(.picture)),
         .section("picture.viewer", .page(.picture)),
         .group("picture.stabilisation.advanced", .page(.picture)),
+        .group("picture.retouch.sourceTransform", .page(.picture)),
         .group("picture.perspective", .page(.picture)),
         .group("picture.depth.bokeh", .page(.picture)),
     ]

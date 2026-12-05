@@ -262,6 +262,7 @@ struct LuttyCLI {
             (id == "media versions" && MediaVersionsCommands.isReadOnly(command)) ||
             (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
             id == "media moments analyze" || id == "media moments list" || id == "picture retouch list" ||
+            (id == "picture retouch find-dust" && command["accept"] == nil) ||
             id == "auto bias save-from" || id == "picture show" || (id == "picture stabilize" && command["status"] != nil) ||
             id == "text list" || id == "style layers list" || id == "style custom list" || id == "mask status" || id == "mask export" || id == "history list" ||
             id == "notes get" ||

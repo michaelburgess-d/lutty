@@ -44,6 +44,7 @@ final class CompositePlaybackEngine: ObservableObject {
         let geometry: VideoFrameGeometry?
         let trackTransfer: VideoTransfer
         var lastNormalizedImage: CIImage?
+        var lastFrameHadHDRTransform = false
         var lastFetchedSourceTime: CMTime?
         var hasAudio: Bool
         var audioActive = false
@@ -80,6 +81,7 @@ final class CompositePlaybackEngine: ObservableObject {
             }
             player.replaceCurrentItem(with: nil)
             lastNormalizedImage = nil
+            lastFrameHadHDRTransform = false
             lastFetchedSourceTime = nil
             prepared = nil
         }
@@ -722,6 +724,7 @@ final class CompositePlaybackEngine: ObservableObject {
                         )
                     }
                     slot.lastNormalizedImage = presented
+                    slot.lastFrameHadHDRTransform = GradeEngine.receivesHDRInputTransform(pixels, input: effectiveInput)
                     slot.lastFetchedSourceTime = queryTime
                 }
             }
@@ -731,7 +734,13 @@ final class CompositePlaybackEngine: ObservableObject {
         guard var image = rawImage else { return nil }
         if let overrides = sourceEdits[sourceID], let grade = overrides.effectiveVisualGrade() {
             let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : nil
-            image = engine.render(image, with: grade, at: timeSeconds)
+            let sourceIsHDR = stillImages[sourceID] == nil && (slots[sourceID].map {
+                $0.lastFrameHadHDRTransform && ViewerSurface.isHighDynamicRange(
+                    sourceIsTaggedHDR: $0.trackTransfer.isHDR,
+                    input: grade.input
+                )
+            } ?? false)
+            image = engine.render(image, with: grade, at: timeSeconds, sourceIsHDR: sourceIsHDR)
             if image.extent.origin != .zero, !image.extent.isInfinite {
                 image = image.transformed(
                     by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)

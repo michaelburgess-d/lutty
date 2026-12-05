@@ -22,6 +22,12 @@ extension Workspace {
                 self?.shortcuts.cancelHeld()
                 self?.compareMode = nil
                 self?.cancelStylePreview()
+                self?.retouchSession.optionKeyHeld = false
+                self?.retouchSession.spacePanHeld = false
+                if self?.retouchSession.temporaryCompareActive == true {
+                    self?.retouchSession.temporaryCompareActive = false
+                    self?.requestViewerRedraw()
+                }
             }
         }
     }
@@ -63,7 +69,7 @@ extension Workspace {
         )
     }
 
-    private var shortcutScopes: Set<ShortcutScope> {
+    var shortcutScopes: Set<ShortcutScope> {
         shortcutContext.activeScopes()
     }
 
@@ -180,7 +186,7 @@ extension Workspace {
         return false
     }
 
-    private func canPerformShortcut(_ action: ShortcutAction) -> Bool {
+    func canPerformShortcut(_ action: ShortcutAction) -> Bool {
         let context = shortcutContext
         if let allowed = context.canPerformAppShortcut(action) { return allowed }
         return switch action {
@@ -220,8 +226,10 @@ extension Workspace {
         // Declined off Media, Styles, Picture and Audio, so E reaches Text and other tabs' controls.
         case .enhance: enhanceUnavailableReason == nil
         case .retouch: retouchEditing || canRetouch
-        case .nextRetouchSource: selectedRetouchSpotValue != nil
-        case .smallerRetouchBrush, .largerRetouchBrush: canRetouch
+        case .nextRetouchSource:
+            selectedRetouchSpotValue != nil || selectedRetouchOperation != nil || retouchSession.activeDonorSource != nil
+        case .smallerRetouchBrush, .largerRetouchBrush,
+             .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool: canRetouch
         case .startRecording: record.canToggleRecording
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
@@ -324,9 +332,14 @@ extension Workspace {
         case .resetCuts: resetTimeline()
         case .crop: if cropEditing { finishCrop() } else { beginCrop() }
         case .retouch: if retouchEditing { endRetouch(resumeCrop: true) } else { beginRetouch() }
-        case .nextRetouchSource: nextRetouchSource()
+        case .nextRetouchSource: cycleOrResetRetouchSource()
         case .smallerRetouchBrush: stepRetouchSize(by: -1)
         case .largerRetouchBrush: stepRetouchSize(by: 1)
+        case .retouchSofterBrush: stepRetouchHardness(by: -1)
+        case .retouchHarderBrush: stepRetouchHardness(by: 1)
+        case .toggleRetouchAligned: toggleRetouchAligned()
+        case .retouchFindDust: runFindDust()
+        case .nextRetouchTool: selectNextRetouchTool()
         case .commitCrop: finishCrop()
         case .cancelCrop: cancelCrop()
         case .cropLeft: nudgeCrop(x: -1, y: 0)
@@ -494,8 +507,10 @@ extension Workspace {
         case .pasteEdits, .pasteEditsSpecial, .sameAsPrevious: "Needs copied edits and media to paste onto"
         case .enhance: enhanceUnavailableReason ?? "Not available here"
         case .retouch: retouchUnavailableReason ?? "Open Picture"
-        case .nextRetouchSource: "Select a retouch spot"
-        case .smallerRetouchBrush, .largerRetouchBrush: retouchUnavailableReason ?? "Open Picture › Retouch"
+        case .nextRetouchSource: "Select a retouch edit or pick a donor source"
+        case .smallerRetouchBrush, .largerRetouchBrush,
+             .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool:
+            retouchUnavailableReason ?? "Open Picture › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:

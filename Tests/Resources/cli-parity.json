@@ -884,10 +884,83 @@
     {
       "kind": "shortcutAction",
       "id": "largerRetouchBrush",
-      "where": "Sources/LuttyCore/Shortcuts.swift:111",
+      "where": "Sources/LuttyCore/Shortcuts.swift:123",
       "cli": [
         "picture retouch add",
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
         "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "retouchSofterBrush",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "retouchHarderBrush",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleRetouchAligned",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch add-stroke"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "retouchFindDust",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch find-dust"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nextRetouchTool",
+      "where": "Sources/LuttyCore/Shortcuts.swift:124",
+      "cli": [
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch add-patch"
       ],
       "status": "covered",
       "history": "recorded",
@@ -3257,6 +3330,26 @@
       "where": "Sources/LuttyCore/AutomationWorkflow.swift:415",
       "cli": [
         "picture retouch add",
+        "picture retouch set",
+        "picture retouch remove",
+        "picture retouch clear",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "retouchOperations",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:704",
+      "cli": [
+        "picture retouch add-stroke",
+        "picture retouch add-brush",
+        "picture retouch add-patch",
+        "picture retouch find-dust",
         "picture retouch set",
         "picture retouch remove",
         "picture retouch clear",
@@ -6393,6 +6486,26 @@
       "id": "picture retouch add",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch add-stroke",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "picture retouch add-brush",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "picture retouch add-patch",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "picture retouch find-dust",
+      "inCapabilities": true,
+      "inCLIdoc": false
     },
     {
       "id": "picture retouch set",

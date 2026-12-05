@@ -46,6 +46,7 @@ extension PaletteDestination {
         case .sourceAuto, .personalAuto: "styles.source"
         case .cropPresets, .autoFrame: "picture.crop"
         case .stabilisation: "picture.stabilisation"
+        case .retouch: "picture.retouch"
         case .cropScale, .straighten, .perspective, .lensCorrection: "picture.geometry"
         case .viewerZoom, .safeZoneGuide: "picture.viewer"
         case .audioEqualizer: "audio.equalizer"

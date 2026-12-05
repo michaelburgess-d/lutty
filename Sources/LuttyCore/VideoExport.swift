@@ -591,17 +591,18 @@ struct ExportVideoSource {
         } else {
             image = CIImage(color: .black).cropped(to: bounds)
         }
+        let sourceIsHDR = pixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) } ?? false
         let rendered = ProductionExport.render(image, plan: plan, grade: grade, engine: engine, opaque: true,
                                                time: time.seconds, pictureUnavailable: pixels == nil,
                                                pictureOwner: pixels == nil ? nil : pictureOwner,
-                                               sourceTime: pixels == nil ? nil : sourceTime)
+                                               sourceTime: pixels == nil ? nil : sourceTime,
+                                               sourceIsHDR: sourceIsHDR)
         let quantized: CIImage
         switch plan.dynamicRange {
         case .hlg:
             // The kernel writes BT.2020 HLG signal values; rendering with the working space adds no matching.
             // Only a frame that received the HDR input shoulder has highlights to restore.
-            let expanded = pixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) } ?? false
-            quantized = HDRTransform.hlgSignal(rendered, sourceIsHDR: expanded)
+            quantized = HDRTransform.hlgSignal(rendered, sourceIsHDR: sourceIsHDR)
         case .sdr:
             quantized = isEightBit ? ExportDither.apply8Bit(rendered, in: GradeEngine.rec709, seed: frameIndex) : rendered
         }

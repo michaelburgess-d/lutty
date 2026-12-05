@@ -57,7 +57,7 @@ struct EditRecipe {
         let names = value.split(separator: ",", omittingEmptySubsequences: false)
         return try Set(names.map { name in
             guard let group = RecipeGroup(rawValue: name.trimmingCharacters(in: .whitespaces)) else {
-                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, audio, text, and match.")
+                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, audio, text, match, and retouch.")
             }
             return group
         })
@@ -103,6 +103,10 @@ struct EditRecipe {
             if groups.contains(.audio) { decision.audio = edited.audio }
             if groups.contains(.text) { decision.textOverlays = edited.textOverlays }
             if groups.contains(.match) { decision.shotMatch = edited.shotMatch }
+            if groups.contains(.retouch) {
+                if !isVideo { decision.retouch = edited.retouch }
+                decision.retouchOperations = edited.retouchOperations
+            }
             return decision
         }
         var result = input

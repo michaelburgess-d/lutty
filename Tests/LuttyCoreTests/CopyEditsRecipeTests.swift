@@ -21,7 +21,7 @@ struct CopyEditsRecipeTests {
 
         let copy = try PortableEditRecipe(copyingEditsFrom: source)
         let restored = try JSONDecoder().decode(PortableEditRecipe.self, from: JSONEncoder().encode(copy))
-        #expect(restored.groups == Set(RecipeGroup.allCases).subtracting([.match]))
+        #expect(restored.groups == Set(RecipeGroup.allCases).subtracting([.match, .retouch]))
         let prepared = try restored.prepared(groups: PortableEditRecipe.defaultCopyGroups, availableStyles: [:])
 
         var target = Grade()

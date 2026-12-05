@@ -111,8 +111,27 @@ public struct EditHistoryChange: Sendable {
         case .match:
             return Self.shotMatchLabel(from: before.shotMatch, to: after.shotMatch)
         case .retouch:
-            if before.retouch.count < after.retouch.count { return "Add Retouch Spot" }
-            if before.retouch.count > after.retouch.count { return "Remove Retouch Spot" }
+            if before.retouchOperations == after.retouchOperations {
+                if before.retouch.count < after.retouch.count { return "Add Retouch Spot" }
+                if before.retouch.count > after.retouch.count { return "Remove Retouch Spot" }
+                return "Adjust Retouch"
+            }
+            if after.retouch.isEmpty && after.retouchOperations.isEmpty &&
+                (!before.retouch.isEmpty || !before.retouchOperations.isEmpty) {
+                return "Clear Retouch"
+            }
+            if after.retouchOperations.count > before.retouchOperations.count {
+                let existingIDs = Set(before.retouchOperations.map(\.id))
+                let added = after.retouchOperations.filter { !existingIDs.contains($0.id) }
+                if added.count == 1 {
+                    switch added[0] {
+                    case .patch: return "Patch Retouch"
+                    case .stroke: return "Retouch Stroke"
+                    case .spot: return "Add Retouch Spot"
+                    }
+                }
+                return "Retouch Stroke"
+            }
             return "Adjust Retouch"
         case .crop:
             let old = before.geometry.normalized, new = after.geometry.normalized
@@ -722,7 +741,7 @@ private enum Field: CaseIterable, Sendable {
         case .styles: return .styles(grade.look, grade.unresolvedCreativeStyle, grade.strength, grade.styleLayers)
         case .picture: return .picture(grade.picture)
         case .shotGrades: return .shotGrades(grade.shotGrades)
-        case .retouch: return .retouch(grade.retouch)
+        case .retouch: return .retouch(grade.retouch, grade.retouchOperations)
         case .crop: return .crop(grade.crop, grade.cropRectangle, grade.customCropRatio, grade.cropVariants, grade.geometry.normalized)
         case .stabilisation: return .stabilisation(grade.stabilisation)
         case .text: return .text(grade.textOverlays)
@@ -744,7 +763,7 @@ private enum Value: Sendable, Equatable {
     case styles(Cube?, String?, Double, [StyleLayerDecision])
     case picture(PictureAdjustments)
     case shotGrades(ShotGrades)
-    case retouch([RetouchSpot])
+    case retouch([RetouchSpot], [RetouchOperation])
     case crop(FrameCrop, CGRect?, Double?, [String: CGRect], PictureGeometry)
     case stabilisation(StabilisationSettings)
     case text([TextOverlay])
@@ -769,7 +788,7 @@ private enum Value: Sendable, Equatable {
         case let (.styles(a, s, x, i), .styles(b, t, y, j)): sameLook(a, b) && s == t && x == y && i == j
         case let (.picture(a), .picture(b)): a == b
         case let (.shotGrades(a), .shotGrades(b)): a == b
-        case let (.retouch(a), .retouch(b)): a == b
+        case let (.retouch(a, opsA), .retouch(b, opsB)): a == b && opsA == opsB
         case let (.crop(a, x, r, v, i), .crop(b, y, s, w, j)): a == b && x == y && r == s && v == w && i == j
         case let (.stabilisation(a), .stabilisation(b)): a == b
         case let (.text(a), .text(b)): a == b
@@ -802,7 +821,9 @@ private enum Value: Sendable, Equatable {
             grade.styleLayers = layers
         case .picture(let picture): grade.picture = picture
         case .shotGrades(let shotGrades): grade.shotGrades = shotGrades
-        case .retouch(let spots): grade.retouch = spots
+        case .retouch(let spots, let operations):
+            grade.retouch = spots
+            grade.retouchOperations = operations
         case .crop(let crop, let rectangle, let customRatio, let variants, let geometry):
             grade.crop = crop
             grade.cropRectangle = rectangle

@@ -187,8 +187,11 @@ public struct ShortcutContext: Equatable, Sendable {
             if let tabScope = ShortcutScope(rawValue: page) { scopes.insert(tabScope) }
         }
         if hasSelection { scopes.insert(.asset) }
+        if retouchEditing {
+            scopes.insert(.retouch)
+            return scopes
+        }
         if cropEditing { scopes.insert(.crop) }
-        if retouchEditing { scopes.insert(.retouch) }
         if isVideo {
             scopes.insert(.video)
             if selectedTimelineSegment && page != "text" { scopes.insert(.timelineSelection) }
@@ -386,6 +389,7 @@ public struct ShortcutContext: Equatable, Sendable {
              .undo, .redo, .revealOutput, .reviewGeneration,
              .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious,
              .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,
+             .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool,
              .startRecording,
              .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,

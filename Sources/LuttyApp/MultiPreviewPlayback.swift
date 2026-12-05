@@ -85,6 +85,7 @@ final class MultiPreviewCellModel: ObservableObject {
     fileprivate var player: AVPlayer?
     fileprivate var output: AVPlayerItemVideoOutput?
     fileprivate var geometry: VideoFrameGeometry?
+    fileprivate var hasHDRTransfer = false
     /// Keeps a prepared MKV remux from cache eviction while the cell plays it.
     fileprivate var prepared: MediaFormats.PreparedVideo?
     fileprivate var retimedCarrier: RetimedPlaybackCarrier?
@@ -146,6 +147,7 @@ final class MultiPreviewCellModel: ObservableObject {
         player = nil
         output = nil
         geometry = nil
+        hasHDRTransfer = false
         prepared = nil
         retimedCarrier = nil
         timeline = nil
@@ -575,6 +577,7 @@ final class MultiPreviewModel: ObservableObject {
                 cell.prepared = prepared
                 cell.retimedCarrier = carrier
                 cell.geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
+                cell.hasHDRTransfer = VideoTransfer.of(descriptions).isHDR
                 cell.duration = resolvedDuration
                 cell.sourceDuration = sourceDuration
                 cell.segments = snappedSegments
@@ -814,10 +817,15 @@ final class MultiPreviewModel: ObservableObject {
                     pictureOwner = ShotFrameOwner.sectionID(at: frameTime, in: cell.segments, mode: .point)
                 }
                 let cellGrade = grade.resolvingShotPicture(for: pictureOwner)
+                let sourceIsHDR = ViewerSurface.isHighDynamicRange(
+                    sourceIsTaggedHDR: cell.hasHDRTransfer,
+                    input: cellGrade.input
+                ) && GradeEngine.receivesHDRInputTransform(pixels, input: cellGrade.input)
                 // Clean aperture and natural size, placed exactly as export places them.
                 request = .init(source: geometry.present(pixels, using: engine, input: grade.input), grade: cellGrade,
                                 time: cell.frameTime, size: cell.renderSize, highQuality: highQuality, viewing: viewing,
-                                profileGridAspect: gridAspect, profileGridOffset: gridOffset)
+                                profileGridAspect: gridAspect, profileGridOffset: gridOffset,
+                                sourceIsHDR: sourceIsHDR)
             }
         } else {
             guard let still = cell.still else { return }

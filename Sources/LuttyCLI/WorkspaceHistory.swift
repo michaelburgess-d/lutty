@@ -109,6 +109,50 @@ struct WorkspaceHistory: Codable {
         }
     }
 
+    struct RetouchState: Codable, Equatable {
+        let spots: [RetouchSpot]?
+        let operations: [RetouchOperation]?
+
+        init(_ decision: Decision) {
+            spots = decision.retouch
+            operations = decision.retouchOperations
+        }
+
+        init(spots: [RetouchSpot]?, operations: [RetouchOperation]?) {
+            self.spots = spots
+            self.operations = operations
+        }
+
+        var isEmpty: Bool { spots == nil && operations == nil }
+
+        private enum CodingKeys: String, CodingKey { case spots, operations }
+
+        init(from decoder: Decoder) throws {
+            if let single = try? decoder.singleValueContainer(), single.decodeNil() {
+                spots = nil
+                operations = nil
+                return
+            }
+            if let legacy = try? [RetouchSpot](from: decoder) {
+                spots = legacy
+                operations = nil
+                return
+            }
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            spots = try container.decodeIfPresent([RetouchSpot].self, forKey: .spots)
+            operations = try container.decodeIfPresent([RetouchOperation].self, forKey: .operations)
+        }
+
+        func apply(to decision: inout Decision) {
+            decision.retouch = spots
+            decision.retouchOperations = operations
+        }
+
+        func normalizedEquals(_ other: Self) -> Bool {
+            (spots ?? []) == (other.spots ?? []) && (operations ?? []) == (other.operations ?? [])
+        }
+    }
+
     struct RemovedLook: Codable, Equatable {
         let index: Int
         let look: Look
@@ -141,7 +185,7 @@ struct WorkspaceHistory: Codable {
             case .shotMatch:
                 lhs.shotMatch == rhs.shotMatch
             case .retouch:
-                (lhs.retouch ?? []) == (rhs.retouch ?? [])
+                RetouchState(lhs).normalizedEquals(RetouchState(rhs))
             case .crop:
                 CropState(lhs).normalizedEquals(CropState(rhs))
             case .stabilisation:
@@ -167,7 +211,7 @@ struct WorkspaceHistory: Codable {
             case .picture: .picture(before: before.picture, after: after.picture)
             case .shotGrades: .shotGrades(before: before.shotGrades, after: after.shotGrades)
             case .shotMatch: .shotMatch(before: before.shotMatch, after: after.shotMatch)
-            case .retouch: .retouch(before: before.retouch, after: after.retouch)
+            case .retouch: .retouch(before: RetouchState(before), after: RetouchState(after))
             case .crop: .crop(before: CropState(before), after: CropState(after))
             case .stabilisation: .stabilisation(before: before.stabilisation, after: after.stabilisation)
             case .text: .text(before: before.textOverlays, after: after.textOverlays)
@@ -186,7 +230,7 @@ struct WorkspaceHistory: Codable {
         case picture(before: PictureAdjustments?, after: PictureAdjustments?)
         case shotGrades(before: ShotGrades?, after: ShotGrades?)
         case shotMatch(before: ShotMatchLayer?, after: ShotMatchLayer?)
-        case retouch(before: [RetouchSpot]?, after: [RetouchSpot]?)
+        case retouch(before: RetouchState, after: RetouchState)
         case crop(before: CropState, after: CropState)
         case stabilisation(before: StabilisationSettings?, after: StabilisationSettings?)
         case text(before: [TextOverlay]?, after: [TextOverlay]?)
@@ -256,7 +300,7 @@ struct WorkspaceHistory: Codable {
             case .shotMatch(let before, let after):
                 decision.shotMatch == (direction == .undo ? after : before)
             case .retouch(let before, let after):
-                (decision.retouch ?? []) == ((direction == .undo ? after : before) ?? [])
+                RetouchState(decision).normalizedEquals(direction == .undo ? after : before)
             case .crop(let before, let after):
                 CropState(decision).normalizedEquals(direction == .undo ? after : before)
             case .stabilisation(let before, let after):
@@ -282,7 +326,7 @@ struct WorkspaceHistory: Codable {
             case .picture(let before, let after): decision.picture = direction == .undo ? before : after
             case .shotGrades(let before, let after): decision.shotGrades = direction == .undo ? before : after
             case .shotMatch(let before, let after): decision.shotMatch = direction == .undo ? before : after
-            case .retouch(let before, let after): decision.retouch = direction == .undo ? before : after
+            case .retouch(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
             case .crop(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
             case .stabilisation(let before, let after): decision.stabilisation = direction == .undo ? before : after
             case .text(let before, let after): decision.textOverlays = direction == .undo ? before : after
@@ -318,8 +362,8 @@ struct WorkspaceHistory: Codable {
                 self = .shotMatch(before: try container.decodeIfPresent(ShotMatchLayer.self, forKey: .before),
                                   after: try container.decodeIfPresent(ShotMatchLayer.self, forKey: .after))
             case .retouch:
-                self = .retouch(before: try container.decodeIfPresent([RetouchSpot].self, forKey: .before),
-                                after: try container.decodeIfPresent([RetouchSpot].self, forKey: .after))
+                self = .retouch(before: try container.decodeIfPresent(RetouchState.self, forKey: .before) ?? RetouchState(spots: nil, operations: nil),
+                                after: try container.decodeIfPresent(RetouchState.self, forKey: .after) ?? RetouchState(spots: nil, operations: nil))
             case .crop:
                 self = .crop(before: try container.decode(CropState.self, forKey: .before),
                              after: try container.decode(CropState.self, forKey: .after))
@@ -367,8 +411,8 @@ struct WorkspaceHistory: Codable {
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
             case .retouch(let before, let after):
-                try container.encodeIfPresent(before, forKey: .before)
-                try container.encodeIfPresent(after, forKey: .after)
+                try container.encode(before, forKey: .before)
+                try container.encode(after, forKey: .after)
             case .crop(let before, let after):
                 try container.encode(before, forKey: .before)
                 try container.encode(after, forKey: .after)
@@ -459,7 +503,10 @@ struct WorkspaceHistory: Codable {
         init?(command: String) {
             switch command {
             case "picture set", "picture reset": self = .picture
-            case "picture retouch add", "picture retouch set", "picture retouch remove", "picture retouch clear": self = .retouch
+            case "picture retouch add", "picture retouch add-stroke", "picture retouch add-brush",
+                 "picture retouch add-patch", "picture retouch find-dust",
+                 "picture retouch set", "picture retouch remove", "picture retouch clear":
+                self = .retouch
             case "picture crop", "picture nudge", "picture rotate", "picture flip", "picture auto-frame",
                  "picture straighten", "picture perspective", "picture stretch", "picture distortion",
                  "picture lens", "picture swap-orientation", "picture variant", "picture geometry":
@@ -487,7 +534,10 @@ struct WorkspaceHistory: Codable {
             let decision = state.decision(file)
             return switch self {
             case .picture: .picture(decision.picture)
-            case .retouch: .retouch(decision.retouch)
+            case .retouch: {
+                let retouch = RetouchState(decision)
+                return .retouch(retouch.isEmpty ? nil : retouch)
+            }()
             case .crop: .crop(CropState(decision))
             case .stabilisation: .stabilisation(decision.stabilisation)
             case .text: .text(decision.textOverlays)
@@ -506,7 +556,7 @@ struct WorkspaceHistory: Codable {
 
     enum Value: Codable, Equatable {
         case picture(PictureAdjustments?)
-        case retouch([RetouchSpot]?)
+        case retouch(RetouchState?)
         case crop(CropState)
         case stabilisation(StabilisationSettings?)
         case text([TextOverlay]?)
@@ -520,12 +570,31 @@ struct WorkspaceHistory: Codable {
         case reelCover(ReelCover?)
         case notes(PostNotes)
 
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case (.picture(let a), .picture(let b)): a == b
+            case (.retouch(let a), .retouch(let b)):
+                (a ?? RetouchState(spots: nil, operations: nil)) == (b ?? RetouchState(spots: nil, operations: nil))
+            case (.crop(let a), .crop(let b)): a == b
+            case (.stabilisation(let a), .stabilisation(let b)): a == b
+            case (.text(let a), .text(let b)): a == b
+            case (.styles(let a), .styles(let b)): a == b
+            case (.audio(let a), .audio(let b)): a == b
+            case (.timeline(let a), .timeline(let b)): a == b
+            case (.shotGrades(let a), .shotGrades(let b)): a == b
+            case (.shotMatch(let a), .shotMatch(let b)): a == b
+            case (.moments(let a), .moments(let b)): a == b
+            case (.mark(let a), .mark(let b)): a == b
+            default: false
+            }
+        }
+
         func apply(to state: inout WorkspaceState, file: String, removeIfDefault: Bool,
                    companionShotGrades: ShotGrades?? = nil) {
             var decision = state.decision(file)
             switch self {
             case .picture(let picture): decision.picture = picture
-            case .retouch(let retouch): decision.retouch = retouch
+            case .retouch(let retouch): (retouch ?? RetouchState(spots: nil, operations: nil)).apply(to: &decision)
             case .crop(let crop): crop.apply(to: &decision)
             case .stabilisation(let stabilisation): decision.stabilisation = stabilisation
             case .text(let overlays): decision.textOverlays = overlays

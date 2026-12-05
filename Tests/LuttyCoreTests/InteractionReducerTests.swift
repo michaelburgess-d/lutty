@@ -71,7 +71,27 @@ struct InteractionReducerTests {
         #expect(unifyWithoutPlan.activeScopes() == [.global, .browser])
 
         // 4. Editing sub-scopes: crop, retouch, timelineSelection, overlaySelection, momentSelection.
-        let pictureCtx = ShortcutContext(
+        let pictureCropCtx = ShortcutContext(
+            page: "picture",
+            hasSelection: true,
+            isVideo: true,
+            cropEditing: true,
+            retouchEditing: false,
+            selectedTimelineSegment: true,
+            selectedTextOverlay: true,
+            hasSelectedMoment: true
+        )
+        let pictureCropScopes = pictureCropCtx.activeScopes()
+        #expect(pictureCropScopes.contains(.crop))
+        #expect(!pictureCropScopes.contains(.retouch))
+        #expect(pictureCropScopes.contains(.video))
+        #expect(pictureCropScopes.contains(.timelineSelection))
+        #expect(!pictureCropScopes.contains(.overlaySelection), "overlaySelection only applies on text tab")
+        #expect(pictureCropScopes.contains(.momentSelection))
+
+        // Retouch on a video activates `.retouch` and omits `.crop`, `.video`, `.timelineSelection`, `.momentSelection`
+        // (matching `ShortcutScope.canOverlap` so `[`/`]` resize the brush instead of being shadowed by video speed).
+        let pictureRetouchCtx = ShortcutContext(
             page: "picture",
             hasSelection: true,
             isVideo: true,
@@ -81,12 +101,15 @@ struct InteractionReducerTests {
             selectedTextOverlay: true,
             hasSelectedMoment: true
         )
-        let pictureScopes = pictureCtx.activeScopes()
-        #expect(pictureScopes.contains(.crop))
-        #expect(pictureScopes.contains(.retouch))
-        #expect(pictureScopes.contains(.timelineSelection))
-        #expect(!pictureScopes.contains(.overlaySelection), "overlaySelection only applies on text tab")
-        #expect(pictureScopes.contains(.momentSelection))
+        let pictureRetouchScopes = pictureRetouchCtx.activeScopes()
+        #expect(pictureRetouchScopes.contains(.retouch))
+        #expect(pictureRetouchScopes.contains(.picture))
+        #expect(pictureRetouchScopes.contains(.asset))
+        #expect(!pictureRetouchScopes.contains(.crop))
+        #expect(!pictureRetouchScopes.contains(.video))
+        #expect(!pictureRetouchScopes.contains(.timelineSelection))
+        #expect(!pictureRetouchScopes.contains(.momentSelection))
+        #expect(!pictureRetouchScopes.contains(.overlaySelection))
 
         let textCtx = ShortcutContext(
             page: "text",

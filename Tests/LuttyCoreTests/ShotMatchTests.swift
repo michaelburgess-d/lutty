@@ -4,6 +4,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import Testing
+import VideoToolbox
 import simd
 @testable import LuttyCore
 
@@ -358,7 +359,7 @@ struct ShotMatchTests {
         """.utf8)
         let clamped = try JSONDecoder().decode(ShotMatchLayer.self, from: partialJSON)
         #expect(clamped.parameters.exposureEV == 3.5)
-        #expect(clamped.parameters.warmth == -1.0)
+        #expect(clamped.parameters.warmth == -2.0)
         #expect(clamped.options.strength == 1.5)
         #expect(clamped.options.skinProtection == 0.0)
         #expect(clamped.options.enabled == true)
@@ -1667,8 +1668,8 @@ struct ShotMatchTests {
             #expect(abs(q - midLab.x) < 1e-6, "Outliers must be excluded from diffuseLightnessQuantiles: \(q) vs \(midLab.x)")
         }
 
-        // 2. (13.2) 2D stratified grid sampling eliminates 16-column aliasing on 256x256 and bumps statsRevision to 3.
-        #expect(ShotMatcher.statsRevision == 3)
+        // 2. (13.2) 2D stratified grid sampling eliminates 16-column aliasing on 256x256 and bumps statsRevision to 4.
+        #expect(ShotMatcher.statsRevision == 4)
         let mask256 = [Bool](repeating: true, count: 256 * 256)
         let indices = ShotMatcher.stratifiedSampleIndices(width: 256, height: 256, validMask: mask256, budget: 4096)
         #expect(indices.count >= 4096)
@@ -1799,6 +1800,391 @@ struct ShotMatchTests {
             options: ShotMatchOptions(skinAware: false)
         )
         #expect(visibleMatch.parameters.exposureEV > 0.4)
+    }
+
+    // MARK: - Milestone 3A: HLG/PQ Transfer, 3-Zone Split-Toning MKL & Widened WB Basis
+
+    @Test func hdrTransferRoundTripExtendedHighlightsCPUGPUParityAndHDRMatch() async throws {
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+
+        // 1. HLG & PQ working-value round-trip (< 1e-4) in both CPU and GPU kernel, preserving extended highlights > 1.0.
+        let hlgSignals: [SIMD3<Float>] = [
+            SIMD3(0.0, 0.0, 0.0),
+            SIMD3(0.25, 0.20, 0.15),
+            SIMD3(0.38, 0.38, 0.38), // BT.2408 grey
+            SIMD3(0.75, 0.75, 0.75), // BT.2408 203 cd/m² reference white
+            SIMD3(0.92, 0.85, 0.78), // extended highlight (> 1.0 linear)
+            SIMD3(1.0, 1.0, 1.0),    // 1000 cd/m² peak (1000/203 linear)
+        ]
+        let pqSignals: [SIMD3<Float>] = [
+            SIMD3(repeating: HDRMath.pqSignal(nits: 26.1)),
+            SIMD3(repeating: HDRMath.pqSignal(nits: 203.0)),
+            SIMD3(HDRMath.pqSignal(nits: 600.0), HDRMath.pqSignal(nits: 420.0), HDRMath.pqSignal(nits: 280.0)),
+            SIMD3(repeating: HDRMath.pqSignal(nits: 1000.0)),
+        ]
+        var workingSamples: [SIMD3<Float>] = []
+        for s in hlgSignals {
+            workingSamples.append(HDRToneMapping.workingValue(signal: s, transfer: .hlg))
+        }
+        for s in pqSignals {
+            workingSamples.append(HDRToneMapping.workingValue(signal: s, transfer: .pq))
+        }
+
+        // Direct decodeHDR -> encodeHDR round-trip < 1e-4.
+        for working in workingSamples {
+            let decoded = ShotMatchKernel.decodeHDR(working)
+            let reencoded = ShotMatchKernel.encodeHDR(decoded)
+            let err = simd_reduce_max(simd_abs(reencoded - working))
+            #expect(err < 1e-4, "HDR CPU decode/encode round-trip error \(err) for working \(working)")
+        }
+
+        // Near-identity layer forces kernel execution (not bypassed) and round-trips working values < 1e-4 on CPU & GPU.
+        let nearIdentityLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 2e-6),
+            options: ShotMatchOptions(strength: 1.0, skinAware: false)
+        )
+        #expect(nearIdentityLayer.isEffective)
+        var stripFloats = [Float](repeating: 0, count: workingSamples.count * 4)
+        for (i, w) in workingSamples.enumerated() {
+            stripFloats[i * 4] = w.x
+            stripFloats[i * 4 + 1] = w.y
+            stripFloats[i * 4 + 2] = w.z
+            stripFloats[i * 4 + 3] = 1.0
+        }
+        let strip = makeCIImageFromRec709Floats(stripFloats, width: workingSamples.count, height: 1)
+        let gpuIdentity = renderRec709Pixels(
+            engine.applyShotMatch(strip, layer: nearIdentityLayer, sourceIsHDR: true),
+            engine: engine
+        )
+        for (i, w) in workingSamples.enumerated() {
+            let cpuOut = ShotMatchKernel.applyCPU(w, layer: nearIdentityLayer, sourceIsHDR: true)
+            let cpuErr = simd_reduce_max(simd_abs(cpuOut - w))
+            let gpuErr = simd_reduce_max(simd_abs(gpuIdentity[i] - w))
+            #expect(cpuErr < 1e-4, "HDR near-identity CPU round-trip error \(cpuErr) at index \(i)")
+            #expect(gpuErr < 1e-4, "HDR near-identity GPU round-trip error \(gpuErr) at index \(i)")
+        }
+
+        // 2. Extended highlights > 1.0 (e.g., 600 nits -> ~2.95 linear) are preserved after non-trivial HDR Shot Match
+        //    and GPU CIKL matches CPU `applyCPU` bit-close across the full dynamic range.
+        let hdrGradeLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(
+                exposureEV: 0.45,
+                warmth: -0.35,
+                tint: 0.15,
+                contrast: 0.2,
+                toneCurveL: [0.0, 0.14, 0.31, 0.52, 0.72, 0.87, 1.0],
+                mklMatrix: [1.12, -0.08, -0.08, 0.92],
+                meanSrcAB: [0.01, -0.01],
+                meanRefAB: [-0.02, 0.03]
+            ),
+            options: ShotMatchOptions(strength: 0.9, toneStrength: 0.95, colorStrength: 0.85,
+                                      skinAware: true, skinProtection: 0.7)
+        )
+        let gpuGraded = renderRec709Pixels(
+            engine.applyShotMatch(strip, layer: hdrGradeLayer, sourceIsHDR: true),
+            engine: engine
+        )
+        for (i, w) in workingSamples.enumerated() {
+            let cpuGraded = ShotMatchKernel.applyCPU(w, layer: hdrGradeLayer, sourceIsHDR: true)
+            let diff = simd_reduce_max(simd_abs(cpuGraded - gpuGraded[i]))
+            #expect(diff < 0.005, "HDR GPU vs CPU mismatch at \(i): cpu=\(cpuGraded) gpu=\(gpuGraded[i])")
+        }
+        // Check 600-nit PQ highlight (index 8) still decodes well above 1.0 linear after matching.
+        let highlightRestored = HDRToneMapping.extendedLinear(working: gpuGraded[8], sourceIsHDR: true)
+        #expect(highlightRestored.x > 2.5, "Expected extended HDR highlight > 2.5 linear, got \(highlightRestored)")
+
+        // 3. Synthetic HDR exposure + WB match accuracy (`targetIsHDR: true, referenceIsHDR: true`):
+        //    build two 64x36 HDR working images containing diffuse patches (0.1..0.7 linear) + 600-nit specular bar.
+        let width = 64
+        let height = 36
+        func makeHDRWorkingScene(evScale: Float, wbGain: SIMD3<Float>) -> CIImage {
+            let palette: [SIMD3<Float>] = [
+                SIMD3(0.08, 0.08, 0.08), SIMD3(0.18, 0.18, 0.18), SIMD3(0.45, 0.45, 0.45), SIMD3(2.80, 2.60, 2.40),
+                SIMD3(0.42, 0.14, 0.12), SIMD3(0.14, 0.40, 0.18), SIMD3(0.12, 0.22, 0.48), SIMD3(0.46, 0.38, 0.12),
+            ]
+            var floats = [Float](repeating: 0, count: width * height * 4)
+            for y in 0..<height {
+                let row = y < height / 2 ? 0 : 1
+                for x in 0..<width {
+                    let col = min(3, x * 4 / width)
+                    let lin = palette[row * 4 + col] * evScale * wbGain
+                    let enc = ShotMatchKernel.encodeHDR(lin)
+                    let idx = (y * width + x) * 4
+                    floats[idx] = enc.x
+                    floats[idx + 1] = enc.y
+                    floats[idx + 2] = enc.z
+                    floats[idx + 3] = 1.0
+                }
+            }
+            return makeCIImageFromRec709Floats(floats, width: width, height: height)
+        }
+
+        let refHDR = makeHDRWorkingScene(evScale: 1.0, wbGain: .one)
+        let warmGains = ShotMatchParameters.whiteBalanceGains(warmth: 0.65, tint: -0.25)
+        let tgtHDR = makeHDRWorkingScene(evScale: Float(exp2(-1.1)), wbGain: warmGains)
+
+        let matchedHDRLayer = try await matcher.match(
+            targetImage: tgtHDR,
+            targetIsHDR: true,
+            referenceImage: refHDR,
+            referenceIsHDR: true,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        #expect(abs(matchedHDRLayer.parameters.exposureEV - 1.1) < 0.15,
+                "Expected HDR EV ~+1.1, got \(matchedHDRLayer.parameters.exposureEV)")
+        #expect(matchedHDRLayer.parameters.warmth < -0.45,
+                "Expected cool WB correction for warm HDR target, got \(matchedHDRLayer.parameters.warmth)")
+
+        var hdrGrade = Grade()
+        hdrGrade.autoMode = .off
+        hdrGrade.shotMatch = matchedHDRLayer
+        let outHDRPixels = renderRec709Pixels(engine.render(tgtHDR, with: hdrGrade, sourceIsHDR: true), engine: engine)
+        let refHDRPixels = renderRec709Pixels(refHDR, engine: engine)
+        let beforeHDRPixels = renderRec709Pixels(tgtHDR, engine: engine)
+        // Measure Oklab ΔE in true extended-linear HDR space across diffuse pixels, and verify specular stays > 1.5 linear.
+        func hdrMeanDeltaE(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Double {
+            var sum = 0.0
+            for (p, q) in zip(a, b) {
+                let la = ShotMatchOklab.linearToOklab(ShotMatchKernel.decodeHDR(p))
+                let lb = ShotMatchOklab.linearToOklab(ShotMatchKernel.decodeHDR(q))
+                let d = la - lb
+                sum += Double((d.x * d.x + d.y * d.y + d.z * d.z).squareRoot())
+            }
+            return sum / Double(a.count)
+        }
+        let beforeDE = hdrMeanDeltaE(beforeHDRPixels, refHDRPixels)
+        let afterDE = hdrMeanDeltaE(outHDRPixels, refHDRPixels)
+        #expect(afterDE < beforeDE * 0.25 && afterDE < 0.05,
+                "Expected strong HDR ΔE recovery: after=\(afterDE) before=\(beforeDE)")
+        // Top-right specular patch (col 3, row 0) stays well above 1.0 linear after matching.
+        let specularIdx = (height / 4) * width + (width * 7 / 8)
+        let specularLin = ShotMatchKernel.decodeHDR(outHDRPixels[specularIdx])
+        #expect(specularLin.x > 1.8, "HDR specular patch must stay > 1.8 linear after match, got \(specularLin)")
+    }
+
+    @Test func splitToneThreeZoneAccuracySparseSafetyCPUGPUParityAndCodable() async throws {
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+
+        // 1. Partition-of-unity check on zone weights across Oklab L in [0, 1.5].
+        for step in 0...150 {
+            let l = Double(step) / 100.0
+            let w = ShotMatchSplitToneZones.zoneWeights(lightness: l)
+            #expect(w.shadows >= 0 && w.midtones >= 0 && w.highlights >= 0)
+            #expect(abs((w.shadows + w.midtones + w.highlights) - 1.0) < 1e-12)
+        }
+
+        // 2. 3-zone split-toning accuracy: neutral 3-band target (shadows L~0.26, midtones L~0.50, highlights L~0.76)
+        //    matched to a split-toned reference (teal shadows + neutral midtones + warm golden highlights).
+        let width = 64
+        let height = 36
+        func makeThreeZoneImage(shadowLab: SIMD3<Double>, midLab: SIMD3<Double>, highLab: SIMD3<Double>) -> CIImage {
+            var floats = [Float](repeating: 0, count: width * height * 4)
+            for y in 0..<height {
+                let band = min(2, y * 3 / height)
+                let baseLab: SIMD3<Double> = band == 0 ? shadowLab : (band == 1 ? midLab : highLab)
+                for x in 0..<width {
+                    // Small chroma variation across x so each zone has non-degenerate covariance.
+                    let fx = (Double(x) / Double(max(1, width - 1))) - 0.5
+                    let lab = SIMD3(baseLab.x + 0.02 * fx, baseLab.y + 0.015 * fx, baseLab.z - 0.015 * fx)
+                    let lin = ShotMatchOklab.oklabToLinear(lab)
+                    let enc = ColourReference.display(SIMD3(Float(max(0, lin.x)), Float(max(0, lin.y)), Float(max(0, lin.z))))
+                    let idx = (y * width + x) * 4
+                    floats[idx] = enc.x
+                    floats[idx + 1] = enc.y
+                    floats[idx + 2] = enc.z
+                    floats[idx + 3] = 1.0
+                }
+            }
+            return makeCIImageFromRec709Floats(floats, width: width, height: height)
+        }
+
+        let neutralTarget = makeThreeZoneImage(
+            shadowLab: SIMD3(0.28, 0.0, 0.0),
+            midLab: SIMD3(0.50, 0.0, 0.0),
+            highLab: SIMD3(0.76, 0.0, 0.0)
+        )
+        let splitReference = makeThreeZoneImage(
+            shadowLab: SIMD3(0.28, -0.045, -0.030), // teal shadows
+            midLab: SIMD3(0.50, 0.0, 0.0),         // neutral midtones
+            highLab: SIMD3(0.76, 0.035, 0.065)     // warm golden highlights
+        )
+
+        let splitLayer = try await matcher.match(
+            targetImage: neutralTarget,
+            referenceImage: splitReference,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        let zones = try #require(splitLayer.parameters.splitToneZones)
+        // Shadow zone targets teal (negative a & b); highlight zone targets warm (positive a & b).
+        #expect(zones.shadows.meanRefAB[0] < -0.025 && zones.shadows.meanRefAB[1] < -0.015,
+                "Expected teal shadow zone meanRefAB, got \(zones.shadows.meanRefAB)")
+        #expect(zones.highlights.meanRefAB[0] > 0.02 && zones.highlights.meanRefAB[1] > 0.04,
+                "Expected warm highlight zone meanRefAB, got \(zones.highlights.meanRefAB)")
+
+        // Render with 3-zone split-toning vs single-zone global fallback (splitToneZones = nil).
+        var splitGrade = Grade(); splitGrade.autoMode = .off; splitGrade.shotMatch = splitLayer
+        var globalOnlyLayer = splitLayer
+        globalOnlyLayer.parameters.splitToneZones = nil
+        var globalGrade = Grade(); globalGrade.autoMode = .off; globalGrade.shotMatch = globalOnlyLayer
+
+        let refPixels = renderRec709Pixels(splitReference, engine: engine)
+        let splitOutPixels = renderRec709Pixels(engine.render(neutralTarget, with: splitGrade), engine: engine)
+        let globalOutPixels = renderRec709Pixels(engine.render(neutralTarget, with: globalGrade), engine: engine)
+
+        let splitDE = meanOklabDeltaE(splitOutPixels, refPixels)
+        let globalDE = meanOklabDeltaE(globalOutPixels, refPixels)
+        #expect(splitDE < 0.015, "3-zone split-tone match should hit < 0.015 ΔE, got \(splitDE)")
+        #expect(splitDE < globalDE * 0.35, "3-zone split-tone (\(splitDE)) must beat global-only MKL (\(globalDE))")
+
+        // Verify per-band chroma direction on rendered pixels.
+        let shadowPixelLab = ShotMatchOklab.linearToOklab(ColourReference.linear(splitOutPixels[(height / 6) * width + width / 2]))
+        let midPixelLab = ShotMatchOklab.linearToOklab(ColourReference.linear(splitOutPixels[(height / 2) * width + width / 2]))
+        let highPixelLab = ShotMatchOklab.linearToOklab(ColourReference.linear(splitOutPixels[(height * 5 / 6) * width + width / 2]))
+        #expect(shadowPixelLab.y < -0.025 && shadowPixelLab.z < -0.015, "Rendered shadows must be teal: \(shadowPixelLab)")
+        #expect(hypot(midPixelLab.y, midPixelLab.z) < 0.015, "Rendered midtones must stay neutral: \(midPixelLab)")
+        #expect(highPixelLab.y > 0.02 && highPixelLab.z > 0.04, "Rendered highlights must be warm: \(highPixelLab)")
+
+        // 3. Sparse-zone safety on a flat midtone image (shadows & highlights have 0 pixels -> no invented color casts).
+        let flatMidtone = makeSolidRec709Image(encoded: ColourReference.display(SIMD3(0.18, 0.18, 0.18)), width: width, height: height)
+        let flatMatch = try await matcher.match(
+            targetImage: flatMidtone,
+            referenceImage: flatMidtone,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        let flatZones = try #require(flatMatch.parameters.splitToneZones)
+        for z in [flatZones.shadows, flatZones.midtones, flatZones.highlights] {
+            #expect(abs(z.meanSrcAB[0] - z.meanRefAB[0]) < 1e-4 && abs(z.meanSrcAB[1] - z.meanRefAB[1]) < 1e-4)
+            #expect(ShotMatchMatrix2x2(m00: z.mklMatrix[0], m01: z.mklMatrix[1], m10: z.mklMatrix[2], m11: z.mklMatrix[3])
+                .frobeniusNormFromIdentity < 1e-4)
+        }
+        // Also verify flat midtone target matched to a split-toned reference does NOT invent casts in its neutral midtone.
+        let flatToSplit = try await matcher.match(
+            targetImage: flatMidtone,
+            referenceImage: splitReference,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        var gFlatToSplit = Grade(); gFlatToSplit.autoMode = .off; gFlatToSplit.shotMatch = flatToSplit
+        let flatOut = renderRec709Pixels(engine.render(flatMidtone, with: gFlatToSplit), engine: engine)
+        let flatOutLab = ShotMatchOklab.linearToOklab(ColourReference.linear(flatOut[flatOut.count / 2]))
+        #expect(hypot(flatOutLab.y, flatOutLab.z) < 0.02,
+                "Flat midtone target matched to split-toned reference with neutral midtones must stay neutral: \(flatOutLab)")
+
+        // 4. GPU vs CPU parity with explicit 3-zone `splitToneZones`.
+        let customZones = ShotMatchSplitToneZones(
+            shadows: .init(mklMatrix: [1.15, -0.05, -0.05, 0.90], meanSrcAB: [0.01, 0.0], meanRefAB: [-0.04, -0.03]),
+            midtones: .init(mklMatrix: [0.95, 0.04, 0.04, 1.08], meanSrcAB: [0.0, 0.01], meanRefAB: [0.01, -0.01]),
+            highlights: .init(mklMatrix: [1.10, 0.06, 0.06, 1.05], meanSrcAB: [-0.01, 0.0], meanRefAB: [0.04, 0.05])
+        )
+        let customZoneLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 0.2, warmth: -0.15, tint: 0.1, splitToneZones: customZones),
+            options: ShotMatchOptions(strength: 0.9, toneStrength: 0.85, colorStrength: 0.95, skinAware: true, skinProtection: 0.65)
+        )
+        let zoneTestLinear: [SIMD3<Float>] = [
+            SIMD3(0.02, 0.025, 0.03), // shadows (wS ~ 1)
+            SIMD3(0.07, 0.06, 0.05),  // shadow/mid transition
+            SIMD3(0.18, 0.19, 0.17),  // midtones (wM = 1)
+            SIMD3(0.48, 0.25, 0.16),  // skin in mid/high transition
+            SIMD3(0.60, 0.58, 0.55),  // highlights (wH ~ 1)
+        ]
+        var zoneFloats = [Float](repeating: 0, count: zoneTestLinear.count * 4)
+        for (i, lin) in zoneTestLinear.enumerated() {
+            let enc = ColourReference.display(lin)
+            zoneFloats[i * 4] = enc.x
+            zoneFloats[i * 4 + 1] = enc.y
+            zoneFloats[i * 4 + 2] = enc.z
+            zoneFloats[i * 4 + 3] = 1.0
+        }
+        let zoneStrip = makeCIImageFromRec709Floats(zoneFloats, width: zoneTestLinear.count, height: 1)
+        let gpuZonePixels = renderRec709Pixels(engine.applyShotMatch(zoneStrip, layer: customZoneLayer), engine: engine)
+        for (i, lin) in zoneTestLinear.enumerated() {
+            let cpuZone = ShotMatchKernel.applyCPU(ColourReference.display(lin), layer: customZoneLayer)
+            let diff = simd_reduce_max(simd_abs(cpuZone - gpuZonePixels[i]))
+            #expect(diff < 0.005, "3-zone GPU vs CPU mismatch at \(i): cpu=\(cpuZone) gpu=\(gpuZonePixels[i])")
+        }
+
+        // 5. Codable backward compatibility: nil `splitToneZones` is omitted from JSON; non-nil round-trips cleanly.
+        let legacyLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 0.3, mklMatrix: [1.1, 0, 0, 0.9], meanSrcAB: [0.01, 0], meanRefAB: [-0.01, 0.02])
+        )
+        let legacyData = try JSONEncoder().encode(legacyLayer)
+        let legacyObj = try #require(JSONSerialization.jsonObject(with: legacyData) as? [String: Any])
+        let legacyParamsObj = try #require(legacyObj["parameters"] as? [String: Any])
+        #expect(legacyParamsObj["splitToneZones"] == nil, "nil splitToneZones must be omitted from JSON")
+        let decodedLegacy = try ShotMatchAutomation.decodeValidatedLayer(from: legacyData)
+        #expect(decodedLegacy == legacyLayer && decodedLegacy.parameters.splitToneZones == nil)
+
+        let zoneData = try JSONEncoder().encode(customZoneLayer)
+        let decodedZone = try ShotMatchAutomation.decodeValidatedLayer(from: zoneData)
+        #expect(decodedZone == customZoneLayer && decodedZone.parameters.splitToneZones == customZones)
+    }
+
+    @Test func widenedWhiteBalanceSolverHandlesTungstenDaylightShifts() async throws {
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+
+        // 1. Direct round-trip of widened WB basis beyond |1.0| (warmth = ±1.65, tint = ±1.45) with zero NaN/cross-coupling.
+        let neutral = SIMD3<Double>(0.36, 0.36, 0.36)
+        for targetW in [-1.85, -1.5, 1.5, 1.85] {
+            let gains = ShotMatchParameters.whiteBalanceGains(warmth: targetW, tint: 0.0)
+            let shifted = SIMD3<Double>(neutral.x * Double(gains.x), neutral.y * Double(gains.y), neutral.z * Double(gains.z))
+            let solved = ShotMatchOklab.solveWhiteBalance(sourceRGB: neutral, referenceRGB: shifted)
+            #expect(solved.warmth.isFinite && solved.tint.isFinite)
+            #expect(abs(solved.warmth - targetW) < 0.05, "Expected warmth ~\(targetW), got \(solved.warmth)")
+            #expect(abs(solved.tint) < 0.02, "Expected near-zero tint cross-coupling at w=\(targetW), got \(solved.tint)")
+        }
+
+        // 2. Strong 2800K tungsten <-> 6500K daylight shift exceeds |1.0| cleanly in both directions.
+        //    2800K Planckian chromaticity in linear Rec.709 (normalized to D65 Y=1): ~ (1.58, 0.88, 0.32).
+        let tungsten2800K = SIMD3<Double>(1.58, 0.88, 0.32)
+        let daylight6500K = SIMD3<Double>(1.0, 1.0, 1.0)
+        let tungstenToDaylight = ShotMatchOklab.solveWhiteBalance(sourceRGB: tungsten2800K, referenceRGB: daylight6500K)
+        let daylightToTungsten = ShotMatchOklab.solveWhiteBalance(sourceRGB: daylight6500K, referenceRGB: tungsten2800K)
+        #expect(tungstenToDaylight.warmth < -1.2 && tungstenToDaylight.warmth >= -2.0,
+                "Expected tungsten->daylight warmth < -1.2, got \(tungstenToDaylight.warmth)")
+        #expect(daylightToTungsten.warmth > 1.2 && daylightToTungsten.warmth <= 2.0,
+                "Expected daylight->tungsten warmth > 1.2, got \(daylightToTungsten.warmth)")
+        #expect(tungstenToDaylight.tint.isFinite && daylightToTungsten.tint.isFinite)
+
+        // 3. Full image match with strong tungsten cast solves baseline warmth < -1.1 and recovers neutral cleanly.
+        let reference = makeRichColorImage(width: 64, height: 36)
+        let strongWarmGains = ShotMatchParameters.whiteBalanceGains(warmth: 1.65, tint: 0.0)
+        let refPixels = renderRec709Pixels(reference, engine: engine)
+        var castFloats = [Float](repeating: 0, count: refPixels.count * 4)
+        for (i, enc) in refPixels.enumerated() {
+            let lin = ColourReference.linear(enc) * strongWarmGains
+            let out = ColourReference.display(simd_clamp(lin, .zero, .one))
+            castFloats[i * 4] = out.x
+            castFloats[i * 4 + 1] = out.y
+            castFloats[i * 4 + 2] = out.z
+            castFloats[i * 4 + 3] = 1.0
+        }
+        let tungstenTarget = makeCIImageFromRec709Floats(castFloats, width: 64, height: 36)
+        let layer = try await matcher.match(
+            targetImage: tungstenTarget,
+            referenceImage: reference,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        #expect(layer.parameters.warmth < -1.1,
+                "Widened WB solver must exceed -1.0 on strong tungsten shift, got \(layer.parameters.warmth)")
+        var grade = Grade(); grade.autoMode = .off; grade.shotMatch = layer
+        let beforeDE = meanOklabDeltaE(renderRec709Pixels(tungstenTarget, engine: engine), refPixels)
+        let afterDE = meanOklabDeltaE(renderRec709Pixels(engine.render(tungstenTarget, with: grade), engine: engine), refPixels)
+        #expect(afterDE < beforeDE * 0.25 && afterDE < 0.035,
+                "Expected strong tungsten recovery: after=\(afterDE) before=\(beforeDE)")
+
+        // 4. Fine-tune delta spans full baseline (-2.0) to effective (+2.0) => warmthDelta == +4.0.
+        var wideParams = ShotMatchParameters(warmth: -2.0, tint: 2.0)
+        wideParams.effectiveWarmth = 2.0
+        wideParams.effectiveTint = -2.0
+        #expect(abs(wideParams.warmthDelta - 4.0) < 1e-9)
+        #expect(abs(wideParams.tintDelta - (-4.0)) < 1e-9)
     }
 
     // MARK: - Synthetic Image & Metric Helpers
@@ -1995,5 +2381,417 @@ struct ShotMatchTests {
         if diff > 180.0 { diff -= 360.0 }
         if diff < -180.0 { diff += 360.0 }
         return abs(diff)
+    }
+
+    @Test func mixedHDRTargetToSDRReferenceAndPostSceneOnlyHDRParity() async throws {
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+        let width = 64
+        let height = 36
+        let palette: [SIMD3<Float>] = [
+            SIMD3(0.08, 0.08, 0.08), SIMD3(0.20, 0.20, 0.20), SIMD3(0.45, 0.45, 0.45), SIMD3(2.80, 2.70, 2.50),
+            SIMD3(0.44, 0.16, 0.14), SIMD3(0.16, 0.42, 0.20), SIMD3(0.14, 0.24, 0.48), SIMD3(0.46, 0.36, 0.14),
+        ]
+        var floats = [Float](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            let row = y < height / 2 ? 0 : 1
+            for x in 0..<width {
+                let col = min(3, x * 4 / width)
+                let enc = ShotMatchKernel.encodeHDR(palette[row * 4 + col] * 0.75)
+                let idx = (y * width + x) * 4
+                floats[idx] = enc.x
+                floats[idx + 1] = enc.y
+                floats[idx + 2] = enc.z
+                floats[idx + 3] = 1.0
+            }
+        }
+        let hdrTarget = makeCIImageFromRec709Floats(floats, width: width, height: height)
+        let sdrRef = makeRichColorImage(width: width, height: height)
+
+        // 1. Mixed HDR target -> SDR reference must solve finite parameters and preserve extended HDR highlights.
+        let layer = try await matcher.match(
+            targetImage: hdrTarget,
+            targetIsHDR: true,
+            referenceImage: sdrRef,
+            referenceIsHDR: false,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        #expect(layer.parameters.exposureEV.isFinite && abs(layer.parameters.exposureEV) <= 3.0)
+        #expect(layer.parameters.warmth.isFinite && layer.parameters.tint.isFinite)
+
+        let matchedHDR = engine.applyShotMatch(hdrTarget, layer: layer, postSceneOnly: false, sourceIsHDR: true)
+        let matchedPixels = renderRec709Pixels(matchedHDR, engine: engine)
+        let hiIdx = (height / 4) * width + (width * 7 / 8)
+        let hiLin = HDRToneMapping.extendedLinear(working: matchedPixels[hiIdx], sourceIsHDR: true)
+        #expect(hiLin.x > 1.2, "Mixed HDR-target to SDR-reference match must preserve extended HDR highlight, got \(hiLin)")
+
+        // 2. postSceneOnly: true with sourceIsHDR: true must decode/re-encode via HDRToneMapping.extendedLinear
+        //    and match CPU reference without clipping highlights > 1.0 linear.
+        let postParams = ShotMatchParameters(
+            exposureEV: 1.5, // ignored in postSceneOnly
+            warmth: 0.25,    // ignored in postSceneOnly
+            tint: -0.20,     // ignored in postSceneOnly
+            contrast: 0.12,
+            toneCurveL: [0.0, 0.14, 0.30, 0.52, 0.72, 0.88, 1.0],
+            mklMatrix: [1.08, 0.02, 0.02, 0.96]
+        )
+        let postLayer = ShotMatchLayer(
+            parameters: postParams,
+            options: ShotMatchOptions(strength: 1.0, skinAware: false)
+        )
+        let gpuPostHDR = renderRec709Pixels(
+            engine.applyShotMatch(hdrTarget, layer: postLayer, postSceneOnly: true, sourceIsHDR: true),
+            engine: engine
+        )
+        let gpuPostSDR = renderRec709Pixels(
+            engine.applyShotMatch(hdrTarget, layer: postLayer, postSceneOnly: true, sourceIsHDR: false),
+            engine: engine
+        )
+        let rawPixels = renderRec709Pixels(hdrTarget, engine: engine)
+        let cpuPostHDR = rawPixels.map { ShotMatchKernel.applyCPU($0, layer: postLayer, postSceneOnly: true, sourceIsHDR: true) }
+
+        let gpuVsCpuErr = meanChannelError(gpuPostHDR, cpuPostHDR)
+        #expect(gpuVsCpuErr < 0.004, "postSceneOnly HDR GPU vs CPU diverged: \(gpuVsCpuErr)")
+        let hdrHi = HDRToneMapping.extendedLinear(working: gpuPostHDR[hiIdx], sourceIsHDR: true)
+        let sdrHi = HDRToneMapping.extendedLinear(working: gpuPostSDR[hiIdx], sourceIsHDR: true)
+        #expect(hdrHi.x > 1.5 && abs(hdrHi.x - sdrHi.x) > 0.05,
+                "postSceneOnly HDR should preserve extended linear highlight differently from SDR path: hdr=\(hdrHi) sdr=\(sdrHi)")
+    }
+}
+
+// MARK: - Media Tier: HDR HLG/PQ Shot Match & Preview/Export Parity
+
+@Suite("Shot Match HDR Media", .serialized, .tags(.media), .mediaTest, .timeLimit(.minutes(2)))
+struct ShotMatchHDRMediaTests {
+    @Test func hlgShotMatchPreservesHighlightsAndMatchesPreviewWithExportAndFrameCapture() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-shotmatch-hdr-media-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let engine = GradeEngine()
+        let cache = AnalysisCache(directory: dir.appending(path: "cache", directoryHint: .isDirectory))
+        let matcher = ShotMatcher(engine: engine, cache: cache)
+
+        let width = 64
+        let height = 36
+        let refURL = dir.appending(path: "ref-hlg.mov")
+        let tgtURL = dir.appending(path: "tgt-hlg.mov")
+
+        // Generate two tiny 64x36, 6-frame (0.2s @ 30fps) HLG 10-bit HEVC clips with diffuse patches + 600-nit HDR bar.
+        let refWorking = makeHDRWorkingTestFrame(width: width, height: height, evScale: 1.0, wbGain: .one)
+        let tgtWorking = makeHDRWorkingTestFrame(
+            width: width,
+            height: height,
+            evScale: Float(exp2(-0.9)),
+            wbGain: ShotMatchParameters.whiteBalanceGains(warmth: 0.55, tint: -0.15)
+        )
+        try await writeHLGVideo(workingFrame: refWorking, to: refURL, width: width, height: height, frameCount: 6, engine: engine)
+        try await writeHLGVideo(workingFrame: tgtWorking, to: tgtURL, width: width, height: height, frameCount: 6, engine: engine)
+
+        // Confirm clips decode as HLG HDR.
+        let tgtTrack = try #require(try await AVURLAsset(url: tgtURL).loadTracks(withMediaType: .video).first)
+        #expect(try await VideoTransfer.of(tgtTrack) == .hlg)
+
+        var baseGrade = Grade()
+        baseGrade.autoMode = .off
+
+        // 1. URL-based ShotMatcher solves HDR exposure & WB accurately and populates cache under statsRevision 4.
+        let matchResult = try await matcher.matchWithResult(
+            target: ShotMatchInput(url: tgtURL, grade: baseGrade, frameTime: 0.05),
+            reference: ShotMatchInput(url: refURL, grade: baseGrade, frameTime: 0.05),
+            referenceMode: .graded,
+            options: ShotMatchOptions(skinAware: false)
+        )
+        #expect(abs(matchResult.layer.parameters.exposureEV - 0.9) < 0.2,
+                "Expected HLG URL match EV ~+0.9, got \(matchResult.layer.parameters.exposureEV)")
+        #expect(matchResult.layer.parameters.warmth < -0.35,
+                "Expected HLG URL match cool warmth, got \(matchResult.layer.parameters.warmth)")
+
+        var matchedGrade = baseGrade
+        matchedGrade.shotMatch = matchResult.layer
+
+        // 2. Preview (`ViewerRenderFrame(..., sourceIsHDR: true)`) matches `captureVideoFrame` and HLG export
+        //    (`ProductionExport.run(..., dynamicRange: hlg)`) while preserving extended highlights > 1.0 linear!
+        let timeline = try await VideoFrameTimeline.load(from: tgtURL)
+        #expect(await timeline.hasHDRTransfer == true)
+        let decodedSrc = try await timeline.frameWithTimestamp(at: 0.05, input: .display)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let viewerFrame = ViewerRenderFrame(
+            source: decodedSrc.image,
+            grade: matchedGrade,
+            time: 0.05,
+            bounds: bounds,
+            zoom: 1,
+            pan: .zero,
+            usesLanczos: true,
+            exportPlan: nil,
+            sourceTime: decodedSrc.time,
+            sourceIsHDR: true
+        )
+        let viewerWorking = renderRec709Pixels(viewerFrame.image(using: engine), engine: engine)
+        let captured = try await engine.captureVideoFrame(from: tgtURL, at: 0.05, with: matchedGrade)
+        let capturedWorking = renderRec709Pixels(captured.image, engine: engine)
+
+        let previewVsCaptureDiff = meanChannelError(viewerWorking, capturedWorking)
+        #expect(previewVsCaptureDiff < 0.002,
+                "Viewer HDR preview must match captureVideoFrame: diff=\(previewVsCaptureDiff)")
+
+        // Export HLG 10-bit HEVC via ProductionExport and re-decode the exported HLG frame.
+        let exportedURL = dir.appending(path: "matched-hlg.mov")
+        _ = try await ProductionExport.runVerified(
+            source: tgtURL,
+            grade: matchedGrade,
+            destination: exportedURL,
+            preset: "high-def-video",
+            aspect: "keep",
+            includeLocation: false,
+            settings: ["dynamicRange": "hlg"]
+        )
+        let exportedTrack = try #require(try await AVURLAsset(url: exportedURL).loadTracks(withMediaType: .video).first)
+        #expect(try await VideoTransfer.of(exportedTrack) == .hlg)
+        let exportedTimeline = try await VideoFrameTimeline.load(from: exportedURL)
+        let exportedFrame = try await exportedTimeline.frameWithTimestamp(at: 0.05, input: .display)
+        let exportedWorking = renderRec709Pixels(exportedFrame.image, engine: engine)
+
+        let previewVsExportDiff = meanChannelError(viewerWorking, exportedWorking)
+        #expect(previewVsExportDiff < 0.02,
+                "HDR preview vs HLG export must match closely: diff=\(previewVsExportDiff)")
+
+        // Verify extended HDR highlight bar (rightmost column, top half) stays well above 1.0 linear after export!
+        let highlightIdx = (height / 4) * width + (width * 7 / 8)
+        let previewHighlightLin = HDRToneMapping.extendedLinear(working: viewerWorking[highlightIdx], sourceIsHDR: true)
+        let exportHighlightLin = HDRToneMapping.extendedLinear(working: exportedWorking[highlightIdx], sourceIsHDR: true)
+        #expect(previewHighlightLin.x > 1.8 && exportHighlightLin.x > 1.8,
+                "Extended HDR highlight must survive preview & HLG export: preview=\(previewHighlightLin) export=\(exportHighlightLin)")
+    }
+
+    @Test(.enabled(if: MediaFormats.capabilities.ffmpegAvailable))
+    func pqEncodedClipShotMatchPreservesHighlightsAndMatchesPreviewWithExport() async throws {
+        let tools = try FFmpegTools()
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-shotmatch-pq-media-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let width = 64
+        let height = 36
+        func encodePQClip(diffuseNits: Float, highlightNits: Float, to url: URL) async throws {
+            // 10-bit video-range BT.2020 neutral PQ luma: left 3/4 diffuse, right 1/4 bright HDR highlight.
+            func pqCode10(_ nits: Float) -> UInt16 {
+                let s = HDRMath.pqSignal(nits: nits)
+                return UInt16(min(940, max(64, Int((64.0 + s * 876.0).rounded()))))
+            }
+            let diffCode = pqCode10(diffuseNits)
+            let highCode = pqCode10(highlightNits)
+            var luma = Data(capacity: width * height * 2)
+            for _ in 0..<height {
+                for x in 0..<width {
+                    var code = (x < (width * 3) / 4 ? diffCode : highCode).littleEndian
+                    withUnsafeBytes(of: &code) { luma.append(contentsOf: $0) }
+                }
+            }
+            var neutral = UInt16(512).littleEndian
+            let chromaSample = withUnsafeBytes(of: &neutral) { Data($0) }
+            var chroma = Data(capacity: (width / 2) * (height / 2) * 2)
+            for _ in 0..<((width / 2) * (height / 2)) { chroma.append(chromaSample) }
+            var raw = Data()
+            for _ in 0..<4 {
+                raw.append(luma)
+                raw.append(chroma)
+                raw.append(chroma)
+            }
+            let yuv = dir.appending(path: "\(url.deletingPathExtension().lastPathComponent).yuv")
+            try raw.write(to: yuv)
+            _ = try await FFmpegCall.run(tools.ffmpeg, arguments: [
+                "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p10le",
+                "-s", "\(width)x\(height)", "-r", "25", "-i", yuv.path,
+                "-vf", "setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=smpte2084",
+                "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+                "-x265-params", "lossless=1:log-level=error:range=limited:colormatrix=bt2020nc:colorprim=bt2020:transfer=smpte2084",
+                "-tag:v", "hvc1", url.path,
+            ], title: "encode PQ Shot Match fixture")
+        }
+
+        let refPQ = dir.appending(path: "ref-pq.mp4")
+        let tgtPQ = dir.appending(path: "tgt-pq.mp4")
+        try await encodePQClip(diffuseNits: 100, highlightNits: 600, to: refPQ)
+        try await encodePQClip(diffuseNits: 50, highlightNits: 350, to: tgtPQ)
+
+        let tgtTrack = try #require(try await AVURLAsset(url: tgtPQ).loadTracks(withMediaType: .video).first)
+        #expect(try await VideoTransfer.of(tgtTrack) == .pq)
+
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+        var baseGrade = Grade(); baseGrade.autoMode = .off
+
+        let layer = try await matcher.match(
+            target: ShotMatchInput(url: tgtPQ, grade: baseGrade, frameTime: 0.04),
+            reference: ShotMatchInput(url: refPQ, grade: baseGrade, frameTime: 0.04),
+            referenceMode: .graded,
+            options: ShotMatchOptions(skinAware: false)
+        )
+        // Target diffuse 50 nits vs ref 100 nits -> +1.0 EV shift in true extended-linear PQ space.
+        #expect(abs(layer.parameters.exposureEV - 1.0) < 0.2,
+                "Expected PQ match EV ~+1.0, got \(layer.parameters.exposureEV)")
+
+        var matchedGrade = baseGrade
+        matchedGrade.shotMatch = layer
+        let timeline = try await VideoFrameTimeline.load(from: tgtPQ)
+        let decoded = try await timeline.frameWithTimestamp(at: 0.04, input: .display)
+        let viewerWorking = renderRec709Pixels(
+            ViewerRenderFrame(
+                source: decoded.image,
+                grade: matchedGrade,
+                time: 0.04,
+                bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                zoom: 1,
+                pan: .zero,
+                usesLanczos: true,
+                exportPlan: nil,
+                sourceTime: decoded.time,
+                sourceIsHDR: true
+            ).image(using: engine),
+            engine: engine
+        )
+        let captured = try await engine.captureVideoFrame(from: tgtPQ, at: 0.04, with: matchedGrade)
+        let capturedWorking = renderRec709Pixels(captured.image, engine: engine)
+        #expect(meanChannelError(viewerWorking, capturedWorking) < 0.002)
+
+        // Export PQ source matched to HLG 10-bit and verify preview vs export parity + preserved HDR highlight > 2.0 linear.
+        let exportedURL = dir.appending(path: "pq-matched-hlg.mov")
+        _ = try await ProductionExport.runVerified(
+            source: tgtPQ,
+            grade: matchedGrade,
+            destination: exportedURL,
+            preset: "high-def-video",
+            aspect: "keep",
+            includeLocation: false,
+            settings: ["dynamicRange": "hlg"]
+        )
+        let exportedTimeline = try await VideoFrameTimeline.load(from: exportedURL)
+        let exportedWorking = renderRec709Pixels(
+            try await exportedTimeline.frameWithTimestamp(at: 0.04, input: .display).image,
+            engine: engine
+        )
+        #expect(meanChannelError(viewerWorking, exportedWorking) < 0.02)
+        let hiIdx = (height / 2) * width + (width * 7 / 8)
+        let hiLin = HDRToneMapping.extendedLinear(working: exportedWorking[hiIdx], sourceIsHDR: true)
+        #expect(hiLin.x > 2.0, "PQ matched highlight should stay > 2.0 linear after HLG export, got \(hiLin)")
+    }
+
+    private func makeHDRWorkingTestFrame(width: Int, height: Int, evScale: Float, wbGain: SIMD3<Float>) -> CIImage {
+        let palette: [SIMD3<Float>] = [
+            SIMD3(0.08, 0.08, 0.08), SIMD3(0.20, 0.20, 0.20), SIMD3(0.45, 0.45, 0.45), SIMD3(2.80, 2.70, 2.50),
+            SIMD3(0.44, 0.16, 0.14), SIMD3(0.16, 0.42, 0.20), SIMD3(0.14, 0.24, 0.48), SIMD3(0.46, 0.36, 0.14),
+        ]
+        var floats = [Float](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            let row = y < height / 2 ? 0 : 1
+            for x in 0..<width {
+                let col = min(3, x * 4 / width)
+                let lin = palette[row * 4 + col] * evScale * wbGain
+                let enc = ShotMatchKernel.encodeHDR(lin)
+                let idx = (y * width + x) * 4
+                floats[idx] = enc.x
+                floats[idx + 1] = enc.y
+                floats[idx + 2] = enc.z
+                floats[idx + 3] = 1.0
+            }
+        }
+        let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+        return CIImage(
+            bitmapData: data,
+            bytesPerRow: width * 4 * MemoryLayout<Float>.size,
+            size: CGSize(width: width, height: height),
+            format: .RGBAf,
+            colorSpace: GradeEngine.rec709
+        )
+    }
+
+    private func writeHLGVideo(
+        workingFrame: CIImage,
+        to url: URL,
+        width: Int,
+        height: Int,
+        frameCount: Int,
+        engine: GradeEngine
+    ) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoColorPropertiesKey: DynamicRange.hlg.videoColorProperties,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String,
+                AVVideoAverageBitRateKey: 4_000_000,
+            ],
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+        )
+        writer.add(input)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        let hlgSignal = HDRTransform.hlgSignal(workingFrame, sourceIsHDR: true)
+        let extent = CGRect(x: 0, y: 0, width: width, height: height)
+        for index in 0..<frameCount {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            var created: CVPixelBuffer?
+            let pool = try #require(adaptor.pixelBufferPool)
+            #expect(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &created) == kCVReturnSuccess)
+            let buffer = try #require(created)
+            DynamicRange.hlg.tag(buffer)
+            engine.context.render(hlgSignal, to: buffer, bounds: extent, colorSpace: GradeEngine.rec709)
+            let pts = CMTime(value: CMTimeValue(index), timescale: 30)
+            #expect(adaptor.append(buffer, withPresentationTime: pts))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed, "HLG fixture write failed: \(String(describing: writer.error))")
+    }
+
+    private func renderRec709Pixels(_ image: CIImage, engine: GradeEngine) -> [SIMD3<Float>] {
+        let extent = image.extent.integral
+        let width = Int(extent.width)
+        let height = Int(extent.height)
+        var rgba = [Float](repeating: 0, count: width * height * 4)
+        rgba.withUnsafeMutableBytes { buf in
+            engine.context.render(
+                image,
+                toBitmap: buf.baseAddress!,
+                rowBytes: width * 4 * MemoryLayout<Float>.size,
+                bounds: extent,
+                format: .RGBAf,
+                colorSpace: GradeEngine.rec709
+            )
+        }
+        var out: [SIMD3<Float>] = []
+        out.reserveCapacity(width * height)
+        for i in 0..<(width * height) {
+            let b = i * 4
+            let a = max(rgba[b + 3], 1e-6)
+            out.append(SIMD3(rgba[b] / a, rgba[b + 1] / a, rgba[b + 2] / a))
+        }
+        return out
+    }
+
+    private func meanChannelError(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return .infinity }
+        var sum = 0.0
+        for (p, q) in zip(a, b) {
+            sum += Double(abs(p.x - q.x) + abs(p.y - q.y) + abs(p.z - q.z))
+        }
+        return sum / Double(a.count * 3)
     }
 }

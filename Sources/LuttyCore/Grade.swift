@@ -226,6 +226,12 @@ public struct Grade: Sendable {
             if retouch != oldValue { autoAdjustment = nil }
         }
     }
+    /// Continuous retouch strokes, patches, and timed video retouch operations (Plan 14).
+    public var retouchOperations: [RetouchOperation] = [] {
+        didSet {
+            if retouchOperations != oldValue { autoAdjustment = nil }
+        }
+    }
     public var styleLayers: [StyleLayerDecision] = []
     public var layerStyles: [String: Cube] = [:]
     /// Runtime-only smart-mask mattes; never persisted, not in undo history, never recorded by Automation.
@@ -404,11 +410,13 @@ public struct GradeEngine: Sendable {
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
                        pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
                        sourceTime: CMTime? = nil,
-                       depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false) -> CIImage {
+                       depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false,
+                       sourceIsHDR: Bool = false) -> CIImage {
         let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
                                      sourceScale: sourceScale, pictureOwner: pictureOwner,
                                      maskOverlay: maskOverlay, sourceTime: sourceTime,
-                                     depthOverlay: depthOverlay, interactiveDepth: interactiveDepth)
+                                     depthOverlay: depthOverlay, interactiveDepth: interactiveDepth,
+                                     sourceIsHDR: sourceIsHDR)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
@@ -425,8 +433,10 @@ public struct GradeEngine: Sendable {
     /// Renders the normalized and graded pre-style image (before style layers, geometry, and crop),
     /// matching the guide image fed into guided-filter smart mask refinement in `renderPicture`.
     package func preStyleImage(_ sourceImage: CIImage, with sourceGrade: Grade, at time: Double? = nil,
-                               sourceScale: CGFloat = 1, pictureOwner: UUID? = nil) -> CIImage {
-        let image = retouched(sourceImage, spots: sourceGrade.retouch)
+                               sourceScale: CGFloat = 1,
+                               pictureOwner: UUID? = nil, sourceIsHDR: Bool = false) -> CIImage {
+        let image = retouched(sourceImage, spots: sourceGrade.retouch,
+                              operations: sourceGrade.retouchOperations, at: time)
         var grade = sourceGrade
         var result: CIImage
         var auto: AutoAdjustment?
@@ -508,7 +518,8 @@ public struct GradeEngine: Sendable {
                                                   removeFringing: grade.geometry.removeFringing, sourceScale: sourceScale)
         }
         if let activeShotMatch {
-            result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene)
+            result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene,
+                                    sourceIsHDR: sourceIsHDR)
         }
         result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.lookStrength > 0 {
@@ -523,8 +534,10 @@ public struct GradeEngine: Sendable {
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
                        pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
                        sourceTime: CMTime? = nil,
-                       depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false) -> RenderedPicture {
-        let image = retouched(sourceImage, spots: sourceGrade.retouch)
+                       depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false,
+                       sourceIsHDR: Bool = false) -> RenderedPicture {
+        let image = retouched(sourceImage, spots: sourceGrade.retouch,
+                              operations: sourceGrade.retouchOperations, at: time)
         var grade = sourceGrade
         var result: CIImage
         var auto: AutoAdjustment?
@@ -646,7 +659,8 @@ public struct GradeEngine: Sendable {
         // in scene light inside `renderScene`, so only the Oklab tone curve, contrast, MKL chroma, and skin
         // protection apply here (`postSceneOnly: true`).
         if let activeShotMatch {
-            result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene)
+            result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene,
+                                    sourceIsHDR: sourceIsHDR)
         }
         result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.lookStrength > 0 {

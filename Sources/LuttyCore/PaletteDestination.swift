@@ -6,7 +6,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
     // Styles › Layers, RGB, Match, Source
     case styleLayers, tonalRGB, shotMatch, sourceAuto, personalAuto
     // Picture
-    case cropPresets, autoFrame, stabilisation, cropScale, straighten, perspective, lensCorrection, viewerZoom, safeZoneGuide
+    case cropPresets, autoFrame, stabilisation, retouch, cropScale, straighten, perspective, lensCorrection, viewerZoom, safeZoneGuide
     // Audio
     case audioEqualizer, audioGain, normalizeLoudness, audioDenoise, voiceIsolation, audioMatch
     // Text
@@ -28,7 +28,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
              .saturation, .vibrance, .warmth, .tint, .definition, .noiseReduction, .sharpness, .vignette,
              .styleLayers, .tonalRGB, .shotMatch, .sourceAuto, .personalAuto:
             "looks"
-        case .cropPresets, .autoFrame, .stabilisation, .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom, .safeZoneGuide:
+        case .cropPresets, .autoFrame, .stabilisation, .retouch, .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom, .safeZoneGuide:
             "picture"
         case .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
             "audio"
@@ -76,6 +76,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .cropPresets: "Crop Presets"
         case .autoFrame: "Auto Frame"
         case .stabilisation: "Video Stabilisation"
+        case .retouch: "Retouch Brushes"
         case .cropScale: "Crop Scale"
         case .straighten: "Straighten"
         case .perspective: "Perspective"
@@ -128,7 +129,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint,
              .saturation, .vibrance, .warmth, .tint, .definition, .noiseReduction, .sharpness, .vignette,
              .styleLayers, .tonalRGB, .shotMatch, .sourceAuto, .personalAuto,
-             .cropPresets, .autoFrame, .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom,
+             .cropPresets, .autoFrame, .retouch, .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom,
              .textPresets, .textLayers:
             hasSelection ? nil : "Needs selected media"
         }
@@ -158,6 +159,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .cropPresets: ["aspect ratio", "framing ratios", "square vertical"]
         case .autoFrame: ["level", "reframe", "smart crop"]
         case .stabilisation: ["stabilise", "stabilize", "camera shake", "tripod", "rolling shutter"]
+        case .retouch: ["heal brush", "clone stamp", "dodge burn", "spot removal", "find dust"]
         case .cropScale: ["scale", "zoom crop", "resize frame"]
         case .straighten: ["horizon", "level tilt", "angle"]
         case .perspective: ["keystone", "vertical tilt", "horizontal skew"]

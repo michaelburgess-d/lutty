@@ -97,6 +97,7 @@ public enum MissingMediaResolver {
         public var shotMatch: ShotMatchLayer?
         public var picture: PictureAdjustments?
         public var retouch: [RetouchSpot]?
+        public var retouchOperations: [RetouchOperation]?
         public var styleLayers: [StyleLayerDecision]?
         public var textOverlays: [TextOverlay]?
         public var timeline: TimelineEdits?
@@ -123,6 +124,7 @@ public enum MissingMediaResolver {
             shotMatch: ShotMatchLayer? = nil,
             picture: PictureAdjustments? = nil,
             retouch: [RetouchSpot]? = nil,
+            retouchOperations: [RetouchOperation]? = nil,
             styleLayers: [StyleLayerDecision]? = nil,
             textOverlays: [TextOverlay]? = nil,
             timeline: TimelineEdits? = nil,
@@ -148,6 +150,7 @@ public enum MissingMediaResolver {
             self.shotMatch = shotMatch
             self.picture = picture
             self.retouch = retouch
+            self.retouchOperations = retouchOperations
             self.styleLayers = styleLayers
             self.textOverlays = textOverlays
             self.timeline = timeline
@@ -263,6 +266,7 @@ public enum MissingMediaResolver {
         if edit.autoBias != nil || edit.shotMatch != nil { return false }
         if let picture = edit.picture, picture != PictureAdjustments() { return false }
         if let retouch = edit.retouch, !retouch.isEmpty { return false }
+        if let retouchOperations = edit.retouchOperations, !retouchOperations.isEmpty { return false }
         if let layers = edit.styleLayers, !layers.isEmpty { return false }
         if let overlays = edit.textOverlays, !overlays.isEmpty { return false }
         if let timeline = edit.timeline, timeline.hasEdits { return false }

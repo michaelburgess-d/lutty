@@ -128,8 +128,8 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
         }
         let p = layer.parameters
         guard ShotMatchParameters.exposureRange.contains(p.exposureEV),
-              ShotMatchParameters.bipolarRange.contains(p.warmth),
-              ShotMatchParameters.bipolarRange.contains(p.tint),
+              ShotMatchParameters.whiteBalanceBaselineRange.contains(p.warmth),
+              ShotMatchParameters.whiteBalanceBaselineRange.contains(p.tint),
               ShotMatchParameters.bipolarRange.contains(p.contrast),
               ShotMatchParameters.exposureDeltaRange.contains(p.exposureEVDelta),
               ShotMatchParameters.whiteBalanceDeltaRange.contains(p.warmthDelta),
@@ -142,6 +142,18 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
               p.meanRefAB.count == 2,
               p.skinCenterLab.count == 3 else {
             throw LuttyError.message("Shot Match parameters are out of range.")
+        }
+        if let zones = p.splitToneZones {
+            for zone in [zones.shadows, zones.midtones, zones.highlights] {
+                guard zone.mklMatrix.count == 4,
+                      zone.mklMatrix.allSatisfy({ $0.isFinite && (-3.0...3.0).contains($0) }),
+                      zone.meanSrcAB.count == 2,
+                      zone.meanSrcAB.allSatisfy({ $0.isFinite && ShotMatchParameters.chromaMeanRange.contains($0) }),
+                      zone.meanRefAB.count == 2,
+                      zone.meanRefAB.allSatisfy({ $0.isFinite && ShotMatchParameters.chromaMeanRange.contains($0) }) else {
+                    throw LuttyError.message("Shot Match split-tone zones are out of range.")
+                }
+            }
         }
     }
 
@@ -252,8 +264,16 @@ struct StrictShotMatchLayer: Decodable, Sendable {
 
     private enum ParamKey: String, CodingKey {
         case exposureEV, warmth, tint, contrast
-        case toneCurveL, mklMatrix, meanSrcAB, meanRefAB, skinCenterLab, skinWeight
+        case toneCurveL, mklMatrix, meanSrcAB, meanRefAB, splitToneZones, skinCenterLab, skinWeight
         case exposureEVDelta, warmthDelta, tintDelta, contrastDelta
+    }
+
+    private enum SplitToneKey: String, CodingKey {
+        case shadows, midtones, highlights
+    }
+
+    private enum ZoneKey: String, CodingKey {
+        case mklMatrix, meanSrcAB, meanRefAB
     }
 
     init(from decoder: Decoder) throws {
@@ -383,8 +403,8 @@ struct StrictShotMatchLayer: Decodable, Sendable {
                 }
             }
             check(exposureEV, in: ShotMatchParameters.exposureRange, name: "exposureEV")
-            check(warmth, in: ShotMatchParameters.bipolarRange, name: "warmth")
-            check(tint, in: ShotMatchParameters.bipolarRange, name: "tint")
+            check(warmth, in: ShotMatchParameters.whiteBalanceBaselineRange, name: "warmth")
+            check(tint, in: ShotMatchParameters.whiteBalanceBaselineRange, name: "tint")
             check(contrast, in: ShotMatchParameters.bipolarRange, name: "contrast")
             check(exposureEVDelta, in: ShotMatchParameters.exposureDeltaRange, name: "exposureEVDelta")
             check(warmthDelta, in: ShotMatchParameters.whiteBalanceDeltaRange, name: "warmthDelta")
@@ -417,6 +437,52 @@ struct StrictShotMatchLayer: Decodable, Sendable {
                 errors.append("Shot Match skinCenterLab is out of range.")
             }
 
+            let splitToneZones: ShotMatchSplitToneZones?
+            if p.contains(.splitToneZones), !(try p.decodeNil(forKey: .splitToneZones)) {
+                let zonesRaw = try p.nestedContainer(keyedBy: DynamicKey.self, forKey: .splitToneZones)
+                if let unknown = zonesRaw.allKeys.first(where: { SplitToneKey(rawValue: $0.stringValue) == nil }) {
+                    throw DecodingError.dataCorrupted(.init(
+                        codingPath: zonesRaw.codingPath + [unknown],
+                        debugDescription: "Unknown ShotMatchSplitToneZones field \(unknown.stringValue)."
+                    ))
+                }
+                let zonesContainer = try p.nestedContainer(keyedBy: SplitToneKey.self, forKey: .splitToneZones)
+                func decodeStrictZone(_ key: SplitToneKey) throws -> ShotMatchSplitToneZones.Zone {
+                    guard zonesContainer.contains(key) else {
+                        errors.append("Shot Match splitToneZones is missing \(key.rawValue).")
+                        return .identity
+                    }
+                    let zRaw = try zonesContainer.nestedContainer(keyedBy: DynamicKey.self, forKey: key)
+                    if let unknown = zRaw.allKeys.first(where: { ZoneKey(rawValue: $0.stringValue) == nil }) {
+                        throw DecodingError.dataCorrupted(.init(
+                            codingPath: zRaw.codingPath + [unknown],
+                            debugDescription: "Unknown ShotMatchSplitToneZones.Zone field \(unknown.stringValue)."
+                        ))
+                    }
+                    let z = try zonesContainer.nestedContainer(keyedBy: ZoneKey.self, forKey: key)
+                    let zMKL = try z.decodeIfPresent([Double].self, forKey: .mklMatrix) ?? ShotMatchParameters.identityMKLMatrix
+                    let zSrc = try z.decodeIfPresent([Double].self, forKey: .meanSrcAB) ?? [0, 0]
+                    let zRef = try z.decodeIfPresent([Double].self, forKey: .meanRefAB) ?? [0, 0]
+                    if zMKL.count != 4 || !zMKL.allSatisfy({ $0.isFinite && (-3.0...3.0).contains($0) }) {
+                        errors.append("Shot Match splitToneZones.\(key.rawValue).mklMatrix must contain 4 finite values in -3...3.")
+                    }
+                    if zSrc.count != 2 || !zSrc.allSatisfy({ $0.isFinite && ShotMatchParameters.chromaMeanRange.contains($0) }) {
+                        errors.append("Shot Match splitToneZones.\(key.rawValue).meanSrcAB must contain 2 values in -0.5...0.5.")
+                    }
+                    if zRef.count != 2 || !zRef.allSatisfy({ $0.isFinite && ShotMatchParameters.chromaMeanRange.contains($0) }) {
+                        errors.append("Shot Match splitToneZones.\(key.rawValue).meanRefAB must contain 2 values in -0.5...0.5.")
+                    }
+                    return ShotMatchSplitToneZones.Zone(mklMatrix: zMKL, meanSrcAB: zSrc, meanRefAB: zRef)
+                }
+                splitToneZones = ShotMatchSplitToneZones(
+                    shadows: try decodeStrictZone(.shadows),
+                    midtones: try decodeStrictZone(.midtones),
+                    highlights: try decodeStrictZone(.highlights)
+                )
+            } else {
+                splitToneZones = nil
+            }
+
             parameters = ShotMatchParameters(
                 exposureEV: exposureEV,
                 warmth: warmth,
@@ -426,6 +492,7 @@ struct StrictShotMatchLayer: Decodable, Sendable {
                 mklMatrix: mklMatrix,
                 meanSrcAB: meanSrcAB,
                 meanRefAB: meanRefAB,
+                splitToneZones: splitToneZones,
                 skinCenterLab: skinCenterLab,
                 skinWeight: skinWeight,
                 exposureEVDelta: exposureEVDelta,

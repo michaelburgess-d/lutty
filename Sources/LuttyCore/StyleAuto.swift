@@ -170,7 +170,7 @@ public extension GradeEngine {
             do {
                 let frame = try await videoFrame(from: clip, at: position, input: inputGrade.input)
                 if frameTimes.insert(frame.time).inserted {
-                    let samples = measureFrameSamples(frame.image, with: inputGrade)
+                    let samples = measureFrameSamples(frame.image, with: inputGrade, at: frame.time)
                     if !samples.isEmpty { frameSamples.append(samples) }
                 }
             } catch {
@@ -180,8 +180,8 @@ public extension GradeEngine {
         }
         if frameSamples.isEmpty {
             do {
-                let first = try await videoFrame(from: clip, at: 0, input: inputGrade.input).image
-                let samples = measureFrameSamples(first, with: inputGrade)
+                let first = try await videoFrame(from: clip, at: 0, input: inputGrade.input)
+                let samples = measureFrameSamples(first.image, with: inputGrade, at: first.time)
                 if !samples.isEmpty { frameSamples.append(samples) }
             } catch {
                 try Task.checkCancellation()
@@ -247,8 +247,9 @@ public extension GradeEngine {
                                    sceneWhite: grade.sceneWhite, mode: mode, scope: scope)
     }
 
-    internal func measureFrameSamples(_ image: CIImage, with grade: Grade) -> [SIMD3<Float>] {
-        let normalized = normalize(retouched(image, spots: grade.retouch), with: grade)
+    internal func measureFrameSamples(_ image: CIImage, with grade: Grade, at time: Double? = nil) -> [SIMD3<Float>] {
+        let normalized = normalize(retouched(image, spots: grade.retouch, operations: grade.retouchOperations, at: time),
+                                   with: grade)
         let extent = normalized.extent
         let longEdge = max(extent.width, extent.height)
         guard extent.width > 0, extent.height > 0, longEdge.isFinite else { return [] }

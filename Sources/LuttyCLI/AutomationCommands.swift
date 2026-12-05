@@ -336,6 +336,7 @@ extension Decision {
         autoBias = grade.autoBias
         shotMatch = grade.shotMatch
         retouch = grade.retouch.isEmpty ? nil : grade.retouch
+        retouchOperations = grade.retouchOperations.isEmpty ? nil : grade.retouchOperations
         picture = grade.picture == PictureAdjustments() && original.picture == nil ? nil : grade.picture
         styleLayers = grade.styleLayers.isEmpty && original.styleLayers == nil ? nil : grade.styleLayers
         textOverlays = grade.textOverlays.isEmpty && original.textOverlays == nil ? nil : grade.textOverlays
