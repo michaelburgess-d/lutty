@@ -265,6 +265,150 @@ struct MediaGroupingTests {
         #expect(paths(items.filter(filter.matches)) == ["/hlg.mov", "/pq.mov"])
     }
 
+    @Test func placeGroupsClusterDeterministicallyWithTrailingUnlocatedAndTitles() throws {
+        let items = [
+            item("/a-no-location.mov", metadata: metadata { $0.duration = 5 }),
+            item("/b-invalid-location.mov", metadata: metadata {
+                $0.latitude = 95
+                $0.longitude = 0
+                $0.duration = 1
+            }),
+            item("/c-sd-day2.mov", metadata: metadata {
+                $0.captureDate = start.addingTimeInterval(86_400)
+                $0.latitude = 32.660
+                $0.longitude = -117.330
+                $0.duration = 4
+            }),
+            item("/d-la.mov", metadata: metadata {
+                $0.captureDate = start
+                $0.latitude = 34.052
+                $0.longitude = -118.244
+                $0.duration = 3
+            }),
+            item("/e-sd-day1.mov", metadata: metadata {
+                $0.captureDate = start.addingTimeInterval(10)
+                $0.latitude = 32.660
+                $0.longitude = -117.330
+                $0.duration = 6
+            }),
+        ]
+
+        let byName = MediaGrouping.placeGroups(items, sortedBy: .name)
+        let sdCenter = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.660, longitude: -117.330))
+        let laCenter = try #require(MediaPlaces.RoundedCoordinate(latitude: 34.052, longitude: -118.244))
+        let sdAnchor = try #require(MediaPlaces.Coordinate(latitude: 32.660, longitude: -117.330))
+        let laAnchor = try #require(MediaPlaces.Coordinate(latitude: 34.052, longitude: -118.244))
+
+        #expect(byName.map(\.center) == [sdCenter, laCenter, nil])
+        #expect(byName.map(\.key) == [
+            .place(center: sdCenter, anchor: sdAnchor),
+            .place(center: laCenter, anchor: laAnchor),
+            .unlocated,
+        ])
+        #expect(byName.map { paths($0.items) } == [
+            ["/c-sd-day2.mov", "/e-sd-day1.mov"],
+            ["/d-la.mov"],
+            ["/a-no-location.mov", "/b-invalid-location.mov"],
+        ])
+        #expect(byName.map(\.count) == [2, 1, 2])
+        #expect(byName.map(\.seconds) == [10, 3, 6])
+
+        // Without saved names, located groups fall back to coordinates and unlocated shows "No location".
+        #expect(byName.map { $0.title() } == ["32.66° N, 117.33° W", "34.05° N, 118.24° W", "No location"])
+
+        var saved = MediaPlaces.SavedNames()
+        saved.setName("San Diego", for: sdCenter)
+        #expect(byName.map { $0.title(savedNames: saved) } == ["San Diego", "34.05° N, 118.24° W", "No location"])
+
+        // Different sort order and reversed input preserve cluster centers and keys while following requested order.
+        let byCaptured = MediaGrouping.placeGroups(Array(items.reversed()), sortedBy: .captured)
+        #expect(byCaptured.map(\.center) == [laCenter, sdCenter, nil])
+        #expect(byCaptured.map(\.key) == [
+            .place(center: laCenter, anchor: laAnchor),
+            .place(center: sdCenter, anchor: sdAnchor),
+            .unlocated,
+        ])
+        #expect(byCaptured.map { paths($0.items) } == [
+            ["/d-la.mov"],
+            ["/e-sd-day1.mov", "/c-sd-day2.mov"],
+            ["/a-no-location.mov", "/b-invalid-location.mov"],
+        ])
+    }
+
+    @Test(arguments: [1.999, 2.0, 2.001])
+    func placeGroupsSplitOnlyBeyondTwoKilometers(distance: Double) {
+        let longitude = distance / MediaPlaces.earthRadiusKilometers / (Double.pi / 180)
+        let items = [
+            captured("/first.mov", at: start, location: (0, 0)),
+            captured("/second.mov", at: start, location: (0, longitude)),
+        ]
+
+        let groups = MediaGrouping.placeGroups(items, sortedBy: .name)
+        #expect(groups.map(\.count) == (distance > 2.0 ? [1, 1] : [2]))
+    }
+
+    @Test func placeGroupsHandleAntimeridianCrossings() throws {
+        let items = [
+            captured("/west.mov", at: start, location: (0, 179.995)),
+            captured("/east.mov", at: start, location: (0, -179.995)),
+        ]
+
+        let groups = MediaGrouping.placeGroups(items, sortedBy: .name)
+        let expectedCenter = try #require(MediaPlaces.RoundedCoordinate(latitude: 0, longitude: 180))
+        let expectedAnchor = try #require(MediaPlaces.Coordinate(latitude: 0, longitude: -179.995))
+        #expect(groups.count == 1)
+        #expect(groups.first?.center == expectedCenter)
+        #expect(groups.first?.key == .place(center: expectedCenter, anchor: expectedAnchor))
+        #expect(groups.first.map { paths($0.items) } == [["/east.mov", "/west.mov"]])
+    }
+
+    @Test func placeGroupsRetainDistinctClustersWithCoincidingRoundedCentroids() throws {
+        let zeroCenter = try #require(MediaPlaces.RoundedCoordinate(latitude: 0, longitude: 0))
+
+        // Default 2 km radius: a symmetric 12-point ring 3 km from (0, 0) forms one cluster
+        // whose centroid rounds to (0, 0), while an isolated clip at (0, 0) is > 2 km away.
+        let ringRadiusDegrees = 3.0 / MediaPlaces.earthRadiusKilometers * (180.0 / Double.pi)
+        var ringAndCenter: [MediaGrouping.Item] = [
+            captured("/a-center.mov", at: start.addingTimeInterval(100), location: (0, 0)),
+        ]
+        for step in 0..<12 {
+            let theta = Double(step) * (Double.pi / 6.0)
+            let lat = ringRadiusDegrees * sin(theta)
+            let lon = ringRadiusDegrees * cos(theta)
+            let tag = step < 10 ? "0\(step)" : "\(step)"
+            ringAndCenter.append(
+                captured("/b-ring-\(tag).mov", at: start.addingTimeInterval(Double(step)), location: (lat, lon))
+            )
+        }
+
+        let byName = MediaGrouping.placeGroups(ringAndCenter, sortedBy: .name)
+        #expect(byName.count == 2)
+        #expect(byName.map(\.count) == [1, 12])
+        #expect(byName.map(\.center) == [zeroCenter, zeroCenter])
+        #expect(byName[0].key != byName[1].key)
+
+        let byCaptured = MediaGrouping.placeGroups(Array(ringAndCenter.reversed()), sortedBy: .captured)
+        #expect(byCaptured.count == 2)
+        #expect(byCaptured.map(\.count) == [12, 1])
+        #expect(byCaptured.map(\.center) == [zeroCenter, zeroCenter])
+        #expect(byCaptured.map(\.key) == Array(byName.map(\.key).reversed()))
+
+        var saved = MediaPlaces.SavedNames()
+        saved.setName("Null Island", for: zeroCenter)
+        #expect(byName.map { $0.title(savedNames: saved) } == ["Null Island", "Null Island"])
+
+        // Custom 50 m radius: two clips ~54.5 m apart both round to (0.000, 0.000) but stay distinct.
+        let closeItems = [
+            captured("/first.mov", at: start, location: (0.0, 0.0)),
+            captured("/second.mov", at: start.addingTimeInterval(1), location: (0.0, 0.00049)),
+        ]
+        let closeGroups = MediaGrouping.placeGroups(closeItems, sortedBy: .name, radiusKilometers: 0.05)
+        #expect(closeGroups.count == 2)
+        #expect(closeGroups.map(\.count) == [1, 1])
+        #expect(closeGroups.map(\.center) == [zeroCenter, zeroCenter])
+        #expect(closeGroups[0].key != closeGroups[1].key)
+    }
+
     private func metadata(_ set: (inout MediaMetadata) -> Void) -> MediaMetadata {
         var facts = MediaMetadata()
         set(&facts)

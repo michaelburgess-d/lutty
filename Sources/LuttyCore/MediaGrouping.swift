@@ -60,7 +60,7 @@ public enum MediaGrouping {
             if hasAudio, metadata?.audioTracks?.isEmpty != false { return false }
             if hdr, metadata?.transfer?.isHDR != true { return false }
             if let flag, metadata?.flags.contains(flag) != true { return false }
-            return !hasLocation || MediaGrouping.coordinate(metadata) != nil
+            return !hasLocation || MediaPlaces.Coordinate(metadata) != nil
         }
     }
 
@@ -109,6 +109,37 @@ public enum MediaGrouping {
         public var seconds: Double { items.reduce(0) { $0 + ($1.duration ?? 0) } }
     }
 
+    /// A deterministic 2 km place section with an optional rounded cluster centre.
+    ///
+    /// Kept separate from `Group.Key` until the app and CLI wiring slices extend their exhaustive
+    /// `Mode` / `Group.Key` switches.
+    public struct PlaceGroup: Sendable {
+        public enum Key: Hashable, Sendable {
+            /// Uniquely identifies a located cluster by its rounded centre and canonical cluster anchor,
+            /// keeping distinct clusters separate even when their rounded centroids coincide.
+            case place(center: MediaPlaces.RoundedCoordinate, anchor: MediaPlaces.Coordinate)
+            case unlocated
+        }
+
+        public let key: Key
+        /// The rounded cluster centre for located groups, or nil for `.unlocated`.
+        public let center: MediaPlaces.RoundedCoordinate?
+        public let items: [Item]
+        public var count: Int { items.count }
+        public var seconds: Double { items.reduce(0) { $0 + ($1.duration ?? 0) } }
+
+        /// Returns the saved place name when known, coordinate fallback when unnamed,
+        /// or `"No location"` for `.unlocated`.
+        public func title(savedNames: MediaPlaces.SavedNames = .init()) -> String {
+            switch key {
+            case .place(let center, _):
+                return MediaPlaces.displayName(for: center, savedNames: savedNames)
+            case .unlocated:
+                return MediaPlaces.noLocationTitle
+            }
+        }
+    }
+
     /// Modified sorts newest first. Duration and size sort largest first. Captured sorts oldest
     /// first, followed by undated items in file creation order. Missing values sort last.
     public static func sort(_ items: [Item], by order: Sort) -> [Item] {
@@ -147,6 +178,58 @@ public enum MediaGrouping {
             let items = members[key, default: []]
             return Group(key: key, items: key == .undated && order != .captured ? sort(items, by: .captured) : items)
         }
+    }
+
+    /// Groups items into deterministic 2 km place clusters, with unlocated items in a trailing
+    /// `.unlocated` group. Cluster membership and rounded centres are independent of `order`, and
+    /// distinct clusters remain separate even when their rounded centroids coincide; section order
+    /// follows first appearance in `sort(items, by: order)`, and members within each group stay in
+    /// the requested sort order.
+    public static func placeGroups(
+        _ items: [Item],
+        sortedBy order: Sort,
+        radiusKilometers: Double = MediaPlaces.clusterRadiusKilometers
+    ) -> [PlaceGroup] {
+        let ordered = sort(items, by: order)
+        let clusters = MediaPlaces.cluster(ordered, radiusKilometers: radiusKilometers) {
+            MediaPlaces.Coordinate($0.metadata)
+        }
+
+        var clusterIndexByItemIndex: [Int: Int] = [:]
+        clusterIndexByItemIndex.reserveCapacity(ordered.count)
+        for (clusterIndex, cluster) in clusters.enumerated() {
+            for index in cluster.memberIndices {
+                clusterIndexByItemIndex[index] = clusterIndex
+            }
+        }
+
+        var clusterIndicesInAppearanceOrder: [Int] = []
+        var membersByClusterIndex: [Int: [Item]] = [:]
+        var unlocated: [Item] = []
+
+        for (index, item) in ordered.enumerated() {
+            if let clusterIndex = clusterIndexByItemIndex[index] {
+                if membersByClusterIndex[clusterIndex] == nil {
+                    clusterIndicesInAppearanceOrder.append(clusterIndex)
+                }
+                membersByClusterIndex[clusterIndex, default: []].append(item)
+            } else {
+                unlocated.append(item)
+            }
+        }
+
+        var result = clusterIndicesInAppearanceOrder.map { clusterIndex in
+            let cluster = clusters[clusterIndex]
+            return PlaceGroup(
+                key: .place(center: cluster.center, anchor: cluster.anchor),
+                center: cluster.center,
+                items: membersByClusterIndex[clusterIndex, default: []]
+            )
+        }
+        if !unlocated.isEmpty {
+            result.append(PlaceGroup(key: .unlocated, center: nil, items: unlocated))
+        }
+        return result
     }
 
     private static func groupKey(for item: Item, by mode: Mode?, sort: Sort,
@@ -197,28 +280,13 @@ public enum MediaGrouping {
 
     private static let eventGap: TimeInterval = 3 * 60 * 60
     private static let eventDistanceKilometers = 25.0
-    private static let earthRadiusKilometers = 6_371.0
 
     private static func startsNewEvent(after previous: Item, at current: Item) -> Bool {
         guard let previousDate = previous.captureDate, let currentDate = current.captureDate else { return false }
         if currentDate.timeIntervalSince(previousDate) > eventGap { return true }
-        guard let from = coordinate(previous.metadata), let to = coordinate(current.metadata) else { return false }
-
-        // Compare the haversines directly. This also handles crossings of the antimeridian.
-        let radiansPerDegree = Double.pi / 180
-        let latitude = sin((to.latitude - from.latitude) * radiansPerDegree / 2)
-        let longitude = sin((to.longitude - from.longitude) * radiansPerDegree / 2)
-        let separation = latitude * latitude + longitude * longitude
-            * cos(from.latitude * radiansPerDegree) * cos(to.latitude * radiansPerDegree)
-        let limit = sin(eventDistanceKilometers / (2 * earthRadiusKilometers))
-        return separation > limit * limit
-    }
-
-    private static func coordinate(_ metadata: MediaMetadata?) -> (latitude: Double, longitude: Double)? {
-        // The reader supplies no accuracy estimate. Require a complete, finite, in-range pair.
-        guard let latitude = metadata?.latitude, let longitude = metadata?.longitude,
-              (-90...90).contains(latitude), (-180...180).contains(longitude) else { return nil }
-        return (latitude, longitude)
+        guard let from = MediaPlaces.Coordinate(previous.metadata),
+              let to = MediaPlaces.Coordinate(current.metadata) else { return false }
+        return !MediaPlaces.isWithinDistance(from, to, kilometers: eventDistanceKilometers)
     }
 
     private static func compare(_ left: Item, _ right: Item, by order: Sort) -> ComparisonResult {
