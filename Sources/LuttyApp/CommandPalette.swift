@@ -399,7 +399,7 @@ extension Workspace {
     func beginPaletteJump(_ destination: PaletteDestination, page target: Page) {
         OptionTooltips.dismissAll()
         if page != target { page = target } else { leavePreviewFullscreen() }
-        if !layout.inspector { layout.inspector = true }
+        showLayoutRegion(.inspector)
         paletteJump.begin(destination, page: target, selection: selection)
     }
 

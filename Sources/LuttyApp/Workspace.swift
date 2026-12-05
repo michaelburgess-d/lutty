@@ -54,20 +54,26 @@ final class Workspace: ObservableObject {
     /// through `layoutObserver`, so views that observe the workspace follow them.
     ///
     /// An automation capture uses its own in-memory copy of the defaults (`captureLayout`), so a capture neither
-    /// shows the person's saved layout nor saves the changes a capture's tutorial makes. Every app read and write of
-    /// the layout goes through here.
-    var layout: LayoutPreferences {
-        get { captureLayout ?? LuttySettings.shared.layout }
-        set {
-            if captureLayout != nil {
-                let normalized = newValue.normalized()
-                if normalized != captureLayout {
-                    objectWillChange.send()
-                    captureLayout = normalized
-                }
-            } else {
-                LuttySettings.shared.layout = newValue
-            }
+    /// shows the person's saved layout nor saves the changes a capture's tutorial makes. Read-only: every change
+    /// goes through `changeLayout` (WorkspaceLayout.swift has the named operations).
+    var layout: LayoutPreferences { captureLayout ?? LuttySettings.shared.layout }
+
+    /// The app's one writer of the layout preferences (UI foundation slice D). Every control, menu, shortcut,
+    /// Settings row, overlay and accessibility action applies a `LayoutPreferences` operation here, so there is no
+    /// second writable copy: a capture session changes its in-memory `captureLayout`, otherwise the person's saved
+    /// `LuttySettings.layout`. The value is normalized and written once, only when it changed. Layout is a setting,
+    /// not an edit, so nothing here touches grade history or Automation.
+    func changeLayout(_ change: (inout LayoutPreferences) -> Void) {
+        let current = layout
+        var next = current
+        change(&next)
+        next = next.normalized()
+        guard next != current else { return }
+        if captureLayout != nil {
+            objectWillChange.send()
+            captureLayout = next
+        } else {
+            LuttySettings.shared.layout = next
         }
     }
     /// The capture session's layout, nil outside captures. Set from the launch arguments before any view reads the
@@ -75,12 +81,6 @@ final class Workspace: ObservableObject {
     private var captureLayout: LayoutPreferences? =
         CommandLine.arguments.contains("--capture-receipt") ? LayoutPreferences.defaults : nil
     private var layoutObserver: AnyCancellable?
-    /// The selector's one or two rows, as before plan 56. Grid reads as two rows and Hidden as one; setting it
-    /// chooses Strip or Rows.
-    var previewGallery: PreviewGallery {
-        get { layout.selector.gallery ?? (layout.selector == .grid ? .grid : .filmstrip) }
-        set { layout.selector = SelectorSize(gallery: newValue) }
-    }
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
     @Published var multiPreviewPage = 0
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }

@@ -131,7 +131,7 @@ struct WorkspaceStage: View {
                                     detail: "Show the media selector in the tray, as Show Media in the status line "
                                         + "does. Applies on every tab.",
                                     shortcut: .toggleMediaSelector, showsTitle: true) {
-                        workspace.layout.selector = .strip
+                        workspace.showLayoutRegion(.selector)
                     }
                 }
                 if workspace.page != .media && !batch {

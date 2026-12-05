@@ -103,11 +103,14 @@ extension Workspace {
         // samples.
         if kinds.contains(.select) { clearSelection() }
         // Select and Add steps are done in the media selector, which is their spotlight target, so a hidden one shows.
-        if kinds.contains(.select) || kinds.contains(.reelAdd), layout.selector == .hidden { layout.selector = .strip }
-        // Steps whose control is in the inspector need it on screen, so a hidden inspector shows.
-        if !layout.inspector, guide.steps.contains(where: { $0.target?.area == .inspector }) { layout.inspector = true }
-        // Split at Playhead is in the video lane, so collapsed lanes expand.
-        if !layout.lanes, kinds.contains(.split) { layout.lanes = true }
+        // Steps whose control is in the inspector need it on screen, so a hidden inspector shows. Split at Playhead is
+        // in the video lane, so collapsed lanes expand. One layout change.
+        let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
+        changeLayout { layout in
+            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
+            if inspectorSteps { layout.setShown(true, .inspector) }
+            if kinds.contains(.split) { layout.setShown(true, .lanes) }
+        }
         if kinds.contains(.record) {
             // The Record step needs the Record button, and its steps must not join a saved workflow left open.
             pauseWorkflowRecording()

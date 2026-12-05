@@ -1,0 +1,92 @@
+import CoreGraphics
+import LuttyCore
+import SwiftUI
+
+/// The layout controls' narrow preference adapter (UI foundation slice D). The status line, View menu, shortcuts,
+/// Settings, the preview's overlays and controls, the media selector and its accessibility actions all change the
+/// layout through these operations, which apply the shared `LayoutPreferences` operations through the one writer,
+/// `changeLayout`. The CLI applies the same operations to its view state.
+///
+/// Layout is a setting, not an edit: none of these is undoable or recorded by Automation.
+@MainActor
+extension Workspace {
+    /// Hides a shown region or shows a hidden one. A hidden media selector comes back as the strip.
+    func toggleLayoutRegion(_ region: LayoutRegion) {
+        changeLayout { $0.toggle(region) }
+    }
+
+    /// Shows a region the next step needs, such as the inspector for a palette jump. A shown region keeps its
+    /// state, so a rows or grid selector stays as it is; a hidden selector comes back as the strip.
+    func showLayoutRegion(_ region: LayoutRegion) {
+        changeLayout { $0.setShown(true, region) }
+    }
+
+    func setSelectorSize(_ size: SelectorSize) {
+        changeLayout { $0.setSelector(size) }
+    }
+
+    /// Cycle Media Selector Size: Strip, Rows and Grid in turn; a hidden selector comes back as the strip.
+    func cycleSelectorSize() {
+        changeLayout { $0.cycleSelector() }
+    }
+
+    func setPreviewArrangement(_ arrangement: PreviewArrangement) {
+        changeLayout { $0.setArrangement(arrangement) }
+    }
+
+    /// The grid selector's height from a drag on its top edge, within the grid's and the canvas's minimums.
+    func setGridHeight(_ height: CGFloat, columnHeight: CGFloat, maximumHeight: CGFloat) {
+        changeLayout { $0.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumHeight) }
+    }
+
+    /// The grid's accessibility increment and decrement: a step of the column from the displayed height, within the
+    /// same bounds as the drag.
+    func stepGridHeight(by steps: Int, from displayedHeight: CGFloat, columnHeight: CGFloat, maximumHeight: CGFloat) {
+        changeLayout {
+            $0.stepGridHeight(by: steps, from: displayedHeight, columnHeight: columnHeight, maximumHeight: maximumHeight)
+        }
+    }
+
+    func moveOverlay(_ overlay: PreviewOverlay, to anchor: OverlayAnchor) {
+        changeLayout { $0.moveOverlay(overlay, to: anchor) }
+    }
+
+    func setOverlayHidden(_ hidden: Bool, for overlay: PreviewOverlay) {
+        changeLayout { $0.setOverlayHidden(hidden, for: overlay) }
+    }
+
+    func resetOverlayPosition(_ overlay: PreviewOverlay) {
+        changeLayout { $0.resetOverlayPosition(overlay) }
+    }
+
+    func resetOverlayPositions() {
+        changeLayout { $0.resetOverlayPositions() }
+    }
+
+    /// Reset Layout: the default layout only. Reset UI (`resetUI`) also collapses the sections.
+    func resetLayout() {
+        changeLayout { $0.reset() }
+    }
+
+    /// The adapter Settings binds its layout rows through.
+    var layoutAdapter: LayoutPreferenceAdapter {
+        LayoutPreferenceAdapter(read: { [unowned self] in layout },
+                                change: { [unowned self] change in changeLayout(change) })
+    }
+}
+
+/// Reads the current layout and applies `LayoutPreferences` operations through `Workspace.changeLayout`, for views
+/// such as Settings that do not hold the workspace. Bindings read the live value each time, so a capture
+/// session's in-memory layout, which `LuttySettings` does not publish, never shows stale.
+@MainActor
+struct LayoutPreferenceAdapter {
+    let read: () -> LayoutPreferences
+    let change: ((inout LayoutPreferences) -> Void) -> Void
+
+    var value: LayoutPreferences { read() }
+
+    func binding<Value>(_ get: @escaping (LayoutPreferences) -> Value,
+                        _ set: @escaping (inout LayoutPreferences, Value) -> Void) -> Binding<Value> {
+        Binding(get: { get(read()) }, set: { newValue in change { set(&$0, newValue) } })
+    }
+}

@@ -182,10 +182,10 @@ extension Workspace {
             }
             if target == .selector {
                 // The selector's search is in its grid header or its filter popover, so a hidden selector shows first.
-                if layout.selector == .hidden { layout.selector = .strip }
-            } else if !layout.inspector {
+                showLayoutRegion(.selector)
+            } else {
                 // Media and Styles search in their inspector, so a hidden inspector shows first.
-                layout.inspector = true
+                showLayoutRegion(.inspector)
             }
             searchFocusRequest = SearchFocusRequest(target: target, serial: (searchFocusRequest?.serial ?? 0) + 1)
         case .selectVisible:
@@ -277,10 +277,10 @@ extension Workspace {
         case .sameAsPrevious: applyPreviousEdits()
         case .commandPalette: openCommandPalette()
         case .enhance: enhanceCurrent()
-        case .cycleMediaSelector: layout.selector = layout.selector.cycled
-        case .toggleMediaSelector: layout.selector = layout.selector.toggledVisibility
-        case .toggleInspector: layout.inspector.toggle()
-        case .toggleTimelineLanes: layout.lanes.toggle()
+        case .cycleMediaSelector: cycleSelectorSize()
+        case .toggleMediaSelector: toggleLayoutRegion(.selector)
+        case .toggleInspector: toggleLayoutRegion(.inspector)
+        case .toggleTimelineLanes: toggleLayoutRegion(.lanes)
         case .resetUI: resetUI()
         }
     }

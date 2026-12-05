@@ -223,7 +223,7 @@ struct WorkspaceView: View {
             LuttySettingsPanel(section: $navigation.settingsSection, generation: workspace.generation,
                                placeNames: workspace.placeNames,
                                loadsModels: !workspace.isCaptureSession,
-                               layoutPreferences: Binding(get: { workspace.layout }, set: { workspace.layout = $0 }))
+                               layout: workspace.layoutAdapter)
                 .devLabel("LuttySettingsPanel", .above)
         case .help:
             // Help's left-hand column is the shared preview and tray; the tutorials and their feedback are here.
@@ -349,7 +349,7 @@ extension Workspace {
                          detail: clip ? (lanes ? "Hide the clip's moments, video and audio lanes, so the preview grows."
                                          : "Show the clip's moments, video and audio lanes under the transport row.")
                              : "The moments, video and audio lanes show for a video clip.",
-                         shortcut: .toggleTimelineLanes) { [weak self] in self?.layout.lanes.toggle() },
+                         shortcut: .toggleTimelineLanes) { [weak self] in self?.toggleLayoutRegion(.lanes) },
         ]
         let selectorShown = layout.selector != .hidden
         let count = trayMedia.count
@@ -361,16 +361,15 @@ extension Workspace {
                 : "Show the media selector again, as one row of thumbnails. Its icon column also offers two rows "
                     + "or a grid.",
             shortcut: .toggleMediaSelector) { [weak self] in
-                guard let self else { return }
                 // As Hide or Show Media Selector does: a hidden selector comes back as the strip.
-                layout.selector = layout.selector.toggledVisibility
+                self?.toggleLayoutRegion(.selector)
             })
         if !page.surface.showsStage {
             let inspector = layout.inspector
             toggles.append(StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
                                         detail: inspector ? "Hide this tab's controls, so its content takes the width."
                                             : "Show this tab's controls beside its content again.",
-                                        shortcut: .toggleInspector) { [weak self] in self?.layout.inspector.toggle() })
+                                        shortcut: .toggleInspector) { [weak self] in self?.toggleLayoutRegion(.inspector) })
         }
         return toggles
     }

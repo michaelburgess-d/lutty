@@ -245,7 +245,7 @@ struct MediaSelector: View {
                               systemImage: Self.symbol(size), detail: Self.detail(size),
                               shortcut: size == .hidden ? .toggleMediaSelector : nil, active: selected,
                               size: WorkspaceTray.edgeCellSize) {
-            workspace.layout.selector = size
+            workspace.setSelectorSize(size)
         }
         .accessibilityLabel(size == .hidden ? "Hide Media Selector" : Self.title(size))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -503,12 +503,15 @@ struct MediaSelector: View {
         .accessibilityLabel("Media grid height")
         .accessibilityValue("\(Int((workspace.layout.gridFraction * 100).rounded())) percent of the column")
         .accessibilityAdjustableAction { direction in
-            let step = 0.05
-            switch direction {
-            case .increment: workspace.layout.gridFraction += step
-            case .decrement: workspace.layout.gridFraction -= step
-            @unknown default: break
+            // The drag's rule from the displayed height, so each step moves the grid and stops at its bounds.
+            let steps = switch direction {
+            case .increment: 1
+            case .decrement: -1
+            @unknown default: 0
             }
+            guard steps != 0 else { return }
+            workspace.stepGridHeight(by: steps, from: height, columnHeight: columnHeight,
+                                     maximumHeight: maximumGridHeight)
         }
         .optionTooltip("Resize Media Grid", detail: "Drag to give the grid more or less of the column. "
                        + "The preview keeps at least \(Int(LuttyCore.PreviewLayout.minimumCanvasHeightWithGrid)) points.")
@@ -516,11 +519,7 @@ struct MediaSelector: View {
     }
 
     private func setGridHeight(_ height: CGFloat) {
-        guard columnHeight > 0 else { return }
-        let ceiling = max(LuttyCore.PreviewLayout.minimumGridSelectorHeight, maximumGridHeight)
-        let clamped = min(ceiling, max(LuttyCore.PreviewLayout.minimumGridSelectorHeight, height))
-        let fraction = LayoutPreferences.clampedGridFraction(Double(clamped / columnHeight))
-        if abs(fraction - workspace.layout.gridFraction) > 0.001 { workspace.layout.gridFraction = fraction }
+        workspace.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumGridHeight)
     }
 
     private func gridTile(_ url: URL, role: TraySelectorRole) -> some View {
@@ -846,15 +845,15 @@ struct MediaSelectorCommands: View {
 
     var body: some View {
         Picker("Media Selector", selection: Binding(
-            get: { workspace.layout.selector }, set: { workspace.layout.selector = $0 }
+            get: { workspace.layout.selector }, set: { workspace.setSelectorSize($0) }
         )) {
             ForEach(SelectorSize.allCases, id: \.self) { size in
                 Text(MediaSelector.title(size)).tag(size)
             }
         }
-        Button(ShortcutAction.cycleMediaSelector.title) { workspace.layout.selector = workspace.layout.selector.cycled }
+        Button(ShortcutAction.cycleMediaSelector.title) { workspace.cycleSelectorSize() }
         Button(workspace.layout.selector == .hidden ? "Show Media Selector" : "Hide Media Selector") {
-            workspace.layout.selector = workspace.layout.selector.toggledVisibility
+            workspace.toggleLayoutRegion(.selector)
         }
     }
 }

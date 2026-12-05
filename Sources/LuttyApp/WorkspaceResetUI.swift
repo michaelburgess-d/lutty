@@ -15,7 +15,7 @@ extension Workspace {
 
     func resetUI() {
         // The capture-aware setter: a capture session resets its in-memory copy, never the person's saved layout.
-        layout = .defaults
+        changeLayout { $0.reset() }
         resetSections()
         status = "Layout reset"
     }

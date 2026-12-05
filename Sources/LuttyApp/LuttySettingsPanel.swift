@@ -56,8 +56,9 @@ struct LuttySettingsPanel: View {
     @ObservedObject var placeNames: PlaceNameStore
     /// False in capture sessions, which never list models from the network.
     var loadsModels = true
-    /// The workspace's layout (`Workspace.layout`): the person's saved layout, or a capture's own copy.
-    var layoutPreferences: Binding<LayoutPreferences>
+    /// The workspace's layout (`Workspace.layout`): the person's saved layout, or a capture's own copy. Rows read it
+    /// live and change it through the shared layout operations (`Workspace.layoutAdapter`).
+    let layout: LayoutPreferenceAdapter
     @ObservedObject private var settings = LuttySettings.shared
     /// The inspector's section tracker, told which subsection the masthead chevron acts on (plan 57).
     @Environment(\.luttySectionTracker) private var sectionTracker
@@ -498,28 +499,29 @@ struct LuttySettingsPanel: View {
     /// commands. A setting, not an edit, so changes are not undoable and Automation does not record them.
     private var layoutControls: some View {
         VStack(alignment: .leading, spacing: 12) {
-            LuttyPicker("Media selector", selection: layoutPreferences.selector,
+            let preferences = layout.value
+            LuttyPicker("Media selector", selection: layout.binding({ $0.selector }, { $0.setSelector($1) }),
                         choices: SelectorSize.allCases.map { .init($0, MediaSelector.title($0)) })
-            if layoutPreferences.wrappedValue.selector == .grid {
-                LuttySlider(title: "Grid share", value: layoutPreferences.gridFraction,
-                            range: LayoutPreferences.gridFractionRange, step: 0.05,
-                            readout: layoutPreferences.wrappedValue.gridFraction
+            if preferences.selector == .grid {
+                LuttySlider(title: "Grid share", value: layout.binding({ $0.gridFraction }, { $0.setGridFraction($1) }),
+                            range: LayoutPreferences.gridFractionRange, step: LayoutPreferences.gridFractionStep,
+                            readout: preferences.gridFraction
                                 .formatted(.percent.precision(.fractionLength(0))),
                             resetTo: LayoutPreferences.defaultGridFraction)
-                Text("The grid takes " + layoutPreferences.wrappedValue.gridFraction.formatted(.percent.precision(.fractionLength(0)))
+                Text("The grid takes " + preferences.gridFraction.formatted(.percent.precision(.fractionLength(0)))
                      + " of the column. The preview keeps at least 120 points.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Toggle("Timeline Lanes", isOn: layoutPreferences.lanes)
-            Toggle("Inspector", isOn: layoutPreferences.inspector)
+            Toggle("Timeline Lanes", isOn: layout.binding({ $0.isShown(.lanes) }, { $0.setShown($1, .lanes) }))
+            Toggle("Inspector", isOn: layout.binding({ $0.isShown(.inspector) }, { $0.setShown($1, .inspector) }))
             Text("Hiding the inspector hides these settings too. Bring it back with Expand Preview below the "
                  + "preview, View ▸ Show Inspector or \(shortcutHint(.toggleInspector)).")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            LuttyPicker("Preview", selection: layoutPreferences.arrangement,
+            LuttyPicker("Preview", selection: layout.binding({ $0.arrangement }, { $0.setArrangement($1) }),
                         choices: [.init(.single, "Single"), .init(.multi, "Multi")])
-            LuttyPicker("Cells per page", selection: layoutPreferences.multiPerPage,
+            LuttyPicker("Cells per page", selection: layout.binding({ $0.multiPerPage }, { $0.setMultiPerPage($1) }),
                         choices: LayoutPreferences.multiPerPageChoices.map { .init($0, "\($0)") })
             ForEach(PreviewOverlay.allCases, id: \.self) { overlay in
                 overlayRow(overlay)
@@ -527,25 +529,24 @@ struct LuttySettingsPanel: View {
             LuttyIconButton(title: "Reset Layout", systemImage: "arrow.counterclockwise",
                             detail: "Restore the default selector, lanes, inspector, preview and overlays.",
                             showsTitle: true) {
-                layoutPreferences.wrappedValue = .defaults
+                layout.change { $0.reset() }
             }
         }
     }
 
     private func overlayRow(_ overlay: PreviewOverlay) -> some View {
-        let placement = Binding {
-            layoutPreferences.wrappedValue.placement(for: overlay)
-        } set: { layoutPreferences.wrappedValue.setPlacement($0, for: overlay) }
+        let anchor = layout.binding({ $0.placement(for: overlay).anchor }, { $0.moveOverlay(overlay, to: $1) })
+        let hidden = layout.binding({ $0.placement(for: overlay).hidden }, { $0.setOverlayHidden($1, for: overlay) })
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("\(overlay.title) overlay").font(LuttyTheme.bodyFont.weight(.medium))
                 Spacer(minLength: 4)
-                LuttyPicker("\(overlay.title) overlay position", selection: placement.anchor,
+                LuttyPicker("\(overlay.title) overlay position", selection: anchor,
                             choices: OverlayAnchor.allCases.map { .init($0, $0.title) }, showsTitle: false)
                 .fixedSize()
             }
             .optionTooltip("\(overlay.title) Overlay", detail: overlay.detail)
-            Toggle("Hidden", isOn: placement.hidden)
+            Toggle("Hidden", isOn: hidden)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.settings.overlay.\(overlay.rawValue)")

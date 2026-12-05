@@ -544,7 +544,7 @@ extension Workspace {
         }
         LuttySectionRegistry.open(section)
         // The owner's control is in the inspector, so a hidden inspector is shown, as a palette jump does.
-        if !layout.inspector { layout.inspector = true }
+        showLayoutRegion(.inspector)
         page = step.barPage
         if step == .frame, page == .picture, !cropEditing { beginCrop() }
     }

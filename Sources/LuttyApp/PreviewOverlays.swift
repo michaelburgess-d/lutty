@@ -104,15 +104,6 @@ extension PreviewOverlay {
     }
 }
 
-extension Workspace {
-    /// Changes one overlay's placement in the layout preferences.
-    func updateOverlay(_ overlay: PreviewOverlay, _ modify: (inout PreviewOverlayPlacement) -> Void) {
-        var placement = layout.placement(for: overlay)
-        modify(&placement)
-        layout.setPlacement(placement, for: overlay)
-    }
-}
-
 /// One overlay, with its right-click menu: Move To, Hide and Reset Position.
 private struct PreviewOverlayFrame<Content: View>: View {
     let overlay: PreviewOverlay
@@ -126,23 +117,21 @@ private struct PreviewOverlayFrame<Content: View>: View {
                 Menu("Move \(overlay.title) To") {
                     ForEach(OverlayAnchor.allCases, id: \.self) { anchor in
                         Button {
-                            workspace.updateOverlay(overlay) { $0.anchor = anchor }
+                            workspace.moveOverlay(overlay, to: anchor)
                         } label: {
                             if anchor == placement.anchor { Label(anchor.title, systemImage: "checkmark") }
                             else { Text(anchor.title) }
                         }
                     }
                 }
-                Button("Hide \(overlay.title)") { workspace.updateOverlay(overlay) { $0.hidden = true } }
-                Button("Reset Position") {
-                    workspace.updateOverlay(overlay) { $0.anchor = overlay.defaultPlacement.anchor }
-                }
+                Button("Hide \(overlay.title)") { workspace.setOverlayHidden(true, for: overlay) }
+                Button("Reset Position") { workspace.resetOverlayPosition(overlay) }
                 .disabled(placement.anchor == overlay.defaultPlacement.anchor)
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("\(overlay.title) overlay")
             .accessibilityValue(placement.anchor.title)
-            .accessibilityAction(named: "Hide") { workspace.updateOverlay(overlay) { $0.hidden = true } }
+            .accessibilityAction(named: "Hide") { workspace.setOverlayHidden(true, for: overlay) }
             .accessibilityIdentifier("lutty.stage.overlay.\(overlay.rawValue)")
     }
 }
@@ -234,7 +223,7 @@ struct PreviewControls: View {
                                systemImage: multi ? "square.grid.2x2" : "rectangle",
                                detail: multi ? multiDetail : "Show only the current file.",
                                active: selected) {
-                    workspace.layout.arrangement = choice
+                    workspace.setPreviewArrangement(choice)
                 }
                 .opacity(waiting ? 0.6 : 1)
                 .accessibilityValue(waiting ? reason : "")
@@ -255,7 +244,7 @@ struct PreviewControls: View {
                                   : "Hide the inspector so the preview takes its width. The rail stays. Click again "
                                   + "to show the inspector.",
                               shortcut: .toggleInspector, active: expanded) {
-            workspace.layout.inspector.toggle()
+            workspace.toggleLayoutRegion(.inspector)
         }
         .accessibilityValue(expanded ? "Expanded" : "Not expanded")
         .accessibilityIdentifier("lutty.stage.expandPreview")
@@ -409,10 +398,10 @@ struct LayoutCommands: View {
 
     var body: some View {
         let layout = workspace.layout
-        Button(layout.inspector ? "Hide Inspector" : "Show Inspector") { workspace.layout.inspector.toggle() }
-        Button(layout.lanes ? "Hide Timeline Lanes" : "Show Timeline Lanes") { workspace.layout.lanes.toggle() }
+        Button(layout.inspector ? "Hide Inspector" : "Show Inspector") { workspace.toggleLayoutRegion(.inspector) }
+        Button(layout.lanes ? "Hide Timeline Lanes" : "Show Timeline Lanes") { workspace.toggleLayoutRegion(.lanes) }
         Picker("Preview", selection: Binding(
-            get: { workspace.layout.arrangement }, set: { workspace.layout.arrangement = $0 }
+            get: { workspace.layout.arrangement }, set: { workspace.setPreviewArrangement($0) }
         )) {
             Text("Single").tag(PreviewArrangement.single)
             Text("Multi").tag(PreviewArrangement.multi)
@@ -421,16 +410,12 @@ struct LayoutCommands: View {
             ForEach(PreviewOverlay.allCases, id: \.self) { overlay in
                 Toggle("Show \(overlay.title)", isOn: Binding(
                     get: { !workspace.layout.placement(for: overlay).hidden },
-                    set: { shown in workspace.updateOverlay(overlay) { $0.hidden = !shown } }
+                    set: { shown in workspace.setOverlayHidden(!shown, for: overlay) }
                 ))
             }
             Divider()
-            Button("Reset Overlay Positions") {
-                for overlay in PreviewOverlay.allCases {
-                    workspace.updateOverlay(overlay) { $0.anchor = overlay.defaultPlacement.anchor }
-                }
-            }
+            Button("Reset Overlay Positions", action: workspace.resetOverlayPositions)
         }
-        Button("Reset Layout") { workspace.layout = .defaults }
+        Button("Reset Layout", action: workspace.resetLayout)
     }
 }

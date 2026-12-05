@@ -218,7 +218,7 @@ struct TutorialCoach: View {
             // The result is in Help's Feedback section, in the inspector, so a hidden inspector shows.
             guard id != nil else { return }
             workspace.page = .help
-            if !workspace.layout.inspector { workspace.layout.inspector = true }
+            workspace.showLayoutRegion(.inspector)
         }
     }
 
