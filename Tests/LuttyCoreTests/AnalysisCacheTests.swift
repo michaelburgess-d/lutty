@@ -194,7 +194,7 @@ struct AnalysisCacheTests {
         let cache = AnalysisCache(directory: newer.directory)
         let key = try makeKey(newer.fingerprint())
         try cache.put(Data([1]), for: key)
-        try runSQL("PRAGMA user_version = 2", at: newer.database)
+        try runSQL("PRAGMA user_version = 3", at: newer.database)
         let original = try Data(contentsOf: newer.database)
         #expect(throws: (any Error).self) { try cache.clear() }
         #expect(throws: (any Error).self) { try cache.put(Data([2]), for: key) }

@@ -441,7 +441,7 @@ Logged:
 - Export failure: preset id, OSStatus, whether the partial file was removed.
 - Cache eviction when the cap is hit, as a count, not a path list.
 
-A "Copy Debug Info" item in the menu copies the last 200 log lines and the app version. There is no crash uploader. `ModelStore` sanitizes error paths through `LuttyLog.redactedPath(_:)`, checks volume boundaries via `VolumeSpace.availableBytes(for:)`, flushes installs with `F_FULLFSYNC` + directory sync, isolates concurrent downloads/repairs with generation-suffixed directories and an off-actor `FileLockPool`, and enforces `Accept-Encoding: identity` on byte-verified requests.
+A "Copy Debug Info" item in the menu copies the last 200 log lines and the app version. There is no crash uploader. `ModelStore` sanitizes error paths through `LuttyLog.redactedPath(_:)`, checks volume boundaries via `VolumeSpace.availableBytes(for:)`, flushes installs with `F_FULLFSYNC` + directory sync, isolates concurrent downloads/repairs with generation-suffixed directories and an off-actor `FileLockPool`, and enforces `Accept-Encoding: identity` on byte-verified requests. `ModelRuntime`, `AnalysisScheduler`, and `AnalysisCache` v2 `AnalysisArtifactStore` provide RAM-tier Core ML lease/fallback management, priority/thermal/LPM-aware job scheduling, and `> 64 KiB` content-addressed `0o600` blobs (up to `512 MiB`) protected by cross-process `flock` `ArtifactLease`s.
 
 **Shared coordinate contracts:** `FrameTransformStack` (`source <-> stabilised <-> geometry canvas <-> cropped output <-> viewport`) and `TimelineTimeMap` (`edited CMTime <-> source CMTime`) are the shared `LuttyCore` spatial and temporal coordinate contracts.
 
