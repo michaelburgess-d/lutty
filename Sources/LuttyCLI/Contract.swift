@@ -332,12 +332,14 @@ enum CLIError: Error {
     case usage(String)
     case pending(String)
     case failed(String, String)
+    case partialFailure(String, String, Data)
 
     var details: (String, String, Int32) {
         switch self {
         case .usage(let message): ("E_USAGE", message, 2)
         case .pending(let feature): ("E_NOT_IMPLEMENTED", feature, 3)
         case .failed(let code, let message): (code, message, 1)
+        case .partialFailure(let code, let message, _): (code, message, 1)
         }
     }
 }

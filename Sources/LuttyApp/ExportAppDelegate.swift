@@ -55,7 +55,8 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
             return .terminateLater
         }
         guard workspace.hasPendingExports else {
-            guard workspace.hasDirtyLibrary else { return .terminateNow }
+            let hasActiveModels = workspace.modelsLoaded && workspace.models.hasActiveDownloads
+            guard workspace.hasDirtyLibrary || hasActiveModels else { return .terminateNow }
             deciding = true
             Task { @MainActor in
                 await finishQuit(sender, workspace: workspace)
@@ -99,6 +100,9 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func finishQuit(_ sender: NSApplication, workspace: Workspace) async {
+        if workspace.modelsLoaded && workspace.models.hasActiveDownloads {
+            await workspace.models.cancelAllAndWait(timeout: .seconds(2))
+        }
         while workspace.hasDirtyLibrary {
             guard await workspace.flushLibrary() else {
                 deciding = false

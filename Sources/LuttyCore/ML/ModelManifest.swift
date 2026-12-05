@@ -78,7 +78,7 @@ package struct ModelDescriptor: Sendable {
             components: [Component],
             license: License,
             minMacOS: String = "14.0",
-            requiresAppleSilicon: Bool = false,
+            requiresAppleSilicon: Bool = true,
             weightClass: WeightClass
         ) {
             self.version = version
@@ -259,7 +259,7 @@ package enum ModelManifest {
                     noticeID: "sam2.1-small"
                 ),
                 minMacOS: "14.0",
-                requiresAppleSilicon: false,
+                requiresAppleSilicon: true,
                 weightClass: .heavy
             ))
         ),
@@ -309,8 +309,8 @@ package enum ModelManifest {
                     noticeID: "depth-anything-v2-small"
                 ),
                 minMacOS: "14.0",
-                requiresAppleSilicon: false,
-                weightClass: .light
+                requiresAppleSilicon: true,
+                weightClass: .heavy
             ))
         ),
     ]

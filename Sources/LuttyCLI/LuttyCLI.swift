@@ -65,9 +65,17 @@ struct LuttyCLI {
             }
             throw CLIError.usage("Unknown command. Run lutty-cli help.")
         } catch {
-            let details = (error as? CLIError ?? .failed("E_OPERATION", error.localizedDescription)).details
+            let cliError = error as? CLIError ?? .failed("E_OPERATION", error.localizedDescription)
+            let details = cliError.details
             if human {
                 FileHandle.standardError.write(Data("lutty-cli: \(details.1)\n".utf8))
+            } else if case .partialFailure(let code, let message, let resultData) = cliError,
+                      let resultObject = try? JSONSerialization.jsonObject(with: resultData) {
+                try? emit([
+                    "ok": false,
+                    "error": ["code": code, "message": message],
+                    "result": resultObject,
+                ])
             } else {
                 try? emit(["ok": false, "error": ["code": details.0, "message": details.1]])
             }

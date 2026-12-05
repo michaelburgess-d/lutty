@@ -4,6 +4,7 @@ import Foundation
 extension Workspace {
     /// Builds `models`: the controller shares the Jobs tray and opens Settings › Models through the workspace.
     func makeModelStoreController() -> ModelStoreController {
+        markModelsLoaded()
         let controller = ModelStoreController(jobs: jobs)
         controller.openSettings = { [weak self] in self?.page = .settings }
         return controller

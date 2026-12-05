@@ -69,6 +69,10 @@ final class Workspace: ObservableObject {
     lazy var generation = GenerationWorkspace(jobMonitor: jobs)
     /// On-device model downloads and status for Settings › Models and the inline prompts (WorkspaceModels.swift).
     lazy var models = makeModelStoreController()
+    /// Set once `models` exists, so quitting can cancel active downloads without creating the controller.
+    private(set) var modelsLoaded = false
+
+    func markModelsLoaded() { modelsLoaded = true }
     let automation = AutomationWorkspace()
     let photos = PhotosWorkspace()
     private(set) lazy var unify: UnifyWorkspace = {
