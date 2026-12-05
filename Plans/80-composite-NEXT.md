@@ -2,6 +2,8 @@
 
 **Composite** is a subtab of the [Record](82-record.md) tab, beside Capture and [Stream](83-stream-NEXT.md). It builds one video from several sources recorded together: a face-to-camera video, a desktop recording, slides or demo videos, a background, and one or more audio tracks. You choose a layout template, Lutty places the sources, and you switch layouts and focus along the timeline. Title cards are templated and filled in when inserted.
 
+**Status (5 Dec 2026):** **Stage 0** (Route A live preview spike) and **Stage 1 (Manual Composite)** are built and verified headlessly on `ws2/d-composite-stream` (`CompositeProject`, `CompositeProject+Session` Capture handover, pure `CompositePlanner`, `CompositeRenderer`, `CompositeRender` on Wave 1E `LuttyCompositionCore`, Route A live preview in `Record › Composite`, scoped `1`–`9` / `n` / `b` / `Tab`-while-playing vision-mixer keys, `HistoryDocument.composite` undo/redo, Automation v12 `composite` steps, full `lutty-cli composite ...` suite & parity, and `64×36` media parity tests). Next: **Plan 81** (`Composite › Regions` from a single pre-composited recording) and Stage 2+ automation helpers.
+
 This plan covers several separate sources ("multi-source"). [Plan 81](81-composite-single-recording-NEXT.md) covers one pre-composited recording, such as a meeting export, treated as if it were several sources. [Plan 82](82-record.md) defines the Record tab and its Capture subtab, which creates the sources; a session recorded there opens here with roles, sync and scenes already set, so the sync and role guessing below are only needed for files made elsewhere.
 
 ## Scope guard
