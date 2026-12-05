@@ -207,7 +207,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to see Match to… beside Auto."),
         .init(.init(.openMatchPicker), on: "looks", "Open Match to…", "Under Style Controls, click Match to… (or press ⌥M) to choose a reference frame."),
-        .init(.init(.selectMatchReference), on: "looks", samples: ["Sony-RX100V-Flower"], "Choose the reference", "Under From Library, click Sony-RX100V-Flower. The clip is matched to it and the viewer shows them side by side."),
+        .init(.init(.selectMatchReference), on: "looks", samples: ["Sony-RX100V-Flower"], "Choose the reference", "Under From Library, click Sony RX100 V · RAW. The clip is matched to it and the viewer shows them side by side."),
         .init(.init(.adjustMatchStrength), on: "looks", "Ease the match", "In the Shot Match card under Style Layers, drag Strength to blend the correction. Undo restores the previous value.")
     ]
 

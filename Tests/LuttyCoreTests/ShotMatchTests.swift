@@ -1160,6 +1160,59 @@ struct ShotMatchTests {
         }
     }
 
+    @Test func selfMatchStripsOwnShotMatchAndRepresentativeVideoPreviewAvoidsFrameZero() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-shotmatch-self-rep-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+
+        // 1. Self-match in `.graded` mode strips the target's own shotMatch so recompute does not compound
+        //    and stale checks using the stripped reference grade match the recorded hash.
+        let clipURL = dir.appending(path: "self.mov")
+        try await writeTestVideo(
+            to: clipURL,
+            width: 64,
+            height: 36,
+            frameRate: .rate30,
+            frameCount: 15,
+            colorForPixel: { frameIndex, _, _ in
+                // Frame 0 is black fade-in; interior frames are bright mid-grey.
+                frameIndex == 0 ? (0, 0, 0) : (150, 140, 130)
+            }
+        )
+        var graded = Grade()
+        graded.autoMode = .off
+        graded.picture.warmth = 0.25
+        let first = try await matcher.match(
+            target: ShotMatchInput(url: clipURL, grade: graded),
+            reference: ShotMatchInput(url: clipURL, grade: graded, frameTime: 0.25),
+            referenceMode: .graded,
+            options: ShotMatchOptions(skinAware: false)
+        )
+        var afterApply = graded
+        afterApply.shotMatch = ShotMatchLayer(
+            reference: first.reference,
+            parameters: ShotMatchParameters(exposureEV: 1.4, warmth: -0.6),
+            options: ShotMatchOptions(skinAware: false)
+        )
+        let recomputed = try await matcher.match(
+            target: ShotMatchInput(url: clipURL, grade: afterApply),
+            reference: ShotMatchInput(url: clipURL, grade: afterApply, frameTime: 0.25),
+            referenceMode: .graded,
+            options: ShotMatchOptions(skinAware: false)
+        )
+        #expect(recomputed.reference.referenceGradeHash == first.reference.referenceGradeHash)
+        #expect(abs(recomputed.parameters.exposureEV - first.parameters.exposureEV) < 0.05)
+
+        // 2. Representative video preview timestamps start at an interior frame rather than frame 0.
+        let sampleTimes = try await ShotMatcher.representativeVideoSampleTimes(url: clipURL, grade: graded)
+        let firstTime = try #require(sampleTimes.first)
+        #expect(firstTime > 0.1 && firstTime < 0.45, "Expected interior preview timestamp, got \(firstTime)")
+    }
+
     // MARK: - Synthetic Image & Metric Helpers
 
     /// Generates a rich multi-patch + gradient synthetic test image with neutrals, midtones, shadows, highlights, and vivid colours.

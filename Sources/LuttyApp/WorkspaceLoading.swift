@@ -626,6 +626,7 @@ extension Workspace {
             // The viewer keys renders by look identity, so a new frame revision makes it draw the new tables.
             frameRevision += 1
             if unifyLoaded, page == .unify { unify.gradesChanged() }
+            refreshActiveShotMatchStale()
         }
         if let failure = failures.first {
             status = failure

@@ -883,7 +883,10 @@ final class Workspace: ObservableObject {
     }
     @Published var pictureEditScope = PictureEditScope.clip {
         didSet {
-            if oldValue != pictureEditScope { endShotPictureGesture() }
+            if oldValue != pictureEditScope {
+                endShotPictureGesture()
+                syncMatchReferenceSession()
+            }
         }
     }
     var shotPictureGestureSectionID: UUID?
@@ -895,6 +898,8 @@ final class Workspace: ObservableObject {
     // MARK: Shot Match (WorkspaceShotMatch.swift)
     @Published var shotMatchState = ShotMatchWorkspaceState()
     @Published var matchReferenceSession: MatchReferenceSession?
+    @Published var isActiveShotMatchStale = false
+    var matchWipeHandleFocused = false
     let shotMatchRuntime = ShotMatchRuntime()
 
     func refreshTimelineSegments() {
@@ -949,6 +954,7 @@ final class Workspace: ObservableObject {
             } else if oldValue.shotGrades != grade.shotGrades {
                 shotPictureGradesChanged()
             }
+            shotMatchGradeDidChange(from: oldValue, to: grade)
             if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
                 selectRetouchSpot(selectedRetouchSpot)
             }

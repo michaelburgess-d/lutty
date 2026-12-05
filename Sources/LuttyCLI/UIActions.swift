@@ -293,6 +293,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .resetEdits:
             previewLook = nil
             discardCropDraft()
+            matchReferenceFile = nil
             try edits.reset(in: state)
         case .deleteOverlay(let index):
             try edits.deleteOverlay(index: index, in: state)
@@ -383,9 +384,19 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             return
         }
         guard event.modal != true, event.composingText != true else { return }
-        if event.chords.contains(ShortcutChord("escape")), state.view.previewMode == .fullscreen {
-            state.view.setFullscreen(false)
-            return
+        if event.chords.contains(ShortcutChord("escape")) {
+            if state.view.previewMode == .fullscreen {
+                state.view.setFullscreen(false)
+                return
+            }
+            if event.editingText != true,
+               cropDraft == nil,
+               state.view.page != "export", state.view.page != "text",
+               multiPreview == nil,
+               matchReferenceFile != nil, matchReferenceFile == state.current {
+                matchReferenceFile = nil
+                return
+            }
         }
         if let file = event.file, event.editingText != true {
             let path = WorkspaceState.path(file)
@@ -398,6 +409,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 if action == .enhance, enhanceUnavailableReason != nil { return false }
                 if action == .detectShots, shotDetectionUnavailableReason != nil { return false }
                 if [.markPick, .markReject, .clearMark].contains(action), markUnavailableReason != nil { return false }
+                if action == .matchToReference, state.current == nil { return false }
+                if action == .toggleMatchReference,
+                   !(matchReferenceFile == state.current || currentHasShotMatch) { return false }
                 return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
             }
         }.first
@@ -528,7 +542,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .redo:
             if state.view.page == "unify" { reel.redo() } else { try edits.apply(.redo, scope: nil, through: nil, in: state) }
         case .resetEdits:
-            if state.current != nil { try edits.reset(in: state) }
+            if state.current != nil {
+                matchReferenceFile = nil
+                try edits.reset(in: state)
+            }
         // The selector's size is a layout preference, as `set-selector` and the app's View menu set it.
         case .cycleMediaSelector:
             state.view.updateLayout { $0.cycleSelector() }
@@ -608,6 +625,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private mutating func openMatchPicker() throws {
         guard let file = state.current else { throw CLIError.usage("Select media before opening the Match picker.") }
         state.view.navigate(to: "looks")
+        if !state.view.layoutPreferences.inspector {
+            state.view.updateLayout { $0.inspector = true }
+        }
         state.transport.playing = false
         compare = nil
         previewLook = nil

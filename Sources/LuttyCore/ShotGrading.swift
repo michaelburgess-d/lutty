@@ -585,7 +585,7 @@ public extension Grade {
         shotGrades.resetAll()
     }
 
-    internal func matchesCommittedFieldsExceptShotMatchAndShotGrades(_ other: Grade) -> Bool {
+    package func matchesCommittedFieldsExceptShotMatchAndShotGrades(_ other: Grade) -> Bool {
         input == other.input &&
             rendering == other.rendering &&
             technicalLook?.id == other.technicalLook?.id &&

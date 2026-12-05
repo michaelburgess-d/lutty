@@ -62,6 +62,7 @@ extension Workspace {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.snappedShotSegmentsState.notifyScheduled = false
+                self.syncMatchReferenceSession()
                 self.objectWillChange.send()
             }
         }
@@ -375,6 +376,7 @@ extension Workspace {
         let target = max(.zero, shot.startTime)
         playhead = min(duration, max(0, target.seconds))
         queueSeek(to: target, precise: true)
+        syncMatchReferenceSession()
     }
 
     // MARK: - Lifecycle hooks

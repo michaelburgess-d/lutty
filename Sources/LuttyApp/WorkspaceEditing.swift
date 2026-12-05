@@ -70,6 +70,7 @@ extension Workspace {
         selectedTimelineSegment = nil
         styleBrush.enabled = false
         edit("Reset Edits", scope: .media, grade: reset, resetCuts: true)
+        syncMatchReferenceSession()
         if wasEditedTimeline, isVideo { reloadTimeline(source, at: originalTime) }
         if wasCropping { beginCrop() }
     }
@@ -178,6 +179,7 @@ extension Workspace {
             select(target)
         }
         scheduleLibraryWrite()
+        refreshActiveShotMatchStale()
         status = direction == .undo ? "Edit undone." : "Edit redone."
     }
 
@@ -188,6 +190,7 @@ extension Workspace {
         }
         if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) { selectedTextOverlay = nil }
         if !timelineSegments.contains(where: { $0.id == selectedTimelineSegment }) { selectedTimelineSegment = nil }
+        syncMatchReferenceSession()
     }
 
     /// Records `changes` as one undo step and writes `grades`. With `recordAutomation` false, a workflow recording
@@ -217,6 +220,7 @@ extension Workspace {
         }
         for (url, value) in moments { saveMoments(value, for: url) }
         scheduleLibraryWrite()
+        refreshActiveShotMatchStale()
     }
 
     func commitMoments(_ moments: ClipMoments, for file: URL, label: String) {

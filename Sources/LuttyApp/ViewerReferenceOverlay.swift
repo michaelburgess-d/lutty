@@ -17,9 +17,10 @@ struct ViewerReferenceCompare: Equatable, @unchecked Sendable {
 
     let image: CIImage
     let layout: Layout
+    let referenceIsHDR: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.image === rhs.image && lhs.layout == rhs.layout
+        lhs.image === rhs.image && lhs.layout == rhs.layout && lhs.referenceIsHDR == rhs.referenceIsHDR
     }
 
     /// Composites the live frame and the reference into the viewer's bounds (y up, drawable pixels).
@@ -27,8 +28,31 @@ struct ViewerReferenceCompare: Equatable, @unchecked Sendable {
     /// fitted like the live picture, left of the handle.
     static func image(frame: ViewerRenderFrame, compare: ViewerReferenceCompare?, engine: GradeEngine) -> CIImage {
         guard let compare, frame.exportPlan == nil else { return frame.image(using: engine) }
+        return composite(frame: frame, compare: compare, engine: engine, extendedLinear: nil)
+    }
+
+    /// Composites the live frame, reference, and divider in extended linear light for an EDR surface, applying
+    /// `HDRTransform.extendedLinear` per side so an SDR reference and the divider never get the HDR inverse shoulder.
+    static func extendedLinearImage(
+        frame: ViewerRenderFrame,
+        compare: ViewerReferenceCompare,
+        liveIsHDR: Bool,
+        engine: GradeEngine
+    ) -> CIImage {
+        composite(frame: frame, compare: compare, engine: engine, extendedLinear: liveIsHDR)
+    }
+
+    private static func composite(
+        frame: ViewerRenderFrame,
+        compare: ViewerReferenceCompare,
+        engine: GradeEngine,
+        extendedLinear liveIsHDR: Bool?
+    ) -> CIImage {
         let bounds = frame.bounds
         let divider = CIColor(red: 0.85, green: 0.86, blue: 0.88)
+        func convert(_ image: CIImage, isHDR: Bool) -> CIImage {
+            liveIsHDR != nil ? HDRTransform.extendedLinear(image, sourceIsHDR: isHDR) : image
+        }
         switch compare.layout {
         case .sideBySide:
             let half = (bounds.width / 2).rounded(.down)
@@ -39,18 +63,31 @@ struct ViewerReferenceCompare: Equatable, @unchecked Sendable {
                                               exportPlan: nil, showFullCanvas: frame.showFullCanvas,
                                               sourceScale: frame.sourceScale, pictureAnchor: .center,
                                               pictureOwner: frame.pictureOwner)
-            let live = liveFrame.image(using: engine).transformed(by: CGAffineTransform(translationX: half, y: 0))
-            let reference = engine.viewport(compare.image, size: CGSize(width: half, height: bounds.height),
-                                            zoom: frame.zoom, pan: frame.pan, anchor: .center)
-            let line = CIImage(color: divider).cropped(to: CGRect(x: half - 1, y: 0, width: 2, height: bounds.height))
+            let live = convert(liveFrame.image(using: engine), isHDR: liveIsHDR ?? false)
+                .transformed(by: CGAffineTransform(translationX: half, y: 0))
+            let reference = convert(
+                engine.viewport(compare.image, size: CGSize(width: half, height: bounds.height),
+                                zoom: frame.zoom, pan: frame.pan, anchor: .center),
+                isHDR: compare.referenceIsHDR
+            )
+            let line = convert(
+                CIImage(color: divider).cropped(to: CGRect(x: half - 1, y: 0, width: 2, height: bounds.height)),
+                isHDR: false
+            )
             return line.composited(over: live.composited(over: reference)).cropped(to: bounds)
         case .wipe(let position):
-            let live = frame.image(using: engine)
+            let live = convert(frame.image(using: engine), isHDR: liveIsHDR ?? false)
             let x = (bounds.width * min(1, max(0, position))).rounded()
-            let reference = engine.viewport(compare.image, size: bounds.size, zoom: frame.zoom, pan: frame.pan,
-                                            anchor: frame.pictureAnchor)
-                .cropped(to: CGRect(x: 0, y: 0, width: x, height: bounds.height))
-            let line = CIImage(color: divider).cropped(to: CGRect(x: x - 1, y: 0, width: 2, height: bounds.height))
+            let reference = convert(
+                engine.viewport(compare.image, size: bounds.size, zoom: frame.zoom, pan: frame.pan,
+                                anchor: frame.pictureAnchor)
+                    .cropped(to: CGRect(x: 0, y: 0, width: x, height: bounds.height)),
+                isHDR: compare.referenceIsHDR
+            )
+            let line = convert(
+                CIImage(color: divider).cropped(to: CGRect(x: x - 1, y: 0, width: 2, height: bounds.height)),
+                isHDR: false
+            )
             return line.composited(over: reference.composited(over: live)).cropped(to: bounds)
         }
     }
@@ -66,8 +103,10 @@ extension Workspace {
         }
         switch session.compareMode {
         case .off: return nil
-        case .sideBySide: return ViewerReferenceCompare(image: image, layout: .sideBySide)
-        case .wipe(let position): return ViewerReferenceCompare(image: image, layout: .wipe(position))
+        case .sideBySide:
+            return ViewerReferenceCompare(image: image, layout: .sideBySide, referenceIsHDR: session.referenceIsHDR)
+        case .wipe(let position):
+            return ViewerReferenceCompare(image: image, layout: .wipe(position), referenceIsHDR: session.referenceIsHDR)
         }
     }
 
@@ -85,6 +124,11 @@ struct ViewerReferenceOverlay: View {
     private static let space = "lutty.matchReferenceCompare"
     @AccessibilityFocusState private var handleFocused: Bool
     @FocusState private var handleKeyboardFocus: Bool
+    @StateObject private var hoverState = HoverState()
+
+    @MainActor private final class HoverState: ObservableObject {
+        var resizeCursorShown = false
+    }
 
     var body: some View {
         if let session = workspace.matchReferenceSession, session.isComparingReference,
@@ -100,6 +144,7 @@ struct ViewerReferenceOverlay: View {
                     }
                     header(session)
                         .padding(.top, 8)
+                        .padding(.horizontal, 12)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
                 .coordinateSpace(name: Self.space)
@@ -120,13 +165,14 @@ struct ViewerReferenceOverlay: View {
                     Text("Source").tag(ShotMatchReference.Mode.source)
                 }
                 .pickerStyle(.inline)
+                .disabled(workspace.shotMatchState.isRunning)
             } label: {
                 Text("Ref: \(session.displayName) (\(ShotMatchFormat.modeTitle(session.referenceMode)))")
                     .lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: 260)
             }
             .menuStyle(.button)
-            .fixedSize()
+            .frame(maxWidth: 220)
+            .layoutPriority(-1)
             .accessibilityLabel("Match Reference Grade Mode")
             .accessibilityValue("\(session.displayName), \(ShotMatchFormat.modeTitle(session.referenceMode))")
             .help("Match to the reference's graded look or its ungraded camera image. Changing it recomputes the match.")
@@ -134,8 +180,12 @@ struct ViewerReferenceOverlay: View {
             Picker("Layout", selection: Binding(get: { isWipe(session) ? 1 : 0 }, set: { choice in
                 workspace.setMatchReferenceCompareMode(choice == 1 ? .wipe(wipePosition(session) ?? 0.5) : .sideBySide)
             })) {
-                Label("Side-by-Side", systemImage: "rectangle.split.2x1").tag(0)
-                Label("Wipe", systemImage: "rectangle.lefthalf.inset.filled").tag(1)
+                Image(systemName: "rectangle.split.2x1")
+                    .accessibilityLabel("Side-by-Side")
+                    .tag(0)
+                Image(systemName: "rectangle.lefthalf.inset.filled")
+                    .accessibilityLabel("Wipe")
+                    .tag(1)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -145,6 +195,7 @@ struct ViewerReferenceOverlay: View {
                 + "draggable split.")
 
             Button("Done") { workspace.endMatchReferenceComparison() }
+                .fixedSize()
                 .help("Return to the single picture. The Match Layer stays. (⎋)")
                 .accessibilityHint("Ends the comparison. The Match Layer stays active.")
         }
@@ -166,18 +217,44 @@ struct ViewerReferenceOverlay: View {
 
     private func badges(_ session: MatchReferenceSession, size: CGSize) -> some View {
         let liveSummary = currentSummary
-        return ZStack {
+        let inset: CGFloat = 12
+        return Group {
             switch session.compareMode {
             case .sideBySide:
-                badge("Reference", detail: session.frameTime.map { "Frozen at \(ShotMatchFormat.time($0))" })
-                    .position(x: size.width * 0.25, y: size.height - 26)
-                badge("Current (Live)", detail: liveSummary)
-                    .position(x: size.width * 0.75, y: size.height - 26)
+                let half = size.width * 0.5
+                if half >= 110 {
+                    HStack(spacing: 0) {
+                        badge("Reference", detail: half >= 170 ? session.frameTime.map { "Frozen at \(ShotMatchFormat.time($0))" } : nil)
+                            .frame(maxWidth: max(0, half - inset * 2))
+                            .frame(width: half, alignment: .bottom)
+                        badge("Current (Live)", detail: half >= 190 ? liveSummary : nil)
+                            .frame(maxWidth: max(0, half - inset * 2))
+                            .frame(width: half, alignment: .bottom)
+                    }
+                    .padding(.bottom, inset)
+                    .frame(width: size.width, height: size.height, alignment: .bottom)
+                }
             case .wipe(let position):
-                badge("Reference", detail: nil)
-                    .position(x: max(60, size.width * position - 60), y: size.height - 26)
-                badge("Current", detail: liveSummary)
-                    .position(x: min(size.width - 70, size.width * position + 70), y: size.height - 26)
+                let clamped = min(1, max(0, position))
+                let splitX = size.width * clamped
+                let rightWidth = size.width - splitX
+                ZStack {
+                    if splitX >= 110 {
+                        badge("Reference", detail: nil)
+                            .frame(maxWidth: max(0, splitX - inset * 2))
+                            .padding(.leading, inset)
+                            .padding(.bottom, inset)
+                            .frame(width: size.width, height: size.height, alignment: .bottomLeading)
+                    }
+                    if rightWidth >= 110 {
+                        badge("Current", detail: rightWidth >= 200 ? liveSummary : nil)
+                            .frame(maxWidth: max(0, rightWidth - inset * 2))
+                            .padding(.trailing, inset)
+                            .padding(.bottom, inset)
+                            .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
+                    }
+                }
+                .frame(width: size.width, height: size.height)
             case .off:
                 EmptyView()
             }
@@ -193,13 +270,12 @@ struct ViewerReferenceOverlay: View {
 
     private func badge(_ title: String, detail: String?) -> some View {
         VStack(spacing: 1) {
-            Text(title).font(LuttyTheme.secondaryFont.weight(.semibold))
-            if let detail { Text(detail).font(.system(size: 11)) }
+            Text(title).font(LuttyTheme.secondaryFont.weight(.semibold)).lineLimit(1)
+            if let detail { Text(detail).font(.system(size: 11)).lineLimit(1).truncationMode(.tail) }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-        .fixedSize()
         .accessibilityElement(children: .combine)
     }
 
@@ -216,6 +292,7 @@ struct ViewerReferenceOverlay: View {
                     HStack {
                         Button("Retry") { workspace.refreshMatchReferencePreview() }
                         Button("Pick Another Reference…") { workspace.openMatchPicker() }
+                            .disabled(!workspace.canEditActiveShotMatch || workspace.shotMatchState.isRunning)
                     }
                     .controlSize(.small)
                 }
@@ -259,11 +336,23 @@ struct ViewerReferenceOverlay: View {
             workspace.setMatchReferenceCompareMode(.wipe(min(1, max(0, value.location.x / size.width))))
         })
         .onHover { inside in
+            guard inside != hoverState.resizeCursorShown else { return }
+            hoverState.resizeCursorShown = inside
             if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
         }
         .focusable()
         .focused($handleKeyboardFocus)
         .focusEffectDisabled()
+        .onChange(of: handleKeyboardFocus) { _, focused in
+            workspace.matchWipeHandleFocused = focused
+        }
+        .onDisappear {
+            if workspace.matchWipeHandleFocused { workspace.matchWipeHandleFocused = false }
+            if hoverState.resizeCursorShown {
+                NSCursor.pop()
+                hoverState.resizeCursorShown = false
+            }
+        }
         .onKeyPress(phases: [.down, .repeat]) { press in
             let step = press.modifiers.contains(.shift) ? 0.1 : 0.02
             switch press.key {

@@ -18,11 +18,18 @@ extension Workspace {
             status = "Select a photo or video to match."
             return
         }
+        guard canEditActiveShotMatch else {
+            let message = "Move the playhead onto a shot before matching it."
+            shotMatchState.singleErrorMessage = message
+            status = message
+            return
+        }
+        guard !shotMatchState.isRunning else { return }
         if page != .looks { page = .looks }
         if !layout.inspector { layout.inspector = true }
         LuttySectionRegistry.open("styles.controls")
         if let pendingReference { shotMatchState.pendingReference = pendingReference }
-        shotMatchState.errorMessage = nil
+        shotMatchState.singleErrorMessage = nil
         shotMatchState.isPickerPresented = true
         tutorials.perform(.openMatchPicker)
     }
@@ -34,8 +41,6 @@ extension Workspace {
         shotMatchState.pendingReference = nil
         LuttySectionRegistry.open("styles.layers")
         applyShotMatch(from: reference, referenceMode: referenceMode)
-        // Only a match that actually started counts; a refused one has already set its error message.
-        if shotMatchState.isRunning { tutorials.perform(.selectMatchReference) }
     }
 
     /// Asks for an external still with the standard open panel. Nil when cancelled.
@@ -46,7 +51,7 @@ extension Workspace {
         panel.prompt = "Use as Reference"
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.image, .rawImage, .movie]
+        panel.allowedContentTypes = [.image, .rawImage]
         return panel.runModal() == .OK ? panel.url : nil
     }
 
@@ -112,42 +117,58 @@ struct MatchToReferenceButton: View {
     var body: some View {
         let shotTitle = workspace.activeShotPictureShot.map { "Shot \($0.index)" }
         let scope = workspace.activeShotMatchScopeSectionID == nil ? "this item" : (shotTitle ?? "this shot")
-        HStack(spacing: 4) {
-            LuttyIconButton(title: "Match to…", systemImage: "rectangle.split.2x1",
-                            detail: "Match exposure, white balance, and colour of \(scope) to a reference frame. "
-                                + "On-device · Classical Oklab + Vision.",
-                            shortcut: .matchToReference, showsTitle: true) {
-                if workspace.shotMatchState.isPickerPresented {
-                    workspace.shotMatchState.isPickerPresented = false
-                } else {
-                    workspace.openMatchPicker()
-                }
+        LuttyIconButton(title: "Match to…", systemImage: "rectangle.split.2x1",
+                        detail: "Match exposure, white balance, and colour of \(scope) to a reference frame. "
+                            + "On-device · Classical Oklab + Vision.",
+                        shortcut: .matchToReference, showsTitle: true) {
+            if workspace.shotMatchState.isPickerPresented {
+                workspace.shotMatchState.isPickerPresented = false
+            } else {
+                workspace.openMatchPicker()
             }
-            .accessibilityLabel("Match to Reference")
-            .accessibilityValue(workspace.activeShotMatchScopeSectionID == nil ? "Clip" : (shotTitle ?? "Shot"))
-            .disabled(workspace.selection == nil || !workspace.canEditActiveShotMatch
-                      || workspace.shotMatchState.isRunning)
-            .popover(isPresented: Binding(get: { workspace.shotMatchState.isPickerPresented },
-                                          set: { workspace.shotMatchState.isPickerPresented = $0 }),
-                     arrowEdge: .bottom) {
-                MatchReferencePickerPopover(workspace: workspace)
-            }
-            .tutorialTarget(tutorials.expected == .selectMatchReference ? .selectMatchReference : .openMatchPicker)
-            if workspace.shotMatchState.showSpinner, workspace.shotMatchState.phase == .matchingSingle {
-                ProgressView().controlSize(.small).accessibilityLabel("Matching")
-            }
+        }
+        .accessibilityLabel("Match to Reference")
+        .accessibilityValue(workspace.activeShotMatchScopeSectionID == nil ? "Clip" : (shotTitle ?? "Shot"))
+        .disabled(workspace.selection == nil || !workspace.canEditActiveShotMatch
+                  || workspace.shotMatchState.isRunning)
+        .popover(isPresented: Binding(get: { workspace.shotMatchState.isPickerPresented },
+                                      set: { workspace.shotMatchState.isPickerPresented = $0 }),
+                 arrowEdge: .bottom) {
+            MatchReferencePickerPopover(workspace: workspace)
+        }
+        // Background marker keeps the button's identity intact when the tutorial advances from opening the picker
+        // to choosing a reference, so SwiftUI does not recreate the popover host and dismiss the popover.
+        .background {
+            Color.clear.tutorialTarget(
+                tutorials.expected == .selectMatchReference ? .selectMatchReference : .openMatchPicker
+            )
         }
     }
 }
 
-/// Progress, failure and cancellation notes for Shot Match, under the Auto row. A first match has no card yet, so
-/// its spinner, error and cancel live here.
+/// Progress, failure and cancellation notes for Shot Match, under the Auto row. A first match (or a collapsed
+/// Style Layers section) has no visible card yet, so its spinner, error and cancel live here.
 struct ShotMatchStatusNotes: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+    @ObservedObject private var tutorials: GuidedTutorials
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
+    private var cardVisible: Bool {
+        workspace.activeShotMatch != nil && (
+            settings.isSectionExpanded("styles.layers", default: LuttySectionRegistry.defaultExpanded)
+                || workspace.styleBrush.enabled
+                || tutorials.expected == .adjustMatchStrength
+        )
+    }
 
     var body: some View {
         let state = workspace.shotMatchState
-        if state.phase == .matchingSingle, state.showSpinner {
+        if !cardVisible, state.phase == .matchingSingle, state.showSpinner {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small).accessibilityHidden(true)
                 Text("Matching…").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
@@ -157,7 +178,7 @@ struct ShotMatchStatusNotes: View {
                                 action: workspace.cancelShotMatch)
             }
             .accessibilityElement(children: .contain)
-        } else if let error = state.errorMessage {
+        } else if !cardVisible, let error = state.singleErrorMessage {
             VStack(alignment: .leading, spacing: 6) {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
@@ -167,9 +188,9 @@ struct ShotMatchStatusNotes: View {
                                 detail: "Choose a different reference frame.", showsTitle: true) {
                     workspace.openMatchPicker()
                 }
-                .disabled(workspace.selection == nil)
+                .disabled(!workspace.canEditActiveShotMatch || state.isRunning)
             }
-        } else if let summary = state.lastSummary, state.phase == .idle, summary.contains("cancelled") {
+        } else if let summary = state.singleLastSummary, state.phase == .idle, summary.contains("cancelled") {
             Text(summary).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -212,9 +233,12 @@ struct MatchReferencePickerPopover: View {
             Divider()
             LuttyIconButton(title: "Import Still Reference…", systemImage: "square.and.arrow.down",
                             detail: "Choose an external JPEG, PNG, TIFF, HEIF or RAW frame.", showsTitle: true) {
+                let chosenMode = mode
                 workspace.shotMatchState.isPickerPresented = false
-                guard let url = Workspace.chooseMatchReferenceStill() else { return }
-                workspace.matchCurrent(to: .file(url: url), referenceMode: mode)
+                DispatchQueue.main.async {
+                    guard let url = Workspace.chooseMatchReferenceStill() else { return }
+                    workspace.matchCurrent(to: .file(url: url), referenceMode: chosenMode)
+                }
             }
             Toggle("Include Reference Grade", isOn: $choices.includeGrade)
                 .toggleStyle(.checkbox)
@@ -258,17 +282,24 @@ struct MatchReferencePickerPopover: View {
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("Filter Library References")
                 }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(candidates, id: \.self) { url in
-                            libraryRow(url)
+                if candidates.isEmpty {
+                    Text("No matching items")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .padding(.vertical, 6)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(candidates, id: \.self) { url in
+                                libraryRow(url)
+                            }
                         }
                     }
+                    .frame(maxHeight: 200)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Library References")
                 }
-                .frame(maxHeight: 200)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Library References")
             }
         }
     }
@@ -303,7 +334,11 @@ struct MatchReferencePickerPopover: View {
                 LuttyIconButton(title: "Frame at Playhead (\(ShotMatchFormat.time(workspace.playhead)))",
                                 systemImage: "camera.viewfinder",
                                 detail: "Use the frame under the playhead as the reference.", showsTitle: true) {
-                    workspace.matchCurrent(to: .file(url: selection, frameTime: workspace.playhead), referenceMode: mode)
+                    workspace.matchCurrent(
+                        to: .file(url: selection, frameTime: workspace.playhead,
+                                  shotSectionID: workspace.activeShotPictureOwner),
+                        referenceMode: mode
+                    )
                 }
             }
             let activeShot = workspace.activeShotMatchScopeSectionID
@@ -323,22 +358,34 @@ struct MatchReferencePickerPopover: View {
 
 // MARK: - Match Layer card
 
-/// The Match Layer card above the style layer stack: enable, reference summary, compare, recompute and remove in
-/// its header; Strength, Tone, Color and Skin-Aware; and a Match Fine-Tune group whose sliders reset to the computed
-/// match. Sliders coalesce each drag into one undo entry through `Workspace.sliderEditing`, as Style Controls do.
+/// The collapsible Match Layer card above the style layer stack: collapse chevron, enable, reference summary,
+/// compare, recompute and remove in its header; Strength, Tone, Color and Skin-Aware; and a Match Fine-Tune group
+/// whose sliders reset to the computed match. Sliders pin the shot during a drag when in Shot scope.
 struct MatchLayerCard: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var settings = LuttySettings.shared
+    @AppStorage("LuttyShotMatchCardExpanded") private var cardExpanded = true
+    @StateObject private var interaction = Interaction()
+
+    @MainActor private final class Interaction: ObservableObject {
+        var draggingStrength = false
+    }
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
+    private var isCardExpanded: Bool {
+        cardExpanded || tutorials.expected == .adjustMatchStrength
+    }
+
     var body: some View {
         if let layer = workspace.activeShotMatch {
             card(layer, shotID: workspace.activeShotMatchScopeSectionID)
                 .disabled(workspace.selection == nil || !workspace.canEditActiveShotMatch)
+                .onDisappear { interaction.draggingStrength = false }
         }
     }
 
@@ -347,50 +394,81 @@ struct MatchLayerCard: View {
         return workspace.activeShotPictureShot.map { "Shot \($0.index) Match" } ?? "Shot Match"
     }
 
+    private func sliderEditingChanged(_ editing: Bool) {
+        if workspace.isEditingShotPicture || (!editing && workspace.shotPictureGestureSectionID != nil) {
+            workspace.shotPictureSliderEditing(editing)
+        } else {
+            workspace.sliderEditing(editing)
+        }
+    }
+
     private func card(_ layer: ShotMatchLayer, shotID: UUID?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             header(layer, shotID: shotID)
-            referenceRow(layer)
             if workspace.shotMatchState.phase == .matchingSingle, workspace.shotMatchState.showSpinner {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
                     Text("Recomputing…").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                    Spacer(minLength: 0)
+                    LuttyIconButton(title: "Cancel Match", systemImage: "xmark.circle",
+                                    detail: "Stop matching. Nothing is changed.", showsTitle: true,
+                                    action: workspace.cancelShotMatch)
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
+            } else if let error = workspace.shotMatchState.singleErrorMessage {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyIconButton(title: "Pick Another Reference…", systemImage: "photo.on.rectangle",
+                                    detail: "Choose a different reference frame.", showsTitle: true) {
+                        workspace.openMatchPicker()
+                    }
+                    .disabled(!workspace.canEditActiveShotMatch || workspace.shotMatchState.isRunning)
+                }
             }
-            Group {
-                LuttySlider(title: "Strength", value: binding(layer.options.strength) {
-                                workspace.setShotMatchStrength($0, shotSectionID: shotID)
-                            },
-                            range: ShotMatchOptions.strengthRange, readout: ShotMatchFormat.percent(layer.options.strength),
-                            resetTo: 1, accessibilityTitle: "Match Strength",
-                            onEditingChanged: { editing in
-                                workspace.sliderEditing(editing)
-                                if !editing { tutorials.perform(.adjustMatchStrength) }
-                            })
-                    .optionTooltip("Strength", detail: "Overall blend of the computed match correction.")
-                    .tutorialTarget(.adjustMatchStrength)
-                LuttySlider(title: "Tone Match", value: binding(layer.options.toneStrength) {
-                                workspace.setShotMatchToneStrength($0, shotSectionID: shotID)
-                            },
-                            range: ShotMatchOptions.unitRange, readout: ShotMatchFormat.percent(layer.options.toneStrength),
-                            resetTo: 1, accessibilityTitle: "Match Tone Strength",
-                            onEditingChanged: workspace.sliderEditing)
-                    .optionTooltip("Tone Match",
-                                   detail: "Blend exposure and tonal curve transfer independently of colour.")
-                LuttySlider(title: "Color Match", value: binding(layer.options.colorStrength) {
-                                workspace.setShotMatchColorStrength($0, shotSectionID: shotID)
-                            },
-                            range: ShotMatchOptions.unitRange, readout: ShotMatchFormat.percent(layer.options.colorStrength),
-                            resetTo: 1, accessibilityTitle: "Match Color Strength",
-                            onEditingChanged: workspace.sliderEditing)
-                    .optionTooltip("Color Match",
-                                   detail: "Blend white balance and Oklab colour transfer independently of tone.")
-                skinRows(layer, shotID: shotID)
-                fineTune(layer, shotID: shotID)
+            if isCardExpanded {
+                referenceRow(layer)
+                Group {
+                    LuttySlider(title: "Strength", value: binding(layer.options.strength) { newValue in
+                                    let changed = newValue != layer.options.strength
+                                    workspace.setShotMatchStrength(newValue, shotSectionID: shotID)
+                                    if changed, !interaction.draggingStrength {
+                                        tutorials.perform(.adjustMatchStrength)
+                                    }
+                                },
+                                range: ShotMatchOptions.strengthRange, readout: ShotMatchFormat.percent(layer.options.strength),
+                                resetTo: 1, accessibilityTitle: "Match Strength",
+                                onEditingChanged: { editing in
+                                    interaction.draggingStrength = editing
+                                    sliderEditingChanged(editing)
+                                    if !editing { tutorials.perform(.adjustMatchStrength) }
+                                })
+                        .optionTooltip("Strength", detail: "Overall blend of the computed match correction.")
+                        .tutorialTarget(.adjustMatchStrength)
+                    LuttySlider(title: "Tone Match", value: binding(layer.options.toneStrength) {
+                                    workspace.setShotMatchToneStrength($0, shotSectionID: shotID)
+                                },
+                                range: ShotMatchOptions.unitRange, readout: ShotMatchFormat.percent(layer.options.toneStrength),
+                                resetTo: 1, accessibilityTitle: "Match Tone Strength",
+                                onEditingChanged: sliderEditingChanged)
+                        .optionTooltip("Tone Match",
+                                       detail: "Blend exposure and tonal curve transfer independently of colour.")
+                    LuttySlider(title: "Color Match", value: binding(layer.options.colorStrength) {
+                                    workspace.setShotMatchColorStrength($0, shotSectionID: shotID)
+                                },
+                                range: ShotMatchOptions.unitRange, readout: ShotMatchFormat.percent(layer.options.colorStrength),
+                                resetTo: 1, accessibilityTitle: "Match Color Strength",
+                                onEditingChanged: sliderEditingChanged)
+                        .optionTooltip("Color Match",
+                                       detail: "Blend white balance and Oklab colour transfer independently of tone.")
+                    skinRows(layer, shotID: shotID)
+                    fineTune(layer, shotID: shotID)
+                }
+                .disabled(!layer.options.enabled)
+                .opacity(layer.options.enabled ? 1 : 0.6)
             }
-            .disabled(!layer.options.enabled)
-            .opacity(layer.options.enabled ? 1 : 0.6)
         }
         .padding(10)
         .background { LuttyTheme.optionSurface(selected: false) }
@@ -400,7 +478,23 @@ struct MatchLayerCard: View {
     }
 
     private func header(_ layer: ShotMatchLayer, shotID: UUID?) -> some View {
-        HStack(spacing: 6) {
+        let open = isCardExpanded
+        let hasReferenceFile = layer.reference.path?.isEmpty == false
+        return HStack(spacing: 5) {
+            Button {
+                guard tutorials.expected != .adjustMatchStrength else { return }
+                withAnimation(.easeInOut(duration: 0.16)) { cardExpanded.toggle() }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .frame(width: 14, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(open ? "Collapse \(scopeTitle)" : "Expand \(scopeTitle)")
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
             Toggle(isOn: Binding(get: { layer.options.enabled },
                                  set: { workspace.setShotMatchEnabled($0, shotSectionID: shotID) })) {
                 Text(scopeTitle).font(LuttyTheme.secondaryFont.weight(.semibold)).lineLimit(1)
@@ -411,11 +505,14 @@ struct MatchLayerCard: View {
             Spacer(minLength: 4)
             let comparing = workspace.isComparingMatchReference
             LuttyIconButton(title: "Toggle Match Reference View", systemImage: "rectangle.split.2x1",
-                            detail: "Compare the current item side by side with the match reference.",
+                            detail: hasReferenceFile
+                                ? "Compare the current item side by side with the match reference."
+                                : "Reference file unavailable for side-by-side comparison.",
                             shortcut: .toggleMatchReference, prominent: comparing,
                             action: workspace.toggleMatchReferenceComparison)
                 .accessibilityValue(comparing ? "On" : "Off")
                 .accessibilityAddTraits(comparing ? .isSelected : [])
+                .disabled(!comparing && (!hasReferenceFile || workspace.shotMatchState.isRunning))
             let stale = workspace.isActiveShotMatchStale
             LuttyIconButton(title: "Recompute Shot Match", systemImage: "arrow.clockwise",
                             detail: stale ? "Reference grade changed — click to update match."
@@ -429,7 +526,7 @@ struct MatchLayerCard: View {
                 }
             }
             .accessibilityValue(stale ? "Reference grade changed" : "")
-            .disabled(layer.reference.path == nil || workspace.shotMatchState.isRunning)
+            .disabled(!hasReferenceFile || workspace.shotMatchState.isRunning)
             LuttyIconButton(title: "Remove Shot Match", systemImage: "xmark",
                             detail: "Remove the Match Layer. Undo restores it.") {
                 workspace.removeShotMatch(shotSectionID: shotID)
@@ -439,11 +536,13 @@ struct MatchLayerCard: View {
 
     private func referenceRow(_ layer: ShotMatchLayer) -> some View {
         let session = workspace.matchReferenceSession
+        let matchingThumbnail = (session?.matches(layer.reference) == true) ? session?.thumbnailImage : nil
         let name = ShotMatchFormat.referenceName(layer.reference)
         let mode = ShotMatchFormat.modeTitle(layer.reference.referenceMode)
         let time = layer.reference.frameTime.map { " · " + ShotMatchFormat.time($0) } ?? ""
+        let hasReferenceFile = layer.reference.path?.isEmpty == false
         return HStack(spacing: 8) {
-            if let thumbnail = session?.thumbnailImage {
+            if let thumbnail = matchingThumbnail {
                 Image(decorative: thumbnail, scale: 1)
                     .resizable().aspectRatio(contentMode: .fill)
                     .frame(width: 36, height: 24).clipShape(RoundedRectangle(cornerRadius: 3))
@@ -466,8 +565,10 @@ struct MatchLayerCard: View {
                     Text("Source").tag(ShotMatchReference.Mode.source)
                 }
                 .pickerStyle(.inline)
+                .disabled(!hasReferenceFile || workspace.shotMatchState.isRunning)
                 Divider()
                 Button("Pick Another Reference…") { workspace.openMatchPicker() }
+                    .disabled(!workspace.canEditActiveShotMatch || workspace.shotMatchState.isRunning)
             }
         }
         .accessibilityElement(children: .contain)
@@ -492,56 +593,67 @@ struct MatchLayerCard: View {
                             workspace.setShotMatchSkinProtection($0, shotSectionID: shotID)
                         },
                         range: ShotMatchOptions.unitRange, readout: ShotMatchFormat.percent(layer.options.skinProtection),
-                        resetTo: 0.65, accessibilityTitle: "Skin Protection", onEditingChanged: workspace.sliderEditing)
+                        resetTo: 0.65, accessibilityTitle: "Skin Protection", onEditingChanged: sliderEditingChanged)
                 .optionTooltip("Skin Protection", detail: "How strongly skin tones keep their own hue.")
         }
     }
 
     private func fineTune(_ layer: ShotMatchLayer, shotID: UUID?) -> some View {
         let parameters = layer.parameters
-        return LuttyDisclosure("Match Fine-Tune", id: "styles.matchFineTune",
-                               detail: ShotMatchFormat.fineTuneSummary(parameters), level: .group,
-                               defaultExpanded: false) {
-            VStack(alignment: .leading, spacing: 8) {
-                LuttySlider(title: "Exposure", value: binding(parameters.effectiveExposureEV) {
-                                workspace.setShotMatchFineTune(exposureEV: $0, shotSectionID: shotID)
-                            },
-                            range: ShotMatchParameters.effectiveExposureRange,
-                            readout: ShotMatchFormat.ev(parameters.effectiveExposureEV),
-                            resetTo: parameters.exposureEV, accessibilityTitle: "Match Exposure",
-                            onEditingChanged: workspace.sliderEditing)
-                LuttySlider(title: "Warmth", value: binding(parameters.effectiveWarmth) {
-                                workspace.setShotMatchFineTune(warmth: $0, shotSectionID: shotID)
-                            },
-                            range: ShotMatchParameters.effectiveWhiteBalanceRange,
-                            readout: ShotMatchFormat.signed(parameters.effectiveWarmth),
-                            resetTo: parameters.warmth, accessibilityTitle: "Match Warmth",
-                            onEditingChanged: workspace.sliderEditing)
-                LuttySlider(title: "Tint", value: binding(parameters.effectiveTint) {
-                                workspace.setShotMatchFineTune(tint: $0, shotSectionID: shotID)
-                            },
-                            range: ShotMatchParameters.effectiveWhiteBalanceRange,
-                            readout: ShotMatchFormat.signed(parameters.effectiveTint),
-                            resetTo: parameters.tint, accessibilityTitle: "Match Tint",
-                            onEditingChanged: workspace.sliderEditing)
-                LuttySlider(title: "Contrast", value: binding(parameters.effectiveContrast) {
-                                workspace.setShotMatchFineTune(contrast: $0, shotSectionID: shotID)
-                            },
-                            range: ShotMatchParameters.bipolarRange,
-                            readout: ShotMatchFormat.signed(parameters.effectiveContrast),
-                            resetTo: parameters.contrast, accessibilityTitle: "Match Contrast",
-                            onEditingChanged: workspace.sliderEditing)
-                LuttyIconButton(title: "Reset to Computed Match", systemImage: "arrow.counterclockwise",
-                                detail: "Return Exposure, Warmth, Tint and Contrast to the computed match values.",
-                                showsTitle: true) {
-                    workspace.resetShotMatchFineTune(shotSectionID: shotID)
+        let expanded = settings.isSectionExpanded("styles.matchFineTune", default: false)
+        return VStack(alignment: .leading, spacing: 2) {
+            LuttyDisclosure("Match Fine-Tune", id: "styles.matchFineTune",
+                            detail: parameters.hasFineTune ? "Edited" : nil, level: .group,
+                            defaultExpanded: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    LuttySlider(title: "Exposure", value: binding(parameters.effectiveExposureEV) {
+                                    workspace.setShotMatchFineTune(exposureEV: $0, shotSectionID: shotID)
+                                },
+                                range: ShotMatchParameters.effectiveExposureRange,
+                                readout: ShotMatchFormat.ev(parameters.effectiveExposureEV),
+                                resetTo: parameters.exposureEV, accessibilityTitle: "Match Exposure",
+                                onEditingChanged: sliderEditingChanged)
+                    LuttySlider(title: "Warmth", value: binding(parameters.effectiveWarmth) {
+                                    workspace.setShotMatchFineTune(warmth: $0, shotSectionID: shotID)
+                                },
+                                range: ShotMatchParameters.effectiveWhiteBalanceRange,
+                                readout: ShotMatchFormat.signed(parameters.effectiveWarmth),
+                                resetTo: parameters.warmth, accessibilityTitle: "Match Warmth",
+                                onEditingChanged: sliderEditingChanged)
+                    LuttySlider(title: "Tint", value: binding(parameters.effectiveTint) {
+                                    workspace.setShotMatchFineTune(tint: $0, shotSectionID: shotID)
+                                },
+                                range: ShotMatchParameters.effectiveWhiteBalanceRange,
+                                readout: ShotMatchFormat.signed(parameters.effectiveTint),
+                                resetTo: parameters.tint, accessibilityTitle: "Match Tint",
+                                onEditingChanged: sliderEditingChanged)
+                    LuttySlider(title: "Contrast", value: binding(parameters.effectiveContrast) {
+                                    workspace.setShotMatchFineTune(contrast: $0, shotSectionID: shotID)
+                                },
+                                range: ShotMatchParameters.bipolarRange,
+                                readout: ShotMatchFormat.signed(parameters.effectiveContrast),
+                                resetTo: parameters.contrast, accessibilityTitle: "Match Contrast",
+                                onEditingChanged: sliderEditingChanged)
+                    LuttyIconButton(title: "Reset to Computed Match", systemImage: "arrow.counterclockwise",
+                                    detail: "Return Exposure, Warmth, Tint and Contrast to the computed match values.",
+                                    showsTitle: true) {
+                        workspace.resetShotMatchFineTune(shotSectionID: shotID)
+                    }
+                    .disabled(!parameters.hasFineTune)
                 }
-                .disabled(!parameters.hasFineTune)
+            }
+            if !expanded {
+                Text(ShotMatchFormat.fineTuneSummary(parameters))
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.leading, 19)
+                    .optionTooltip("Fine-Tune Match Parameters",
+                                   detail: "Edit the computed exposure, warmth, tint, and contrast offsets directly. "
+                                       + "These are part of the match, separate from the Style Controls sliders.")
             }
         }
-        .optionTooltip("Fine-Tune Match Parameters",
-                       detail: "Edit the computed exposure, warmth, tint, and contrast offsets directly. These are "
-                           + "part of the match, separate from the Style Controls sliders.")
     }
 
     private func binding(_ value: Double, set: @escaping @MainActor @Sendable (Double) -> Void) -> Binding<Double> {
@@ -559,12 +671,18 @@ struct ShotMatchTileMenuItems: View {
 
     var body: some View {
         let current = workspace.selection
+        let matchTargetTitle: String = {
+            if workspace.isEditingShotPicture, let shot = workspace.activeShotPictureShot {
+                return "Match Shot \(shot.index) to This"
+            }
+            return "Match Current Item to This"
+        }()
         Button("Use as Match Reference") {
             workspace.openMatchPicker(pendingReference: url)
         }
-        .disabled(current == nil || workspace.shotMatchState.isRunning)
+        .disabled(current == nil || !workspace.canEditActiveShotMatch || workspace.shotMatchState.isRunning)
         .help("Choose this item as the reference in the Match to… picker.")
-        Button("Match Current Item to This") {
+        Button(matchTargetTitle) {
             workspace.matchCurrent(to: .file(url: url))
         }
         .disabled(current == nil || current == url || !workspace.canEditActiveShotMatch
@@ -598,18 +716,20 @@ struct MatchBatchControls: View {
             .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             .fixedSize(horizontal: false, vertical: true)
         if case .matchingBatch(let completed, let total) = state.phase {
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 ProgressView(value: Double(completed), total: Double(max(total, 1)))
-                    .frame(maxWidth: 120)
                     .accessibilityLabel("Matching the selection")
                     .accessibilityValue("\(completed) of \(total)")
-                Text("Matching \(min(completed + 1, total)) of \(total)…")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .accessibilityHidden(true)
-                Spacer(minLength: 0)
-                LuttyIconButton(title: "Cancel Match", systemImage: "xmark.circle",
-                                detail: "Stop matching. Nothing is changed until every file is matched.",
-                                showsTitle: true, action: workspace.cancelShotMatch)
+                HStack(spacing: 8) {
+                    Text("Matching \(min(completed + 1, total)) of \(total)…")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 4)
+                    LuttyIconButton(title: "Cancel Match", systemImage: "xmark.circle",
+                                    detail: "Stop matching. Nothing is changed until every file is matched.",
+                                    showsTitle: true, action: workspace.cancelShotMatch)
+                }
             }
         } else {
             let active = workspace.selection
@@ -639,11 +759,11 @@ struct MatchBatchControls: View {
                 .disabled(count == 0 || state.isRunning)
             }
         }
-        if let error = state.errorMessage, !state.isRunning {
+        if let error = state.batchErrorMessage, !state.isRunning {
             Label(error, systemImage: "exclamationmark.triangle")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
-        } else if let summary = state.lastSummary, !state.isRunning {
+        } else if let summary = state.batchLastSummary, !state.isRunning {
             Text(summary).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("lutty.batch.matchSummary")

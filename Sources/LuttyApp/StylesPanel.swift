@@ -100,17 +100,29 @@ struct StylesPanel: View {
         LuttyDisclosure("Style Controls", id: "styles.controls", systemImage: "slider.horizontal.3",
                         revealed: [.openMatchPicker, .selectMatchReference].contains(tutorials.expected)) {
             ShotPictureScopeHeader(workspace: workspace)
-            HStack(spacing: 8) {
-                // Auto measures and sets the clip's own Style Controls, so it rests while shot offsets are edited.
-                autoRow
-                    .disabled(workspace.isEditingShotPicture)
-                // My Auto's own controls are in Source & Recipes; while that is closed, its badge shows here.
-                if !workspace.isEditingShotPicture,
-                   !settings.isSectionExpanded("styles.source", default: LuttySectionRegistry.defaultExpanded) {
-                    PersonalAutoBadge(workspace: workspace)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    // Auto measures and sets the clip's own Style Controls, so it rests while shot offsets are edited.
+                    autoRow
+                        .disabled(workspace.isEditingShotPicture)
+                    Spacer(minLength: 4)
+                    // Match works in both scopes: in Shot scope it matches only the shot under the playhead.
+                    MatchToReferenceButton(workspace: workspace)
                 }
-                // Match works in both scopes: in Shot scope it matches only the shot under the playhead.
-                MatchToReferenceButton(workspace: workspace)
+                if !workspace.isEditingShotPicture {
+                    HStack(spacing: 6) {
+                        Text(autoMethod.title)
+                            .lineLimit(1)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .optionTooltip("\(autoMethod.title) Method", detail: autoMethod.summary)
+                        Spacer(minLength: 4)
+                        // My Auto's own controls are in Source & Recipes; while that is closed, its badge shows here.
+                        if !settings.isSectionExpanded("styles.source", default: LuttySectionRegistry.defaultExpanded) {
+                            PersonalAutoBadge(workspace: workspace)
+                        }
+                    }
+                }
             }
             ShotMatchStatusNotes(workspace: workspace)
             if !workspace.isEditingShotPicture { autoNotes }
@@ -228,14 +240,6 @@ struct StylesPanel: View {
             if workspace.styleAutoRunning {
                 ProgressView().controlSize(.small).accessibilityLabel("Measuring")
             }
-            Spacer(minLength: 0)
-            Text(autoMethod.title)
-                .lineLimit(1)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .opacity(shotScope ? 0.42 : 1)
-                .optionTooltip(shotScope ? "Clip Auto" : "\(autoMethod.title) Method",
-                               detail: shotScope ? shotReason : autoMethod.summary)
         }
         .disabled(workspace.selection == nil || workspace.styleAutoRunning)
     }

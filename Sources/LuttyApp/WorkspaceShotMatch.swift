@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -28,10 +29,13 @@ struct MatchReferenceSession: Equatable {
     var frameTime: Double?
     var shotSectionID: UUID?
     var referenceMode: ShotMatchReference.Mode
+    var referenceGradeHash: String?
     var displayName: String
     var compareMode: MatchReferenceCompareMode = .sideBySide
-    /// Reference frame rendered through `GradeEngine.renderForShotMatchReference`, capped to viewer backing size.
+    /// Reference frame rendered through `GradeEngine.renderForShotMatchReference`, rasterized off-main and capped to viewer backing size.
     var previewImage: CIImage?
+    /// True when the reference frame itself has an HDR highlight shoulder (HLG/PQ video with non-log input).
+    var referenceIsHDR = false
     /// Compact thumbnail for the Styles inspector Match Layer card.
     var thumbnailImage: CGImage?
     var loadingPreview = false
@@ -39,14 +43,25 @@ struct MatchReferenceSession: Equatable {
 
     var isComparingReference: Bool { compareMode != .off }
 
+    func matches(_ reference: ShotMatchReference) -> Bool {
+        guard let path = reference.path, !path.isEmpty else { return false }
+        return referenceURL == URL(fileURLWithPath: path).standardizedFileURL &&
+            frameTime == reference.frameTime &&
+            shotSectionID == reference.shotSectionID &&
+            referenceMode == reference.referenceMode &&
+            referenceGradeHash == reference.referenceGradeHash
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.referenceURL == rhs.referenceURL &&
             lhs.frameTime == rhs.frameTime &&
             lhs.shotSectionID == rhs.shotSectionID &&
             lhs.referenceMode == rhs.referenceMode &&
+            lhs.referenceGradeHash == rhs.referenceGradeHash &&
             lhs.displayName == rhs.displayName &&
             lhs.compareMode == rhs.compareMode &&
             lhs.previewImage === rhs.previewImage &&
+            lhs.referenceIsHDR == rhs.referenceIsHDR &&
             lhs.thumbnailImage === rhs.thumbnailImage &&
             lhs.loadingPreview == rhs.loadingPreview &&
             lhs.loadError == rhs.loadError
@@ -70,8 +85,10 @@ struct ShotMatchWorkspaceState: Equatable {
     var isPickerPresented = false
     /// A reference chosen with the media selector's Use as Match Reference, offered first in the picker.
     var pendingReference: URL?
-    var errorMessage: String?
-    var lastSummary: String?
+    var singleErrorMessage: String?
+    var singleLastSummary: String?
+    var batchErrorMessage: String?
+    var batchLastSummary: String?
 
     var isRunning: Bool { phase != .idle }
 }
@@ -100,11 +117,18 @@ extension Workspace {
     }
 
     /// Shot Match layer for the active scope (current shot override when in Shot scope, else clip-level match).
+    /// Returns `nil` in Shot scope when the playhead is in a gap or segments are still loading, never falling back
+    /// to the clip-level match.
     var activeShotMatch: ShotMatchLayer? {
-        if let sectionID = activeShotMatchScopeSectionID {
-            return grade.shotGrades.shotMatch(for: sectionID)
+        activeShotMatch(in: grade)
+    }
+
+    private func activeShotMatch(in sourceGrade: Grade) -> ShotMatchLayer? {
+        if isEditingShotPicture {
+            guard let sectionID = activeShotPictureOwner else { return nil }
+            return sourceGrade.shotGrades.shotMatch(for: sectionID)
         }
-        return grade.shotMatch
+        return sourceGrade.shotMatch
     }
 
     var hasActiveShotMatch: Bool { activeShotMatch != nil }
@@ -119,9 +143,34 @@ extension Workspace {
         matchReferenceSession?.isComparingReference == true
     }
 
-    /// True when the active match was computed in `.graded` mode against a reference item in the library
-    /// whose grade has since changed (Stage 3 highlights the Recompute button with an amber dot).
-    var isActiveShotMatchStale: Bool {
+    /// Resolves the target shot section ID for a scoped operation. Returns `nil` to refuse the operation when in
+    /// Shot scope without a valid active shot owner (e.g. playhead in a timeline gap or snapped segments loading).
+    private func resolvedTargetScope(explicitShotID: UUID?) -> (valid: Bool, shotID: UUID?) {
+        if let explicitShotID { return (true, explicitShotID) }
+        if isEditingShotPicture {
+            guard let owner = activeShotPictureOwner else { return (false, nil) }
+            return (true, owner)
+        }
+        return (true, nil)
+    }
+
+    private func stripTargetOwnShotMatch(from refGrade: inout Grade, targetShotID: UUID?) {
+        if let targetShotID {
+            refGrade.shotGrades.setShotMatch(nil, for: targetShotID)
+        } else {
+            refGrade.shotMatch = nil
+        }
+    }
+
+    /// Recomputes and caches `isActiveShotMatchStale` off the SwiftUI view body path.
+    func refreshActiveShotMatchStale() {
+        let stale = computeActiveShotMatchStale()
+        if isActiveShotMatchStale != stale {
+            isActiveShotMatchStale = stale
+        }
+    }
+
+    private func computeActiveShotMatchStale() -> Bool {
         guard let match = activeShotMatch,
               match.reference.referenceMode == .graded,
               let path = match.reference.path,
@@ -132,7 +181,10 @@ extension Workspace {
         guard refURL == selection || decisions[refURL] != nil || snapshot.edits[refURL.path] != nil || media.contains(refURL) else {
             return false
         }
-        let currentGrade = resolvedGrade(for: refURL)
+        var currentGrade = resolvedGrade(for: refURL)
+        if refURL == selection {
+            stripTargetOwnShotMatch(from: &currentGrade, targetShotID: activeShotMatchScopeSectionID)
+        }
         let currentHash = GradeEngine.shotMatchGradeHash(
             for: currentGrade,
             sourceURL: refURL,
@@ -141,6 +193,52 @@ extension Workspace {
             pictureOwner: match.reference.shotSectionID
         )
         return currentHash != recordedHash
+    }
+
+    /// Called from `Workspace.grade.didSet`: skips hashing on slider drags and refreshes only when the active match
+    /// reference or a same-clip reference's non-target fields changed.
+    func shotMatchGradeDidChange(from oldValue: Grade, to newValue: Grade) {
+        if switchingMedia {
+            refreshActiveShotMatchStale()
+            return
+        }
+        let oldMatch = activeShotMatch(in: oldValue)
+        let newMatch = activeShotMatch(in: newValue)
+        if oldMatch?.reference != newMatch?.reference {
+            refreshActiveShotMatchStale()
+            return
+        }
+        guard let match = newMatch,
+              match.reference.referenceMode == .graded,
+              let path = match.reference.path,
+              let selection,
+              URL(fileURLWithPath: path).standardizedFileURL == selection else {
+            return
+        }
+        var oldStripped = oldValue
+        var newStripped = newValue
+        stripTargetOwnShotMatch(from: &oldStripped, targetShotID: activeShotMatchScopeSectionID)
+        stripTargetOwnShotMatch(from: &newStripped, targetShotID: activeShotMatchScopeSectionID)
+        if !newStripped.matchesCommittedFieldsExceptShotMatchAndShotGrades(oldStripped)
+            || oldStripped.shotMatch != newStripped.shotMatch
+            || oldStripped.shotGrades != newStripped.shotGrades {
+            refreshActiveShotMatchStale()
+        }
+    }
+
+    /// Keeps `matchReferenceSession` and `isActiveShotMatchStale` aligned with the active scope's Match Layer
+    /// after undo/redo, reset, scope/shot changes, or batch commits.
+    func syncMatchReferenceSession() {
+        refreshActiveShotMatchStale()
+        guard let session = matchReferenceSession else { return }
+        guard let active = activeShotMatch,
+              let path = active.reference.path, !path.isEmpty else {
+            endMatchReferenceComparison()
+            return
+        }
+        if !session.matches(active.reference) {
+            beginMatchReferenceComparison(reference: active.reference, mode: session.compareMode)
+        }
     }
 
     // MARK: - Compute & Apply (Single / Per-Shot)
@@ -157,22 +255,33 @@ extension Workspace {
         openComparison: Bool = true
     ) {
         guard let targetURL = selection else {
-            shotMatchState.errorMessage = "Select a photo or video to match."
+            shotMatchState.singleErrorMessage = "Select a photo or video to match."
             status = "Select a photo or video to match."
             return
         }
-        let targetShotID = shotSectionID ?? activeShotMatchScopeSectionID
+        let scope = resolvedTargetScope(explicitShotID: shotSectionID)
+        guard scope.valid else {
+            let message = "Move the playhead onto a shot before matching it."
+            shotMatchState.singleErrorMessage = message
+            status = message
+            return
+        }
+        let targetShotID = scope.shotID
         if let targetShotID {
             guard isVideo, grade.timeline.keptSectionIDs.contains(targetShotID) else {
                 let message = "Move the playhead onto a shot before matching it."
-                shotMatchState.errorMessage = message
+                shotMatchState.singleErrorMessage = message
                 status = message
                 return
             }
         }
-        guard let resolvedRef = resolveShotMatchReference(reference, defaultTargetURL: targetURL) else {
+        guard let resolvedRef = resolveShotMatchReference(
+            reference,
+            defaultTargetURL: targetURL,
+            targetShotID: targetShotID
+        ) else {
             let message = "Could not read reference frame."
-            shotMatchState.errorMessage = message
+            shotMatchState.singleErrorMessage = message
             status = message
             return
         }
@@ -180,8 +289,8 @@ extension Workspace {
         cancelShotMatchWork(finishDetail: nil)
         shotMatchState.pickReferenceMode = false
         shotMatchState.isPickerPresented = false
-        shotMatchState.errorMessage = nil
-        shotMatchState.lastSummary = nil
+        shotMatchState.singleErrorMessage = nil
+        shotMatchState.singleLastSummary = nil
         shotMatchState.phase = .matchingSingle
         shotMatchState.showSpinner = false
 
@@ -250,8 +359,15 @@ extension Workspace {
 
     /// Recomputes the active Shot Match layer against its stored reference, preserving current blend options.
     func recomputeActiveShotMatch(referenceMode overrideMode: ShotMatchReference.Mode? = nil) {
+        let scope = resolvedTargetScope(explicitShotID: nil)
+        guard scope.valid else {
+            let message = "Move the playhead onto a shot before recomputing its match."
+            shotMatchState.singleErrorMessage = message
+            status = message
+            return
+        }
         guard let existing = activeShotMatch, let path = existing.reference.path, !path.isEmpty else {
-            shotMatchState.errorMessage = "No match reference to recompute from."
+            shotMatchState.singleErrorMessage = "No match reference to recompute from."
             return
         }
         let url = URL(fileURLWithPath: path).standardizedFileURL
@@ -261,7 +377,7 @@ extension Workspace {
             referenceMode: mode,
             options: existing.options,
             skinAwareMode: existing.options.skinAware ? .on : .off,
-            shotSectionID: activeShotMatchScopeSectionID,
+            shotSectionID: scope.shotID,
             openComparison: isComparingMatchReference
         )
     }
@@ -277,9 +393,9 @@ extension Workspace {
         options: ShotMatchOptions = ShotMatchOptions(),
         skinAwareMode: ShotMatchSkinAwareMode = .auto
     ) {
-        guard let resolvedRef = resolveShotMatchReference(reference, defaultTargetURL: selection) else {
+        guard let resolvedRef = resolveShotMatchReference(reference, defaultTargetURL: selection, targetShotID: nil) else {
             let message = "Could not read reference frame."
-            shotMatchState.errorMessage = message
+            shotMatchState.batchErrorMessage = message
             status = message
             return
         }
@@ -289,15 +405,15 @@ extension Workspace {
             .filter { $0.standardizedFileURL != refURL }
         guard !orderedTargets.isEmpty else {
             let message = "Select at least one other photo or clip to match to \(resolvedRef.displayName)."
-            shotMatchState.errorMessage = message
+            shotMatchState.batchErrorMessage = message
             status = message
             return
         }
 
         cancelShotMatchWork(finishDetail: nil)
         shotMatchState.pickReferenceMode = false
-        shotMatchState.errorMessage = nil
-        shotMatchState.lastSummary = nil
+        shotMatchState.batchErrorMessage = nil
+        shotMatchState.batchLastSummary = nil
         shotMatchState.phase = .matchingBatch(completed: 0, total: orderedTargets.count)
         shotMatchState.showSpinner = false
 
@@ -393,9 +509,16 @@ extension Workspace {
     /// Cancels any running single-item or batch Shot Match job.
     func cancelShotMatch() {
         guard shotMatchState.isRunning else { return }
+        let wasBatch: Bool
+        if case .matchingBatch = shotMatchState.phase { wasBatch = true } else { wasBatch = false }
         cancelShotMatchWork(finishDetail: "Cancelled. Nothing was changed.")
-        shotMatchState.errorMessage = nil
-        shotMatchState.lastSummary = "Shot Match cancelled. Nothing was changed."
+        if wasBatch {
+            shotMatchState.batchErrorMessage = nil
+            shotMatchState.batchLastSummary = "Shot Match cancelled. Nothing was changed."
+        } else {
+            shotMatchState.singleErrorMessage = nil
+            shotMatchState.singleLastSummary = "Shot Match cancelled. Nothing was changed."
+        }
         status = "Shot Match cancelled."
     }
 
@@ -412,7 +535,9 @@ extension Workspace {
         _ mutate: (inout ShotMatchLayer) -> Void
     ) {
         guard selection != nil else { return }
-        let targetShotID = explicitShotID ?? activeShotMatchScopeSectionID
+        let scope = resolvedTargetScope(explicitShotID: explicitShotID)
+        guard scope.valid else { return }
+        let targetShotID = scope.shotID
         var next = grade
         if let targetShotID {
             guard var layer = next.shotGrades.shotMatch(for: targetShotID) else { return }
@@ -506,7 +631,9 @@ extension Workspace {
     /// Removes the clip-level (or active/specified shot's) Shot Match layer as one undoable `.styles` edit.
     func removeShotMatch(shotSectionID explicitShotID: UUID? = nil) {
         guard selection != nil else { return }
-        let targetShotID = explicitShotID ?? activeShotMatchScopeSectionID
+        let scope = resolvedTargetScope(explicitShotID: explicitShotID)
+        guard scope.valid else { return }
+        let targetShotID = scope.shotID
         var next = grade
         if let targetShotID {
             guard next.shotGrades.shotMatch(for: targetShotID) != nil else { return }
@@ -516,9 +643,8 @@ extension Workspace {
             next.shotMatch = nil
         }
         edit("Remove Shot Match", scope: .styles, grade: next)
-        if activeShotMatch == nil {
-            endMatchReferenceComparison()
-        }
+        shotMatchState.singleErrorMessage = nil
+        syncMatchReferenceSession()
     }
 
     /// Clears clip-level Shot Match from every targeted item as one `.batch` undo entry.
@@ -534,16 +660,19 @@ extension Workspace {
             changes.append(EditHistoryChange(media: url, before: before, after: after))
             updated[url] = after
         }
+        shotMatchState.batchErrorMessage = nil
         guard !changes.isEmpty else {
-            status = "None of the selected items have a Shot Match."
+            let message = "None of the selected items have a Shot Match."
+            shotMatchState.batchLastSummary = message
+            status = message
             return
         }
         applyGradeChanges(changes, grades: updated, label: "Clear Shot Match", scope: .batch)
-        if activeShotMatch == nil {
-            endMatchReferenceComparison()
-        }
+        syncMatchReferenceSession()
         let count = changes.count
-        status = "Cleared Shot Match from \(count) \(count == 1 ? "item" : "items")."
+        let summary = "Cleared Shot Match from \(count) \(count == 1 ? "item" : "items")."
+        shotMatchState.batchLastSummary = summary
+        status = summary
     }
 
     // MARK: - Reference Comparison Session (Viewer / StylesPanel)
@@ -559,7 +688,7 @@ extension Workspace {
         }
         guard let ref = explicitReference ?? activeShotMatch?.reference,
               let path = ref.path, !path.isEmpty else {
-            shotMatchState.errorMessage = "No reference frame available for comparison."
+            shotMatchState.singleErrorMessage = "No reference frame available for comparison."
             return
         }
         let url = URL(fileURLWithPath: path).standardizedFileURL
@@ -568,15 +697,18 @@ extension Workspace {
         let sameSource = existing?.referenceURL == url &&
             existing?.frameTime == ref.frameTime &&
             existing?.shotSectionID == ref.shotSectionID &&
-            existing?.referenceMode == ref.referenceMode
+            existing?.referenceMode == ref.referenceMode &&
+            existing?.referenceGradeHash == ref.referenceGradeHash
         matchReferenceSession = MatchReferenceSession(
             referenceURL: url,
             frameTime: ref.frameTime,
             shotSectionID: ref.shotSectionID,
             referenceMode: ref.referenceMode,
+            referenceGradeHash: ref.referenceGradeHash,
             displayName: name,
             compareMode: mode,
             previewImage: sameSource ? existing?.previewImage : nil,
+            referenceIsHDR: sameSource ? (existing?.referenceIsHDR ?? false) : false,
             thumbnailImage: sameSource ? existing?.thumbnailImage : nil,
             loadingPreview: !sameSource || existing?.previewImage == nil,
             loadError: nil
@@ -612,7 +744,9 @@ extension Workspace {
     func setMatchReferenceMode(_ mode: ShotMatchReference.Mode, recompute: Bool = true) {
         if var session = matchReferenceSession, session.referenceMode != mode {
             session.referenceMode = mode
+            session.referenceGradeHash = nil
             session.previewImage = nil
+            session.referenceIsHDR = false
             session.loadingPreview = true
             session.loadError = nil
             matchReferenceSession = session
@@ -628,6 +762,7 @@ extension Workspace {
         shotMatchRuntime.previewRequestID &+= 1
         shotMatchRuntime.previewTask?.cancel()
         shotMatchRuntime.previewTask = nil
+        matchWipeHandleFocused = false
         if matchReferenceSession != nil {
             matchReferenceSession = nil
         }
@@ -648,7 +783,14 @@ extension Workspace {
         let frameTime = session.frameTime
         let shotSectionID = session.shotSectionID
         let refMode = session.referenceMode
-        let refGrade = resolvedGradeForReference(refURL)
+        let refGradeHash = session.referenceGradeHash
+        let refGrade: Grade = {
+            var resolved = resolvedGradeForReference(refURL)
+            if refURL == selection {
+                stripTargetOwnShotMatch(from: &resolved, targetShotID: activeShotMatchScopeSectionID)
+            }
+            return resolved
+        }()
         let cappedEdge = max(64, Int(maxLongEdge.rounded()))
 
         shotMatchRuntime.previewTask = Task { [weak self] in
@@ -664,7 +806,7 @@ extension Workspace {
                     )
                 }
             }
-            let outcome: Result<(preview: CIImage, thumbnail: CGImage?), Error> =
+            let outcome: Result<(preview: CIImage, thumbnail: CGImage?, isHDR: Bool), Error> =
                 await withTaskCancellationHandler(
                     operation: { await request.value },
                     onCancel: { request.cancel() }
@@ -674,11 +816,15 @@ extension Workspace {
             self.shotMatchRuntime.previewTask = nil
             guard var current = self.matchReferenceSession,
                   current.referenceURL == refURL,
-                  current.referenceMode == refMode else { return }
+                  current.frameTime == frameTime,
+                  current.shotSectionID == shotSectionID,
+                  current.referenceMode == refMode,
+                  current.referenceGradeHash == refGradeHash else { return }
             current.loadingPreview = false
             switch outcome {
             case .success(let rendered):
                 current.previewImage = rendered.preview
+                current.referenceIsHDR = rendered.isHDR
                 current.thumbnailImage = rendered.thumbnail
                 current.loadError = nil
             case .failure(let error):
@@ -696,8 +842,12 @@ extension Workspace {
             cancelShotMatchWork(finishDetail: "Stopped because another file was opened.")
         }
         shotMatchState.pickReferenceMode = false
-        shotMatchState.errorMessage = nil
+        shotMatchState.isPickerPresented = false
+        shotMatchState.pendingReference = nil
+        shotMatchState.singleErrorMessage = nil
+        shotMatchState.singleLastSummary = nil
         endMatchReferenceComparison()
+        refreshActiveShotMatchStale()
     }
 
     func labelShotMatchEdit(from original: Grade) -> (label: String, scope: EditScope) {
@@ -752,7 +902,8 @@ extension Workspace {
 
     private func resolveShotMatchReference(
         _ source: ShotMatchReferenceSource,
-        defaultTargetURL: URL?
+        defaultTargetURL: URL?,
+        targetShotID: UUID?
     ) -> ResolvedReference? {
         switch source {
         case .file(let url, let frameTime, let shotSectionID):
@@ -775,7 +926,10 @@ extension Workspace {
             } else {
                 resolvedTime = nil
             }
-            let refGrade = resolvedGradeForReference(standardized)
+            var refGrade = resolvedGradeForReference(standardized)
+            if let defaultTargetURL, standardized == defaultTargetURL.standardizedFileURL {
+                stripTargetOwnShotMatch(from: &refGrade, targetShotID: targetShotID)
+            }
             let name = media.contains(standardized) ? mediaTitle(standardized) : standardized.lastPathComponent
             return ResolvedReference(
                 input: ShotMatchInput(
@@ -793,7 +947,8 @@ extension Workspace {
                 return nil
             }
             let midpoint = 0.5 * (shot.startTime.seconds + shot.endTime.seconds)
-            let refGrade = resolvedGrade(for: url)
+            var refGrade = resolvedGrade(for: url)
+            stripTargetOwnShotMatch(from: &refGrade, targetShotID: targetShotID)
             return ResolvedReference(
                 input: ShotMatchInput(
                     url: url.standardizedFileURL,
@@ -848,7 +1003,7 @@ extension Workspace {
                 return
             }
             let message = "Could not match frame: \(error.localizedDescription)"
-            shotMatchState.errorMessage = message
+            shotMatchState.singleErrorMessage = message
             status = message
             if let jobID { jobs.finish(jobID, state: .failed, detail: error.localizedDescription) }
             return
@@ -869,7 +1024,7 @@ extension Workspace {
         if let targetShotID {
             guard next.timeline.keptSectionIDs.contains(targetShotID) else {
                 let message = "The target shot is no longer on the timeline."
-                shotMatchState.errorMessage = message
+                shotMatchState.singleErrorMessage = message
                 status = message
                 if let jobID { jobs.finish(jobID, state: .failed, detail: message) }
                 return
@@ -883,9 +1038,11 @@ extension Workspace {
         }
 
         edit(label, scope: .styles, grade: next)
-        shotMatchState.errorMessage = nil
+        LuttySectionRegistry.open("styles.layers")
+        tutorials.perform(.selectMatchReference)
+        shotMatchState.singleErrorMessage = nil
         let summary = "Matched to \(reference.displayName)."
-        shotMatchState.lastSummary = summary
+        shotMatchState.singleLastSummary = summary
         status = summary
         if let jobID { jobs.finish(jobID, detail: summary) }
 
@@ -893,6 +1050,7 @@ extension Workspace {
             let mode = matchReferenceSession?.compareMode ?? .sideBySide
             beginMatchReferenceComparison(reference: layer.reference, mode: mode == .off ? .sideBySide : mode)
         }
+        refreshActiveShotMatchStale()
     }
 
     private func finishBatchShotMatch(
@@ -915,7 +1073,7 @@ extension Workspace {
                 return
             }
             let message = "Batch Shot Match failed: \(error.localizedDescription)"
-            shotMatchState.errorMessage = message
+            shotMatchState.batchErrorMessage = message
             status = message
             jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
             return
@@ -958,7 +1116,7 @@ extension Workspace {
             } else {
                 message = "Nothing was changed."
             }
-            shotMatchState.errorMessage = message
+            shotMatchState.batchErrorMessage = message
             status = message
             jobs.finish(jobID, state: .failed, detail: message)
             return
@@ -967,9 +1125,10 @@ extension Workspace {
         let count = changes.count
         let label = "Match \(count) \(count == 1 ? "Item" : "Items") to \(referenceName)"
         applyGradeChanges(changes, grades: updatedGrades, label: label, scope: .batch)
+        syncMatchReferenceSession()
         let summary = "Matched \(count) \(count == 1 ? "item" : "items") to \(referenceName). Undo restores them all."
-        shotMatchState.errorMessage = nil
-        shotMatchState.lastSummary = summary
+        shotMatchState.batchErrorMessage = nil
+        shotMatchState.batchLastSummary = summary
         status = summary
         jobs.finish(jobID, detail: summary)
         AccessibilityNotification.Announcement(summary).post()
@@ -982,7 +1141,7 @@ extension Workspace {
         shotSectionID: UUID?,
         mode: ShotMatchReference.Mode,
         maxLongEdge: Int
-    ) async throws -> (preview: CIImage, thumbnail: CGImage?) {
+    ) async throws -> (preview: CIImage, thumbnail: CGImage?, isHDR: Bool) {
         try Task.checkCancellation()
         let engine = GradeEngine()
         let isVideo = GradeEngine.isVideo(url)
@@ -998,9 +1157,53 @@ extension Workspace {
         try Task.checkCancellation()
 
         let rendered: CIImage
+        let referenceIsHDR: Bool
         if isVideo {
-            let time = frameTime.map { max(0, $0) } ?? 0
-            let frame = try await engine.editedVideoFrameWithOwner(from: url, at: time, with: prepared)
+            let asset = try await MediaFormats.prepareVideoAsset(url)
+            let track = try await asset.loadTracks(withMediaType: .video).first
+            let descriptions = (try? await track?.load(.formatDescriptions)) ?? []
+            referenceIsHDR = ViewerSurface.isHighDynamicRange(
+                sourceIsTaggedHDR: ViewerSurface.isHighDynamicRange(descriptions),
+                input: prepared.input
+            )
+            let candidateTimes: [Double]
+            if let frameTime, frameTime.isFinite {
+                candidateTimes = [max(0, frameTime)]
+            } else if let representative = try? await ShotMatcher.representativeVideoSampleTimes(
+                url: url,
+                grade: prepared,
+                shotSectionID: shotSectionID
+            ), !representative.isEmpty {
+                candidateTimes = representative
+            } else {
+                candidateTimes = [0]
+            }
+            var chosenFrame: (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?)?
+            var lastError: Error?
+            for time in candidateTimes {
+                try Task.checkCancellation()
+                do {
+                    let frame = try await engine.editedVideoFrameWithOwner(from: url, at: time, with: prepared)
+                    if !frame.isGap {
+                        chosenFrame = frame
+                        break
+                    }
+                    if chosenFrame == nil { chosenFrame = frame }
+                } catch {
+                    try Task.checkCancellation()
+                    lastError = error
+                }
+            }
+            let frame: (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?)
+            if let chosenFrame {
+                frame = chosenFrame
+            } else {
+                do {
+                    frame = try await engine.editedVideoFrameWithOwner(from: url, at: 0, with: prepared)
+                } catch {
+                    throw lastError ?? error
+                }
+            }
             let owner = shotSectionID ?? frame.pictureOwner
             rendered = engine.renderForShotMatchReference(
                 frame.image,
@@ -1010,6 +1213,7 @@ extension Workspace {
                 pictureOwner: owner
             )
         } else {
+            referenceIsHDR = false
             let still = try engine.openStill(
                 url,
                 preview: true,
@@ -1026,7 +1230,20 @@ extension Workspace {
         }
         try Task.checkCancellation()
 
-        let preview = PreviewMedia.scaled(rendered, longEdge: maxLongEdge)
+        // Rasterize once off-main to a half-float CGImage so viewer redraws sample a flat texture
+        // instead of re-evaluating RAW development / video decode / grade graphs every frame.
+        let scaled = PreviewMedia.scaled(rendered, longEdge: maxLongEdge)
+        let preview: CIImage
+        if let cgPreview = engine.context.createCGImage(
+            scaled,
+            from: scaled.extent,
+            format: .RGBAh,
+            colorSpace: GradeEngine.rec709
+        ) {
+            preview = CIImage(cgImage: cgPreview, options: [.colorSpace: GradeEngine.rec709])
+        } else {
+            preview = scaled
+        }
         let thumbImage = PreviewMedia.scaled(preview, longEdge: 160)
         let thumbnail = engine.context.createCGImage(
             thumbImage,
@@ -1034,6 +1251,6 @@ extension Workspace {
             format: .RGBA8,
             colorSpace: GradeEngine.sRGB
         )
-        return (preview, thumbnail)
+        return (preview, thumbnail, referenceIsHDR)
     }
 }

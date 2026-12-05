@@ -43,6 +43,7 @@ struct TutorialGuideTests {
             "adjust-match-strength",
         ])
         #expect(TutorialGuide.shotMatch.steps[4].samples == ["Sony-RX100V-Flower"])
+        #expect(TutorialGuide.shotMatch.steps[4].detail.contains("Sony RX100 V · RAW"))
         #expect(TutorialGuide.shotMatch.steps.dropFirst(3).allSatisfy { $0.requiredPage == "looks" })
         #expect(UnifyStyle(rawValue: "memories") == .memories)
         #expect(StockLook(rawValue: "warm") == .warm)

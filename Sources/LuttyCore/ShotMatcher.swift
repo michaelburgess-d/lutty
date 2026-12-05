@@ -142,8 +142,28 @@ public actor ShotMatcher {
         let started = ContinuousClock.now
         try Task.checkCancellation()
 
+        // When matching a clip (or shot) to a frame of the same file in `.graded` mode, strip the target's own
+        // Shot Match layer so self-matching neither compounds on recompute nor marks itself stale immediately.
+        let effectiveReference: ShotMatchInput
+        if reference.url.standardizedFileURL == target.url.standardizedFileURL {
+            var strippedGrade = reference.grade
+            if let targetShotID = target.shotSectionID {
+                strippedGrade.shotGrades.setShotMatch(nil, for: targetShotID)
+            } else {
+                strippedGrade.shotMatch = nil
+            }
+            effectiveReference = ShotMatchInput(
+                url: reference.url,
+                grade: strippedGrade,
+                frameTime: reference.frameTime,
+                shotSectionID: reference.shotSectionID
+            )
+        } else {
+            effectiveReference = reference
+        }
+
         let refExtracted = try await extractStats(
-            for: reference,
+            for: effectiveReference,
             role: .reference,
             referenceMode: referenceMode
         )
@@ -697,7 +717,32 @@ public actor ShotMatcher {
         }
     }
 
+    /// Representative interior timestamps for a video reference (matching `ShotMatcher`'s sampling plan),
+    /// ordered with the middle interior sample first so previews avoid black fade-in frames at `t = 0`.
+    package static func representativeVideoSampleTimes(
+        url: URL,
+        grade: Grade,
+        shotSectionID: UUID? = nil
+    ) async throws -> [Double] {
+        let plan = try await videoSamplePlan(url: url, grade: grade, shotSectionID: shotSectionID)
+        guard !plan.times.isEmpty else { return [0] }
+        let mid = plan.times.count / 2
+        var ordered = [plan.times[mid]]
+        for index in plan.times.indices where index != mid {
+            ordered.append(plan.times[index])
+        }
+        return ordered
+    }
+
     private func resolveVideoSamplePlan(
+        url: URL,
+        grade: Grade,
+        shotSectionID: UUID?
+    ) async throws -> (spanStart: Double, spanEnd: Double, times: [Double]) {
+        try await Self.videoSamplePlan(url: url, grade: grade, shotSectionID: shotSectionID)
+    }
+
+    private static func videoSamplePlan(
         url: URL,
         grade: Grade,
         shotSectionID: UUID?

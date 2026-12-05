@@ -843,25 +843,48 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let commands = submission.commands
                 let graphStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
                 if trace != nil { profile?.record("viewer.queue", trace: trace, since: queuedAt, page: page) }
-                let display = ViewerReferenceCompare.image(frame: frame, compare: frameCompare, engine: engine)
-                guard renderVersion.withLock({ $0.source == version.source }) else {
-                    if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
-                    discard()
-                    return
+                let compareEDR = frameCompare != nil && frame.exportPlan == nil
+                    && submission.surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: frame.exportPlan)
+                let output: ViewerOutput
+                let snapshot: CGImage?
+                if compareEDR, let frameCompare {
+                    let light = ViewerReferenceCompare.extendedLinearImage(
+                        frame: frame, compare: frameCompare, liveIsHDR: sourceIsHDR, engine: engine
+                    )
+                    guard renderVersion.withLock({ $0.source == version.source }) else {
+                        if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
+                        discard()
+                        return
+                    }
+                    if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
+                    snapshot = capturePixels
+                        ? engine.context.createCGImage(
+                            ViewerReferenceCompare.image(frame: frame, compare: frameCompare, engine: engine),
+                            from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB
+                        )
+                        : nil
+                    output = submission.surface.extendedLinearOutput(light, headroom: headroom)
+                } else {
+                    let display = ViewerReferenceCompare.image(frame: frame, compare: frameCompare, engine: engine)
+                    guard renderVersion.withLock({ $0.source == version.source }) else {
+                        if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
+                        discard()
+                        return
+                    }
+                    if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
+                    snapshot = capturePixels
+                        ? engine.context.createCGImage(display, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+                        : nil
+                    output = submission.surface.output(display, sourceIsHDR: sourceIsHDR,
+                                                       exportPlan: frame.exportPlan, headroom: headroom,
+                                                       viewing: viewing)
                 }
-                if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
-                let snapshot = capturePixels
-                    ? engine.context.createCGImage(display, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
-                    : nil
                 let encodeStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
                 let target = LazyDrawable(layer: submission.layer, size: bounds.size,
                                           pixelFormat: submission.pixelFormat)
                 let destination = CIRenderDestination(width: Int(bounds.width), height: Int(bounds.height),
                                                       pixelFormat: submission.pixelFormat, commandBuffer: commands,
                                                       mtlTextureProvider: { target.texture() })
-                let output = submission.surface.output(display, sourceIsHDR: sourceIsHDR,
-                                                       exportPlan: frame.exportPlan, headroom: headroom,
-                                                       viewing: viewing)
                 destination.colorSpace = output.colorSpace
                 destination.isClamped = output.isClamped
                 destination.isDithered = output.isDithered

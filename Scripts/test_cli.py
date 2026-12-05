@@ -3357,12 +3357,26 @@ def shot_match(cli, root):
     cli.call("automation", "apply", wf_path, "--file", target)
     assert cli.call("grade", "match", "show", "--file", target)["match"] == restored_show["match"]
 
-    # 10. UI parity actions: the Match picker opens Styles; the reference comparison needs a Match Layer.
+    # 10. UI parity actions: open-match-picker reveals Styles + inspector, toggle-match-reference toggles comparison,
+    # Escape ends comparison, and Option+V is declined when the current item has no Match Layer.
     cli.call("media", "select", target)
-    picker = cli.call("ui", "action", "open-match-picker")["state"]
-    assert picker["page"] == "looks" and picker["matchPicker"] is True and picker.get("matchReference") is None
-    compare = cli.call("ui", "action", "toggle-match-reference")["state"]
-    assert compare["matchReference"] == "side-by-side" and compare["matchPicker"] is False
+    opened = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "toggle-inspector", "value": None},
+        {"action": "open-match-picker", "value": None},
+    ]))["state"]
+    assert opened["page"] == "looks" and opened["inspector"] is True and opened["matchPicker"] is True
+    assert opened.get("matchReference") is None
+    compare_seq = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "open-match-picker", "value": None},
+        {"action": "toggle-match-reference", "value": None},
+    ]))["state"]
+    assert compare_seq["matchReference"] == "side-by-side" and compare_seq["matchPicker"] is True
+    escaped = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "open-match-picker", "value": None},
+        {"action": "toggle-match-reference", "value": None},
+        {"action": "key", "value": {"key": "escape"}},
+    ]))["state"]
+    assert escaped.get("matchReference") is None
     toggled = cli.call("ui", "action", "sequence", "--value", json.dumps([
         {"action": "toggle-match-reference", "value": None},
         {"action": "toggle-match-reference", "value": None},
@@ -3376,6 +3390,8 @@ def shot_match(cli, root):
     cli.call("edit", "recipe", json.dumps({"shotMatch": None}))
     unmatched = cli.call("ui", "action", "toggle-match-reference")["state"]
     assert unmatched.get("matchReference") is None
+    unmatched_key = cli.call("ui", "action", "key", "--value", json.dumps({"key": "v", "option": True}))["state"]
+    assert unmatched_key.get("shortcutAction") is None and unmatched_key.get("matchReference") is None
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
