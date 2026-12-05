@@ -103,6 +103,42 @@ def write_jpeg_with_gps(path, latitude=None, longitude=None):
     path.write_bytes(b"\xff\xd8" + app1 + body)
 
 
+def write_jpeg_with_camera(path, make=None, model=None):
+    """Write a minimal valid 1x1 JPEG with optional EXIF APP1 Make/Model tags readable by ImageIO."""
+    body = bytes.fromhex(
+        "ffdb004300" + "08" * 64 +
+        "ffc0000b080001000101011100" +
+        "ffc40014000100000000000000000000000000000000" +
+        "ffc40014100100000000000000000000000000000000" +
+        "ffda0008010100003f007fffd9"
+    )
+    app1 = b""
+    tags = []
+    if make is not None:
+        tags.append((0x010F, make))
+    if model is not None:
+        tags.append((0x0110, model))
+    if tags:
+        data_offset = 8 + 2 + 12 * len(tags) + 4
+        entries = bytearray()
+        extra = bytearray()
+        for tag_id, value in tags:
+            raw = value.encode("ascii") + b"\x00"
+            count = len(raw)
+            if count <= 4:
+                entries += struct.pack(">HHI", tag_id, 2, count) + raw.ljust(4, b"\x00")
+            else:
+                entries += struct.pack(">HHII", tag_id, 2, count, data_offset + len(extra))
+                extra += raw
+                if len(extra) % 2 == 1:
+                    extra += b"\x00"
+        tiff = b"MM\x00\x2a" + struct.pack(">IH", 8, len(tags)) + bytes(entries) + struct.pack(">I", 0) + bytes(extra)
+        payload = b"Exif\x00\x00" + tiff
+        assert len(payload) + 2 <= 0xFFFF
+        app1 = b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    path.write_bytes(b"\xff\xd8" + app1 + body)
+
+
 def contract(cli, root):
     inventory = cli.call("capabilities", without_workspace=True)
     commands = {entry["command"]: entry for entry in inventory["commands"]}
@@ -110,6 +146,12 @@ def contract(cli, root):
     assert {entry["status"] for entry in commands.values()} <= {"ready", "partial", "planned"}
     assert {"media open", "look preview", "grade auto", "picture crop", "transport scrub",
             "export run", "ui screenshot"} <= commands.keys()
+    assert commands["auto bias set"]["usage"] == (
+        "auto bias set JSON [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video] [--strength N]"
+    ), commands["auto bias set"]
+    assert commands["auto bias remove"]["usage"] == (
+        "auto bias remove [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video]"
+    ), commands["auto bias remove"]
     for entry in inventory["commands"]:
         result = subprocess.run([cli.binary, *entry["command"].split(), "--help"], capture_output=True, text=True)
         assert result.returncode == 0 and result.stdout.strip() == entry["usage"], entry
@@ -1355,6 +1397,256 @@ def personal_auto_preferences(cli, root):
     assert cli.call("grade", "auto", "auto")["autoBias"] == stored["offset"]
 
 
+def personal_auto_camera_tags(cli, root):
+    expected_set_usage = (
+        "auto bias set JSON [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video] [--strength N]"
+    )
+    expected_remove_usage = (
+        "auto bias remove [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video]"
+    )
+
+    # Coverage 1: Contract & --help
+    inventory = cli.call("capabilities", without_workspace=True)
+    commands = {entry["command"]: entry for entry in inventory["commands"]}
+    assert commands["auto bias set"]["usage"] == expected_set_usage, commands["auto bias set"]
+    assert commands["auto bias remove"]["usage"] == expected_remove_usage, commands["auto bias remove"]
+    for subcommand, expected_usage in (("set", expected_set_usage), ("remove", expected_remove_usage)):
+        help_result = subprocess.run([cli.binary, "auto", "bias", subcommand, "--help"], capture_output=True, text=True, timeout=30)
+        assert help_result.returncode == 0 and help_result.stdout.strip() == expected_usage, help_result.stdout
+        assert "--camera-make MAKE" in help_result.stdout and "--camera-model MODEL" in help_result.stdout
+
+    # Coverage 2: E_USAGE (exit 2) validation on invalid camera tags & incompatible profile/kind
+    invalid_values = ["", "   ", " \t ", "unknown", "  UNKNOWN  ", "Apple\x01"]
+    invalid_option_sets = []
+    for bad in invalid_values:
+        invalid_option_sets.append(["--camera-make", bad])
+        invalid_option_sets.append(["--camera-model", bad])
+        invalid_option_sets.append(["--camera-make", "Apple", "--camera-model", bad])
+        invalid_option_sets.append(["--camera-make", bad, "--camera-model", "iPhone 17 Pro"])
+    for profile, kind in (
+        ("slog3-cine", "still"),
+        ("apple-log", "still"),
+        ("hlg", "still"),
+        ("camera-raw", "video"),
+    ):
+        invalid_option_sets.append(["--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--profile", profile, "--kind", kind])
+
+    for opts in invalid_option_sets:
+        cli.call("auto", "bias", "set", '{"warmth":0.1}', *opts, without_workspace=True, expected=("E_USAGE", 2))
+        cli.call("auto", "bias", "remove", *opts, without_workspace=True, expected=("E_USAGE", 2))
+    assert cli.call("auto", "bias", "list", without_workspace=True) == {"entries": []}
+
+    # Generate EXIF-tagged fixtures and validate via media info
+    cam_a1 = root / "cam_a1.jpg"
+    cam_a2 = root / "cam_a2.jpg"
+    cam_a3 = root / "cam_a3.jpg"
+    cam_b1 = root / "cam_b1.jpg"
+    cam_b2 = root / "cam_b2.jpg"
+    cam_make_only = root / "cam_make_only.jpg"
+    cam_model_only = root / "cam_model_only.jpg"
+    untagged = root / "untagged.jpg"
+
+    for path in (cam_a1, cam_a2, cam_a3):
+        write_jpeg_with_camera(path, make="Apple", model="iPhone 17 Pro")
+    for path in (cam_b1, cam_b2):
+        write_jpeg_with_camera(path, make="SONY", model="ILCE-7M4")
+    write_jpeg_with_camera(cam_make_only, make="DJI", model=None)
+    write_jpeg_with_camera(cam_model_only, make=None, model="G7")
+    write_jpeg_with_camera(untagged, make=None, model=None)
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", cam_a1, cam_a2, cam_a3, cam_b1, cam_b2, cam_make_only, cam_model_only, untagged)
+
+    for path in (cam_a1, cam_a2, cam_a3):
+        info = cli.call("media", "info", path)
+        assert info.get("make") == "Apple" and info.get("model") == "iPhone 17 Pro", info
+    for path in (cam_b1, cam_b2):
+        info = cli.call("media", "info", path)
+        assert info.get("make") == "SONY" and info.get("model") == "ILCE-7M4", info
+    make_only_info = cli.call("media", "info", cam_make_only)
+    assert make_only_info.get("make") == "DJI" and "model" not in make_only_info, make_only_info
+    model_only_info = cli.call("media", "info", cam_model_only)
+    assert "make" not in model_only_info and model_only_info.get("model") == "G7", model_only_info
+    untagged_info = cli.call("media", "info", untagged)
+    assert "make" not in untagged_info and "model" not in untagged_info, untagged_info
+
+    # Coverage 3: 8-tier specificity, cross-camera & make/model-only isolation, strength scaling, v1<->v2 offsets.json
+    offsets_path = root / "auto-bias" / "offsets.json"
+    tier8_global = {"exposure": 0.1}
+    tier7_kind = {"highlights": -0.25}
+    tier6_profile = {"shadows": 0.25}
+    tier5_profile_kind = {"contrast": -0.25}
+    tier4_cam = {"brilliance": 0.25}
+    tier3_cam_profile = {"tint": 0.25}
+    tier2_cam_kind = {"vibrance": 0.25}
+    tier1_cam_profile_kind_raw = {"warmth": 0.5}
+    tier1_cam_profile_kind_scaled = {"warmth": 0.25}
+    cam_b_still = {"saturation": 0.25}
+    apple_make_only_still = {"blackPoint": 0.25}
+    iphone_model_only_still = {"blackPoint": -0.25}
+    dji_make_only_still = {"tint": -0.25}
+    g7_model_only_still = {"shadows": -0.25}
+
+    cli.call("auto", "bias", "set", json.dumps(tier8_global), without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(tier7_kind), "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(tier6_profile), "--profile", "display", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(tier5_profile_kind), "--profile", "display", "--kind", "still", without_workspace=True)
+    assert json.loads(offsets_path.read_text())["version"] == 1
+
+    cli.call("auto", "bias", "set", json.dumps(tier4_cam),
+             "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", without_workspace=True)
+    assert json.loads(offsets_path.read_text())["version"] == 2
+    cli.call("auto", "bias", "set", json.dumps(tier3_cam_profile),
+             "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--profile", "display", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(tier2_cam_kind),
+             "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(tier1_cam_profile_kind_raw),
+             "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--profile", "display", "--kind", "still",
+             "--strength", 0.5, without_workspace=True)
+
+    cli.call("auto", "bias", "set", json.dumps(cam_b_still),
+             "--camera-make", "SONY", "--camera-model", "ILCE-7M4", "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(apple_make_only_still),
+             "--camera-make", "Apple", "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(iphone_model_only_still),
+             "--camera-model", "iPhone 17 Pro", "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(dji_make_only_still),
+             "--camera-make", "DJI", "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "set", json.dumps(g7_model_only_still),
+             "--camera-model", "G7", "--kind", "still", without_workspace=True)
+
+    for path, expected_bias in (
+        (cam_a1, tier1_cam_profile_kind_scaled),
+        (cam_b1, cam_b_still),
+        (untagged, tier5_profile_kind),
+        (cam_make_only, dji_make_only_still),
+        (cam_model_only, g7_model_only_still),
+    ):
+        cli.call("media", "select", path)
+        assert cli.call("grade", "auto", "auto")["autoBias"] == expected_bias
+
+    # Peel off Camera A tiers 1 -> 2 -> 3 -> 4 using case/whitespace-variant remove
+    peel_steps = [
+        (["--camera-make", "  apple  ", "--camera-model", "iphone   17\tpro", "--profile", "display", "--kind", "still"],
+         tier1_cam_profile_kind_scaled, tier2_cam_kind),
+        (["--camera-make", "APPLE", "--camera-model", "  IPHONE 17   PRO ", "--kind", "still"],
+         tier2_cam_kind, tier3_cam_profile),
+        (["--camera-make", "\tApple ", "--camera-model", "iPhone\t17 Pro", "--profile", "display"],
+         tier3_cam_profile, tier4_cam),
+        (["--camera-make", "  apple  ", "--camera-model", "iphone   17\tpro"],
+         tier4_cam, tier5_profile_kind),
+    ]
+    for remove_opts, prior_bias, next_bias in peel_steps:
+        before = digest(cli.workspace)
+        cli.call("auto", "bias", "remove", *remove_opts, without_workspace=True)
+        assert digest(cli.workspace) == before
+        assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == prior_bias
+        update_result = cli.call("auto", "bias", "update", "--scope", "all")
+        assert update_result["updated"] == [str(cam_a1)], update_result
+        assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == next_bias
+        assert cli.call("grade", "show", "--file", cam_b1)["autoBias"] == cam_b_still
+
+    # Peel off non-camera tiers 5 -> 6 -> 7 -> 8 (global)
+    for remove_opts, next_bias in (
+        (["--profile", "display", "--kind", "still"], tier6_profile),
+        (["--profile", "display"], tier7_kind),
+        (["--kind", "still"], tier8_global),
+    ):
+        cli.call("auto", "bias", "remove", *remove_opts, without_workspace=True)
+        update_result = cli.call("auto", "bias", "update", "--scope", "all")
+        assert set(update_result["updated"]) == {str(cam_a1), str(untagged)}, update_result
+        assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == next_bias
+        assert cli.call("grade", "show", "--file", untagged)["autoBias"] == next_bias
+
+    # Remove all remaining camera entries and verify offsets.json downgrades back to version 1
+    for remove_opts in (
+        ["--camera-make", "sony", "--camera-model", "ilce-7m4", "--kind", "still"],
+        ["--camera-make", "  apple ", "--kind", "still"],
+        ["--camera-model", "iphone   17 pro", "--kind", "still"],
+        ["--camera-make", "dji", "--kind", "still"],
+        ["--camera-model", "g7", "--kind", "still"],
+    ):
+        cli.call("auto", "bias", "remove", *remove_opts, without_workspace=True)
+    assert json.loads(offsets_path.read_text())["version"] == 1
+    assert len(cli.call("auto", "bias", "list", without_workspace=True)["entries"]) == 1
+
+    # Coverage 4: Lock-free auto bias save-from (current + explicit [PATH]), same-camera apply, no Camera B leak
+    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == tier8_global
+    cli.call("media", "select", cam_a1)
+    cli.call("picture", "set", '{"warmth":0.3}')
+    lock_path = Path(str(cli.workspace) + ".lock")
+    lock_path.unlink(missing_ok=True)
+    before = digest(cli.workspace)
+    saved_current = cli.call("auto", "bias", "save-from")
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == before
+    assert saved_current["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}, saved_current
+    assert saved_current["offset"] == {"exposure": 0.1, "warmth": 0.3}, saved_current
+    assert json.loads(offsets_path.read_text())["version"] == 2
+
+    cli.call("picture", "set", '{"warmth":0.35}')
+    cli.call("media", "select", cam_b1)
+    lock_path.unlink(missing_ok=True)
+    before = digest(cli.workspace)
+    saved_explicit = cli.call("auto", "bias", "save-from", cam_a1)
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == before
+    assert saved_explicit["key"] == {"camera": {"make": "Apple", "model": "iPhone 17 Pro"}, "kind": "still"}, saved_explicit
+    assert saved_explicit["offset"] == {"exposure": 0.1, "warmth": 0.35}, saved_explicit
+
+    expected_saved_offset = {"exposure": 0.1, "warmth": 0.35}
+    cli.call("media", "select", cam_a2)
+    assert cli.call("grade", "auto", "auto")["autoBias"] == expected_saved_offset
+    cli.call("media", "select", cam_b2)
+    assert cli.call("grade", "auto", "auto")["autoBias"] == tier8_global
+
+    # Coverage 5: Case/whitespace-variant remove + immutability until update --scope selection vs --scope all
+    # Sync cam_a1 (and earlier active items) to the current store so both cam_a1 and cam_a2 hold the saved Camera A offset.
+    cli.call("auto", "bias", "update", "--scope", "all")
+    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == expected_saved_offset
+    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == expected_saved_offset
+
+    before = digest(cli.workspace)
+    cli.call("auto", "bias", "remove", "--camera-make", "  APPLE\t", "--camera-model", "  iphone   17 pro ",
+             "--kind", "still", without_workspace=True)
+    assert digest(cli.workspace) == before
+    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == expected_saved_offset
+    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == expected_saved_offset
+
+    cli.call("media", "select", cam_a1)
+    selection_update = cli.call("auto", "bias", "update", "--scope", "selection")
+    assert selection_update["updated"] == [str(cam_a1)], selection_update
+    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == tier8_global
+    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == expected_saved_offset
+
+    all_update = cli.call("auto", "bias", "update", "--scope", "all")
+    assert all_update["updated"] == [str(cam_a2)], all_update
+    assert str(cam_a1) not in all_update["updated"]
+    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == tier8_global
+
+    # Coverage 6: strength: 0 camera entry wins resolution and clears autoBias without leaking fallback
+    still_fallback = {"highlights": -0.1}
+    cli.call("auto", "bias", "set", json.dumps(still_fallback), "--kind", "still", without_workspace=True)
+    cli.call("auto", "bias", "update", "--scope", "all")
+    for path in (cam_a1, cam_a2, cam_b2):
+        assert cli.call("grade", "show", "--file", path)["autoBias"] == still_fallback
+
+    cli.call("auto", "bias", "set", '{"warmth":0.25}',
+             "--camera-make", "Apple", "--camera-model", "iPhone 17 Pro", "--kind", "still",
+             "--strength", 0, without_workspace=True)
+    assert cli.call("grade", "show", "--file", cam_a1)["autoBias"] == still_fallback
+    assert cli.call("grade", "show", "--file", cam_a2)["autoBias"] == still_fallback
+
+    muted_update = cli.call("auto", "bias", "update", "--scope", "all")
+    assert set(muted_update["updated"]) == {str(cam_a1), str(cam_a2)}, muted_update
+    assert "autoBias" not in cli.call("grade", "show", "--file", cam_a1)
+    assert "autoBias" not in cli.call("grade", "show", "--file", cam_a2)
+    assert cli.call("grade", "show", "--file", cam_b2)["autoBias"] == still_fallback
+
+    cli.call("media", "select", cam_a3)
+    assert "autoBias" not in cli.call("grade", "auto", "auto")
+
+
 def automation_enhance(cli, root):
     first = root / "auto.jpg"
     other = root / "off.jpg"
@@ -1678,7 +1970,7 @@ PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport
              generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
-             automation_enhance, crop_geometry_history, media_places]
+             personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places]
 
 
 def main():

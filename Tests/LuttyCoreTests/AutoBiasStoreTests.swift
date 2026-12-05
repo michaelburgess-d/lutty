@@ -242,6 +242,37 @@ struct AutoBiasStoreTests {
         let matched = try #require(AutoBiasStore.resolve(muted, camera: iphone, profile: .appleLog, kind: .video))
         #expect(matched.key == AutoBiasKey(camera: iphone, kind: .video))
         #expect(try matched.resolvedOffset() == nil)
+
+        // Camera identity matches (canonicalMake, canonicalModel) strictly without stepping down
+        // from (make, model) to (make, nil) or (nil, model).
+        let makeOnly = try #require(AutoBiasCameraIdentity(make: "Apple"))
+        let modelOnly = try #require(AutoBiasCameraIdentity(model: "iPhone 17 Pro"))
+        let makeOnlyBias = try AutoBias(offsets: [.brilliance: 0.15])
+        let modelOnlyBias = try AutoBias(offsets: [.vibrance: 0.25])
+        let camStillBias = try AutoBias(offsets: [.exposure: -0.15])
+        let strictCameraEntries: [AutoBiasStore.Entry] = [
+            .init(key: AutoBiasKey(camera: makeOnly, kind: .video), offset: makeOnlyBias),
+            .init(key: AutoBiasKey(camera: modelOnly, kind: .video), offset: modelOnlyBias),
+            .init(key: AutoBiasKey(profile: .appleLog, kind: .video), offset: profileKind),
+            .init(key: AutoBiasKey(camera: iphone, kind: .still), offset: camStillBias),
+        ]
+        #expect(
+            AutoBiasStore.resolve(strictCameraEntries, camera: iphone, profile: .appleLog, kind: .video)?.key
+                == AutoBiasKey(profile: .appleLog, kind: .video)
+        )
+        #expect(AutoBiasStore.resolve(strictCameraEntries, camera: iphone, profile: .appleLog, kind: .video)?.offset == profileKind)
+        #expect(
+            AutoBiasStore.resolve(strictCameraEntries, camera: makeOnly, profile: .appleLog, kind: .video)?.key
+                == AutoBiasKey(camera: makeOnly, kind: .video)
+        )
+        #expect(AutoBiasStore.resolve(strictCameraEntries, camera: makeOnly, profile: .appleLog, kind: .video)?.offset == makeOnlyBias)
+        #expect(AutoBiasStore.resolve(strictCameraEntries, camera: makeOnly, profile: .display, kind: .still) == nil)
+        #expect(
+            AutoBiasStore.resolve(strictCameraEntries, camera: modelOnly, profile: .appleLog, kind: .video)?.key
+                == AutoBiasKey(camera: modelOnly, kind: .video)
+        )
+        #expect(AutoBiasStore.resolve(strictCameraEntries, camera: modelOnly, profile: .appleLog, kind: .video)?.offset == modelOnlyBias)
+        #expect(AutoBiasStore.resolve(strictCameraEntries, camera: modelOnly, profile: .display, kind: .still) == nil)
     }
 
     @Test func persistsVersionTwoCameraEntriesMergesWithLegacyAndDowngradesWhenRemoved() throws {

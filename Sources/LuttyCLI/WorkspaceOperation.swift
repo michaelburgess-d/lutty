@@ -45,7 +45,7 @@ struct WorkspaceOperation {
             return try await enhance()
         }
         if id == "auto bias save-from" {
-            return (try AutoBiasCommands.saveFrom(command, state: state), nil)
+            return (try await AutoBiasCommands.saveFromWithMetadata(command, state: state), nil)
         }
         if id == "edit copy-from", command["dry-run"] != nil {
             return try await copyEdits(dryRun: true)
@@ -141,7 +141,7 @@ struct WorkspaceOperation {
             return (try json(state.look(args[0])), nil)
         case "look import", "look remove", "look select", "look apply", "grade show",
              "grade input", "grade auto":
-            return try changeGrade()
+            return try await changeGrade()
         case "picture crop":
             return try await cropPicture()
         case "edit recipe":
@@ -241,7 +241,7 @@ struct WorkspaceOperation {
         case "style auto":
             return try await autoStyleControls()
         case "auto bias update":
-            return try AutoBiasCommands.update(command, state: state)
+            return try await AutoBiasCommands.updateWithMetadata(command, state: state)
         case "grade analyze":
             let file = URL(fileURLWithPath: try state.item(command["file"]))
             return (try json(await GradeEngine().analyze(source: file, with: state.decision(file.path).grade(library: state.styleURLs))), nil)
@@ -478,7 +478,7 @@ struct WorkspaceOperation {
         return (try listing(), state)
     }
 
-    private mutating func changeGrade() throws -> (Any, WorkspaceState?) {
+    private mutating func changeGrade() async throws -> (Any, WorkspaceState?) {
         switch id {
         case "look import":
             let role = try command.choice(command["role"] ?? "creative", from: ["creative", "input"], label: "role")
@@ -567,7 +567,7 @@ struct WorkspaceOperation {
             grade.input = profile.rawValue
         case "grade auto":
             let mode = try command.choice(args[0], from: ["off", "default", "auto", "color", "tone"], label: "Auto mode")
-            try AutoBiasCommands.changeMode(mode, file: file, decision: &grade)
+            try await AutoBiasCommands.changeModeWithMetadata(mode, file: file, decision: &grade)
         default: break
         }
         state.decisions[file] = grade
