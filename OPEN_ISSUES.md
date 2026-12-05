@@ -275,6 +275,25 @@ Owner decisions on 2026-12-04, in two rounds:
 - **Info overlay.** Its right-click menu.
 - **Enhance steps.** The one-time migration that removes Level & Frame from step choices saved before this change.
 
+### Sections, Reset UI and Help
+
+The implementation covers picture anchoring, the steady rail, the status line and Reset UI, inspector sections, and Help beside the shared preview. The interface change reduces all rail icons, including Help and Export. Confirm that interpretation and sizing in the running app. Moving AI Generation and Workflows into the inspector awaits owner approval. [Plan 57](Plans/57-sections-reset-and-layout-fixes.md)
+
+**Headless verification.** The app and CLI built. The fast tier passed with 914 tests reported, including 169 tier skips. All 143 full CLI scenarios passed. The section inventory matched 81 registered sections and detected all seven planted errors.
+
+**Needs hands-on checks**
+
+- Hide both Timeline and Media on a still and a clip. Check centring with both hidden, bottom alignment with either visible, and Retina alignment of crop, brush, text, retouch and the Export outline.
+- Check the rail's first icon at three window heights, the tutorial spotlight at the reduced size, status-line wrapping, and whether native fullscreen backgrounds and dividers reach the top.
+- Collapse and expand each tab and Settings scope. Reset UI from the status line, menu and palette. Check that tutorial reveals and palette navigation still bring their controls into view.
+- Confirm Help keeps the preview and tray visible. Complete a tutorial with output and the recap-only workflow tutorial after using Collapse All or Reset UI. Check that Feedback opens with the expected content and clears at the start of another tutorial.
+
+### UI foundation review
+
+At `a53e5bd`, source review found that a command palette jump to an inspector control can report success while the inspector is hidden. The target never mounts in that state. The CLI reports the destination without checking visibility. The proposed fix will verify destination and visibility headlessly, then check scroll, focus, highlight and the accessibility announcement on a mounted target. [UI foundation proposal](Plans/ui-foundation-proposal.md)
+
+The review also identified repeated picture placement math and separate app and CLI region decisions. Plan 57 uses the placement finding and tracks the hands-on layout checks. The broader refactor awaits owner approval.
+
 ## v0.3.0 execution record
 
 The release worktree starts at fetched `origin/main` revision `2f27d598`. Use the signed universal app, checksum and installer produced from the verified main commit for v0.3.0.

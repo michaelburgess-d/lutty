@@ -51,6 +51,8 @@ final class LuttySettings: ObservableObject {
         /// Plan 56 layout: selector size, lanes, inspector, preview arrangement and overlays. Missing reads as the
         /// earlier gallery default migrated onto the selector.
         var layout: LayoutPreferences? = nil
+        /// 1 once the panels' earlier per-section `@AppStorage` keys were folded into the section sets (plan 57).
+        var sectionStateVersion: Int? = nil
     }
 
     private let defaults: UserDefaults
@@ -73,10 +75,24 @@ final class LuttySettings: ObservableObject {
             save()
         }
     }
-    /// Sections the person collapsed or expanded. An id in neither set uses its disclosure's default.
+    /// Sections the person collapsed or expanded. An id in neither set uses its disclosure's default, collapsed.
     @Published private(set) var collapsedSections: Set<String>
     @Published private(set) var expandedSections: Set<String>
+    /// The last Collapse All, Expand All or Reset UI, for disclosures bound to other state. Not saved.
+    @Published private(set) var sectionCommand: LuttySectionCommand?
+    private var sectionCommandSerial = 0
     var isRecordingShortcut = false
+
+    /// The panels' earlier per-section keys and the ids that replace them. A key holds a value only once the person
+    /// toggled the section, so only those choices carry over.
+    private static let legacySectionKeys: [(key: String, id: String)] = [
+        ("LuttyStylesShowLayers", "styles.layers"), ("LuttyStylesShowPresets", "styles.library"),
+        ("LuttyStylesShowControls", "styles.controls"), ("LuttyStylesShowAdjustments", "styles.source"),
+        ("LuttyPictureShowPresets", "picture.crop"), ("LuttyPictureShowGeometry", "picture.geometry"),
+        ("LuttyPictureShowPerspective", "picture.perspective"), ("LuttyPictureShowAdjustments", "picture.viewer"),
+        ("LuttyTextShowPresets", "text.presets"), ("LuttyTextShowAdjustments", "text.layers"),
+        ("LuttyExportShowPresets", "export.presets"), ("LuttyExportShowSettings", "export.settings"),
+    ]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -98,10 +114,21 @@ final class LuttySettings: ObservableObject {
         layout = (stored.layout ?? LayoutPreferences(gallery: defaults.string(forKey: "LuttyPreviewGallery")
             .flatMap(PreviewGallery.init(rawValue:)))).normalized()
         EnhancePreferences.migrateFramingOptIn(defaults)
-        collapsedSections = stored.collapsedSections ?? []
-        expandedSections = stored.expandedSections ?? []
+        var collapsed = stored.collapsedSections ?? []
+        var expanded = stored.expandedSections ?? []
+        // Once only, so a Reset UI later is never undone by the old keys, which stay for an earlier build.
+        let migratesSections = stored.sectionStateVersion == nil
+        if migratesSections {
+            for (key, id) in Self.legacySectionKeys where !collapsed.contains(id) && !expanded.contains(id) {
+                guard let open = defaults.object(forKey: key) as? Bool else { continue }
+                if open { expanded.insert(id) } else { collapsed.insert(id) }
+            }
+        }
+        collapsedSections = collapsed
+        expandedSections = expanded
         shortcuts = stored.shortcuts.validationProblems().isEmpty ? stored.shortcuts : ShortcutProfile()
         MediaFormats.setToolPaths(ffmpeg: ffmpegPath, ffprobe: ffprobePath)
+        if migratesSections { save() }
     }
 
     func configureMediaTools(ffmpeg: String, ffprobe: String) {
@@ -139,13 +166,28 @@ final class LuttySettings: ObservableObject {
         save()
     }
 
+    /// Reset UI: forgets every saved section, including ids no panel uses any more, so each shows its collapsed
+    /// default. `LuttySectionRegistry.reset()` calls it and then tells bound disclosures.
+    func resetSections() {
+        guard !collapsedSections.isEmpty || !expandedSections.isEmpty else { return }
+        collapsedSections = []
+        expandedSections = []
+        save()
+    }
+
+    /// Tells mounted disclosures bound to other state (`expanded:`) about a Collapse All, Expand All or Reset UI.
+    func sendSectionCommand(_ action: LuttySectionCommand.Action, scope: LuttySectionScope?) {
+        sectionCommandSerial += 1
+        sectionCommand = LuttySectionCommand(serial: sectionCommandSerial, action: action, scope: scope)
+    }
+
     private func save() {
         let stored = StoredSettings(tooltips: tooltips, appearance: appearance, shortcuts: shortcuts, showArt: showArt,
                                     stylePreviewDelay: stylePreviewDelay, tooltipTimingVersion: 1,
                                     ffmpegPath: ffmpegPath, ffprobePath: ffprobePath,
                                     collapsedSections: collapsedSections.isEmpty ? nil : collapsedSections,
                                     expandedSections: expandedSections.isEmpty ? nil : expandedSections,
-                                    developerMode: developerMode, layout: layout)
+                                    developerMode: developerMode, layout: layout, sectionStateVersion: 1)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: storageKey)
         }

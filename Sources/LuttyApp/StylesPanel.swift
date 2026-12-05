@@ -4,28 +4,23 @@ import SwiftUI
 struct StylesPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
-    @ObservedObject private var paletteJump: PaletteJumpModel
-    @AppStorage("LuttyStylesShowPresets") private var showPresets = true
-    @AppStorage("LuttyStylesShowControls") private var showControls = true
-    @AppStorage("LuttyStylesShowLayers") private var showLayers = true
-    @AppStorage("LuttyStylesShowAdjustments") private var showSource = false
+    // Sections open as saved in `LuttySettings` (plan 57); palette jumps open theirs in `PaletteJumpModel.begin`.
+    @ObservedObject private var settings = LuttySettings.shared
     @AppStorage("LuttyStyleAutoMethod") private var autoMethod = StyleAutoMethod.standard
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
-        _paletteJump = ObservedObject(wrappedValue: workspace.paletteJump)
     }
 
     var body: some View {
         // Style Layers comes first and stays short: its rows, then the selected layer's settings only when opened
         // or while painting. The stack, its order and any brush layer stay in view at 1280x820 and in compact
         // windows while the library below is browsed or a layer is painted.
-        LuttyDisclosure("Style Layers", id: "styles.layers", systemImage: "square.3.layers.3d", expanded: Binding(
-            get: { showLayers || workspace.styleBrush.enabled },
-            set: { showLayers = $0 }
-        )) {
+        // Painting holds it open without changing what it returns to.
+        LuttyDisclosure("Style Layers", id: "styles.layers", systemImage: "square.3.layers.3d",
+                        revealed: workspace.styleBrush.enabled) {
             // The displayed list includes a legacy or dropped look as its bottom row; see `displayedStyleLayers`.
             StyleLayerControls(layers: workspace.displayedStyleLayers, selectedID: $workspace.selectedStyleLayer,
                                brush: $workspace.styleBrush, choices: workspace.styleLayerChoices,
@@ -35,13 +30,17 @@ struct StylesPanel: View {
                 .disabled(workspace.selection == nil)
         }
 
-        LuttyDisclosure("Style Library", id: "styles.library", systemImage: "camera.filters", expanded: Binding(
-            get: { tutorialStyle != nil || showPresets },
-            set: { showPresets = $0 }
-        )) {
+        LuttyDisclosure("Style Library", id: "styles.library", systemImage: "camera.filters",
+                        revealed: tutorialStyle != nil) {
             HStack {
                 TextField("Search styles", text: $workspace.styleSearch)
                     .focused($searchFocused)
+                    .onAppear {
+                        // A search-focus request that opened this section is consumed once the field is mounted.
+                        guard workspace.searchFocusRequest?.target == .stylesInspector else { return }
+                        workspace.searchFocusRequest = nil
+                        DispatchQueue.main.async { searchFocused = true }
+                    }
                 LuttyIconButton(title: "Import Styles", systemImage: "square.and.arrow.down", shortcut: .importStyles,
                                 action: workspace.importLooks)
                 LuttyIconMenu(title: "Apply to Other Media", systemImage: "square.stack",
@@ -85,17 +84,25 @@ struct StylesPanel: View {
         }
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
             guard request?.target == .stylesInspector else { return }
-            workspace.searchFocusRequest = nil
-            showPresets = true
-            // After this update, so a field whose inspector or section has just appeared is in its window.
-            DispatchQueue.main.async { searchFocused = true }
+            if settings.isSectionExpanded("styles.library", default: LuttySectionRegistry.defaultExpanded)
+                || tutorialStyle != nil {
+                workspace.searchFocusRequest = nil
+                // After this update, so a field whose inspector has just appeared is in its window.
+                DispatchQueue.main.async { searchFocused = true }
+            } else {
+                // Asking for the search field opens its section, as a choice the person made. The field consumes
+                // the request when it appears.
+                LuttySectionRegistry.open("styles.library")
+            }
         }
 
-        LuttyDisclosure("Style Controls", id: "styles.controls", systemImage: "slider.horizontal.3",
-                        expanded: $showControls) {
+        LuttyDisclosure("Style Controls", id: "styles.controls", systemImage: "slider.horizontal.3") {
             HStack(spacing: 8) {
                 autoRow
-                if !showSource { PersonalAutoBadge(workspace: workspace) }
+                // My Auto's own controls are in Source & Recipes; while that is closed, its badge shows here.
+                if !settings.isSectionExpanded("styles.source", default: LuttySectionRegistry.defaultExpanded) {
+                    PersonalAutoBadge(workspace: workspace)
+                }
             }
             autoNotes
             PictureAdjustmentControls(adjustments: $workspace.grade.picture,
@@ -104,10 +111,8 @@ struct StylesPanel: View {
                                       autoNotes: currentAutoNotes, paletteAnchors: true)
                 .disabled(workspace.selection == nil)
         }
-        // A palette jump opens the section its control sits in before the inspector scrolls to it.
-        .onChange(of: paletteJump.request?.id, initial: true) { _, _ in openForPaletteJump() }
 
-        LuttyDisclosure("Source & Recipes", id: "styles.source", systemImage: "gearshape.2", expanded: $showSource) {
+        LuttyDisclosure("Source & Recipes", id: "styles.source", systemImage: "gearshape.2") {
             if workspace.isRawStill {
                 LuttyPicker("RAW Rendering", selection: $workspace.grade.input,
                             choices: [.init(.display, "Camera"), .init(.cameraRaw, "Lutty Scene")])
@@ -157,15 +162,6 @@ struct StylesPanel: View {
                     }.joined(separator: " / "))
             }
             RecipeControls(workspace: workspace, batch: false)
-        }
-    }
-
-    private func openForPaletteJump() {
-        guard let disclosure = paletteJump.request?.destination.disclosure else { return }
-        switch disclosure {
-        case .styleControls: if !showControls { showControls = true }
-        case .styleSource: if !showSource { showSource = true }
-        case .pictureCrop: break
         }
     }
 

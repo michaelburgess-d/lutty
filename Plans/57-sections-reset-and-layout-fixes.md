@@ -4,6 +4,8 @@ Every inspector tab becomes a stack of collapsible sections with a Collapse All 
 
 Owner feedback, 2026-12-05, after v0.6.0 and `a53e5bd`. Builds on [plan 56](56-one-preview-area-and-custom-layout.md) and the 2026-12-04 pass recorded in `OPEN_ISSUES.md` ("Inspector, preview controls and hide/show pass").
 
+The picture placement, chrome, sections and Help slices are implemented. The app and CLI built, the fast Swift tier passed, and all 143 full CLI scenarios passed. [Open issues](../OPEN_ISSUES.md#sections-reset-ui-and-help) records the hands-on checks. Moving AI Generation and Workflows awaits approval of their preview and inspector design.
+
 ## Owner requests
 
 1. **Centre the picture when the tray is hidden.** When the timeline lanes and the media selector are both hidden, the video or photo is centred in the preview area. Today the picture always sits on the canvas's bottom edge (`a53e5bd`).

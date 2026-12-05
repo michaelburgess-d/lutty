@@ -11,6 +11,11 @@ import SwiftUI
 /// the state itself, such as a search that opens the matching groups, passes `expanded`; while it does, the saved
 /// state is neither read nor changed. `revealed` opens the section without changing either state, for a tutorial
 /// step or a jump that targets a control inside it.
+///
+/// Plan 57: every id is in `LuttySectionRegistry`, which is how the masthead chevron and Reset UI reach sections
+/// that are not mounted. Sections start collapsed. A section reports whether it is open by choice to the
+/// inspector's `LuttySectionTracker`, and one bound through `expanded:` applies Collapse All, Expand All and
+/// Reset UI to its binding while mounted.
 struct LuttyDisclosure<Content: View>: View {
     enum Level {
         case section, group
@@ -24,7 +29,7 @@ struct LuttyDisclosure<Content: View>: View {
     /// Shows a small spinner in the title row, such as while a list loads.
     var busy = false
     var level = Level.section
-    var defaultExpanded = true
+    var defaultExpanded = LuttySectionRegistry.defaultExpanded
     /// Overrides the saved state while set.
     var expanded: Binding<Bool>?
     /// Holds the section open while true, whatever its state.
@@ -34,10 +39,13 @@ struct LuttyDisclosure<Content: View>: View {
     private var accessory: AnyView?
     @ViewBuilder let content: () -> Content
     @ObservedObject private var settings = LuttySettings.shared
+    @Environment(\.luttySectionTracker) private var tracker
+    /// This mounted disclosure's key in the tracker.
+    @StateObject private var token = LuttySectionReportToken()
 
     init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
-         level: Level = .section, defaultExpanded: Bool = true, expanded: Binding<Bool>? = nil,
-         revealed: Bool = false, locked: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+         level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
+         expanded: Binding<Bool>? = nil, revealed: Bool = false, locked: Bool = false, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.id = id
         self.systemImage = systemImage
@@ -59,8 +67,16 @@ struct LuttyDisclosure<Content: View>: View {
         return copy
     }
 
-    private var isExpanded: Bool {
-        revealed || (expanded?.wrappedValue ?? settings.isSectionExpanded(id, default: defaultExpanded))
+    /// Open by choice: the bound or saved state, ignoring a reveal.
+    private var intended: Bool {
+        expanded?.wrappedValue ?? settings.isSectionExpanded(id, default: defaultExpanded)
+    }
+
+    private var isExpanded: Bool { revealed || intended }
+
+    /// What the masthead chevron counts: open by choice, and never a tool such as Retouch.
+    private var reportsOpen: Bool {
+        intended && LuttySectionRegistry.entry(id)?.storage != .tool
     }
 
     var body: some View {
@@ -122,6 +138,24 @@ struct LuttyDisclosure<Content: View>: View {
         .padding(.top, section ? 6 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+        .onAppear { report() }
+        .onChange(of: reportsOpen) { report() }
+        .onDisappear { tracker?.remove(token.id) }
+        .onChange(of: settings.sectionCommand) { _, command in apply(command) }
+    }
+
+    /// Only top-level sections steer the chevron; a group inside a collapsed section is not on screen.
+    private func report() {
+        guard level == .section else { return }
+        tracker?.report(token.id, id: id, open: reportsOpen)
+    }
+
+    /// Collapse All, Expand All or Reset UI for a binding the registry cannot write. Saved state is written already.
+    private func apply(_ command: LuttySectionCommand?) {
+        guard let command, let expanded, command.applies(to: id), expanded.wrappedValue != command.expanded else {
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue = command.expanded }
     }
 
     private func chevron(_ open: Bool) -> some View {

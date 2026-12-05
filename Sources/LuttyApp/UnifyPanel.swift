@@ -17,20 +17,22 @@ struct UnifyPanel: View {
     private var recipe: UnifyRecipe { unify.options.recipe }
 
     var body: some View {
-        UnifyWorkflowControls(workspace: workspace, unify: unify, automation: workspace.automation)
-        actions
-        styleGrid
-        section("Pacing", id: "unify.pacing") { pacing }
-        section("Transitions and Motion", id: "unify.transitions") { transitions }
-        section("Look", id: "unify.look") { look }
-        section("Titles and Captions", id: "unify.cards") { cards }
-        section("Audio", id: "unify.audio") { audio }
-        section("Format", id: "unify.format") { format }
-        if !unify.usesStyleDefaults {
-            LuttyIconButton(title: "Use \(unify.options.style.title) Defaults", systemImage: "arrow.counterclockwise",
-                            detail: "Return pacing, transitions, motion, Before / After, Beat Sync and clip audio to the style’s settings.",
-                            showsTitle: true, action: unify.useStyleDefaults)
+        // The reel's status, draft and export. A tutorial step that plays or exports the draft holds it open.
+        LuttyDisclosure("Reel", id: "unify.reel", systemImage: "film.stack", revealed: revealsReel) {
+            UnifyWorkflowControls(workspace: workspace, unify: unify, automation: workspace.automation)
+            actions
         }
+        styleGrid
+        LuttyDisclosure("Pacing", id: "unify.pacing") { pacing }
+        LuttyDisclosure("Transitions and Motion", id: "unify.transitions") { transitions }
+        LuttyDisclosure("Look", id: "unify.look") { look }
+        LuttyDisclosure("Titles and Captions", id: "unify.cards") { cards }
+        LuttyDisclosure("Audio", id: "unify.audio") { audio }
+        LuttyDisclosure("Format", id: "unify.format") { format }
+    }
+
+    private var revealsReel: Bool {
+        tutorials.expected == .reelDraft || tutorials.expected == .reelExport
     }
 
     // MARK: Actions
@@ -214,6 +216,13 @@ struct UnifyPanel: View {
             Text(unify.options.style.detail).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             comparisonAndBeats
+            // With the style it returns to, so it is never a loose control between sections.
+            if !unify.usesStyleDefaults {
+                LuttyIconButton(title: "Use \(unify.options.style.title) Defaults", systemImage: "arrow.counterclockwise",
+                                detail: "Return pacing, transitions, motion, Before / After, Beat Sync and clip audio "
+                                    + "to the style’s settings.",
+                                showsTitle: true, action: unify.useStyleDefaults)
+            }
         }
     }
 
@@ -462,11 +471,6 @@ struct UnifyPanel: View {
                 }
             }
         }
-    }
-
-    private func section<Content: View>(_ title: String, id: String,
-                                        @ViewBuilder content: @escaping () -> Content) -> some View {
-        LuttyDisclosure(title, id: id, content: content)
     }
 
     private func note(_ text: String) -> some View {

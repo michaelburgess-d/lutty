@@ -1099,8 +1099,9 @@ struct WorkspaceOperation {
             "traySelector": TraySelectorRole(page: state.view.page).rawValue,
             "showsStyleCarousel": preview.styleCarouselHeight > 0,
             "previewGallery": gallery.rawValue,
-            // `canvasHeight` is the primary content above the tray: the preview canvas on editing tabs and Batch
-            // (Batch's filter bar sits inside it), the Unify preview and storyboard, or the tab's page.
+            // `canvasHeight` is the primary content above the tray: the preview canvas on editing tabs, Batch (its
+            // filter bar sits inside it), Settings and Help, the Unify preview and storyboard, or the tab's page
+            // (AI Generation, Workflows).
             "canvasHeight": preview.canvasHeight, "filmstripHeight": preview.filmstripHeight,
             "styleCarouselHeight": preview.styleCarouselHeight,
             "trayTop": preview.trayTop, "trayHeight": preview.trayHeight,

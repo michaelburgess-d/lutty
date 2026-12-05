@@ -33,10 +33,6 @@ private extension TextPreset {
 struct TextPanel: View {
     @ObservedObject var workspace: Workspace
     @StateObject private var presets = Presets()
-    @AppStorage("LuttyTextShowPresets") private var showPresets = true
-    // The Text Layers section keeps the key of the Text Adjustments section it replaces.
-    @AppStorage("LuttyTextShowAdjustments") private var showLayers = true
-
     @MainActor private final class Presets: ObservableObject {
         @Published var adjusting: UUID?
         lazy var fontFamilies = Array(Set(NSFontManager.shared.availableFontFamilies)).sorted()
@@ -46,7 +42,7 @@ struct TextPanel: View {
 
     var body: some View {
         let selected = workspace.grade.textOverlays.first { $0.id == workspace.selectedTextOverlay }
-        LuttyDisclosure("Text Presets", id: "text.presets", systemImage: "textformat", expanded: $showPresets) {
+        LuttyDisclosure("Text Presets", id: "text.presets", systemImage: "textformat") {
             fontChoices(selected)
             if let selected { placementChoices(selected) }
             VStack(alignment: .leading, spacing: 9) {
@@ -66,7 +62,7 @@ struct TextPanel: View {
             }
             .disabled(workspace.selection == nil)
         }
-        LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d", expanded: $showLayers) {
+        LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d") {
             if workspace.grade.textOverlays.isEmpty {
                 Text("Add a preset to create a text layer.")
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)

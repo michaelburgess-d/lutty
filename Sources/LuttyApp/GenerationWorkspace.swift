@@ -122,7 +122,12 @@ final class GenerationWorkspace: ObservableObject {
         activeDraft = draft
     }
 
-    func focusPrompt() { focusRequest += 1 }
+    /// Opens the prompt's section, which Video, Image and Clean Up share, as a choice made for the person, then asks
+    /// the field to take focus. Saved state, so it is open even when the request comes while the panel is unmounted.
+    func focusPrompt() {
+        LuttySectionRegistry.open("generation.prompt")
+        focusRequest += 1
+    }
 
     /// Switches the composer to another output. The prompt text moves with the switch so the single prompt box
     /// keeps showing what was typed; model, options and references stay with each mode.

@@ -28,7 +28,7 @@ struct StyleLayerMenu: View {
     @ViewBuilder private var items: some View {
         Button("Show Layer Settings") {
             UserDefaults.standard.set(true, forKey: Self.settingsExpandedKey)
-            UserDefaults.standard.set(true, forKey: "LuttyStylesShowLayers")
+            LuttySectionRegistry.open("styles.layers")
             if workspace.page != .looks { workspace.page = .looks }
             workspace.selectStyleLayer(layer.id)
         }

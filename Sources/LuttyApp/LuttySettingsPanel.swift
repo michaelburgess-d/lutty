@@ -53,6 +53,8 @@ struct LuttySettingsPanel: View {
     /// The workspace's layout (`Workspace.layout`): the person's saved layout, or a capture's own copy.
     var layoutPreferences: Binding<LayoutPreferences>
     @ObservedObject private var settings = LuttySettings.shared
+    /// The inspector's section tracker, told which subsection the masthead chevron acts on (plan 57).
+    @Environment(\.luttySectionTracker) private var sectionTracker
     @StateObject private var model = Model()
 
     @MainActor
@@ -81,6 +83,8 @@ struct LuttySettingsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            // section-inventory: header. The subsection switcher is the inspector's header, not a section: the
+            // masthead chevron acts on the subsection it shows.
             VStack(alignment: .leading, spacing: 8) {
                 // The same words-as-title switcher as a grouped page title, such as "Media | AI".
                 LuttyWordSwitcher(words: SettingsSection.allCases.map { choice in
@@ -107,6 +111,7 @@ struct LuttySettingsPanel: View {
         .foregroundStyle(LuttyTheme.primary)
         .onDisappear { cancelRecording() }
         .onChange(of: section) { _, _ in cancelRecording() }
+        .onChange(of: section, initial: true) { _, section in sectionTracker?.settingsSection = section }
         .onChange(of: model.search) { _, _ in model.searchCollapsed = [] }
         .fileImporter(isPresented: $model.includeImporter, allowedContentTypes: [.json]) { result in
             importProfile(result)
@@ -119,29 +124,27 @@ struct LuttySettingsPanel: View {
 
     // MARK: Shortcuts
 
+    /// The search and profile, then a section per shortcut group. The masthead chevron collapses or expands every
+    /// group, and during a search it acts on the groups the search opened.
     private var shortcutsSection: some View {
         let groups = shortcutGroups()
-        return VStack(alignment: .leading, spacing: 12) {
-            keyboardControls
-            HStack(spacing: 8) {
-                LuttyIconButton(title: "Expand All", systemImage: "rectangle.expand.vertical",
-                                detail: "Open every shortcut group.", showsTitle: true) {
-                    setShortcutGroups(groups.map(\.group), expanded: true)
+        return VStack(alignment: .leading, spacing: 14) {
+            // An overlapping binding waits for a choice, so it holds the section open until it is resolved.
+            LuttyDisclosure("Search & Profile", id: "settings.keys.search", systemImage: "magnifyingglass",
+                            detail: model.search.isEmpty ? nil : "\(groups.count) groups",
+                            revealed: model.pendingConflict != nil) {
+                keyboardControls
+                if groups.isEmpty {
+                    Text("No matching shortcuts.").font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
                 }
-                LuttyIconButton(title: "Collapse All", systemImage: "rectangle.compress.vertical",
-                                detail: "Close every shortcut group.", showsTitle: true) {
-                    setShortcutGroups(groups.map(\.group), expanded: false)
-                }
-                Spacer(minLength: 0)
             }
-            .disabled(groups.isEmpty)
-            if groups.isEmpty {
-                Text("No matching shortcuts.").font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+            // A recording or import result opens the section that shows it, as the result of the person's action.
+            .onChange(of: model.message) { _, message in
+                if message != nil { LuttySectionRegistry.open("settings.keys.search") }
             }
             ForEach(groups) { entry in
                 LuttyDisclosure(entry.group.rawValue, id: Self.shortcutGroupID(entry.group),
-                                detail: "\(entry.actions.count)", defaultExpanded: false,
-                                expanded: searchExpansion(entry.group)) {
+                                detail: "\(entry.actions.count)", expanded: searchExpansion(entry.group)) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(entry.actions, id: \.self) { shortcutRow($0) }
                     }
@@ -161,16 +164,6 @@ struct LuttySettingsPanel: View {
             !model.searchCollapsed.contains(group)
         } set: { open in
             if open { model.searchCollapsed.remove(group) } else { model.searchCollapsed.insert(group) }
-        }
-    }
-
-    private func setShortcutGroups(_ groups: [ShortcutAction.Group], expanded: Bool) {
-        withAnimation(.easeInOut(duration: 0.16)) {
-            if model.search.isEmpty {
-                settings.setSections(groups.map(Self.shortcutGroupID), expanded: expanded)
-            } else {
-                model.searchCollapsed = expanded ? [] : Set(groups)
-            }
         }
     }
 
@@ -613,7 +606,10 @@ struct LuttySettingsPanel: View {
 
     private var aiSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            GenerationModelSettingsControls(generation: generation, search: $model.modelSearch)
+            LuttyDisclosure("Search Models", id: "settings.ai.search", systemImage: "magnifyingglass",
+                            detail: model.modelSearch.isEmpty ? nil : model.modelSearch) {
+                GenerationModelSettingsControls(generation: generation, search: $model.modelSearch)
+            }
             GenerationModelSettingsGroups(generation: generation, search: model.modelSearch, loadsModels: loadsModels)
         }
     }

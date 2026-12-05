@@ -534,6 +534,13 @@ extension Workspace {
     }
 
     func openEnhanceOwner(_ step: EnhanceStep) {
+        // The section holding the owner's control opens as a choice made for the person, before its tab mounts.
+        let section = switch step {
+        case .colour: "styles.source"
+        case .frame: "picture.crop"
+        case .audio: "audio.level"
+        }
+        LuttySectionRegistry.open(section)
         page = step.barPage
         if step == .frame, page == .picture, !cropEditing { beginCrop() }
     }

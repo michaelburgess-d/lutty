@@ -35,16 +35,17 @@ extension PaletteDestination {
         .warmth, .tint, .definition, .noiseReduction, .sharpness, .vignette,
     ]
 
-    /// The collapsible inspector section the control sits in, which the owning panel opens before scrolling.
-    enum Disclosure {
-        case styleControls, styleSource, pictureCrop
-    }
-
-    var disclosure: Disclosure? {
+    /// The `LuttySectionRegistry` section the control sits in. The jump opens it before the inspector scrolls, as a
+    /// choice made for the person, so it stays open afterwards like a title click (plan 57).
+    var sectionID: String? {
         switch self {
-        case .sourceAuto, .personalAuto: .styleSource
-        case .cropPresets, .autoFrame: .pictureCrop
-        default: Self.styleSliders.contains(self) ? .styleControls : nil
+        case .sourceAuto, .personalAuto: "styles.source"
+        case .cropPresets, .autoFrame: "picture.crop"
+        case .audioGain, .normalizeLoudness: "audio.level"
+        case .mediaSort, .mediaGroup: "media.filter"
+        // Enhance's settings, which Enhance's own link opens through this jump.
+        case .toolSettings: "settings.editing.enhance"
+        default: Self.styleSliders.contains(self) ? "styles.controls" : nil
         }
     }
 
@@ -136,6 +137,7 @@ final class PaletteJumpModel: ObservableObject {
         reached = false
         request = Request(id: serial, destination: destination, page: page,
                           selection: destination.followsSelection ? selection : nil)
+        if let section = destination.sectionID { LuttySectionRegistry.open(section) }
         expire(serial, after: Self.findTimeout, found: false)
     }
 

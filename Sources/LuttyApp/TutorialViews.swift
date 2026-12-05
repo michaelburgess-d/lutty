@@ -88,77 +88,86 @@ struct TutorialAutoScroll: ViewModifier {
     }
 }
 
+/// Help's inspector (plan 57 D). Help's left-hand column is the shared preview and tray, as on the editing tabs, so
+/// everything Help says sits in these sections: Tutorials (the intro, the picker and the note about exports), then
+/// Feedback, which holds the result of the tutorial just finished.
 struct TutorialPanel: View {
+    /// Feedback's section id. Starting a tutorial returns it to its collapsed default (`GuidedTutorials.begin`).
+    static let feedbackID = "help.feedback"
+
     @ObservedObject private var tutorials: GuidedTutorials
     private let workspace: Workspace
-    let paneWidth: CGFloat
 
-    init(workspace: Workspace, paneWidth: CGFloat) {
+    init(workspace: Workspace) {
         self.workspace = workspace
-        self.paneWidth = paneWidth
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
     var body: some View {
-        LuttyWorkspaceSplit(width: paneWidth, page: .help) {
-            LuttyWorkspacePage(title: "Guided Tutorials") {
-                if let completion = tutorials.completion {
-                    Label("Well done. You finished \(completion.guide.title).", systemImage: "checkmark.circle.fill")
-                        .font(LuttyTheme.sectionFont)
-                        .foregroundStyle(LuttyTheme.accent)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(completion.guide.recap)
-                        .fixedSize(horizontal: false, vertical: true)
-                    // Workflows writes no file, so it shows the recap only.
-                    if let output = completion.output {
-                        Text(output.lastPathComponent)
-                            .font(LuttyTheme.secondaryFont)
-                            .textSelection(.enabled)
-                            .foregroundStyle(LuttyTheme.secondary)
-                        LuttyIconButton(title: completion.outputIsFolder ? "Show Exports in Finder" : "Show Export in Finder",
-                                        systemImage: "folder", showsTitle: true) {
-                            // A Batch export opens its folder; a single file is selected in its folder.
-                            if completion.outputIsFolder {
-                                NSWorkspace.shared.open(output)
-                            } else {
-                                NSWorkspace.shared.activateFileViewerSelecting([output])
-                            }
+        LuttyDisclosure("Tutorials", id: "help.tutorials") {
+            Text("Choose a tutorial to practice with Lutty’s bundled media. The guide highlights one control at a time and advances when you use it.")
+                .fixedSize(horizontal: false, vertical: true)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+                ForEach(TutorialGuide.allCases) { guide in
+                    Button {
+                        OptionTooltips.dismissAll()
+                        workspace.beginTutorial(guide)
+                    } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: guide.symbol)
+                                .font(.system(size: 22, weight: .medium))
+                                .foregroundStyle(LuttyTheme.accent)
+                            LuttyOptionLabel(title: guide.title, subtitle: guide.subtitle)
                         }
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 94)
+                        .background { LuttyTheme.optionSurface(selected: tutorials.run?.guide == guide) }
+                        .contentShape(Rectangle())
                     }
-                } else {
-                    Text("Choose a tutorial to practice with Lutty’s bundled media. The guide highlights one control at a time and advances when you use it.")
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("Tutorials that end with an export write new files to an export folder. The bundled samples are never overwritten.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .buttonStyle(.plain)
+                    .optionTooltip(guide.title, detail: "\(guide.steps.count) steps · \(guide.subtitle)")
+                    .accessibilityLabel(guide.title)
+                    .accessibilityHint(guide.subtitle)
                 }
             }
-        } inspector: {
-            LuttyDisclosure("Choose a tutorial", id: "help.tutorials") {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
-                    ForEach(TutorialGuide.allCases) { guide in
-                        Button {
-                            OptionTooltips.dismissAll()
-                            workspace.beginTutorial(guide)
-                        } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: guide.symbol)
-                                    .font(.system(size: 22, weight: .medium))
-                                    .foregroundStyle(LuttyTheme.accent)
-                                LuttyOptionLabel(title: guide.title, subtitle: guide.subtitle)
-                            }
-                            .padding(.horizontal, 6)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 94)
-                            .background { LuttyTheme.optionSurface(selected: tutorials.run?.guide == guide) }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .optionTooltip(guide.title, detail: "\(guide.steps.count) steps · \(guide.subtitle)")
-                        .accessibilityLabel(guide.title)
-                        .accessibilityHint(guide.subtitle)
-                    }
+            Text("Tutorials that end with an export write new files to an export folder. The bundled samples are never overwritten.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        // Collapsed and empty until a tutorial finishes. The finished tutorial then holds it open as a reveal, which
+        // saves nothing: an earlier Collapse All or Reset UI cannot hide the result, and starting the next tutorial
+        // clears the result and leaves the section collapsed again.
+        LuttyDisclosure("Feedback", id: Self.feedbackID, revealed: tutorials.completion != nil) {
+            if let completion = tutorials.completion {
+                feedback(completion)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func feedback(_ completion: GuidedTutorials.Completion) -> some View {
+        Label("Well done. You finished \(completion.guide.title).", systemImage: "checkmark.circle.fill")
+            .font(LuttyTheme.sectionFont)
+            .foregroundStyle(LuttyTheme.accent)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+        Text(completion.guide.recap)
+            .fixedSize(horizontal: false, vertical: true)
+        // Workflows writes no file, so it shows the recap only.
+        if let output = completion.output {
+            Text(output.lastPathComponent)
+                .font(LuttyTheme.secondaryFont)
+                .textSelection(.enabled)
+                .foregroundStyle(LuttyTheme.secondary)
+            LuttyIconButton(title: completion.outputIsFolder ? "Show Exports in Finder" : "Show Export in Finder",
+                            systemImage: "folder", showsTitle: true) {
+                // A Batch export opens its folder; a single file is selected in its folder.
+                if completion.outputIsFolder {
+                    NSWorkspace.shared.open(output)
+                } else {
+                    NSWorkspace.shared.activateFileViewerSelecting([output])
                 }
             }
         }
@@ -206,7 +215,10 @@ struct TutorialCoach: View {
             for job in pendingJobs { tutorials.checkExport(job) }
         }
         .onChange(of: tutorials.completion?.id) { _, id in
-            if id != nil { workspace.page = .help }
+            // The result is in Help's Feedback section, in the inspector, so a hidden inspector shows.
+            guard id != nil else { return }
+            workspace.page = .help
+            if !workspace.layout.inspector { workspace.layout.inspector = true }
         }
     }
 

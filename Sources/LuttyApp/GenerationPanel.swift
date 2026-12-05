@@ -28,13 +28,17 @@ struct GenerationPanel: View {
         LuttyWorkspaceSplit(width: paneWidth, page: .generation) {
             GenerationOutputBrowser(workspace: workspace, model: model)
         } inspector: {
-            taskPicker
-            statusBanner
+            LuttyDisclosure("Task", id: "generation.task") {
+                taskPicker
+                statusBanner
+            }
+            // Focus Prompt, a Clean Up preset or the shortcut opens the prompt's section, as a choice made for the
+            // person; the field takes focus once it is mounted.
+            .onChange(of: model.focusRequest) { LuttySectionRegistry.open("generation.prompt") }
             if model.activeDraft.cleanup {
                 cleanupControls
             } else {
-                GenerationComposer(workspace: workspace, model: model, draft: model.draft(model.mode),
-                                   chooseModels: openModelSettings)
+                composer(model.draft(model.mode))
             }
             accountControls
             jobControls
@@ -196,9 +200,73 @@ struct GenerationPanel: View {
         .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
     }
 
+    // MARK: Composer
+
+    /// Video or Image: the prompt, the output's shown models, their options, its references and Review Cost, each
+    /// its own section. The prompt text follows a switch between Video and Image; each output keeps its own model,
+    /// options and references, so switching back restores them.
+    private func composer(_ draft: GenerationDraft) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            LuttyDisclosure("Prompt", id: "generation.prompt") {
+                GenerationPromptField(workspace: workspace, model: model, draft: draft,
+                                      title: "Describe what to make", height: GenerationComposer.promptHeight)
+            }
+            GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft,
+                                     chooseModels: chooseModels(for: draft))
+            GenerationModelOptions(draft: draft)
+                .id(ObjectIdentifier(draft))
+            GenerationReferences(workspace: workspace, model: model, draft: draft)
+            LuttyDisclosure("Review", id: "generation.review") {
+                GenerationReviewButton(workspace: workspace, model: model, draft: draft)
+            }
+        }
+        .generationDraftTasks(workspace: workspace, model: model, draft: draft)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Create \(draft.kind.title)")
+        .accessibilityIdentifier("lutty.generation.actions")
+    }
+
+    /// Choose Models opens Settings ▸ AI with the draft's model group open, as a choice made for the person.
+    private func chooseModels(for draft: GenerationDraft) -> (() -> Void)? {
+        guard let openModelSettings else { return nil }
+        let group = "settings.ai.\(GenerationShelf.forDraft(draft).rawValue)"
+        return {
+            LuttySectionRegistry.open(group)
+            openModelSettings()
+        }
+    }
+
     // MARK: Clean Up
 
     @ViewBuilder private var cleanupControls: some View {
+        LuttyDisclosure("Source", id: "generation.source") {
+            cleanupSourceControls
+        }
+        if model.cleanupSource != nil, !model.cleanupDraft.references.isEmpty {
+            cleanupEditor(model.cleanupDraft)
+                .id(model.cleanupTarget)
+        }
+    }
+
+    /// Clean Up's models, options, presets and changes to make, and Review Cost, each its own section.
+    private func cleanupEditor(_ draft: GenerationDraft) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft,
+                                     chooseModels: chooseModels(for: draft))
+            GenerationModelOptions(draft: draft)
+            LuttyDisclosure("Prompt", id: "generation.prompt") {
+                cleanupPresets
+                GenerationPromptField(workspace: workspace, model: model, draft: draft)
+            }
+            LuttyDisclosure("Review", id: "generation.review") {
+                GenerationReviewButton(workspace: workspace, model: model, draft: draft)
+            }
+        }
+        .generationDraftTasks(workspace: workspace, model: model, draft: draft)
+    }
+
+    /// The photo, frame or clip to clean up, or what to do when there is none.
+    @ViewBuilder private var cleanupSourceControls: some View {
         if let source = model.cleanupSource {
             VStack(alignment: .leading, spacing: 8) {
                 Label(source.file.lastPathComponent, systemImage: source.isVideo ? "film" : "photo")
@@ -222,12 +290,6 @@ struct GenerationPanel: View {
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            if !model.cleanupDraft.references.isEmpty {
-                cleanupPresets
-                GenerationDraftEditor(workspace: workspace, model: model, draft: model.cleanupDraft,
-                                      chooseModels: openModelSettings)
-                    .id(model.cleanupTarget)
             }
         } else if workspace.media.isEmpty {
             // Nothing is open, so the action that helps is opening media, not a disabled Use Selected Media.

@@ -53,6 +53,8 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
     @Environment(\.workspaceTrayInset) private var trayInset
     @Environment(\.workspaceShowsInspector) private var inspectorShown
     @Environment(\.workspaceChromeBleed) private var chromeBleed
+    /// The inspector's mounted sections, for the masthead chevron (plan 57).
+    @StateObject private var sectionTracker = LuttySectionTracker()
     let width: CGFloat
     let page: Page
     var inspectorTitle: String?
@@ -95,11 +97,16 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
         .environment(\.workspaceTrayInset, 0)
     }
 
-    /// The rule under the masthead, in the same place on every tab and full page. Plan 57 Slice C puts the
-    /// Collapse All / Expand All chevron at its trailing end, as an overlay here, so this is its one home.
+    /// The rule under the masthead, in the same place on every tab and full page, with the Collapse All / Expand
+    /// All chevron at its trailing end (plan 57). The chevron overhangs the 1pt rule, so it draws above the scroll.
     private var mastheadRule: some View {
         Rectangle().fill(LuttyTheme.divider).frame(height: 1)
             .padding(.horizontal, LuttyTheme.paneInset)
+            .overlay(alignment: .trailing) {
+                LuttySectionsChevron(tracker: sectionTracker, page: page)
+                    .padding(.trailing, LuttyTheme.paneInset)
+            }
+            .zIndex(1)
     }
 
     private var inspectorScroll: some View {
@@ -110,6 +117,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .tutorialViewport(.inspector)
+        .environment(\.luttySectionTracker, sectionTracker)
     }
 }
 

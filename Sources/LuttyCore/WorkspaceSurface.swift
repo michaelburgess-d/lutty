@@ -5,21 +5,22 @@ import Foundation
 /// selector) anchored at the bottom. The app, the CLI layout report and native capture all read this one table,
 /// so a new tab has to choose its primary content and tray routing deliberately.
 public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
-    /// The shared preview canvas. Editing tabs, Batch and Settings show the selected media here.
+    /// The shared preview canvas. Editing tabs, Batch, Settings and Help show the selected media here.
     case stage
     /// The Unify storyboard: its own preview of the planned video and the storyboard strip.
     case storyboard
-    /// A tab's own page (AI Generation, Workflows, Help) above the tray. Workflows' page name is `automation`.
+    /// A tab's own page (AI Generation, Workflows) above the tray. Workflows' page name is `automation`.
     case page
 
     /// Editing tabs. Only these offer full-screen preview and tab-specific canvas tools.
     public static let stagePages = ["media", "looks", "picture", "audio", "text", "export"]
     public static let storyboardPages = ["unify"]
-    /// Tabs whose primary content is the shared canvas: the editing tabs, Batch and Settings. Settings keeps every
-    /// control in its inspector, so its left-hand column shows the current media like the editing tabs.
-    public static let previewPages = stagePages + ["batch", "settings"]
+    /// Tabs whose primary content is the shared canvas: the editing tabs, Batch, Settings and Help. Settings and Help
+    /// keep every control in their inspectors, so their left-hand columns show the current media like the editing
+    /// tabs (plan 57 D for Help).
+    public static let previewPages = stagePages + ["batch", "settings", "help"]
     /// Full pages. `automation` is the Workflows page, which also took over the former separate `workflows` page.
-    public static let fullPages = ["generation", "automation", "help"]
+    public static let fullPages = ["generation", "automation"]
     /// Every tab in rail order.
     public static let allPages = stagePages + ["unify", "batch", "generation", "automation", "settings", "help"]
 

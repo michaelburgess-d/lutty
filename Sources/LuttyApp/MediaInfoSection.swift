@@ -2,14 +2,15 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
-/// Collapsed Info disclosure for the current media item. Metadata is read only while the disclosure is open, and a
-/// result is shown only when it belongs to the current selection, file revision and open state.
+/// The Info disclosure for the current media item. Metadata is read only while the disclosure is open, and a
+/// result is shown only when it belongs to the current selection, file revision and open state. Whether it is open
+/// is saved like any section (plan 57), so it stays as the person left it and follows Collapse All and Reset UI.
 struct MediaInfoSection: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var presentation = Presentation()
 
     private final class Presentation: ObservableObject {
-        @Published var expanded = false
         @Published var loaded: Loaded?
     }
 
@@ -35,13 +36,12 @@ struct MediaInfoSection: View {
         let file = workspace.selection
         return Key(file: file, modified: file.flatMap { workspace.mediaDates[$0] },
                    posterRevision: workspace.posters.revision, infoRevision: workspace.mediaInfoRevision,
-                   expanded: presentation.expanded)
+                   expanded: settings.isSectionExpanded("media.info", default: LuttySectionRegistry.defaultExpanded))
     }
 
     var body: some View {
         let key = key
-        // Opens closed for each new view, as before: metadata is read only while it is open.
-        LuttyDisclosure("Info", id: "media.info", expanded: $presentation.expanded) {
+        LuttyDisclosure("Info", id: "media.info") {
             VStack(alignment: .leading, spacing: 4) {
                 if let loaded = presentation.loaded, loaded.key == key {
                     switch loaded.outcome {

@@ -25,11 +25,8 @@ extension FrameCrop {
 struct PicturePanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
-    @ObservedObject private var paletteJump: PaletteJumpModel
-    @AppStorage("LuttyPictureShowPresets") private var showPresets = true
-    @AppStorage("LuttyPictureShowGeometry") private var showGeometry = true
-    @AppStorage("LuttyPictureShowPerspective") private var showPerspective = false
-    @AppStorage("LuttyPictureShowAdjustments") private var showAdjustments = true
+    // Sections open as saved in `LuttySettings` (plan 57); palette jumps open Crop & Framing in
+    // `PaletteJumpModel.begin`.
     @StateObject private var form = FormState()
 
     private final class FormState: ObservableObject {
@@ -52,30 +49,21 @@ struct PicturePanel: View {
     init(workspace: Workspace) {
         self.workspace = workspace
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
-        _paletteJump = ObservedObject(wrappedValue: workspace.paletteJump)
     }
 
     var body: some View {
-        LuttyDisclosure("Crop & Framing", id: "picture.crop", systemImage: "crop", expanded: Binding(
-            get: {
-                if case .crop = tutorials.expected { return true }
-                return tutorials.expected == .applyCrop || showPresets
-            },
-            set: { showPresets = $0 }
-        )) {
+        // A crop tutorial step holds it open without changing what it returns to.
+        LuttyDisclosure("Crop & Framing", id: "picture.crop", systemImage: "crop", revealed: revealsCrop) {
             autoFrameRow
             aspectRatioGroup
             cropActions
             savedCrops
         }
-        // A palette jump to Crop Presets or Auto Frame opens Crop & Framing before the inspector scrolls.
-        .onChange(of: paletteJump.request?.id, initial: true) { _, _ in
-            if paletteJump.request?.destination.disclosure == .pictureCrop, !showPresets { showPresets = true }
-        }
 
+        // Its own section, kept with the tool: opening it enters Retouch, so bulk actions leave it alone.
         RetouchControls(workspace: workspace)
 
-        LuttyDisclosure("Geometry", id: "picture.geometry", systemImage: "rotate.right", expanded: $showGeometry) {
+        LuttyDisclosure("Geometry", id: "picture.geometry", systemImage: "rotate.right") {
             orientationRow
             geometrySlider("Scale", value: Binding(get: { workspace.cropScale }, set: workspace.setCropScale),
                            range: 1...max(8, workspace.cropScale), step: 0.01, keyStep: 0.05,
@@ -90,8 +78,7 @@ struct PicturePanel: View {
         }
 
         // Tone and colour sliders moved to Styles as Style Controls; Picture keeps framing and the viewer zoom.
-        LuttyDisclosure("Viewer", id: "picture.viewer", systemImage: "plus.magnifyingglass",
-                        expanded: $showAdjustments) {
+        LuttyDisclosure("Viewer", id: "picture.viewer", systemImage: "plus.magnifyingglass") {
             VStack(alignment: .leading, spacing: 2) {
                 LuttySliderHeader(title: "Zoom", value: workspace.zoom.formatted(.percent.precision(.fractionLength(0))))
                 HStack {
@@ -119,6 +106,11 @@ struct PicturePanel: View {
     }
 
     // MARK: Crop & Framing
+
+    private var revealsCrop: Bool {
+        if case .crop = tutorials.expected { return true }
+        return tutorials.expected == .applyCrop
+    }
 
     private var autoFrameRow: some View {
         HStack(spacing: 6) {
@@ -360,7 +352,7 @@ struct PicturePanel: View {
         let adjusted = geometry.hasPerspective || geometry.distortion != 0 || geometry.stretch != 1 ||
             geometry.removeVignetting || geometry.removeFringing || !geometry.rawLensCorrection
         LuttyDisclosure("Perspective & Lens", id: "picture.perspective", detail: adjusted ? "Adjusted" : nil,
-                        level: .group, expanded: $showPerspective) {
+                        level: .group) {
             VStack(alignment: .leading, spacing: 8) {
                 groupLabel("Perspective")
                 geometrySlider("Vertical", accessibilityTitle: "Vertical Perspective",

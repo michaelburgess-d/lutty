@@ -47,55 +47,76 @@ struct MediaPanel: View {
     }
 
     var body: some View {
-        PhotosImportControl(workspace: workspace) {
-            LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder,
-                            action: workspace.openFolder)
-            LuttyIconButton(title: "Add Media Files", systemImage: "plus", detail: "Choose photos or videos from disk.",
-                            shortcut: .importMedia, action: workspace.importMedia)
-            if !workspace.recentFolders.isEmpty {
-                LuttyIconMenu(title: "Recent Folders", systemImage: "clock.arrow.circlepath") {
-                    ForEach(workspace.recentFolders, id: \.self) { url in
-                        Button(url.lastPathComponent) { workspace.openFolder(url) }
+        LuttyDisclosure("Library", id: "media.library", revealed: workspace.matroskaOpenFailed) {
+            PhotosImportControl(workspace: workspace) {
+                LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder,
+                                action: workspace.openFolder)
+                LuttyIconButton(title: "Add Media Files", systemImage: "plus",
+                                detail: "Choose photos or videos from disk.",
+                                shortcut: .importMedia, action: workspace.importMedia)
+                if !workspace.recentFolders.isEmpty {
+                    LuttyIconMenu(title: "Recent Folders", systemImage: "clock.arrow.circlepath") {
+                        ForEach(workspace.recentFolders, id: \.self) { url in
+                            Button(url.lastPathComponent) { workspace.openFolder(url) }
+                        }
                     }
                 }
+                Spacer(minLength: 0)
+                PreviewFullscreenButton(workspace: workspace)
+                LuttyIconButton(title: "Quick Export", systemImage: "bolt", detail: workspace.workflow.lastExport.map {
+                    "\(ExportTarget(rawValue: $0.preset)?.title ?? $0.preset) · \($0.destination?.path ?? "Beside source")"
+                } ?? "Choose an export preset first.", shortcut: .quickExport, action: workspace.quickExport)
+                    .disabled(workspace.selection == nil)
+                LuttyIconButton(title: "Reset Edits", systemImage: "arrow.counterclockwise",
+                                detail: "Restore the current media item’s original edit settings.",
+                                shortcut: .resetEdits, action: workspace.resetCurrentEdits)
+                    .disabled(workspace.selection == nil)
             }
-            Spacer(minLength: 0)
-            PreviewFullscreenButton(workspace: workspace)
-            LuttyIconButton(title: "Quick Export", systemImage: "bolt", detail: workspace.workflow.lastExport.map {
-                "\(ExportTarget(rawValue: $0.preset)?.title ?? $0.preset) · \($0.destination?.path ?? "Beside source")"
-            } ?? "Choose an export preset first.", shortcut: .quickExport, action: workspace.quickExport)
-                .disabled(workspace.selection == nil)
-            LuttyIconButton(title: "Reset Edits", systemImage: "arrow.counterclockwise",
-                            detail: "Restore the current media item’s original edit settings.",
-                            shortcut: .resetEdits, action: workspace.resetCurrentEdits)
-                .disabled(workspace.selection == nil)
+            if workspace.matroskaOpenFailed {
+                LuttyIconButton(title: "Retry Opening MKV", systemImage: "arrow.clockwise", action: workspace.retryMatroska)
+            }
+            Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
+                .onChange(of: workspace.includeSubfolders) { workspace.rescanFolder() }
+            FolderEnhanceToggle(workspace: workspace)
         }
-        if workspace.matroskaOpenFailed {
-            LuttyIconButton(title: "Retry Opening MKV", systemImage: "arrow.clockwise", action: workspace.retryMatroska)
+        LuttyDisclosure("Search & Filter", id: "media.filter") {
+            TextField("Search filenames", text: $workspace.mediaSearch)
+                .focused($searchFocused)
+                .onAppear {
+                    // A search-focus request that opened this section is consumed once the field is mounted.
+                    guard workspace.searchFocusRequest?.target == .mediaInspector else { return }
+                    workspace.searchFocusRequest = nil
+                    DispatchQueue.main.async { searchFocused = true }
+                }
+            LuttySegments(title: "Media kind", selection: $workspace.mediaKind,
+                          choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
+            MediaFilterControls(workspace: workspace)
+            LuttyPicker("Sort", selection: $workspace.mediaSort,
+                        choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
+                .paletteTarget(.mediaSort)
+            LuttyPicker("Group", selection: $workspace.mediaGroup,
+                        choices: MediaGroup.allCases.map { .init($0, $0.rawValue) })
+                .paletteTarget(.mediaGroup)
+            LuttyPicker("Mark", selection: Binding(
+                get: { workspace.workflow.mediaMarkFilter },
+                set: { workspace.workflow.mediaMarkFilter = $0 }
+            ), choices: [.init(nil, "All")] + MediaMark.allCases.map { .init($0, $0.title) })
         }
-        TextField("Search filenames", text: $workspace.mediaSearch)
-            .focused($searchFocused)
-            .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
-                guard request?.target == .mediaInspector else { return }
+        .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
+            guard request?.target == .mediaInspector else { return }
+            if LuttySettings.shared.isSectionExpanded("media.filter", default: LuttySectionRegistry.defaultExpanded) {
                 workspace.searchFocusRequest = nil
                 // After this update, so a field whose inspector has just appeared is in its window.
                 DispatchQueue.main.async { searchFocused = true }
+            } else {
+                // Asking for the search field opens its section, as a choice the person made. The field consumes
+                // the request when it appears.
+                LuttySectionRegistry.open("media.filter")
             }
-        LuttySegments(title: "Media kind", selection: $workspace.mediaKind,
-                      choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
-        MediaFilterControls(workspace: workspace)
-        LuttyPicker("Sort", selection: $workspace.mediaSort, choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
-            .paletteTarget(.mediaSort)
-        LuttyPicker("Group", selection: $workspace.mediaGroup, choices: MediaGroup.allCases.map { .init($0, $0.rawValue) })
-            .paletteTarget(.mediaGroup)
-        LuttyPicker("Mark", selection: Binding(
-            get: { workspace.workflow.mediaMarkFilter },
-            set: { workspace.workflow.mediaMarkFilter = $0 }
-        ), choices: [.init(nil, "All")] + MediaMark.allCases.map { .init($0, $0.title) })
-        selectionControls
-        Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
-            .onChange(of: workspace.includeSubfolders) { workspace.rescanFolder() }
-        FolderEnhanceToggle(workspace: workspace)
+        }
+        LuttyDisclosure("Selection", id: "media.selection") {
+            selectionControls
+        }
         if workspace.selection != nil {
             MediaInfoSection(workspace: workspace)
         }
@@ -104,11 +125,12 @@ struct MediaPanel: View {
         let examples = guidedExample.map { wanted in [wanted.url] + visibleExamples.filter { $0 != wanted.url } }
             ?? visibleExamples
         if !examples.isEmpty {
-            // `showExamples` also decides whether Unify and the palette list the examples, so it drives this one.
-            LuttyDisclosure("Examples", id: "media.examples", expanded: Binding(
-                get: { guidedExample != nil || workspace.showExamples },
-                set: { workspace.showExamples = $0 }
-            )) {
+            // Whether the section is open is a layout choice; whether Unify and the palette offer the examples is
+            // `showExamples`, the toggle inside, so Collapse All and Reset UI never change what they offer.
+            LuttyDisclosure("Examples", id: "media.examples", revealed: guidedExample != nil) {
+                Toggle("Offer Examples in Unify and Search", isOn: $workspace.showExamples)
+                    .optionTooltip("Offer Examples in Unify and Search",
+                                   detail: "List these examples in Unify and in the command palette's results.")
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     ForEach(examples, id: \.self) { file in
                         MediaTile(workspace: workspace, url: file, example: true,

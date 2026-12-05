@@ -360,7 +360,18 @@ def preview_and_tutorial(cli, root):
     cli.call("view", "fullscreen", "on", expected=("E_USAGE", 2))
     cli.call("media", "add", CHART)
     cli.call("media", "select", CHART)
+    media_layout = cli.call("view", "layout", "--width", 900, "--height", 600)
     assert cli.call("view", "page", "help")["page"] == "help"
+    # Help shows the shared preview and tray, as the editing tabs do; its tutorials and feedback are in the inspector,
+    # which hides from Expand Preview like theirs (plan 57 D).
+    help_layout = cli.call("view", "layout", "--width", 900, "--height", 600)
+    assert help_layout["surface"] == "stage" and help_layout["showsInspector"] and help_layout["showsPreviewControls"]
+    assert help_layout["traySelector"] == "choose" and help_layout["trayTransport"] == "clip"
+    for key in ("canvasHeight", "transportTop", "previewControlsTop", "trayTop", "trayHeight", "mediaSelectorTop"):
+        assert help_layout.get(key) == media_layout.get(key), key
+    assert not cli.call("view", "inspector", "off")["layout"]["inspector"]
+    assert not cli.call("view", "layout", "--width", 900, "--height", 600)["showsInspector"]
+    assert cli.call("view", "inspector", "on")["layout"]["inspector"]
     assert cli.call("view", "fullscreen", "on") == {"previewMode": "fullscreen", "page": "media"}
     layout = cli.call("view", "layout", "--width", 900, "--height", 600)
     assert not layout["showsInspector"] and not layout["showsRail"] and not layout["showsFilmstrip"]
@@ -500,7 +511,7 @@ def media_preview_layout(cli, root):
         tab = cli.call("view", "layout", "--width", 840, "--height", 700)
         assert tab["trayTransport"] == "clip" and tab["previewGallery"] == "grid", page
         assert tab["traySelector"] == "choose", page
-        assert tab["surface"] == ("page" if page in ("generation", "automation", "help")
+        assert tab["surface"] == ("page" if page in ("generation", "automation")
                                   else "stage"), page
         # Only the tabs that show the preview have its controls; the transport row is the same either way.
         assert tab["showsPreviewControls"] == (tab["surface"] == "stage"), page
@@ -523,7 +534,7 @@ def media_preview_layout(cli, root):
         assert tab["trayTop"] == tab["mediaSelectorTop"] and tab["trayHeight"] == tab["filmstripHeight"], page
         assert tab["showsStyleCarousel"] == (page == "media"), page
         # The full pages have no preview, so they have no controls row and keep its 34 points.
-        full_page = page in ("generation", "automation", "help")
+        full_page = page in ("generation", "automation")
         assert tab["showsPreviewControls"] == (not full_page), page
         assert tab["previewControlsHeight"] == (0 if full_page else 34), page
         assert tab.get("previewControlsTop") == (None if full_page else tab["canvasHeight"]), page
@@ -715,10 +726,10 @@ def custom_layout(cli, root):
     cli.call("view", "preview", "multi", "--per-page", 5, expected=("E_USAGE", 2))
     cli.call("view", "preview", "multi", "--page", 0, expected=("E_USAGE", 2))
     cli.call("view", "preview", "multi", "--per-page", 4)
-    for page in ("batch", "settings"):
+    for page in ("batch", "settings", "help"):
         cli.call("view", "page", page)
         assert layout()["multiPages"] == 2, page
-    for page in ("unify", "generation", "help"):
+    for page in ("unify", "generation"):
         cli.call("view", "page", page)
         assert "multiColumns" not in layout(), page
     # Picture edits the current file on one canvas, so it shows Single while a file is current.

@@ -3,10 +3,7 @@ import SwiftUI
 
 struct AudioPanel: View {
     @ObservedObject var workspace: Workspace
-    @ObservedObject private var paletteJump: PaletteJumpModel
     @StateObject private var controls = Controls()
-
-    private static let levelSection = "audio.level"
 
     private final class Controls: ObservableObject {
         @Published var channel = AudioEdits.EQChannel.both
@@ -14,7 +11,6 @@ struct AudioPanel: View {
 
     init(workspace: Workspace) {
         self.workspace = workspace
-        _paletteJump = ObservedObject(wrappedValue: workspace.paletteJump)
     }
 
     var body: some View {
@@ -22,20 +18,19 @@ struct AudioPanel: View {
             track
             if !workspace.grade.audio.removed {
                 equalizer
+                // A palette jump to Audio Gain or Normalize Loudness opens Level in `PaletteJumpModel.begin`.
                 levels
-                    // A palette jump to Audio Gain or Normalize Loudness opens Level before the inspector scrolls.
-                    .onChange(of: paletteJump.request?.id, initial: true) { _, _ in
-                        let destination = paletteJump.request?.destination
-                        if destination == .audioGain || destination == .normalizeLoudness {
-                            LuttySettings.shared.setSections([Self.levelSection], expanded: true)
-                        }
-                    }
                 cleanup
-                AudioVisualizer(workspace: workspace)
+                LuttyDisclosure("Waveform", id: "audio.waveform") {
+                    AudioVisualizer(workspace: workspace)
+                }
             }
         } else {
-            Label(workspace.isVideo ? workspace.audioLaneStatus : "Select a video with audio.", systemImage: "waveform")
-                .foregroundStyle(LuttyTheme.secondary)
+            LuttyDisclosure("Audio Track", id: "audio.track") {
+                Label(workspace.isVideo ? workspace.audioLaneStatus : "Select a video with audio.",
+                      systemImage: "waveform")
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
         }
     }
 
@@ -168,7 +163,7 @@ struct AudioPanel: View {
     }
 
     private var levels: some View {
-        LuttyDisclosure("Level", id: Self.levelSection) {
+        LuttyDisclosure("Level", id: "audio.level") {
             adjustment("Gain", value: $workspace.grade.audio.gainDB, range: AudioEdits.gainRange)
                 .paletteTarget(.audioGain)
             Toggle("Normalize Loudness", isOn: $workspace.grade.audio.normalizeLoudness)

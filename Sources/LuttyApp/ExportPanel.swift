@@ -139,8 +139,6 @@ struct AppExportJob: Identifiable {
 struct ExportPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
-    @AppStorage("LuttyExportShowPresets") private var showPresets = true
-    @AppStorage("LuttyExportShowSettings") private var showSettings = true
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -148,23 +146,17 @@ struct ExportPanel: View {
     }
 
     var body: some View {
-        LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2", expanded: Binding(
-            get: {
-                if case .preset = tutorials.expected { return true }
-                return showPresets
-            },
-            set: { showPresets = $0 }
-        )) {
+        // Tutorial steps hold the section they point into open, without changing what it returns to.
+        LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2",
+                        revealed: revealsPresets) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 2), spacing: 7) {
                 ForEach(ExportTarget.allCases) { target in
                     presetButton(target)
                 }
             }
         }
-        LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3", expanded: Binding(
-            get: { tutorials.expected == .exportScope || showSettings },
-            set: { showSettings = $0 }
-        )) {
+        LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3",
+                        revealed: tutorials.expected == .exportScope) {
             if let plan = workspace.exportPreviewPlan {
                 VStack(alignment: .leading, spacing: 4) {
                     LuttyValueRow("Output frame", value: "\(plan.width) × \(plan.height)").monospacedDigit()
@@ -247,7 +239,10 @@ struct ExportPanel: View {
             destinationControls
             Toggle("Include Location", isOn: $workspace.exportLocation)
         }
-        deliveryActions
+        LuttyDisclosure("Export", id: "export.deliver", systemImage: "square.and.arrow.up",
+                        revealed: tutorials.expected == .export) {
+            deliveryActions
+        }
         if !workspace.exportJobs.isEmpty {
             LuttyDisclosure("Export Queue", id: "export.queue", systemImage: "tray.full",
                             detail: "\(workspace.exportJobs.count)") {
@@ -258,6 +253,11 @@ struct ExportPanel: View {
                 }
             }
         }
+    }
+
+    private var revealsPresets: Bool {
+        if case .preset = tutorials.expected { return true }
+        return false
     }
 
     private func colorDetail(_ plan: ProductionExport.Plan) -> String {

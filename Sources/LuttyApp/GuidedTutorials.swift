@@ -239,6 +239,12 @@ final class GuidedTutorials: ObservableObject {
 
     func begin(_ guide: TutorialGuide) {
         completion = nil
+        // Help's Feedback section returns to its collapsed, empty state for the new run, even if it was opened by hand
+        // or by Expand All. Nothing is written while it is already collapsed.
+        let settings = LuttySettings.shared
+        if settings.isSectionExpanded(TutorialPanel.feedbackID, default: LuttySectionRegistry.defaultExpanded) {
+            settings.setSections([TutorialPanel.feedbackID], expanded: false)
+        }
         run = Run(guide: guide, steps: guide.steps)
     }
 

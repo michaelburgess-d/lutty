@@ -108,6 +108,38 @@ struct LuttyPaneMasthead: View {
     }
 }
 
+/// Plan 57: the chevron at the trailing end of the rule under the masthead. It collapses every section of the
+/// current tab, or of the Settings subsection shown, while any is open by choice, and expands them all otherwise.
+/// It points down while it would collapse and right while it would expand, like each section's own chevron.
+/// Sections that are not mounted, such as a conditional one, follow too, through `Workspace.setAllSections`.
+struct LuttySectionsChevron: View {
+    @ObservedObject var tracker: LuttySectionTracker
+    let page: Page
+    @EnvironmentObject private var workspace: Workspace
+
+    var body: some View {
+        let scope = tracker.scope(for: page)
+        let action = tracker.action(in: scope)
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) { workspace.setAllSections(action.expands, in: scope) }
+        } label: {
+            Image(systemName: action.systemImage)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+                .frame(width: 16, height: 16)
+                .padding(.leading, 6)
+                // The pane's colour behind the chevron, so the rule ends where it starts.
+                .background(LuttyTheme.inspector)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .optionTooltip(action.title, detail: "\(action.expands ? "Opens" : "Closes") every section \(scope.name).")
+        .accessibilityLabel(action.title)
+        .accessibilityHint("\(action.expands ? "Opens" : "Closes") every section \(scope.name).")
+        .accessibilityIdentifier("lutty.inspector.allSections")
+    }
+}
+
 /// One word of a `LuttyWordSwitcher`: what it shows, reads aloud and opens.
 struct LuttyWord<Value: Hashable>: Identifiable {
     let id: Value

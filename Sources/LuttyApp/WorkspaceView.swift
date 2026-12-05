@@ -144,7 +144,8 @@ struct WorkspaceView: View {
             fullPage(fullPageContent(inspectorWidth: inspectorWidth))
         case .stage, .storyboard:
             LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, showsInspector: showsInspector) {
-                // Editing tabs, Batch and Settings share one canvas view, so switching between them keeps the Viewer.
+                // Editing tabs, Batch, Settings and Help share one canvas view, so switching between them keeps the
+                // Viewer.
                 if workspace.page == .unify {
                     UnifyBrowser(workspace: workspace, unify: workspace.unify)
                         .devLabel("UnifyBrowser")
@@ -156,9 +157,9 @@ struct WorkspaceView: View {
                 editorControls
             }
             .background {
-                // Settings keeps every control in the inspector. With no media selected nothing on the canvas
-                // reports readiness, so this probe does; with media selected the Viewer's frame finishes it.
-                if workspace.page == .settings && workspace.awaitingCapture {
+                // Settings and Help keep every control in the inspector. With no media selected nothing on the
+                // canvas reports readiness, so this probe does; with media selected the Viewer's frame finishes it.
+                if (workspace.page == .settings || workspace.page == .help) && workspace.awaitingCapture {
                     SettingsCaptureProbe(workspace: workspace)
                 }
             }
@@ -179,9 +180,6 @@ struct WorkspaceView: View {
         case .automation:
             AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
                 .devLabel("AutomationPanel", row: 1)
-        case .help:
-            TutorialPanel(workspace: workspace, paneWidth: inspectorWidth)
-                .devLabel("TutorialPanel", row: 1)
         default:
             EmptyView()
         }
@@ -221,7 +219,10 @@ struct WorkspaceView: View {
                                loadsModels: !workspace.isCaptureSession,
                                layoutPreferences: Binding(get: { workspace.layout }, set: { workspace.layout = $0 }))
                 .devLabel("LuttySettingsPanel", .above)
-        case .generation, .automation, .help:
+        case .help:
+            // Help's left-hand column is the shared preview and tray; the tutorials and their feedback are here.
+            TutorialPanel(workspace: workspace).devLabel("TutorialPanel", .above)
+        case .generation, .automation:
             EmptyView()
         }
     }
