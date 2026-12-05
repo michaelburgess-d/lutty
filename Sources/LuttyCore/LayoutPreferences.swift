@@ -236,3 +236,109 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// A region the person hides and shows. Raw values match LayoutPreferences' coding keys.
+public enum LayoutRegion: String, CaseIterable, Sendable {
+    case selector, lanes, inspector
+}
+
+extension LayoutPreferences {
+    public static let gridFractionStep = 0.05
+
+    public func isShown(_ region: LayoutRegion) -> Bool {
+        switch region {
+        case .selector: selector != .hidden
+        case .lanes: lanes
+        case .inspector: inspector
+        }
+    }
+
+    public mutating func setShown(_ shown: Bool, _ region: LayoutRegion) {
+        switch region {
+        case .selector:
+            if shown {
+                if selector == .hidden { selector = .strip }
+            } else {
+                selector = .hidden
+            }
+        case .lanes: lanes = shown
+        case .inspector: inspector = shown
+        }
+    }
+
+    public mutating func toggle(_ region: LayoutRegion) {
+        switch region {
+        case .selector: selector = selector.toggledVisibility
+        case .lanes: lanes.toggle()
+        case .inspector: inspector.toggle()
+        }
+    }
+
+    public mutating func setSelector(_ size: SelectorSize) {
+        selector = size
+    }
+
+    public mutating func cycleSelector() {
+        selector = selector.cycled
+    }
+
+    public mutating func setGridFraction(_ value: Double) {
+        gridFraction = Self.clampedGridFraction(value)
+    }
+
+    /// The clamped grid fraction for a target selector height in a column, matching the grid drag rules.
+    public static func gridFraction(forHeight height: CGFloat, columnHeight: CGFloat,
+                                    maximumHeight: CGFloat) -> Double? {
+        guard columnHeight > 0, height.isFinite, columnHeight.isFinite, maximumHeight.isFinite else { return nil }
+        let ceiling = max(PreviewLayout.minimumGridSelectorHeight, maximumHeight)
+        let clamped = min(ceiling, max(PreviewLayout.minimumGridSelectorHeight, height))
+        return clampedGridFraction(Double(clamped / columnHeight))
+    }
+
+    public mutating func setGridHeight(_ height: CGFloat, columnHeight: CGFloat, maximumHeight: CGFloat) {
+        guard let fraction = Self.gridFraction(forHeight: height, columnHeight: columnHeight,
+                                               maximumHeight: maximumHeight),
+              abs(fraction - gridFraction) > 0.001 else { return }
+        gridFraction = fraction
+    }
+
+    public mutating func stepGridHeight(by steps: Int, from displayedHeight: CGFloat,
+                                        columnHeight: CGFloat, maximumHeight: CGFloat) {
+        setGridHeight(displayedHeight + CGFloat(steps) * CGFloat(Self.gridFractionStep) * columnHeight,
+                      columnHeight: columnHeight, maximumHeight: maximumHeight)
+    }
+
+    public mutating func setArrangement(_ arrangement: PreviewArrangement) {
+        self.arrangement = arrangement
+    }
+
+    public mutating func setMultiPerPage(_ value: Int) {
+        multiPerPage = Self.allowedMultiPerPage(value)
+    }
+
+    public mutating func moveOverlay(_ overlay: PreviewOverlay, to anchor: OverlayAnchor) {
+        var current = placement(for: overlay)
+        current.anchor = anchor
+        setPlacement(current, for: overlay)
+    }
+
+    public mutating func setOverlayHidden(_ hidden: Bool, for overlay: PreviewOverlay) {
+        var current = placement(for: overlay)
+        current.hidden = hidden
+        setPlacement(current, for: overlay)
+    }
+
+    public mutating func resetOverlayPosition(_ overlay: PreviewOverlay) {
+        moveOverlay(overlay, to: overlay.defaultPlacement.anchor)
+    }
+
+    public mutating func resetOverlayPositions() {
+        for overlay in PreviewOverlay.allCases {
+            resetOverlayPosition(overlay)
+        }
+    }
+
+    public mutating func reset() {
+        self = .defaults
+    }
+}

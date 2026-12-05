@@ -305,17 +305,17 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             // The media selector is part of the shared tray on every tab, so its toggle works on every tab.
             // It toggles the strip and the two rows; from Hidden or Grid it shows the rows.
             let next: SelectorSize = state.view.layoutPreferences.selector == .rows ? .strip : .rows
-            state.view.updateLayout { $0.selector = next }
+            state.view.updateLayout { $0.setSelector(next) }
         case .setSelector(let size):
-            state.view.updateLayout { $0.selector = size }
+            state.view.updateLayout { $0.setSelector(size) }
         case .toggleLanes:
-            state.view.updateLayout { $0.lanes.toggle() }
+            state.view.updateLayout { $0.toggle(.lanes) }
         case .toggleInspector:
-            state.view.updateLayout { $0.inspector.toggle() }
+            state.view.updateLayout { $0.toggle(.inspector) }
         case .resetUI:
             state.view.resetLayout()
         case .setArrangement(let arrangement):
-            state.view.updateLayout { $0.arrangement = arrangement }
+            state.view.updateLayout { $0.setArrangement(arrangement) }
         case .multiPage(let request):
             let files = state.multiPreviewFiles.count
             let preferences = state.view.layoutPreferences
@@ -512,14 +512,14 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.current != nil { try edits.reset(in: state) }
         // The selector's size is a layout preference, as `set-selector` and the app's View menu set it.
         case .cycleMediaSelector:
-            state.view.updateLayout { $0.selector = $0.selector.cycled }
+            state.view.updateLayout { $0.cycleSelector() }
         case .toggleMediaSelector:
-            state.view.updateLayout { $0.selector = $0.selector.toggledVisibility }
+            state.view.updateLayout { $0.toggle(.selector) }
         // Layout preferences, as `toggle-inspector` and `toggle-lanes` and the app's View menu set them.
         case .toggleInspector:
-            state.view.updateLayout { $0.inspector.toggle() }
+            state.view.updateLayout { $0.toggle(.inspector) }
         case .toggleTimelineLanes:
-            state.view.updateLayout { $0.lanes.toggle() }
+            state.view.updateLayout { $0.toggle(.lanes) }
         // As `reset-ui`: the view layout's defaults. Section state is app-only.
         case .resetUI:
             state.view.resetLayout()
@@ -652,7 +652,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             // section lives in is shown. Tab-only jumps above leave the inspector as it is.
             if state.view.page == destination.pageName { state.view.setFullscreen(false) }
             state.view.navigate(to: destination.pageName)
-            if !state.view.layoutPreferences.inspector { state.view.updateLayout { $0.inspector = true } }
+            if !state.view.layoutPreferences.isShown(.inspector) {
+                state.view.updateLayout { $0.setShown(true, .inspector) }
+            }
         case .style:
             previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)

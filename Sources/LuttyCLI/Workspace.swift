@@ -238,7 +238,9 @@ struct WorkspaceState: Codable {
         }
 
         mutating func resetLayout() {
-            layout = .defaults
+            var preferences = layoutPreferences
+            preferences.reset()
+            layout = preferences
             previewGallery = nil
             multiPage = nil
         }

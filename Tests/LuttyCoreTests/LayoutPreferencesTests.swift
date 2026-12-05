@@ -388,4 +388,211 @@ struct LayoutPreferencesTests {
         #expect(MultiPreviewLayout.isEffective(arrangement: .multi, fileCount: 5, singleCanvasToolActive: false,
                                                currentIsSelected: true))
     }
+
+    @Test func repeatedRegionTogglesPreserveGridFraction() {
+        for region in [LayoutRegion.lanes, .inspector] {
+            for start in [true, false] {
+                var layout = LayoutPreferences(gridFraction: 0.62)
+                layout.setShown(start, region)
+                layout.toggle(region)
+                #expect(layout.isShown(region) == !start)
+                layout.toggle(region)
+                #expect(layout.isShown(region) == start)
+                #expect(layout.gridFraction == 0.62)
+            }
+        }
+        for initial in [SelectorSize.strip, .rows, .grid] {
+            var layout = LayoutPreferences(selector: initial, gridFraction: 0.62)
+            layout.toggle(.selector)
+            #expect(layout.selector == .hidden && !layout.isShown(.selector) && layout.gridFraction == 0.62)
+            layout.toggle(.selector)
+            #expect(layout.selector == .strip && layout.isShown(.selector) && layout.gridFraction == 0.62)
+        }
+    }
+
+    @Test func setShownPreservesSelectorSizeAndMatchesIsShown() {
+        for initial in [SelectorSize.strip, .rows, .grid] {
+            var layout = LayoutPreferences(selector: initial)
+            #expect(layout.isShown(.selector))
+            layout.setShown(true, .selector)
+            #expect(layout.selector == initial && layout.isShown(.selector))
+        }
+        var hidden = LayoutPreferences(selector: .hidden, lanes: false, inspector: false)
+        for region in LayoutRegion.allCases {
+            #expect(!hidden.isShown(region))
+            let before = hidden
+            hidden.setShown(false, region)
+            #expect(hidden == before && !hidden.isShown(region))
+        }
+        hidden.setShown(true, .selector)
+        #expect(hidden.selector == .strip && hidden.isShown(.selector))
+        hidden.setShown(true, .lanes)
+        #expect(hidden.lanes && hidden.isShown(.lanes))
+        hidden.setShown(true, .inspector)
+        #expect(hidden.inspector && hidden.isShown(.inspector))
+    }
+
+    @Test func togglingEachRegionChangesOnlyThatField() {
+        let base = LayoutPreferences(selector: .rows, gridFraction: 0.55, lanes: true, inspector: true,
+                                     arrangement: .multi, multiPerPage: 6)
+        for region in LayoutRegion.allCases {
+            var copy = base
+            copy.toggle(region)
+            #expect(copy.isShown(region) == !base.isShown(region), "\(region)")
+            #expect(copy.gridFraction == base.gridFraction, "\(region)")
+            #expect(copy.arrangement == base.arrangement, "\(region)")
+            #expect(copy.multiPerPage == base.multiPerPage, "\(region)")
+            #expect(copy.overlays == base.overlays, "\(region)")
+            for other in LayoutRegion.allCases where other != region {
+                #expect(copy.isShown(other) == base.isShown(other), "\(region) touched \(other)")
+            }
+            if region != .selector { #expect(copy.selector == base.selector, "\(region)") }
+        }
+    }
+
+    @Test func cycleSelectorMatchesCycled() {
+        var layout = LayoutPreferences(selector: .hidden)
+        let expected: [SelectorSize] = [.strip, .rows, .grid, .strip]
+        for next in expected {
+            let fromProperty = layout.selector.cycled
+            layout.cycleSelector()
+            #expect(layout.selector == next && layout.selector == fromProperty)
+        }
+    }
+
+    @Test func setGridFractionClampsAndHandlesNonFiniteValues() {
+        var layout = LayoutPreferences.defaults
+        layout.setGridFraction(0.95)
+        #expect(layout.gridFraction == LayoutPreferences.gridFractionRange.upperBound)
+        layout.setGridFraction(0.05)
+        #expect(layout.gridFraction == LayoutPreferences.gridFractionRange.lowerBound)
+        for value in [Double.nan, .infinity, -.infinity] {
+            layout.setGridFraction(0.6)
+            layout.setGridFraction(value)
+            #expect(layout.gridFraction == LayoutPreferences.defaultGridFraction)
+        }
+    }
+
+    @Test func gridFractionForHeightMatchesDragBounds() {
+        #expect(LayoutPreferences.gridFraction(forHeight: 50, columnHeight: 1000, maximumHeight: 600) == 0.2)
+        #expect(LayoutPreferences.gridFraction(forHeight: 450, columnHeight: 1000, maximumHeight: 600) == 0.45)
+        #expect(LayoutPreferences.gridFraction(forHeight: 900, columnHeight: 1000, maximumHeight: 600) == 0.6)
+        // Maximum below minimumGridSelectorHeight (160) uses 160 as the ceiling.
+        #expect(LayoutPreferences.gridFraction(forHeight: 400, columnHeight: 500, maximumHeight: 100) == 0.32)
+        #expect(LayoutPreferences.gridFraction(forHeight: 400, columnHeight: 1000, maximumHeight: 100) == 0.2)
+        // Non-positive column or non-finite inputs return nil.
+        #expect(LayoutPreferences.gridFraction(forHeight: 450, columnHeight: 0, maximumHeight: 600) == nil)
+        #expect(LayoutPreferences.gridFraction(forHeight: 450, columnHeight: -100, maximumHeight: 600) == nil)
+        #expect(LayoutPreferences.gridFraction(forHeight: .nan, columnHeight: 1000, maximumHeight: 600) == nil)
+        #expect(LayoutPreferences.gridFraction(forHeight: 450, columnHeight: .infinity, maximumHeight: 600) == nil)
+        #expect(LayoutPreferences.gridFraction(forHeight: 450, columnHeight: 1000, maximumHeight: .nan) == nil)
+        // Fraction clamps to the maximum (0.8) even when the height fits under maximumHeight.
+        #expect(LayoutPreferences.gridFraction(forHeight: 290, columnHeight: 300, maximumHeight: 290) == 0.8)
+    }
+
+    @Test func setGridHeightUsesDragThreshold() {
+        var layout = LayoutPreferences(gridFraction: 0.45)
+        // 0.0005 change is within the 0.001 threshold and leaves gridFraction unchanged.
+        layout.setGridHeight(450.5, columnHeight: 1000, maximumHeight: 600)
+        #expect(layout.gridFraction == 0.45)
+        // 0.01 change exceeds the threshold and updates gridFraction.
+        layout.setGridHeight(460, columnHeight: 1000, maximumHeight: 600)
+        #expect(layout.gridFraction == 0.46)
+        // Invalid column height leaves gridFraction unchanged.
+        layout.setGridHeight(500, columnHeight: 0, maximumHeight: 600)
+        #expect(layout.gridFraction == 0.46)
+    }
+
+    @Test func stepGridHeightStepsFromDisplayedHeightWithinCeiling() {
+        var layout = LayoutPreferences(gridFraction: 0.45)
+        layout.stepGridHeight(by: 1, from: 450, columnHeight: 1000, maximumHeight: 600)
+        #expect(abs(layout.gridFraction - 0.5) < 0.0001)
+        layout.stepGridHeight(by: -1, from: 450, columnHeight: 1000, maximumHeight: 600)
+        #expect(abs(layout.gridFraction - 0.4) < 0.0001)
+
+        var atCeiling = LayoutPreferences(gridFraction: 0.6)
+        atCeiling.stepGridHeight(by: 1, from: 600, columnHeight: 1000, maximumHeight: 600)
+        #expect(abs(atCeiling.gridFraction - 0.6) < 0.0001)
+
+        var clamped = LayoutPreferences(gridFraction: 0.8)
+        clamped.stepGridHeight(by: 1, from: 600, columnHeight: 1000, maximumHeight: 600)
+        #expect(abs(clamped.gridFraction - 0.6) < 0.0001)
+    }
+
+    @Test func setMultiPerPageSnapsToAllowedChoices() {
+        var layout = LayoutPreferences.defaults
+        for (input, expected) in [(5, 4), (3, 2), (9, 9), (100, 9)] {
+            layout.setMultiPerPage(input)
+            #expect(layout.multiPerPage == expected)
+            #expect(layout.multiPerPage == LayoutPreferences.allowedMultiPerPage(input))
+        }
+    }
+
+    @Test func overlayOperationsPreserveIndependentFieldsAndResetPositions() throws {
+        var layout = LayoutPreferences.defaults
+        #expect(layout.placement(for: .info) == PreviewOverlayPlacement(anchor: .bottomLeading, hidden: true))
+
+        layout.moveOverlay(.info, to: .topTrailing)
+        #expect(layout.placement(for: .info) == PreviewOverlayPlacement(anchor: .topTrailing, hidden: true))
+
+        layout.setOverlayHidden(false, for: .info)
+        #expect(layout.placement(for: .info) == PreviewOverlayPlacement(anchor: .topTrailing, hidden: false))
+
+        layout.resetOverlayPosition(.info)
+        #expect(layout.placement(for: .info) == PreviewOverlayPlacement(anchor: .bottomLeading, hidden: false))
+
+        layout.moveOverlay(.info, to: .center)
+        layout.resetOverlayPositions()
+        #expect(layout.placement(for: .info) == PreviewOverlayPlacement(anchor: .bottomLeading, hidden: false))
+
+        var decodedEmpty = try decode(#"{"overlays":{}}"#)
+        decodedEmpty.resetOverlayPositions()
+        #expect(decodedEmpty.overlays == LayoutPreferences.defaultOverlays)
+
+        var missingOverlays = LayoutPreferences(overlays: [:])
+        missingOverlays.resetOverlayPositions()
+        #expect(missingOverlays.overlays == LayoutPreferences.defaultOverlays)
+    }
+
+    @Test func resetRestoresDefaults() {
+        var layout = LayoutPreferences(selector: .grid, gridFraction: 0.72, lanes: false, inspector: false,
+                                       arrangement: .multi, multiPerPage: 9)
+        layout.moveOverlay(.info, to: .top)
+        layout.setOverlayHidden(false, for: .info)
+        layout.reset()
+        #expect(layout == .defaults)
+    }
+
+    @Test func legacyDataWorksWithLayoutOperations() throws {
+        var fromGallery = LayoutPreferences(gallery: .grid)
+        #expect(fromGallery.selector == .rows)
+        fromGallery.toggle(.selector)
+        #expect(fromGallery.selector == .hidden)
+        fromGallery.toggle(.selector)
+        #expect(fromGallery.selector == .strip)
+
+        var decoded = try decode(#"{"selector":"grid","gridFraction":5,"lanes":false,"inspector":false}"#)
+        #expect(decoded.selector == .grid && decoded.gridFraction == LayoutPreferences.gridFractionRange.upperBound)
+        decoded.setShown(true, .selector)
+        #expect(decoded.selector == .grid)
+        let once = decoded.normalized()
+        #expect(once.normalized() == once)
+    }
+
+    @Test func captureLocalCopyResetsWithoutMutatingOriginal() {
+        let original = LayoutPreferences.defaults
+        var capture = original
+        capture.setSelector(.grid)
+        capture.setGridFraction(0.7)
+        capture.setShown(false, .lanes)
+        capture.setShown(false, .inspector)
+        capture.setArrangement(.multi)
+        capture.setMultiPerPage(9)
+        capture.moveOverlay(.info, to: .top)
+        capture.setOverlayHidden(false, for: .info)
+        #expect(original == .defaults && capture != original)
+
+        capture.reset()
+        #expect(capture == .defaults && original == .defaults)
+    }
 }

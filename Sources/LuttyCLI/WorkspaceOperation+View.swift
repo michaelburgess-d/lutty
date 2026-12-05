@@ -65,22 +65,24 @@ extension WorkspaceOperation {
             // An alias for `view selector strip|rows`.
             let mode = try command.choice(args[0], from: PreviewGallery.allCases.map(\.rawValue), label: "media gallery")
             let gallery = PreviewGallery(rawValue: mode) ?? .filmstrip
-            state.view.updateLayout { $0.selector = SelectorSize(gallery: gallery) }
+            state.view.updateLayout { $0.setSelector(SelectorSize(gallery: gallery)) }
         case "view selector":
             let size = try command.choice(args[0], from: SelectorSize.allCases.map(\.rawValue), label: "selector size")
             let range = LayoutPreferences.gridFractionRange
             let fraction = try command["fraction"].map { try command.number($0, in: range, label: "grid fraction") }
             state.view.updateLayout { preferences in
-                preferences.selector = SelectorSize(rawValue: size) ?? .strip
-                if let fraction { preferences.gridFraction = fraction }
+                preferences.setSelector(SelectorSize(rawValue: size) ?? .strip)
+                if let fraction { preferences.setGridFraction(fraction) }
             }
         case "view lanes", "view inspector":
-            let lanes = id == "view lanes"
-            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: lanes ? "lanes" : "inspector")
+            let region: LayoutRegion = id == "view lanes" ? .lanes : .inspector
+            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: region.rawValue)
             state.view.updateLayout { preferences in
-                let current = lanes ? preferences.lanes : preferences.inspector
-                let show = choice == "on" || (choice == "toggle" && !current)
-                if lanes { preferences.lanes = show } else { preferences.inspector = show }
+                switch choice {
+                case "on": preferences.setShown(true, region)
+                case "off": preferences.setShown(false, region)
+                default: preferences.toggle(region)
+                }
             }
         case "view preview":
             let mode = try command.choice(args[0], from: PreviewArrangement.allCases.map(\.rawValue), label: "preview arrangement")
@@ -89,8 +91,8 @@ extension WorkspaceOperation {
             let page = try command["page"].map { try command.integer($0, in: 1...10_000, label: "page") }
             let previous = state.view.layoutPreferences.multiPerPage
             state.view.updateLayout { preferences in
-                preferences.arrangement = PreviewArrangement(rawValue: mode) ?? .single
-                if let perPage { preferences.multiPerPage = perPage }
+                preferences.setArrangement(PreviewArrangement(rawValue: mode) ?? .single)
+                if let perPage { preferences.setMultiPerPage(perPage) }
             }
             if let page {
                 state.view.multiPage = page
@@ -107,10 +109,8 @@ extension WorkspaceOperation {
             }
             let hidden = try command["hidden"].map { try command.choice($0, from: ["on", "off"], label: "hidden") == "on" }
             state.view.updateLayout { preferences in
-                var placement = preferences.placement(for: overlay)
-                if let anchor { placement.anchor = anchor }
-                if let hidden { placement.hidden = hidden }
-                preferences.setPlacement(placement, for: overlay)
+                if let anchor { preferences.moveOverlay(overlay, to: anchor) }
+                if let hidden { preferences.setOverlayHidden(hidden, for: overlay) }
             }
         case "view layout-reset":
             state.view.resetLayout()
