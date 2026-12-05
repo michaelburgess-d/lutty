@@ -162,7 +162,7 @@ private struct SpeedMenu: View {
         .fixedSize()
         .accessibilityLabel("Playback speed")
         .accessibilityValue("\(speedText) times")
-        .help("Playback speed")
+        .help("Preview playback speed (not exported). Use the timeline Speed control to retime the clip.")
     }
 }
 
@@ -212,6 +212,6 @@ private struct SpeedControl: View {
             @unknown default: break
             }
         }
-        .help("Playback speed")
+        .help("Preview playback speed (not exported). Use the timeline Speed control to retime the clip.")
     }
 }

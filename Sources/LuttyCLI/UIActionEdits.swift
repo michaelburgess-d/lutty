@@ -254,20 +254,151 @@ struct UIActionEdits {
         return cut.time.seconds
     }
 
-    mutating func freeze(at time: Double, in state: WorkspaceState) async throws -> Double? {
+    mutating func freeze(at time: Double, duration holdSeconds: Double? = nil,
+                         retimeOverlays: Bool = true, in state: WorkspaceState) async throws -> Double? {
         let file = try state.video()
-        guard !MediaFormats.isMatroska(file) else { return nil }
         let frames = try await VideoFrameTimeline.load(from: file)
         let duration = await frames.durationTime
         lengths[file] = duration.seconds
         let previous = try grade(for: file, in: state)
         var next = previous
+        let seconds = holdSeconds ?? SettingsStore.shared.double(for: "timeline.freezeFrame.defaultSeconds")
         guard let hold = try await next.timeline.insertFreezeFrame(
             atEditedTime: TimelineEdits.roundedTime(time, scale: 1_000_000_000),
-            duration: CMTime(value: 2, timescale: 1), sourceDuration: duration, using: frames
+            duration: TimelineEdits.roundedTime(seconds), sourceDuration: duration, using: frames
         ), let freeze = try await frames.retimedSegments(for: next.timeline).first(where: { $0.id == hold }) else { return nil }
+        applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: duration, enabled: retimeOverlays)
         guard record(file, previous: previous, next: next, label: "Insert Freeze Frame", scope: .timeline) else { return nil }
         return freeze.start
+    }
+
+    mutating func setSpeed(_ edit: WorkspaceInteraction.TimelineSpeedEdit, playhead: Double,
+                           in state: WorkspaceState) async throws -> Double? {
+        let file = try state.video()
+        let frames = try await VideoFrameTimeline.load(from: file)
+        let duration = await frames.durationTime
+        lengths[file] = duration.seconds
+        let previous = try grade(for: file, in: state)
+        let segments = previous.timeline.hasRetimeEdits
+            ? try await frames.retimedSegments(for: previous.timeline)
+            : previous.timeline.segments(sourceDuration: duration)
+        guard let target = resolveSegment(edit.segment, playhead: playhead, in: segments) else {
+            throw CLIError.usage("Choose an existing playable clip section.")
+        }
+        var next = previous
+        let sourceTime = previous.timeline.sourceTime(at: playhead, sourceDuration: duration.seconds)
+        guard next.timeline.setSpeed(
+            segmentID: target.id,
+            rate: edit.rate,
+            audioMode: edit.audioMode,
+            slowMotionMethod: edit.slowMotionMethod,
+            sourceDuration: duration
+        ) else {
+            throw CLIError.usage("Could not set speed on this clip section.")
+        }
+        applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: duration, enabled: edit.retimeOverlays)
+        guard record(file, previous: previous, next: next, label: "Set Speed", scope: .timeline) else { return nil }
+        return sourceTime.flatMap { next.timeline.editedTime(forSourceTime: $0, sourceDuration: duration.seconds) }
+            ?? next.timeline.segments(sourceDuration: duration).first(where: { $0.id == target.id })?.start
+    }
+
+    mutating func setSpeedRamp(_ edit: WorkspaceInteraction.TimelineRampEdit, playhead: Double,
+                               in state: WorkspaceState) async throws -> Double? {
+        let file = try state.video()
+        let frames = try await VideoFrameTimeline.load(from: file)
+        let duration = await frames.durationTime
+        lengths[file] = duration.seconds
+        let previous = try grade(for: file, in: state)
+        let segments = previous.timeline.hasRetimeEdits
+            ? try await frames.retimedSegments(for: previous.timeline)
+            : previous.timeline.segments(sourceDuration: duration)
+        guard let target = resolveSegment(edit.segment, playhead: playhead, in: segments) else {
+            throw CLIError.usage("Choose an existing playable clip section.")
+        }
+        var next = previous
+        let sourceTime = previous.timeline.sourceTime(at: playhead, sourceDuration: duration.seconds)
+        guard next.timeline.setSpeedRamp(
+            segmentID: target.id,
+            ramp: edit.ramp,
+            audioMode: edit.audioMode,
+            slowMotionMethod: edit.slowMotionMethod,
+            sourceDuration: duration
+        ) else {
+            throw CLIError.usage("Could not apply speed ramp to this clip section.")
+        }
+        applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: duration, enabled: edit.retimeOverlays)
+        let label = edit.ramp == nil ? "Clear Speed Ramp" : "Set Speed Ramp"
+        guard record(file, previous: previous, next: next, label: label, scope: .timeline) else { return nil }
+        return sourceTime.flatMap { next.timeline.editedTime(forSourceTime: $0, sourceDuration: duration.seconds) }
+            ?? next.timeline.segments(sourceDuration: duration).first(where: { $0.id == target.id })?.start
+    }
+
+    mutating func conform(_ edit: WorkspaceInteraction.TimelineConformEdit, playhead: Double,
+                          in state: WorkspaceState) async throws -> Double? {
+        let file = try state.video()
+        let frames = try await VideoFrameTimeline.load(from: file)
+        let duration = await frames.durationTime
+        let sourceFPS = await frames.fps
+        let frameDuration = await frames.sourceFrameDuration
+        lengths[file] = duration.seconds
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        let sourceTime = previous.timeline.sourceTime(at: playhead, sourceDuration: duration.seconds)
+        guard next.timeline.conform(
+            sourceFPS: sourceFPS,
+            sourceFrameDuration: frameDuration,
+            to: edit.target,
+            sourceDuration: duration
+        ) else {
+            throw CLIError.usage("Could not conform \(sourceFPS) fps clip to \(edit.target?.title ?? "original") fps.")
+        }
+        applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: duration, enabled: edit.retimeOverlays)
+        guard record(file, previous: previous, next: next, label: "Conform Frame Rate", scope: .timeline) else { return nil }
+        return sourceTime.flatMap { next.timeline.editedTime(forSourceTime: $0, sourceDuration: duration.seconds) } ?? 0
+    }
+
+    mutating func resetSpeed(at playhead: Double, in state: WorkspaceState) async throws -> Double? {
+        let file = try state.video()
+        let frames = try await VideoFrameTimeline.load(from: file)
+        let duration = await frames.durationTime
+        lengths[file] = duration.seconds
+        let previous = try grade(for: file, in: state)
+        let segments = previous.timeline.hasRetimeEdits
+            ? try await frames.retimedSegments(for: previous.timeline)
+            : previous.timeline.segments(sourceDuration: duration)
+        guard let target = resolveSegment(nil, playhead: playhead, in: segments) else { return nil }
+        var next = previous
+        let sourceTime = previous.timeline.sourceTime(at: playhead, sourceDuration: duration.seconds)
+        guard next.timeline.resetSpeed(segmentID: target.id, sourceDuration: duration) else { return nil }
+        applyOverlayRetiming(from: previous.timeline, to: &next, sourceDuration: duration, enabled: true)
+        guard record(file, previous: previous, next: next, label: "Reset Segment Speed", scope: .timeline) else { return nil }
+        return sourceTime.flatMap { next.timeline.editedTime(forSourceTime: $0, sourceDuration: duration.seconds) }
+            ?? next.timeline.segments(sourceDuration: duration).first(where: { $0.id == target.id })?.start
+    }
+
+    private func resolveSegment(_ ref: WorkspaceInteraction.SegmentRef?, playhead: Double,
+                                in segments: [TimelineSegment]) -> TimelineSegment? {
+        switch ref {
+        case .id(let id):
+            return segments.first { $0.id == id && $0.kind == .clip }
+        case .index(let index):
+            guard segments.indices.contains(index), segments[index].kind == .clip else { return nil }
+            return segments[index]
+        case .none:
+            if let underPlayhead = TimelineSegment.containing(playhead, in: segments), underPlayhead.kind == .clip {
+                return underPlayhead
+            }
+            return segments.first { $0.kind == .clip }
+        }
+    }
+
+    private func applyOverlayRetiming(from oldTimeline: TimelineEdits, to next: inout Grade,
+                                      sourceDuration: CMTime, enabled: Bool) {
+        guard enabled,
+              next.textOverlays.contains(where: { $0.start != nil || $0.end != nil }),
+              sourceDuration.isNumeric, sourceDuration > .zero else { return }
+        let map = TimelineRetimingMap(from: oldTimeline, to: next.timeline, sourceDuration: sourceDuration)
+        next.textOverlays = map.remap(next.textOverlays)
     }
 
     func shotSuggestions(for file: URL, in state: WorkspaceState) -> [Double]? {

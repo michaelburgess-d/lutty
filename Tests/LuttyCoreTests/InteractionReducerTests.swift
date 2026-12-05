@@ -278,6 +278,33 @@ struct InteractionReducerTests {
         #expect(stillNoMoments.canPerformAppShortcut(.findMoments) == false)
         #expect(stillNoMoments.canPerformAppShortcut(.keepMoment) == false)
         #expect(stillNoMoments.canPerformAppShortcut(.keepOnlyMoments) == false)
+
+        // Speed & Freeze shortcuts (Plan 42 C2 M3): openSegmentSpeed/resetSegmentSpeed are runtime-checked in app,
+        // and freezeFrame is allowed on any video (including MKV, where isNativeVideo == false).
+        let mkvVideo = ShortcutContext(
+            page: "picture",
+            hasSelection: true,
+            isVideo: true,
+            isNativeVideo: false,
+            selectedTimelineSegment: true
+        )
+        #expect(mkvVideo.canPerformAppShortcut(.openSegmentSpeed) == nil)
+        #expect(mkvVideo.canPerformAppShortcut(.resetSegmentSpeed) == nil)
+        #expect(mkvVideo.canPerformAppShortcut(.freezeFrame) == nil)
+        #expect(mkvVideo.headlessPaletteUnavailableReason(for: .freezeFrame) == nil)
+        #expect(mkvVideo.headlessPaletteUnavailableReason(for: .openSegmentSpeed) == "Available in the app")
+        #expect(mkvVideo.headlessPaletteUnavailableReason(for: .resetSegmentSpeed) == nil)
+
+        let noSegmentSelected = ShortcutContext(
+            page: "picture",
+            hasSelection: true,
+            isVideo: true,
+            isNativeVideo: false,
+            selectedTimelineSegment: false
+        )
+        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .freezeFrame) == nil)
+        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .openSegmentSpeed) == "Open the relevant tab or select its target")
+        #expect(noSegmentSelected.headlessPaletteUnavailableReason(for: .resetSegmentSpeed) == "Open the relevant tab or select its target")
     }
 
     // MARK: - PaletteCatalog
@@ -331,6 +358,9 @@ struct InteractionReducerTests {
         #expect(pictureTab.id == "action:pictureTab" && pictureTab.isEnabled && pictureTab.shortcutText == "⌘3")
         let updatesResults = PaletteCatalog.searchCLI("changelog", inputs: .init(context: context), limit: 5)
         #expect(updatesResults.contains { $0.id == "tab:updates" && $0.isEnabled })
+        let speedResults = PaletteCatalog.searchCLI("Segment Speed", inputs: .init(context: context), limit: 10)
+        #expect(speedResults.contains { $0.id == "action:openSegmentSpeed" })
+        #expect(speedResults.contains { $0.id == "action:resetSegmentSpeed" })
 
         // Verify App-prefix builders preserve App ID conventions and media subfolder keywords.
         let folderEntry = PaletteCatalog.folderEntry(.init(

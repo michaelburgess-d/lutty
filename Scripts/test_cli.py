@@ -7882,10 +7882,126 @@ def record_layout_studio_cli(cli, root):
         cli.call("record", "screen-preview", "--display", "1", "--duration", "0.2", expected=("E_PERMISSION", 1), without_workspace=True)
 
 
+def speed_ramps_conform(cli, root):
+    clip30 = root / "clip30.mov"
+    clip120 = root / "clip120.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=0x4080c0:s=64x36:r=30:d=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(clip30),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=0xc06040:s=64x36:r=120:d=0.5",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip120),
+        ],
+        check=True,
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip30, clip120)
+    cli.call("media", "select", clip30)
+
+    # Timed text overlay [0.2, 0.6]
+    cli.call("text", "add", "--content", "Caption", "--start", "0.2", "--end", "0.6")
+    overlays_before = cli.call("text", "list")["overlays"]
+    assert len(overlays_before) == 1, overlays_before
+    assert abs(overlays_before[0]["start"] - 0.2) < 0.01 and abs(overlays_before[0]["end"] - 0.6) < 0.01
+
+    # Constant speed + pitch + method + atomic overlay retiming
+    sped = cli.call("timeline", "speed", "0", "0.5", "--pitch", "varispeed", "--method", "blend", "--retime-overlays")
+    assert abs(sped["duration"] - 2.0) < 0.08, sped
+    seg0 = sped["segments"][0]
+    assert seg0["audioMode"] == "varispeed" and seg0["slowMotionMethod"] == "blend", seg0
+    overlays_after_speed = cli.call("text", "list")["overlays"]
+    assert abs(overlays_after_speed[0]["start"] - 0.4) < 0.04 and abs(overlays_after_speed[0]["end"] - 1.2) < 0.04, overlays_after_speed
+
+    # Atomic single timeline undo reverts BOTH timeline speed and remapped overlay
+    cli.call("history", "undo", "--scope", "timeline")
+    after_undo_tl = cli.call("timeline", "list")
+    assert abs(after_undo_tl["duration"] - 1.0) < 0.08, after_undo_tl
+    overlays_after_undo = cli.call("text", "list")["overlays"]
+    assert abs(overlays_after_undo[0]["start"] - 0.2) < 0.02 and abs(overlays_after_undo[0]["end"] - 0.6) < 0.02, overlays_after_undo
+
+    # Redo restores both
+    cli.call("history", "redo")
+    overlays_after_redo = cli.call("text", "list")["overlays"]
+    assert abs(overlays_after_redo[0]["start"] - 0.4) < 0.04 and abs(overlays_after_redo[0]["end"] - 1.2) < 0.04, overlays_after_redo
+
+    # Speed ramp preset
+    ramped = cli.call("timeline", "ramp", "0", "--preset", "dip", "--pitch", "keep", "--method", "nearest", "--retime-overlays")
+    assert ramped["duration"] > 2.0, ramped
+    assert isinstance(ramped["segments"][0]["ramp"], list) and len(ramped["segments"][0]["ramp"]) == 4, ramped
+    assert ramped["segments"][0]["rate"] < 0.9, f"Expected ramp averageRate < 0.9, got {ramped['segments'][0]}"
+
+    # Headless ui action parity for Plan 42 timeline actions (timeline-speed, timeline-freeze, timeline-ramp, timeline-conform)
+    ui_seq = cli.call(
+        "ui", "action", "sequence", "--value",
+        json.dumps([
+            {"action": "timeline-speed", "value": {"rate": 0.5, "pitch": "varispeed", "method": "blend"}},
+            {"action": "timeline-freeze", "value": {"time": 0.5, "duration": 1.0}},
+            {"action": "timeline-ramp", "value": {"preset": "ease-in", "pitch": "keep"}},
+        ]),
+    )["state"]
+    assert ui_seq["timelineDuration"] is not None and ui_seq["timelineDuration"] > 2.0, ui_seq
+    assert any(entry["label"] == "Set Speed Ramp" for entry in ui_seq["history"]), ui_seq["history"]
+
+    # Retimed target-size and MKV export run
+    out_dir = root / "retimed-out"
+    ts_res = cli.call(
+        "export", "run", out_dir, "--preset", "custom",
+        "--settings", json.dumps({"container": "mp4", "targetBytes": "350000"}),
+    )
+    assert ts_res["failures"] == 0, ts_res
+    ts_file = Path(ts_res["jobs"][0]["output"])
+    assert ts_file.is_file() and 0 < ts_file.stat().st_size <= 350_000, ts_file.stat().st_size
+
+    mkv_res = cli.call(
+        "export", "run", out_dir, "--preset", "custom",
+        "--settings", json.dumps({"container": "mkv"}),
+    )
+    assert mkv_res["failures"] == 0, mkv_res
+    mkv_file = Path(mkv_res["jobs"][0]["output"])
+    assert mkv_file.is_file() and mkv_file.stat().st_size > 0
+
+    cli.call("timeline", "reset")
+
+    # High-FPS Conform on 120 fps clip
+    cli.call("media", "select", clip120)
+    ui_conform = cli.call("ui", "action", "timeline-conform", "--value", "30")["state"]
+    assert abs(ui_conform["timelineDuration"] - 2.0) < 0.08, ui_conform
+    conformed = cli.call("timeline", "conform", "--fps", "30")
+    assert conformed["conformedFps"] == 30, conformed
+    assert conformed["segments"][0]["isConformed"] is True, conformed
+    assert abs(conformed["duration"] - 2.0) < 0.08, conformed
+    unconformed = cli.call("timeline", "conform", "--fps", "off")
+    assert unconformed["conformedFps"] is None, unconformed
+    assert abs(unconformed["duration"] - 0.5) < 0.08, unconformed
+
+    # Batch High-FPS Conform --dry-run on both clips (120 fps conforms to 2.0 s, 30 fps stays 1.0 s)
+    cli.call("media", "select", clip30, clip120)
+    batch_plan = cli.call("export", "batch", root / "batch-out", "--preset", "custom",
+                          "--scope", "selection", "--conform-high-fps", "30", "--dry-run")
+    plans_by_name = {Path(item["output"]).name: item["plan"] for item in batch_plan["details"]}
+    plan30 = next(plan for name, plan in plans_by_name.items() if "clip30" in name)
+    plan120 = next(plan for name, plan in plans_by_name.items() if "clip120" in name)
+    assert abs(plan30["duration"] - 1.0) < 0.08, plan30
+    assert abs(plan120["duration"] - 2.0) < 0.08, plan120
+
+    # Guided Tutorial for Speed
+    tut = cli.call("tutorial", "show", "speed", without_workspace=True)
+    assert tut["id"] == "speed" and tut["title"] == "Slow Motion & Freeze Frames", tut
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
-             command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, one_press_enhance, personal_auto_preferences,
+             command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, record_layout_studio_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
              instagram_carousel, adjustment_brushes, updates_cli, media_missing, stabilization]
@@ -7923,12 +8039,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "speed_ramps_conform"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "export_sets", "auto_moments"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "export_sets", "auto_moments", "speed_ramps_conform"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0

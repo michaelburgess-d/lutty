@@ -367,8 +367,21 @@ public struct TimelineTimeMap: Equatable, Sendable {
         case .freeze:
             return (segment.sourceStartTime, 0)
         case .clip:
-            // Extension point for future Plan 42 `SpeedRamp`: when a segment carries a speed ramp,
-            // evaluate its Fritsch-Carlson monotone Hermite inverse and instantaneous derivative here.
+            if let ramp = segment.ramp {
+                if editedTime == segment.startTime {
+                    return (segment.sourceStartTime, ramp.rate(atSourceFraction: 0))
+                }
+                if editedTime == segment.endTime {
+                    return (segment.sourceEndTime, ramp.rate(atSourceFraction: 1))
+                }
+                let editedSpan = (segment.endTime - segment.startTime).seconds
+                let e = editedSpan > 0
+                    ? min(1.0, max(0.0, (editedTime - segment.startTime).seconds / editedSpan))
+                    : 0.0
+                let (u, instantaneousRate) = ramp.sourceFractionAndRate(atEditedFraction: e)
+                let mapped = segment.rampSourceTime(forFraction: u, strictlyBeforeEnd: editedTime < segment.endTime)
+                return (mapped, instantaneousRate)
+            }
             let rate = segment.rationalRate?.value ?? 1
             if editedTime == segment.startTime {
                 return (segment.sourceStartTime, rate)
@@ -397,9 +410,16 @@ public struct TimelineTimeMap: Equatable, Sendable {
         case .freeze:
             return segment.startTime
         case .clip:
-            // Extension point for future Plan 42 `SpeedRamp` closed-form integration.
             if sourceTime == segment.sourceStartTime { return segment.startTime }
             if sourceTime == segment.sourceEndTime { return segment.endTime }
+            if let ramp = segment.ramp {
+                let sourceSpan = (segment.sourceEndTime - segment.sourceStartTime).seconds
+                let u = sourceSpan > 0
+                    ? min(1.0, max(0.0, (sourceTime - segment.sourceStartTime).seconds / sourceSpan))
+                    : 0.0
+                let e = ramp.editedFraction(forSourceFraction: u)
+                return segment.rampEditedTime(forFraction: e)
+            }
             return segment.rationalRate?.editedTime(
                 at: sourceTime,
                 sourceStart: segment.sourceStartTime,

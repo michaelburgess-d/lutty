@@ -618,6 +618,34 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "openSegmentSpeed",
+      "where": "Sources/LuttyCore/Shortcuts.swift:121",
+      "cli": [
+        "timeline speed",
+        "timeline ramp",
+        "timeline conform"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "resetSegmentSpeed",
+      "where": "Sources/LuttyCore/Shortcuts.swift:121",
+      "cli": [
+        "timeline speed"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "detectShots",
       "where": "Sources/LuttyCore/Shortcuts.swift:109",
       "cli": [
@@ -3313,6 +3341,8 @@
       "cli": [
         "timeline split",
         "timeline speed",
+        "timeline ramp",
+        "timeline conform",
         "timeline freeze",
         "timeline delete",
         "timeline reset",
@@ -3819,6 +3849,8 @@
         "timeline list",
         "timeline split",
         "timeline speed",
+        "timeline ramp",
+        "timeline conform",
         "timeline freeze",
         "timeline delete",
         "timeline reset",
@@ -5999,6 +6031,16 @@
     },
     {
       "id": "timeline speed",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline ramp",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline conform",
       "inCapabilities": true,
       "inCLIdoc": true
     },

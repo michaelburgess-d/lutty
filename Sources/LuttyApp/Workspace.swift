@@ -918,6 +918,7 @@ final class Workspace: ObservableObject {
     @Published var batchApplyKind = BatchApplyKind.enhance
     var batchWorkflowWatch: AnyCancellable?
     @Published var batchTarget = ExportTarget.custom
+    @Published var batchConformHighFPS = HighFPSConform.BatchOption.off
     @Published var batchCustomExport = CustomExportSettings()
     @Published var batchExportMode = BatchExportMode.files
     @Published var batchCarouselOptions = CarouselBatchOptions()
@@ -1228,6 +1229,10 @@ final class Workspace: ObservableObject {
     /// Notices when native reverse or fast play stops at the start of the timeline.
     var transportWatch: Task<Void, Never>?
     var videoFrameRate = 30.0
+    @Published var nativeSourceFPS = 30.0
+    var sourceFrameDuration: CMTime? = nil
+    @Published var hasAudioTrack = false
+    @Published var showingSegmentSpeedPopover = false
     @Published var loadedExamples = false
     var loadExamplesTask: Task<Void, Never>?
     var captureReceipt: URL?

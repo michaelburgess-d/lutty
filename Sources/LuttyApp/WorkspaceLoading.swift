@@ -114,7 +114,7 @@ extension Workspace {
         changeLayout { layout in
             if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
             if inspectorSteps { layout.setShown(true, .inspector) }
-            if kinds.contains(.split) { layout.setShown(true, .lanes) }
+            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
         }
         if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
             batchExportMode = .files
@@ -776,6 +776,10 @@ extension Workspace {
         duration = 0
         sourceDurationTime = .zero
         sourceDuration = 0
+        nativeSourceFPS = 30.0
+        sourceFrameDuration = nil
+        hasAudioTrack = false
+        showingSegmentSpeedPopover = false
         gapFrame = false
         playhead = 0
         fit()
@@ -852,20 +856,19 @@ extension Workspace {
                 }
             }
             do {
-                if preparingMatroska, timeline.hasRetimeEdits {
-                    throw LuttyError.message("Retimed playback does not support MKV input.")
-                }
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
                 let asset = prepared.makeAsset(preciseTiming: timeline.hasRetimeEdits)
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                     throw LuttyError.message("This file has no video track.")
                 }
+                let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
                 let transform = try await track.load(.preferredTransform)
                 let size = try await track.load(.naturalSize)
                 let sourceLength = try await asset.load(.duration)
                 let length = sourceLength.seconds
                 let rate = Double(try await track.load(.nominalFrameRate))
+                let minFrameDuration = try? await track.load(.minFrameDuration)
                 let carrier = if timeline.hasRetimeEdits {
                     try await RetimedPlaybackCarrier(original: asset, timeline: timeline)
                 } else { Optional<RetimedPlaybackCarrier>.none }
@@ -915,7 +918,11 @@ extension Workspace {
                 videoPixelSettings = pixelSettings
                 sourceIsHighDynamicRange = ViewerSurface.isHighDynamicRange(descriptions)
                 adoptTaggedLogInput(descriptions, for: url)
-                videoFrameRate = rate.isFinite && rate > 0 ? rate : 30
+                let nativeFPS = rate.isFinite && rate > 0 ? rate : 30
+                nativeSourceFPS = nativeFPS
+                sourceFrameDuration = (minFrameDuration?.isNumeric == true && minFrameDuration! > .zero) ? minFrameDuration : nil
+                hasAudioTrack = !audioTracks.isEmpty
+                videoFrameRate = timeline.conformedFrameRate?.value ?? nativeFPS
                 sourceSize = geometry.bounds.size
                 sourceDurationTime = sourceLength
                 retimedCarrier = carrier

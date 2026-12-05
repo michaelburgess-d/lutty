@@ -147,6 +147,7 @@ struct AppExportJob: Identifiable {
     let aspect: ExportAspect
     let location: Bool
     let settings: [String: String]
+    var conformHighFPS: FrameRate? = nil
     var status = Status.waiting
     var error: String?
     /// Something an interrupted export may have left, shown on the row and before quitting.

@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import Foundation
 import LuttyCore
@@ -489,6 +490,15 @@ extension WorkspaceOperation {
         }
         let recipeInput = try BatchInput.jsonOption(command, name: "recipe")
         let recipe = try recipeInput.map { try EditRecipe($0, groups: command["groups"], state: state) }
+        let batchConformTarget: FrameRate?
+        if let rawConform = command["conform-high-fps"] {
+            guard let option = HighFPSConform.BatchOption(rawValue: rawConform.lowercased()) else {
+                throw CLIError.usage("Choose --conform-high-fps off, 23.976, 24, 25, 29.97, or 30.")
+            }
+            batchConformTarget = option.frameRate
+        } else {
+            batchConformTarget = nil
+        }
         var names = ExportNames(jobs: state.jobs)
         let library = state.styleURLs
         let automation = try (saved ?? portable).map { reference in
@@ -585,12 +595,42 @@ extension WorkspaceOperation {
                     isVideo: GradeEngine.isVideo(input)
                 ) ?? original
             }
+            var preparedDecision = decision
+            if let batchConformTarget,
+               GradeEngine.isVideo(input),
+               (preparedDecision.timeline?.hasRetimeEdits ?? false) == false {
+                let prepared = try? await MediaFormats.prepareVideoWithWarnings(input)
+                let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: input)
+                if let track = try? await asset.loadTracks(withMediaType: .video).first {
+                    let fps = Double((try? await track.load(.nominalFrameRate)) ?? 0)
+                    let minFrame = try? await track.load(.minFrameDuration)
+                    let sourceLength = try? await asset.load(.duration)
+                    if fps >= HighFPSConform.minimumSourceFPS,
+                       let sourceLength, sourceLength.isNumeric, sourceLength > .zero {
+                        let oldTimeline = preparedDecision.timeline ?? TimelineEdits()
+                        var timeline = oldTimeline
+                        if timeline.conform(
+                            sourceFPS: fps,
+                            sourceFrameDuration: (minFrame?.isNumeric == true && minFrame! > .zero) ? minFrame : nil,
+                            to: batchConformTarget,
+                            sourceDuration: sourceLength
+                        ) {
+                            preparedDecision.timeline = timeline
+                            if let overlays = preparedDecision.textOverlays,
+                               overlays.contains(where: { $0.start != nil || $0.end != nil }) {
+                                let map = TimelineRetimingMap(from: oldTimeline, to: timeline, sourceDuration: sourceLength)
+                                preparedDecision.textOverlays = map.remap(overlays)
+                            }
+                        }
+                    }
+                }
+            }
             preparedItems.append(PreparedExportItem(
                 file: file,
                 input: input,
                 destination: destination,
                 outputs: compatibleOutputs,
-                decision: decision
+                decision: preparedDecision
             ))
         }
         var audioMatchSummary: [String: Any]?

@@ -417,6 +417,13 @@ struct BatchPanel: View {
                                      showsStill: selected.isEmpty || selected.contains(where: GradeEngine.isStill),
                                      showsVideo: selected.isEmpty || selected.contains(where: GradeEngine.isVideo))
             }
+            if targets.isEmpty || targets.contains(where: GradeEngine.isVideo) {
+                LuttyPicker(
+                    "High-FPS Conform",
+                    selection: $workspace.batchConformHighFPS,
+                    choices: HighFPSConform.BatchOption.allCases.map { .init($0, $0.title) }
+                )
+            }
             let incompatible = workspace.exportMediaIncompatibleCount(for: workspace.batchTarget, in: targets)
             if count > 0, incompatible > 0 {
                 Label(

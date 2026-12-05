@@ -118,7 +118,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case toggleCullMode, toggleGroupStacks, toggleFaceLoupe, toggleCullOverlay, compareGroupBest, previousInGroup, nextInGroup
     case playPause, stop, previousFrame, nextFrame, slower, faster, shuttleReverse, shuttleForward, fastReverse, fastForward
     case zoomFit, zoomActual, toggleZoom, compareCreative, compareNormalized
-    case split, freezeFrame, detectShots, deleteSection, rippleDelete, resetCuts
+    case split, freezeFrame, openSegmentSpeed, resetSegmentSpeed, detectShots, deleteSection, rippleDelete, resetCuts
     case crop, commitCrop, cancelCrop, cropLeft, cropRight, cropUp, cropDown, nudgeLeft, nudgeRight, nudgeUp, nudgeDown
     case retouch, nextRetouchSource, smallerRetouchBrush, largerRetouchBrush
     case rotateLeft, rotateRight, flipHorizontal, flipVertical, resetGeometry, autoFrame
@@ -193,7 +193,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized,
              .toggleSafeZoneGuide:
             .viewer
-        case .split, .freezeFrame, .detectShots, .deleteSection, .rippleDelete, .resetCuts,
+        case .split, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .deleteSection, .rippleDelete, .resetCuts,
              .addMoment, .findMoments, .previousMoment, .nextMoment, .keepMoment, .dismissMoment, .keepOnlyMoments,
              .toggleTimelineLanes:
             .timeline
@@ -274,6 +274,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .compareNormalized: "Compare Input"
         case .split: "Split at Playhead"
         case .freezeFrame: "Freeze Frame"
+        case .openSegmentSpeed: "Segment Speed"
+        case .resetSegmentSpeed: "Reset Segment Speed"
         case .detectShots: "Detect Shots"
         case .deleteSection: "Delete Section"
         case .rippleDelete: "Toggle Ripple Delete"
@@ -381,7 +383,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
              .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments, .toggleStabilisation:
             .video
-        case .deleteSection: .timelineSelection
+        case .deleteSection, .openSegmentSpeed, .resetSegmentSpeed: .timelineSelection
         case .keepMoment, .dismissMoment: .momentSelection
         case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture, .retouch:
             .picture

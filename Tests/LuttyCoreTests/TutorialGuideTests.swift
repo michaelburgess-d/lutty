@@ -11,7 +11,9 @@ struct TutorialGuideTests {
     ]
 
     @Test func guidesKeepTheHelpOrderAndIds() {
-        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise"])
+        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed"])
+        #expect(TutorialGuide.speed.title == "Slow Motion & Freeze Frames")
+        #expect(TutorialGuide.speed.subtitle == "Change clip speed and hold a frame")
         #expect(TutorialGuide.shotMatch.title == "Match Two Shots")
         #expect(TutorialGuide.shotMatch.subtitle == "Align colour and exposure to a reference")
         #expect(TutorialGuide.stabilise.title == "Stabilise Handheld Video")
@@ -48,6 +50,10 @@ struct TutorialGuideTests {
             "tab:media", "example:video", "tab:looks", "open-match-picker", "select-match-reference",
             "adjust-match-strength",
         ])
+        #expect(TutorialGuide.speed.steps.map(\.action.id) == [
+            "tab:media", "example:video", "split", "speed", "freeze", "tab:export",
+            "preset:whatsapp-480p", "export-scope", "export",
+        ])
         #expect(TutorialGuide.shotMatch.steps[4].samples == ["Sony-RX100V-Flower"])
         #expect(TutorialGuide.shotMatch.steps[4].detail.contains("Sony RX100 V · RAW"))
         #expect(TutorialGuide.shotMatch.steps.dropFirst(3).allSatisfy { $0.requiredPage == "looks" })
@@ -63,6 +69,7 @@ struct TutorialGuideTests {
             .runWorkflow: "run-workflow", .cull: "cull", .mark: "mark",
             .openMatchPicker: "open-match-picker",
             .selectMatchReference: "select-match-reference", .adjustMatchStrength: "adjust-match-strength",
+            .speed: "speed", .freeze: "freeze",
         ]
         for (kind, raw) in expected { #expect(kind.rawValue == raw) }
         #expect(Set(TutorialAction.Kind.allCases.map(\.rawValue)).count == TutorialAction.Kind.allCases.count)

@@ -8,12 +8,14 @@ struct TimelineEditor: View {
         let segments = workspace.timelineSegments
         let suggestions = workspace.visibleShotSuggestions
         HStack(spacing: 8) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 SplitAtPlayhead(workspace: workspace)
                 LuttyIconButton(title: "Delete Section", systemImage: "trash",
                                 detail: "Select a section, then click here or press Delete.",
                                 shortcut: .deleteSection, action: workspace.deleteTimelineSegment)
                     .disabled(!workspace.canDeleteTimelineSegment)
+                SegmentSpeedButton(workspace: workspace)
+                FreezeFrameButton(workspace: workspace)
             }
             .frame(width: TimelineLaneLayout.leading, alignment: .leading)
             GeometryReader { proxy in
@@ -29,6 +31,15 @@ struct TimelineEditor: View {
                         } label: {
                             RoundedRectangle(cornerRadius: 3)
                                 .fill(fill(segment, selected: selected))
+                                .overlay {
+                                    if let ramp = segment.ramp, width >= 20 {
+                                        SpeedRampSparkline(ramp: ramp)
+                                            .padding(.horizontal, 2)
+                                            .padding(.vertical, 3)
+                                            .allowsHitTesting(false)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
                                 .overlay {
                                     if selected { RoundedRectangle(cornerRadius: 3).strokeBorder(.white, lineWidth: 1.5) }
                                 }
@@ -103,6 +114,9 @@ struct TimelineEditor: View {
             }
             .frame(height: 29)
             HStack(spacing: 6) {
+                if workspace.isHighFPSConformEligible {
+                    HighFPSConformChip(workspace: workspace)
+                }
                 Toggle("Ripple", isOn: Binding(get: { workspace.rippleDelete }, set: { workspace.rippleDelete = $0 }))
                     .optionTooltip("Ripple Delete", detail: "Close the gap after deleting a section. Turn off to keep its original timing.")
                 LuttyIconMenu(title: "Timeline Sections", systemImage: "ellipsis.circle") {
@@ -112,7 +126,19 @@ struct TimelineEditor: View {
                         }
                     }
                     Divider()
+                    Button("Segment Speed…") {
+                        workspace.showingSegmentSpeedPopover = true
+                    }
+                    .disabled(workspace.speedTarget == nil && workspace.selectedFreezeFrame == nil)
                     speedMenu
+                    rampMenu
+                    if workspace.isHighFPSConformEligible {
+                        conformMenu
+                    }
+                    Button("Reset Segment Speed") {
+                        workspace.resetSelectedSegmentSpeed()
+                    }
+                    .disabled(workspace.speedTarget == nil)
                     freezeItems
                     Divider()
                     ShotSuggestionMenuItems(workspace: workspace, suggestions: suggestions)
@@ -123,7 +149,8 @@ struct TimelineEditor: View {
                         .disabled(!workspace.grade.timeline.hasEdits)
                 }
             }
-            .frame(width: TimelineLaneLayout.trailing, alignment: .trailing)
+            .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible),
+                   alignment: .trailing)
         }
         .font(LuttyTheme.secondaryFont)
         .controlSize(.small)
@@ -140,7 +167,7 @@ struct TimelineEditor: View {
                 Button {
                     workspace.setTimelineSpeed(preset)
                 } label: {
-                    if current == preset.value {
+                    if target?.ramp == nil && current == preset.value {
                         Label(preset.title, systemImage: "checkmark")
                     } else {
                         Text(preset.title)
@@ -157,6 +184,51 @@ struct TimelineEditor: View {
         .help(workspace.speedUnavailableReason
               ?? "Change the playback speed of this section. Exported with the video; J/K/L only change review speed.")
         .accessibilityLabel("Segment speed")
+    }
+
+    @ViewBuilder private var rampMenu: some View {
+        let target = workspace.speedTarget
+        Menu("Speed Ramp") {
+            Button("Ease In (1× → 0.25×)") { workspace.setTimelineSpeedRamp(.easeIn()) }
+                .disabled(target == nil)
+            Button("Ease Out (0.25× → 1×)") { workspace.setTimelineSpeedRamp(.easeOut()) }
+                .disabled(target == nil)
+            Button("Pulse Slow-Mo (1× → 0.25× → 1×)") { workspace.setTimelineSpeedRamp(.pulseSlowMo()) }
+                .disabled(target == nil)
+            Divider()
+            Button("Clear Speed Ramp") { workspace.setTimelineSpeedRamp(nil) }
+                .disabled(target?.ramp == nil)
+        }
+    }
+
+    @ViewBuilder private var conformMenu: some View {
+        let current = workspace.grade.timeline.conformedFrameRate
+        let sourceInt = Int(workspace.nativeSourceFPS.rounded())
+        let targets = HighFPSConform.targets(forSourceFPS: workspace.nativeSourceFPS,
+                                             sourceFrameDuration: workspace.sourceFrameDuration)
+        Menu("High-FPS Conform") {
+            ForEach(targets, id: \.self) { target in
+                Button {
+                    workspace.conformTimeline(to: target)
+                } label: {
+                    if current == target {
+                        Label("\(target.title) fps (1:1 frames)", systemImage: "checkmark")
+                    } else {
+                        Text("\(target.title) fps (1:1 frames)")
+                    }
+                }
+            }
+            Divider()
+            Button {
+                workspace.conformTimeline(to: nil)
+            } label: {
+                if current == nil {
+                    Label("Original (\(sourceInt) fps)", systemImage: "checkmark")
+                } else {
+                    Text("Original (\(sourceInt) fps)")
+                }
+            }
+        }
     }
 
     /// Freeze holds the frame under the playhead, never the selection.
@@ -181,7 +253,7 @@ struct TimelineEditor: View {
             Text(reason)
         }
         if let freeze = workspace.selectedFreezeFrame {
-            Button("Remove Selected Freeze Frame", action: workspace.removeSelectedFreezeFrame)
+            Button("Remove Selected Freeze Frame") { workspace.removeSelectedFreezeFrame() }
                 .accessibilityLabel("Remove freeze frame, \(Workspace.holdTitle(freeze.end - freeze.start))")
         }
     }
@@ -189,13 +261,16 @@ struct TimelineEditor: View {
     private func fill(_ segment: TimelineSegment, selected: Bool) -> Color {
         if segment.isGap { return Color.secondary.opacity(0.20) }
         if segment.isFreeze { return Color.cyan.opacity(selected ? 0.75 : 0.32) }
-        let retimed = segment.rationalRate.map { !$0.isUnit } ?? false
+        let retimed = segment.ramp != nil || (segment.rationalRate.map { !$0.isUnit } ?? false)
         return Color.accentColor.opacity(selected ? 0.85 : retimed ? 0.52 : 0.36)
     }
 
     private func badge(_ segment: TimelineSegment) -> String? {
         if segment.isFreeze { return "❄ " + Workspace.holdTitle(segment.end - segment.start) }
-        guard !segment.isGap, let rate = segment.rationalRate, !rate.isUnit else { return nil }
+        guard !segment.isGap else { return nil }
+        if segment.ramp != nil { return "Ramp" }
+        guard let rate = segment.rationalRate, !rate.isUnit else { return nil }
+        if segment.isConformed { return "1:1 " + Workspace.speedTitle(rate.value) }
         return Workspace.speedTitle(rate.value)
     }
 
@@ -225,8 +300,33 @@ struct TimelineEditor: View {
             return "Freeze Frame \(start)–\(end) s, holds \(source) s for \(Workspace.holdTitle(segment.end - segment.start))"
         }
         let base = "\(segment.isGap ? "Gap" : "Section") \(start)–\(end) s"
+        if segment.ramp != nil { return base + ", speed ramp" }
         guard !segment.isGap, let rate = segment.rationalRate, !rate.isUnit else { return base }
-        return base + ", \(Workspace.speedTitle(rate.value)) (\(Workspace.spokenSpeed(rate.value)))"
+        let suffix = segment.isConformed ? " (1:1 conformed)" : " (\(Workspace.spokenSpeed(rate.value)))"
+        return base + ", \(Workspace.speedTitle(rate.value))\(suffix)"
+    }
+}
+
+/// Miniature inline sparkline drawn across a ramped timeline segment.
+private struct SpeedRampSparkline: View {
+    let ramp: SpeedRamp
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard size.width > 4, size.height > 4 else { return }
+            let minLog = log2(SpeedRamp.minRate)
+            let maxLog = log2(SpeedRamp.maxRate)
+            var path = Path()
+            let steps = min(32, max(8, Int(size.width / 3)))
+            for i in 0...steps {
+                let u = Double(i) / Double(steps)
+                let rate = min(SpeedRamp.maxRate, max(SpeedRamp.minRate, ramp.rate(atSourceFraction: u)))
+                let norm = (log2(rate) - minLog) / (maxLog - minLog)
+                let pt = CGPoint(x: u * size.width, y: size.height - norm * size.height)
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            }
+            ctx.stroke(path, with: .color(.white.opacity(0.65)), lineWidth: 1.25)
+        }
     }
 }
 
@@ -255,10 +355,60 @@ private struct SplitAtPlayhead: View {
     }
 }
 
+private struct SegmentSpeedButton: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let canOpen = workspace.speedTarget != nil || workspace.selectedFreezeFrame != nil
+        LuttyIconButton(
+            title: "Segment Speed",
+            systemImage: "gauge.with.needle",
+            detail: workspace.speedUnavailableReason
+                ?? "Change speed, speed ramp, pitch, or slow-motion frame synthesis on this section.",
+            shortcut: .openSegmentSpeed
+        ) {
+            workspace.showingSegmentSpeedPopover.toggle()
+        }
+        .disabled(!canOpen)
+        .tutorialTarget(.speed)
+        .popover(isPresented: $workspace.showingSegmentSpeedPopover, arrowEdge: .top) {
+            if let freeze = workspace.selectedFreezeFrame {
+                FreezeFramePopover(workspace: workspace, segment: freeze)
+            } else if let target = workspace.speedTarget {
+                SegmentSpeedPopover(workspace: workspace, segment: target)
+            }
+        }
+    }
+}
+
+private struct FreezeFrameButton: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let length = Workspace.holdTitle(LuttySettings.shared.freezeFrameDefaultSeconds)
+        LuttyIconButton(
+            title: "Freeze Frame",
+            systemImage: "snowflake",
+            detail: workspace.freezeUnavailableReason
+                ?? "Hold the frame at the playhead for \(length). Audio is silent while it holds.",
+            shortcut: .freezeFrame
+        ) {
+            workspace.insertFreezeFrame()
+        }
+        .disabled(!workspace.canInsertFreezeFrame)
+        .tutorialTarget(.freeze)
+    }
+}
+
 enum TimelineLaneLayout {
-    static let leading: CGFloat = 70
+    static let leading: CGFloat = 122
     static let trailing: CGFloat = 108
+    static let trailingWithConformChip: CGFloat = 224
     static let inset: CGFloat = 10
+
+    static func trailingWidth(showingConformChip: Bool) -> CGFloat {
+        showingConformChip ? trailingWithConformChip : trailing
+    }
 }
 
 struct TimelineMarker: View {

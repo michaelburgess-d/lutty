@@ -54,6 +54,10 @@ public struct TutorialAction: Hashable, Sendable {
         case adjustMatchStrength = "adjust-match-strength"
         /// Video stabilisation was enabled and solved for the current clip.
         case stabilise = "stabilise"
+        /// Committed a segment speed change (e.g. `0.5x`).
+        case speed
+        /// Inserted a freeze frame at the playhead.
+        case freeze
     }
 
     public let kind: Kind
@@ -88,6 +92,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case video, photo, batch, workflows, unify, cull
     case shotMatch = "shot-match"
     case stabilise
+    case speed
 
     public var id: Self { self }
 
@@ -101,6 +106,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .cull: "Cull a Shoot"
         case .shotMatch: "Match Two Shots"
         case .stabilise: "Stabilise Handheld Video"
+        case .speed: "Slow Motion & Freeze Frames"
         }
     }
 
@@ -115,6 +121,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .cull: "checkmark.rectangle.stack"
         case .shotMatch: "rectangle.split.2x1"
         case .stabilise: "gyroscope"
+        case .speed: "gauge.with.needle"
         }
     }
 
@@ -128,6 +135,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .cull: "Review, group bursts and pick the best"
         case .shotMatch: "Align colour and exposure to a reference"
         case .stabilise: "Smooth handheld shake on-device"
+        case .speed: "Change clip speed and hold a frame"
         }
     }
 
@@ -141,6 +149,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .cull: "You opened Media, switched to Cull mode, marked a Pick, and sent your picks to Batch. Next, try Auto-Pick Best in Groups, press X to reject, or click Export Picks."
         case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the media selector to match many at once."
         case .stabilise: "You analysed a handheld clip on-device, smoothed camera shake without black borders, and exported a steady copy. Next, try Tripod mode to lock a static shot, or trim shaky intros on the timeline to lower the zoom immediately."
+        case .speed: "You split a clip, slowed a section to half speed with pitch preserved, inserted a freeze frame, and exported the retimed video. Next, expand Speed Ramp in the Speed popover or conform 120 fps clips 1:1."
         }
     }
 
@@ -154,6 +163,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .cull: Self.cullSteps
         case .shotMatch: Self.shotMatchSteps
         case .stabilise: Self.stabiliseSteps
+        case .speed: Self.speedSteps
         }
     }
 
@@ -244,6 +254,18 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
         .init(.init(.exportScope), on: "export", "Export only the sample", "Open Media scope and choose Current Media."),
         .init(.init(.export), on: "export", "Export your video", "Click Export to render the stabilised clip.")
+    ]
+
+    private static let speedSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.split), on: "media", "Split the clip", "Click the scissors on the timeline lane to divide the clip into sections."),
+        .init(.init(.speed), on: "media", "Slow down a section", "Click the Speed icon beside Split and choose 0.5× to slow the selected section while preserving pitch."),
+        .init(.init(.freeze), on: "media", "Insert a freeze frame", "Click the Freeze Frame snowflake icon (or press ⇧F) to hold the current frame."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save your retimed clip."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p to prepare a shareable video."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Media scope and choose Current Media."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the retimed sample.")
     ]
 
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)

@@ -19,6 +19,7 @@ struct ExportVideoSource {
     let videoEnd: CMTime
     let fps: Double
     let frameDuration: CMTime
+    private let sourceFrameDuration: CMTime
     let timelineChangesPlayback: Bool
     let gaps: [CMTimeRange]
     let warnings: [String]
@@ -43,9 +44,11 @@ struct ExportVideoSource {
         let (size, orientation, nominalRate, originalTimes, originalScale, originalMinFrameDuration) = try await originalTrack.load(
             .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange, .naturalTimeScale, .minFrameDuration)
         let originalDuration = try await original.load(.duration)
-        let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
-        let frameDuration = Self.resolvedFrameDuration(minFrameDuration: originalMinFrameDuration,
-                                                       timeScale: originalScale, fps: fps)
+        let rawFPS = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
+        let rawFrameDuration = Self.resolvedFrameDuration(minFrameDuration: originalMinFrameDuration,
+                                                          timeScale: originalScale, fps: rawFPS)
+        let fps = timeline.conformedFrameRate?.value ?? rawFPS
+        let frameDuration = timeline.conformedFrameRate?.frameDuration ?? rawFrameDuration
         let snappedSegments = try await timeline.snappedSegments(sourceDuration: originalDuration, track: originalTrack)
         let retimedSegments: [TimelineSegment]? = useNativeRetiming ? snappedSegments : nil
         let asset: AVAsset = if useNativeRetiming { original } else { try await timeline.asset(from: original) }
@@ -104,6 +107,7 @@ struct ExportVideoSource {
         self.videoEnd = useNativeRetiming ? duration : min(max(times.end, gaps.last?.end ?? .zero), duration)
         self.fps = fps
         self.frameDuration = frameDuration
+        self.sourceFrameDuration = rawFrameDuration
         self.timelineChangesPlayback = timeline.changesPlayback
         self.gaps = gaps
         self.warnings = prepared.warnings
@@ -166,9 +170,6 @@ struct ExportVideoSource {
     func retimedOutputTimeScale(configuration: ProductionExport.Configuration, plan: ProductionExport.Plan)
         throws -> CMTimeScale? {
         guard retimedSegments != nil else { return nil }
-        guard plan.targetBytes == nil, configuration.delivery.targetBytes == nil else {
-            throw LuttyError.message("Target-size delivery is unavailable for native retimed export.")
-        }
         let end = exportEnd(configuration: configuration)
         guard end == duration || plan.audioMode == .none else {
             throw LuttyError.message("Truncation is unavailable for retimed audio export.")
@@ -233,7 +234,7 @@ struct ExportVideoSource {
         if let retimedSegments {
             videoReader = try ExportPictureReader(asset: original, track: sourceTrack, settings: decodeSettings,
                                                   segments: retimedSegments, trackRange: originalVideoRange,
-                                                  preroll: frameDuration, editedEnd: end)
+                                                  preroll: sourceFrameDuration, editedEnd: end)
         } else {
             let mappings: [CMTimeMapping]
             if timelineChangesPlayback {
@@ -319,7 +320,20 @@ struct ExportVideoSource {
             }
         }
 
-        let videoBuffer = BoundedSampleQueue<(CVPixelBuffer?, CMTime, CMTime?, UUID?)>(capacity: 2)
+        struct VideoFrameWorkItem: @unchecked Sendable {
+            let pixels: CVPixelBuffer?
+            let previousTime: CMTime?
+            let nextPixels: CVPixelBuffer?
+            let nextTime: CMTime?
+            let blendPhase: Double
+            let slowMotionMethod: SlowMotionMethod
+            let isDiscontinuity: Bool
+            let sourceTime: CMTime?
+            let editedTime: CMTime
+            let pictureOwner: UUID?
+        }
+
+        let videoBuffer = BoundedSampleQueue<VideoFrameWorkItem>(capacity: 2)
         let audioBuffers = sound.map { _ in BoundedSampleQueue<CMSampleBuffer>(capacity: 8) }
         let videoWriterQueue = DispatchQueue(label: "lutty.export.video.writer", qos: .userInitiated)
         let audioWriterQueues = sound.indices.map {
@@ -327,6 +341,7 @@ struct ExportVideoSource {
         }
         let finalizationQueue = DispatchQueue(label: "lutty.export.finalize", qos: .utility)
         let writerBox = UncheckedBox(writer)
+        let opticalFlowBox = UncheckedBox(OpticalFlowSession())
         // AVAssetWriter.cancelWriting() can delete a substituted path. Close the pumps on
         // abort and let the writer unwind once any append or finalization call releases it.
         let pipes = UncheckedBox(sound)
@@ -338,7 +353,7 @@ struct ExportVideoSource {
             for buffer in audioBuffers { buffer.close() }
         }
 
-        let readFrame: () throws -> (CVPixelBuffer?, CMTime, CMTime?, UUID?)?
+        let readFrame: () throws -> VideoFrameWorkItem?
         if let retimedSegments {
             let cursor = try RetimedPictureCursor(segments: retimedSegments, frameDuration: retimedStep,
                                                   sourceGaps: originalVideoGaps, truncateAt: end,
@@ -346,7 +361,24 @@ struct ExportVideoSource {
                 try videoReader.next().map { RetimedPictureCursor.Sample(time: $0.sourceTime, pixels: $0.pixels) }
             }
             readFrame = {
-                try cursor.next().map { ($0.sample?.pixels, $0.editedTime, $0.sample?.time ?? $0.sourceTime, $0.pictureOwner) }
+                try cursor.next().map { frame in
+                    let isInterpolated = frame.nextSample != nil && frame.blendPhase > 1e-4 && frame.blendPhase < 1.0 - 1e-4
+                        && frame.slowMotionMethod != .nearest
+                    let resolvedSourceTime = isInterpolated ? (frame.sourceTime ?? frame.sample?.time)
+                        : (frame.sample?.time ?? frame.sourceTime)
+                    return VideoFrameWorkItem(
+                        pixels: frame.sample?.pixels,
+                        previousTime: frame.sample?.time,
+                        nextPixels: frame.nextSample?.pixels,
+                        nextTime: frame.nextSample?.time,
+                        blendPhase: frame.blendPhase,
+                        slowMotionMethod: frame.slowMotionMethod,
+                        isDiscontinuity: frame.isDiscontinuity,
+                        sourceTime: resolvedSourceTime,
+                        editedTime: frame.editedTime,
+                        pictureOwner: frame.pictureOwner
+                    )
+                }
             }
         } else {
             let frames = ExportFrames(reader: videoReader, step: frameStep, end: min(end, videoEnd), gaps: gaps,
@@ -356,7 +388,18 @@ struct ExportVideoSource {
             readFrame = {
                 guard let frame = try frames.next() else { return nil }
                 let owner = frame.0 == nil ? nil : ShotFrameOwner.sectionID(at: frame.1, in: segments, mode: .stream)
-                return (frame.0, frame.1, frame.2, owner)
+                return VideoFrameWorkItem(
+                    pixels: frame.0,
+                    previousTime: nil,
+                    nextPixels: nil,
+                    nextTime: nil,
+                    blendPhase: 0,
+                    slowMotionMethod: .nearest,
+                    isDiscontinuity: false,
+                    sourceTime: frame.2,
+                    editedTime: frame.1,
+                    pictureOwner: owner
+                )
             }
         }
 
@@ -374,9 +417,14 @@ struct ExportVideoSource {
             requiresSamples: true, read: readFrame, onReaderExit: videoReader.stopReading
         ) { [weak writer] sample, frameIndex in
             guard let writer else { throw CancellationError() }
-            try append(sample.0, at: sample.1, sourceTime: sample.2, pictureOwner: sample.3, frameIndex: frameIndex,
-                       isEightBit: isEightBit, plan: plan, grade: grade, engine: engine, picture: picture, writer: writer)
-            return min(1, max(0, sample.1.seconds / end.seconds))
+            try append(sample.pixels, previousTime: sample.previousTime,
+                       nextPixels: sample.nextPixels, nextTime: sample.nextTime,
+                       blendPhase: sample.blendPhase, slowMotionMethod: sample.slowMotionMethod,
+                       isDiscontinuity: sample.isDiscontinuity, opticalFlow: opticalFlowBox.value,
+                       at: sample.editedTime, sourceTime: sample.sourceTime, pictureOwner: sample.pictureOwner,
+                       frameIndex: frameIndex, isEightBit: isEightBit, plan: plan, grade: grade, engine: engine,
+                       picture: picture, writer: writer)
+            return min(1, max(0, sample.editedTime.seconds / end.seconds))
         }
         let audioPumps = sound.enumerated().map { index, pipe in
             ExportTrackPump(
@@ -461,11 +509,16 @@ struct ExportVideoSource {
         }
         let grid = Int64(step.timescale) / gcd(Int64(step.timescale), step.value)
         let duration = Int64(end.timescale) / gcd(Int64(end.timescale), end.value)
-        let scale = grid / gcd(grid, duration) * duration
-        guard let timeScale = CMTimeScale(exactly: scale) else {
-            throw LuttyError.message("The retimed duration and frame grid cannot share an exact movie timescale.")
+        let (scale, overflow) = (grid / gcd(grid, duration)).multipliedReportingOverflow(by: duration)
+        if !overflow, let timeScale = CMTimeScale(exactly: scale) {
+            return 120_000 % timeScale == 0 ? 120_000 : timeScale
         }
-        return 120_000 % timeScale == 0 ? 120_000 : timeScale
+        // Delivery-budget FPS step-downs can produce a grid whose LCM with the retimed end overflows Int32.
+        // Fall back to 120_000 when it divides the frame grid, otherwise the step's own exact timescale.
+        if grid > 0, 120_000 % grid == 0 {
+            return 120_000
+        }
+        return max(1, step.timescale)
     }
 
     private static func hasRetimedAudioMedia(in segments: [TimelineSegment], track: AVAssetTrack) async throws -> Bool {
@@ -475,7 +528,7 @@ struct ExportVideoSource {
         }
         let media = edits.isEmpty ? [trackRange] : edits.filter { !$0.isEmpty }.map { $0.timeMapping.target }
         return segments.contains { segment in
-            segment.kind == .clip && media.contains {
+            segment.kind == .clip && segment.audioMode != .mute && media.contains {
                 max(segment.sourceStartTime, $0.start) < min(segment.sourceEndTime, $0.end)
             }
         }
@@ -499,7 +552,11 @@ struct ExportVideoSource {
         return overlap.isValid && overlap.duration > .zero
     }
 
-    private func append(_ pixels: CVPixelBuffer?, at time: CMTime, sourceTime: CMTime?, pictureOwner: UUID?, frameIndex: Int,
+    private func append(_ pixels: CVPixelBuffer?, previousTime: CMTime?,
+                        nextPixels: CVPixelBuffer?, nextTime: CMTime?,
+                        blendPhase: Double, slowMotionMethod: SlowMotionMethod, isDiscontinuity: Bool,
+                        opticalFlow: OpticalFlowSession,
+                        at time: CMTime, sourceTime: CMTime?, pictureOwner: UUID?, frameIndex: Int,
                         isEightBit: Bool, plan: ProductionExport.Plan, grade: Grade,
                         engine: GradeEngine, picture: AVAssetWriterInputPixelBufferAdaptor,
                         writer: AVAssetWriter) throws {
@@ -509,11 +566,28 @@ struct ExportVideoSource {
               let buffer else { throw LuttyError.message("Could not allocate an export frame.") }
         plan.dynamicRange.tag(buffer)
 
+        let geometry = VideoFrameGeometry(orientation: orientation, bounds: bounds)
         let image: CIImage
         if let pixels {
             // The viewer places frames through the same geometry, so both show the clean aperture at natural size.
-            image = VideoFrameGeometry(orientation: orientation, bounds: bounds)
-                .present(pixels, using: engine, input: grade.input)
+            if let nextPixels, blendPhase > 1e-4, blendPhase < 1.0 - 1e-4, slowMotionMethod != .nearest {
+                let prevCI = geometry.present(pixels, using: engine, input: grade.input)
+                let nextCI = geometry.present(nextPixels, using: engine, input: grade.input)
+                if (slowMotionMethod == .opticalFlow || slowMotionMethod == .automatic),
+                   let previousTime, let nextTime,
+                   let synthesized = opticalFlow.interpolate(
+                       previous: prevCI, previousTime: previousTime,
+                       next: nextCI, nextTime: nextTime,
+                       phase: blendPhase, isDiscontinuity: isDiscontinuity,
+                       context: engine.context
+                   ) {
+                    image = synthesized
+                } else {
+                    image = SlowMotionSynthesizer.blendLinear(previous: prevCI, next: nextCI, phase: blendPhase)
+                }
+            } else {
+                image = geometry.present(pixels, using: engine, input: grade.input)
+            }
         } else {
             image = CIImage(color: .black).cropped(to: bounds)
         }
