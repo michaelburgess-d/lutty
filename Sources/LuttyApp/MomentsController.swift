@@ -139,7 +139,7 @@ final class MomentsController: ObservableObject {
             inFlightCacheURLs.removeAll()
         }
         if running, !activeAnalysisTargets.isSubset(of: retained) {
-            cancelAnalysis()
+            cancelAnalysis(restarting: true)
         }
         loadWarmCache(for: urls)
     }
@@ -274,7 +274,8 @@ final class MomentsController: ObservableObject {
 
     // MARK: - Background Analysis
 
-    func cancelAnalysis() {
+    func cancelAnalysis(restarting: Bool = false) {
+        let wasRunning = running
         runToken = UUID()
         activeAnalysisTargets.removeAll()
         analysisTask?.cancel()
@@ -287,6 +288,9 @@ final class MomentsController: ObservableObject {
         }
         running = false
         paused = false
+        if !restarting && wasRunning && workspace?.folderAnalyzeSetting == true {
+            workspace?.scheduleFolderAnalyze()
+        }
     }
 
     func findMoments(for urls: [URL], force: Bool = false) {
@@ -298,7 +302,7 @@ final class MomentsController: ObservableObject {
             return
         }
 
-        cancelAnalysis()
+        cancelAnalysis(restarting: true)
         let token = UUID()
         runToken = token
         activeAnalysisTargets = Set(videos)

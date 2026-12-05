@@ -6,6 +6,7 @@ enum AdditionalCommands {
         var input: String?
         var auto: String?
         var enhance: Bool?
+        var analyzeOnOpen: Bool?
     }
 
     static func workspace(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
@@ -200,6 +201,7 @@ enum AdditionalCommands {
         guard !files.isEmpty else { return }
         var defaults = state.folderDefaults?[state.folder ?? ""] ?? Defaults()
         defaults.enhance = nil
+        defaults.analyzeOnOpen = nil
         if state.inheritedDefaults == nil { state.inheritedDefaults = [:] }
         for file in files where state.inheritedDefaults?[file] == nil {
             state.inheritedDefaults?[file] = defaults
@@ -231,6 +233,10 @@ enum AdditionalCommands {
         if let enhance = command["enhance"] {
             guard state.folder != nil else { throw CLIError.usage("Open a folder to set Enhance on open.") }
             defaults.enhance = try command.choice(enhance, from: ["on", "off"], label: "Enhance on open") == "on" ? true : nil
+        }
+        if let analyze = command["analyze"] {
+            guard state.folder != nil else { throw CLIError.usage("Open a folder to set Analyse on open.") }
+            defaults.analyzeOnOpen = try command.choice(analyze, from: ["on", "off"], label: "Analyse on open") == "on" ? true : nil
         }
         let result = try json(defaults)
         guard !command.options.isEmpty else { return (result, nil) }

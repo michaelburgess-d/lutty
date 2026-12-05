@@ -159,6 +159,101 @@ struct PaletteIndexTests {
         #expect(PaletteDestination.workflowLastRun.pageName == "automation")
     }
 
+    @Test func everyShortcutActionHasDistinctNaturalSynonyms() throws {
+        let entries = PaletteIndex.shortcutEntries()
+        let index = PaletteIndex(entries: entries)
+
+        for action in ShortcutAction.allCases {
+            let entry = try #require(entries.first { $0.shortcutAction == action })
+            let normalizedDefault = Set([action.rawValue.lowercased(), action.group.rawValue.lowercased()])
+            let aliases = entry.keywords
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty && !normalizedDefault.contains($0) }
+            let uniqueAliases = Set(aliases)
+            #expect(uniqueAliases.count >= 2,
+                    "ShortcutAction.\(action.rawValue) needs at least 2 distinct synonyms; got \(aliases)")
+            #expect(uniqueAliases.count == aliases.count,
+                    "ShortcutAction.\(action.rawValue) has duplicate synonyms: \(aliases)")
+        }
+
+        // Representative synonym searches across navigation, playback, timeline, retouch, cull, styles,
+        // composite, record, and export actions.
+        let checks: [(query: String, expected: ShortcutAction)] = [
+            ("quick open", .commandPalette),
+            ("rewind", .shuttleReverse),
+            ("razor", .split),
+            ("blemish", .retouch),
+            ("culling", .toggleCullMode),
+            ("paint mask", .toggleBrush),
+            ("multicam", .recordCompositeTab),
+            ("begin capture", .startRecording),
+            ("cut transition", .compositeCutScene),
+            ("instant export", .quickExport),
+            ("snapshot", .grabFrame),
+            ("shot match", .matchToReference),
+        ]
+        for (query, expected) in checks {
+            let matches = index.search(query)
+            #expect(matches.contains(where: { $0.shortcutAction == expected }),
+                    "Expected query '\(query)' to match \(expected.rawValue); got \(matches.prefix(5).map(\.id))")
+        }
+    }
+
+    @Test func allPaletteDestinationsHaveValidMetadataSynonymsAndAvailability() throws {
+        let validPages = Set(WorkspaceSurface.allPages)
+        let destinations = PaletteDestination.allCases
+        #expect(Set(destinations.map(\.entryID)).count == destinations.count)
+
+        for destination in destinations {
+            #expect(validPages.contains(destination.pageName),
+                    "Invalid pageName '\(destination.pageName)' on \(destination.rawValue)")
+            #expect(!destination.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            let uniqueSynonyms = Set(destination.synonyms.map { $0.lowercased() })
+            #expect(uniqueSynonyms.count >= 2,
+                    "PaletteDestination.\(destination.rawValue) should have at least 2 distinct synonyms")
+            #expect(uniqueSynonyms.count == destination.synonyms.count,
+                    "PaletteDestination.\(destination.rawValue) has duplicate synonyms")
+        }
+
+        // Folder-dependent controls require an open folder.
+        for folderControl in [PaletteDestination.folderEnhance, .folderAnalyze] {
+            #expect(folderControl.unavailableReason(hasSelection: false, isVideo: false, hasFolder: false) == "Open a folder first")
+            #expect(folderControl.unavailableReason(hasSelection: false, isVideo: false, hasFolder: true) == nil)
+        }
+
+        // All audio controls require a selected video.
+        let audioControls: [PaletteDestination] = [
+            .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch,
+        ]
+        for audioControl in audioControls {
+            #expect(audioControl.unavailableReason(hasSelection: true, isVideo: false) == "Needs a selected video")
+            #expect(audioControl.unavailableReason(hasSelection: true, isVideo: true) == nil)
+        }
+
+        // Always-available inspector controls remain enabled without a media selection.
+        for alwaysOn in [PaletteDestination.mediaFilter, .safeZoneGuide, .exportPresets, .exportSets,
+                         .exportSettings, .exportQueue, .batchApply, .batchExport] {
+            #expect(alwaysOn.unavailableReason(hasSelection: false, isVideo: false, hasFolder: false) == nil)
+        }
+
+        // Media-dependent controls require a selection.
+        for needsMedia in [PaletteDestination.styleLayers, .tonalRGB, .shotMatch,
+                           .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom,
+                           .textPresets, .textLayers] {
+            #expect(needsMedia.unavailableReason(hasSelection: false, isVideo: false) == "Needs selected media")
+            #expect(needsMedia.unavailableReason(hasSelection: true, isVideo: false) == nil)
+        }
+
+        // Spot-check synonym search across newly indexed controls.
+        let index = PaletteIndex(entries: destinations.map { $0.entry(hasSelection: true, isVideo: true, hasFolder: true) })
+        #expect(index.search("keystone").first?.id == "control:perspective")
+        #expect(index.search("rgb channels").first?.id == "control:tonalRGB")
+        #expect(index.search("watch folder").first?.id == "control:folderAnalyze")
+        #expect(index.search("multi preset").first?.id == "control:exportSets")
+        #expect(index.search("dialogue").first?.id == "control:voiceIsolation")
+        #expect(index.search("carousel export").first?.id == "control:batchExport")
+    }
+
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {
         PaletteEntry(id: id, kind: .style, title: title, keywords: keywords, suggestedAction: "Apply")
     }

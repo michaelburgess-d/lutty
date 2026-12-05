@@ -121,6 +121,36 @@ public enum MediaMetadataReader {
         }
     }
 
+    /// Returns the subset of `files` that do not currently have a valid cached metadata entry.
+    /// Uses a single lock-free cache lookup without touching LRU or decoding any media files.
+    package static func uncachedFiles(_ files: [URL], cache: AnalysisCache? = .shared) -> [URL] {
+        guard !files.isEmpty else { return [] }
+        guard let cache else { return files }
+        let cacheableFiles = files.filter {
+            !MediaFormats.isMatroska($0) && (MediaFormats.isVideo($0) || MediaFormats.isStill($0))
+        }
+        guard !cacheableFiles.isEmpty else { return files }
+        let keys = catalogKeys(for: cacheableFiles)
+        guard !keys.isEmpty, let snapshot = try? cache.get(Array(keys.values.map(\.key)), touchLRU: false) else {
+            return files
+        }
+        let zone = TimeZone.current.identifier
+        let decoder = JSONDecoder()
+        var cached = Set<URL>()
+        cached.reserveCapacity(keys.count)
+        for (file, lookup) in keys {
+            guard !Task.isCancelled else { break }
+            guard let data = snapshot.hits[lookup.key],
+                  SourceFingerprint(file) == lookup.source,
+                  let entry = try? decoder.decode(CatalogCacheEntry.self, from: data),
+                  entry.metadata.captureTimeAssumesLocalZone != true || entry.timeZone == zone else {
+                continue
+            }
+            cached.insert(file)
+        }
+        return files.filter { !cached.contains($0) }
+    }
+
     package static func readCatalog(
         _ files: [URL], cache: AnalysisCache? = .shared,
         reader: @escaping @Sendable (URL) async throws -> MediaMetadata = { try await read($0) }

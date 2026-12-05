@@ -122,6 +122,7 @@ struct MomentsInspectorSection: View {
                 }
             }
         }
+        .paletteTarget(.mediaMoments)
     }
 }
 

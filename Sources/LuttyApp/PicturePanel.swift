@@ -70,10 +70,12 @@ struct PicturePanel: View {
                            readout: workspace.cropScale.formatted(.percent.precision(.fractionLength(0))),
                            resetTo: 1, detail: "Resize the delivered crop around its centre.")
                 .disabled(workspace.sourceSize == .zero)
+                .paletteTarget(.cropScale)
             geometrySlider("Straighten", value: geometryValue(\.straighten),
                            range: PictureGeometry.straightenRange, step: 0.1,
                            readout: String(format: "%.1f°", workspace.activeGeometry.straighten),
                            resetTo: 0, detail: "Level a tilted horizon without leaving empty corners.")
+                .paletteTarget(.straighten)
             perspectiveAndLens
         }
 
@@ -90,8 +92,10 @@ struct PicturePanel: View {
                 }
                 .disabled(workspace.cropEditing || workspace.selection == nil)
             }
+            .paletteTarget(.viewerZoom)
             LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
                         choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
+                .paletteTarget(.safeZoneGuide)
 
             HStack(spacing: 6) {
                 Text("Exposure, color and detail are Style Controls in Styles.")
@@ -356,55 +360,61 @@ struct PicturePanel: View {
         LuttyDisclosure("Perspective & Lens", id: "picture.perspective", detail: adjusted ? "Adjusted" : nil,
                         level: .group) {
             VStack(alignment: .leading, spacing: 8) {
-                groupLabel("Perspective")
-                geometrySlider("Vertical", accessibilityTitle: "Vertical Perspective",
-                               value: geometryValue(\.vertical),
-                               range: PictureGeometry.perspectiveRange, step: 0.5,
-                               readout: String(format: "%.1f°", geometry.vertical),
-                               resetTo: 0, detail: "Correct converging verticals when tilting the camera up or down.")
-                geometrySlider("Horizontal", accessibilityTitle: "Horizontal Perspective",
-                               value: geometryValue(\.horizontal),
-                               range: PictureGeometry.perspectiveRange, step: 0.5,
-                               readout: String(format: "%.1f°", geometry.horizontal),
-                               resetTo: 0, detail: "Square off angled facades and screens.")
-
-                groupLabel("Lens").padding(.top, 2)
-                geometrySlider("Distortion", accessibilityTitle: "Lens Distortion",
-                               value: geometryValue(\.distortion),
-                               range: PictureGeometry.distortionRange, step: 0.01,
-                               readout: geometry.distortion.formatted(.percent.precision(.fractionLength(0))),
-                               resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature.")
-                geometrySlider("Anamorphic Stretch", value: geometryValue(\.stretch),
-                               range: PictureGeometry.stretchRange, step: 0.01,
-                               readout: String(format: "%.2f×", geometry.stretch),
-                               resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels.")
-                HStack(spacing: 6) {
-                    ForEach([1.0, 1.33, 1.5, 1.8, 2.0], id: \.self) { factor in
-                        let title = factor.formatted(.number.precision(.fractionLength(0...2))) + "×"
-                        chip(title, selected: abs(geometry.stretch - factor) < 0.005) {
-                            setGeometry(\.stretch, to: factor)
-                        }
-                        .accessibilityLabel("Stretch \(title)")
-                        .optionTooltip("\(title) Stretch", detail: factor == 1
-                            ? "No stretch: square pixels."
-                            : "De-squeeze a \(title) anamorphic lens.")
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    groupLabel("Perspective")
+                    geometrySlider("Vertical", accessibilityTitle: "Vertical Perspective",
+                                   value: geometryValue(\.vertical),
+                                   range: PictureGeometry.perspectiveRange, step: 0.5,
+                                   readout: String(format: "%.1f°", geometry.vertical),
+                                   resetTo: 0, detail: "Correct converging verticals when tilting the camera up or down.")
+                    geometrySlider("Horizontal", accessibilityTitle: "Horizontal Perspective",
+                                   value: geometryValue(\.horizontal),
+                                   range: PictureGeometry.perspectiveRange, step: 0.5,
+                                   readout: String(format: "%.1f°", geometry.horizontal),
+                                   resetTo: 0, detail: "Square off angled facades and screens.")
                 }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Anamorphic stretch presets")
+                .paletteTarget(.perspective)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Remove Optical Vignetting", isOn: workspace.geometryBoolBinding(\.removeVignetting))
-                        .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens.")
-                    Toggle("Remove Color Fringing", isOn: workspace.geometryBoolBinding(\.removeFringing))
-                        .optionTooltip("Remove Color Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges.")
-                    if workspace.selection?.pathExtension.lowercased() == "arw" {
-                        Toggle("RAW Lens Profile", isOn: workspace.geometryBoolBinding(\.rawLensCorrection))
-                            .optionTooltip("RAW Lens Profile", detail: "Apply the lens correction profile embedded in this RAW file. Turn it off to see the uncorrected picture.")
+                    groupLabel("Lens").padding(.top, 2)
+                    geometrySlider("Distortion", accessibilityTitle: "Lens Distortion",
+                                   value: geometryValue(\.distortion),
+                                   range: PictureGeometry.distortionRange, step: 0.01,
+                                   readout: geometry.distortion.formatted(.percent.precision(.fractionLength(0))),
+                                   resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature.")
+                    geometrySlider("Anamorphic Stretch", value: geometryValue(\.stretch),
+                                   range: PictureGeometry.stretchRange, step: 0.01,
+                                   readout: String(format: "%.2f×", geometry.stretch),
+                                   resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels.")
+                    HStack(spacing: 6) {
+                        ForEach([1.0, 1.33, 1.5, 1.8, 2.0], id: \.self) { factor in
+                            let title = factor.formatted(.number.precision(.fractionLength(0...2))) + "×"
+                            chip(title, selected: abs(geometry.stretch - factor) < 0.005) {
+                                setGeometry(\.stretch, to: factor)
+                            }
+                            .accessibilityLabel("Stretch \(title)")
+                            .optionTooltip("\(title) Stretch", detail: factor == 1
+                                ? "No stretch: square pixels."
+                                : "De-squeeze a \(title) anamorphic lens.")
+                        }
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Anamorphic stretch presets")
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Remove Optical Vignetting", isOn: workspace.geometryBoolBinding(\.removeVignetting))
+                            .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens.")
+                        Toggle("Remove Color Fringing", isOn: workspace.geometryBoolBinding(\.removeFringing))
+                            .optionTooltip("Remove Color Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges.")
+                        if workspace.selection?.pathExtension.lowercased() == "arw" {
+                            Toggle("RAW Lens Profile", isOn: workspace.geometryBoolBinding(\.rawLensCorrection))
+                                .optionTooltip("RAW Lens Profile", detail: "Apply the lens correction profile embedded in this RAW file. Turn it off to see the uncorrected picture.")
+                        }
+                    }
+                    .font(LuttyTheme.secondaryFont)
+                    .padding(.top, 2)
                 }
-                .font(LuttyTheme.secondaryFont)
-                .padding(.top, 2)
+                .paletteTarget(.lensCorrection)
             }
             .padding(.leading, 19)
             .disabled(workspace.selection == nil)

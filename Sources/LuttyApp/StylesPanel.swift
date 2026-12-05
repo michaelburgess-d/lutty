@@ -70,6 +70,7 @@ struct StylesPanel: View {
                                smartMasks: workspace.smartMaskRowContext)
                 .disabled(workspace.selection == nil)
         }
+        .paletteTarget(.styleLayers)
         .onChange(of: workspace.selectedStyleLayer) { _, _ in
             if workspace.isEditingAdjustmentLayer {
                 LuttySectionRegistry.open("styles.controls")
@@ -120,6 +121,7 @@ struct StylesPanel: View {
                         Spacer(minLength: 4)
                         // Match works in both scopes: in Shot scope it matches only the shot under the playhead.
                         MatchToReferenceButton(workspace: workspace)
+                            .paletteTarget(.shotMatch)
                     }
                     if !workspace.isEditingShotPicture {
                         HStack(spacing: 6) {

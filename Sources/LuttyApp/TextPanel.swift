@@ -62,6 +62,7 @@ struct TextPanel: View {
             }
             .disabled(workspace.selection == nil)
         }
+        .paletteTarget(.textPresets)
         LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d") {
             LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
                         choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
@@ -89,6 +90,7 @@ struct TextPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .paletteTarget(.textLayers)
         .onAppear {
             if let asset = workspace.selection {
                 workspace.ensureTextTokenMetadata(for: asset)

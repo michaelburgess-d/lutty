@@ -226,6 +226,33 @@ final class MediaCatalog: ObservableObject {
 
     func metadata(for url: URL) -> MediaMetadata? { entries[url] }
 
+    /// Adopts capture metadata populated by background analysis (such as Analyse on Open) so badges,
+    /// tooltips, sorts and groups update without redundant SQLite reads, preserving the 400 ms publish throttle.
+    func adoptCachedMetadata(_ results: [URL: MediaMetadata], fingerprints prints: [URL: UnifyFileFingerprint]) {
+        guard !results.isEmpty else { return }
+        var updated = false
+        for (url, metadata) in results where listed.contains(url) {
+            guard let incomingPrint = prints[url] else { continue }
+            if let existingPrint = fingerprints[url],
+               existingPrint == incomingPrint, !provisionalURLs.contains(url), entries[url] != nil {
+                continue
+            }
+            provisionalURLs.remove(url)
+            unreadable.remove(url)
+            visibleFailed.remove(url)
+            entries[url] = metadata
+            fingerprints[url] = incomingPrint
+            updated = true
+        }
+        guard updated else { return }
+        changed(force: false)
+    }
+
+    /// Publishes any throttled metadata adopted from background analysis once streaming finishes.
+    func flushAdoptedMetadata() {
+        if publishedRevision != revision { publish() }
+    }
+
     /// Prunes entries to `files`. When `needed`, revalidates what is stored and reads anything new or changed.
     /// `retryFailed` reads unreadable files again, as on a folder open or add.
     func refresh(_ files: [URL], needed: Bool, retryFailed: Bool, folder: URL? = nil) {
@@ -1015,31 +1042,33 @@ struct MediaFilterControls: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        LuttyPicker("Orientation", selection: $workspace.mediaFilter.orientation,
-                    choices: MediaOrientationFilter.allCases.map { .init($0, $0.rawValue) })
-        LuttyPicker("Length", selection: $workspace.mediaFilter.length,
-                    choices: MediaLengthFilter.allCases.map { .init($0, $0.rawValue) })
-            .optionTooltip("Length", detail: "Each band includes its lower edge and stops just before its upper edge. Stills and files without a known duration don’t match.")
-        LuttyPicker("Flag", selection: $workspace.mediaFilter.flag,
-                    choices: MediaFlagFilter.allCases.map { .init($0, $0.rawValue) })
-            .optionTooltip("Flag", detail: "Filter to sub-second clips, version duplicates, or blurry/utility shots.")
-        LuttyPicker("Moments", selection: $workspace.mediaFilter.moments,
-                    choices: MediaMomentsFilter.allCases.map { .init($0, $0.rawValue) })
-            .optionTooltip("Moments", detail: "Filter videos by whether moments were found or analysis has run.")
-        HStack(spacing: 4) {
-            Toggle("Has audio", isOn: $workspace.mediaFilter.hasAudio)
-            Toggle("HDR", isOn: $workspace.mediaFilter.hdr)
-            Toggle("Has location", isOn: $workspace.mediaFilter.hasLocation)
-            if !workspace.mediaFilter.isEmpty {
-                Button("Clear") { workspace.mediaFilter = MediaFilterState() }
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .accessibilityLabel("Clear Media Filters")
-                    .optionTooltip("Clear Media Filters", detail: "Search, kind and Mark filters stay active.")
+        VStack(alignment: .leading, spacing: 10) {
+            LuttyPicker("Orientation", selection: $workspace.mediaFilter.orientation,
+                        choices: MediaOrientationFilter.allCases.map { .init($0, $0.rawValue) })
+            LuttyPicker("Length", selection: $workspace.mediaFilter.length,
+                        choices: MediaLengthFilter.allCases.map { .init($0, $0.rawValue) })
+                .optionTooltip("Length", detail: "Each band includes its lower edge and stops just before its upper edge. Stills and files without a known duration don’t match.")
+            LuttyPicker("Flag", selection: $workspace.mediaFilter.flag,
+                        choices: MediaFlagFilter.allCases.map { .init($0, $0.rawValue) })
+                .optionTooltip("Flag", detail: "Filter to sub-second clips, version duplicates, or blurry/utility shots.")
+            LuttyPicker("Moments", selection: $workspace.mediaFilter.moments,
+                        choices: MediaMomentsFilter.allCases.map { .init($0, $0.rawValue) })
+                .optionTooltip("Moments", detail: "Filter videos by whether moments were found or analysis has run.")
+            HStack(spacing: 4) {
+                Toggle("Has audio", isOn: $workspace.mediaFilter.hasAudio)
+                Toggle("HDR", isOn: $workspace.mediaFilter.hdr)
+                Toggle("Has location", isOn: $workspace.mediaFilter.hasLocation)
+                if !workspace.mediaFilter.isEmpty {
+                    Button("Clear") { workspace.mediaFilter = MediaFilterState() }
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .accessibilityLabel("Clear Media Filters")
+                        .optionTooltip("Clear Media Filters", detail: "Search, kind and Mark filters stay active.")
+                }
             }
+            .toggleStyle(MediaFilterChipStyle())
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Media filters")
         }
-        .toggleStyle(MediaFilterChipStyle())
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Media filters")
     }
 }
 

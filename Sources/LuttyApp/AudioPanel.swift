@@ -106,6 +106,7 @@ struct AudioPanel: View {
                 bandControl(band)
             }
         }
+        .paletteTarget(.audioEqualizer)
     }
 
     private var eqPresets: some View {
@@ -240,6 +241,7 @@ struct AudioPanel: View {
     private var cleanup: some View {
         LuttyDisclosure("Cleanup", id: "audio.cleanup") {
             adjustment("Denoise", value: $workspace.grade.audio.noiseReduction, range: AudioEdits.noiseRange, percent: true)
+                .paletteTarget(.audioDenoise)
             LuttySegments(title: "Voice", selection: $workspace.grade.audio.voiceMode,
                           choices: AudioEdits.VoiceMode.allCases.map { LuttyChoice($0, $0 == .off ? "Voice Off" : $0.title) },
                           symbol: { mode in
@@ -249,6 +251,7 @@ struct AudioPanel: View {
                               case .reduce: "person.fill.xmark"
                               }
                           })
+                .paletteTarget(.voiceIsolation)
             if let highPassHz = workspace.grade.audio.highPassHz { rumbleFilter(highPassHz) }
             if let engines {
                 Text("Denoise: \(engines.denoiseTitle) · Voice: \(engines.voiceTitle)")
@@ -295,6 +298,7 @@ struct AudioPanel: View {
     /// Match to…: sets this clip's level and tone against another clip in the library, which is not changed.
     private var matchSection: some View {
         LuttyDisclosure("Match", id: "audio.match") { matchControls }
+            .paletteTarget(.audioMatch)
             .sheet(isPresented: $matchTo.isPresented) {
                 AudioMatchToSheet(workspace: workspace, controller: matchTo)
             }

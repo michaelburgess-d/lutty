@@ -158,6 +158,7 @@ extension Workspace {
         folderScan?.cancel()
         // A run for the previous scan never commits; the new scan's completion checks the folder again.
         cancelFolderEnhance()
+        cancelFolderAnalyze(stopWatcher: true)
         folderScanRequest += 1
         let revision = folderScanRequest
         let folder = url.standardizedFileURL
@@ -206,6 +207,8 @@ extension Workspace {
                     folderScan = nil
                     requestedFolder = nil
                     scheduleFolderEnhance()
+                    scheduleFolderAnalyze()
+                    updateFolderWatcher()
                     completion?()
                 })
             } catch {
@@ -213,6 +216,7 @@ extension Workspace {
                 self.folderScan = nil
                 self.requestedFolder = nil
                 self.status = error.localizedDescription
+                self.updateFolderWatcher()
                 completion?()
             }
         }
@@ -530,6 +534,7 @@ extension Workspace {
                 var inherited = currentFolder.flatMap { snapshot.defaults[$0.path] }
                     ?? LibrarySnapshot.FolderSettings()
                 inherited.enhance = nil // A folder setting, not a per-file default.
+                inherited.analyzeOnOpen = nil // A folder setting, not a per-file default.
                 if snapshot.inheritedDefaults == nil { snapshot.inheritedDefaults = [:] }
                 snapshot.inheritedDefaults?[file.path] = inherited
                 changed = true
@@ -553,7 +558,10 @@ extension Workspace {
             scheduleLibraryWrite()
         }
         // Files added to the open folder outside a scan. A scan checks the folder from its own completion.
-        if !replaceMedia, !imported.isEmpty, folderScan == nil { scheduleFolderEnhance() }
+        if !replaceMedia, !imported.isEmpty, folderScan == nil {
+            scheduleFolderEnhance()
+            scheduleFolderAnalyze(urls: imported)
+        }
         if let message = messages.first {
             status = message
         } else if let warning = missingStyleWarning(for: grade) {

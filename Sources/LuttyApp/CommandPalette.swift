@@ -391,8 +391,11 @@ extension Workspace {
     /// (a capture's own copy during a capture); otherwise the control never mounts. Tab-only jumps don't come here.
     func beginPaletteJump(_ destination: PaletteDestination, page target: Page) {
         OptionTooltips.dismissAll()
-        if destination == .vignette && isEditingAdjustmentLayer {
+        if (destination == .vignette || destination == .shotMatch) && isEditingAdjustmentLayer {
             selectWholeImageTarget()
+        }
+        if destination == .tonalRGB && isEditingShotPicture {
+            pictureEditScope = .clip
         }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
@@ -408,12 +411,22 @@ extension Workspace {
 
     /// The shared availability rule, plus controls this window only draws for some media.
     private func paletteControlUnavailableReason(_ destination: PaletteDestination) -> String? {
-        if let reason = destination.unavailableReason(hasSelection: selection != nil, isVideo: isVideo) { return reason }
+        if let reason = destination.unavailableReason(
+            hasSelection: selection != nil,
+            isVideo: isVideo,
+            hasFolder: currentFolder != nil
+        ) {
+            return reason
+        }
         switch destination {
-        case .audioGain, .normalizeLoudness:
-            // Audio draws Level only for a video with an audio track that has not been removed.
+        case .folderEnhance, .folderAnalyze:
+            if !saveEnabled { return "Library saving is unavailable" }
+        case .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
+            // Audio draws Equalizer, Level, Cleanup and Match only for a video with an audio track that has not been removed.
             if audioChannelCount == 0 { return "Needs a video with audio" }
             if grade.audio.removed { return "The audio track is removed" }
+        case .exportQueue:
+            if exportJobs.isEmpty { return "No exports in queue" }
         default:
             break
         }
@@ -484,6 +497,7 @@ extension Workspace {
         let controlEntries = PaletteCatalog.controlEntries(
             hasSelection: selection != nil,
             isVideo: isVideo,
+            hasFolder: currentFolder != nil,
             disabledReason: { self.paletteUnavailableReason(.control($0)) }
         )
         entries.append(contentsOf: zip(controlEntries, destinations.map(PaletteCommand.control)))

@@ -188,9 +188,11 @@ struct ExportPanel: View {
                 }
             }
         }
+        .paletteTarget(.exportPresets)
         LuttyDisclosure("Export Sets", id: "export.sets", systemImage: "square.stack.3d.up") {
             ExportSetsControls(workspace: workspace)
         }
+        .paletteTarget(.exportSets)
         LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3",
                         revealed: tutorials.expected == .exportScope) {
             if let plan = workspace.exportPreviewPlan {
@@ -312,6 +314,7 @@ struct ExportPanel: View {
             destinationControls
             Toggle("Include Location", isOn: $workspace.exportLocation)
         }
+        .paletteTarget(.exportSettings)
         LuttyDisclosure("Export", id: "export.deliver", systemImage: "square.and.arrow.up",
                         revealed: tutorials.expected == .export) {
             deliveryActions
@@ -335,6 +338,7 @@ struct ExportPanel: View {
                     }
                 }
             }
+            .paletteTarget(.exportQueue)
         }
     }
 

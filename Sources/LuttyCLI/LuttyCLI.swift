@@ -309,6 +309,7 @@ struct LuttyCLI {
             shotMatchWarm = try await WorkspaceOperation(command: command, state: snapshot).warmShotMatchCache()
         }
         let result: Any
+        var pendingAnalysis: (state: WorkspaceState, candidates: [String])?
         do {
             let lock = try await WorkspaceLock.acquire(path)
             if id == "workspace init" {
@@ -329,8 +330,28 @@ struct LuttyCLI {
                     try WorkspaceHistory.recording(command: command, output: output, before: state, after: &update)
                 }
                 try lock.save(update)
+                if ["media open", "media add", "media drop"].contains(id) {
+                    let candidates = WorkspaceOperation.folderAnalysisCandidates(
+                        command: command,
+                        before: state,
+                        after: update
+                    )
+                    if !candidates.isEmpty {
+                        pendingAnalysis = (update, candidates)
+                    }
+                }
             }
             result = output
+        }
+        if let pendingAnalysis, var response = result as? [String: Any] {
+            let urls = pendingAnalysis.candidates.map { URL(fileURLWithPath: $0) }
+            let runner = FolderAnalysisRunner(cache: AnalysisCache.shared)
+            let report = await runner.run(
+                urls: urls,
+                inputProfileForURL: CullCommands.inputProfileResolver(for: urls, state: pendingAnalysis.state)
+            )
+            response["analysis"] = try json(report)
+            return response
         }
         if id == "export retry" { try ExportQueue.kick(path) }
         if id == "export run" || id == "export quick" || id == "export split" || id == "export carousel" || batchExport,

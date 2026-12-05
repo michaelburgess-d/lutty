@@ -9,6 +9,9 @@ struct LibrarySnapshot: Codable, Sendable {
         /// Enhance on Open for the folder itself. Nil (off) in older snapshots. Never copied into `inheritedDefaults`,
         /// so a file keeps no Enhance setting of its own when it is moved or the folder setting changes.
         var enhance: Bool? = nil
+        /// Analyse on Open for the folder itself. Nil (off) in older snapshots. Never copied into `inheritedDefaults`,
+        /// so a file keeps no Analyse setting of its own when it is moved or the folder setting changes.
+        var analyzeOnOpen: Bool? = nil
     }
 
     struct Edit: Codable, Sendable {

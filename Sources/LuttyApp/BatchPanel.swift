@@ -38,6 +38,7 @@ struct BatchPanel: View {
             if case .applyKind = step { return true }
             return step == .apply
         }) { applySection }
+            .paletteTarget(.batchApply)
         LuttyDisclosure("Audio", id: "batch.audio") { audioSection }
             .sheet(isPresented: $audioMatch.isPresented) {
                 BatchAudioMatchSheet(workspace: workspace, controller: audioMatch)
@@ -47,6 +48,7 @@ struct BatchPanel: View {
             if case .batchPreset = step { return true }
             return step == .batchExport
         }) { exportSection }
+            .paletteTarget(.batchExport)
     }
 
     private func expects(_ matches: (TutorialTarget) -> Bool) -> Bool {

@@ -1,20 +1,51 @@
 /// Destinations shared by the app's control links and headless palette navigation.
 package enum PaletteDestination: String, CaseIterable, Sendable {
+    // Styles › Style Controls
     case exposure, brilliance, contrast, highlights, shadows, blackPoint
     case saturation, vibrance, warmth, tint, definition, noiseReduction, sharpness, vignette
-    case sourceAuto, personalAuto, cropPresets, autoFrame, audioGain, normalizeLoudness, mediaSort, mediaGroup
+    // Styles › Layers, RGB, Match, Source
+    case styleLayers, tonalRGB, shotMatch, sourceAuto, personalAuto
+    // Picture
+    case cropPresets, autoFrame, cropScale, straighten, perspective, lensCorrection, viewerZoom, safeZoneGuide
+    // Audio
+    case audioEqualizer, audioGain, normalizeLoudness, audioDenoise, voiceIsolation, audioMatch
+    // Text
+    case textPresets, textLayers
+    // Media
+    case folderEnhance, folderAnalyze, mediaFilter, mediaSort, mediaGroup, mediaMoments
+    // Export
+    case exportPresets, exportSets, exportSettings, exportQueue
+    // Batch
+    case batchApply, batchExport
+    // AI Generation & Workflows
     case generationJobs, workflowSteps, workflowLastRun
+    // Settings
     case keyboardSettings, toolSettings, appearanceSettings, modelsSettings, generationSettings
 
     package var pageName: String {
         switch self {
-        case .cropPresets, .autoFrame: "picture"
-        case .audioGain, .normalizeLoudness: "audio"
-        case .mediaSort, .mediaGroup: "media"
-        case .generationJobs: "generation"
-        case .workflowSteps, .workflowLastRun: "automation"
-        case .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings: "settings"
-        default: "looks"
+        case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint,
+             .saturation, .vibrance, .warmth, .tint, .definition, .noiseReduction, .sharpness, .vignette,
+             .styleLayers, .tonalRGB, .shotMatch, .sourceAuto, .personalAuto:
+            "looks"
+        case .cropPresets, .autoFrame, .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom, .safeZoneGuide:
+            "picture"
+        case .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
+            "audio"
+        case .textPresets, .textLayers:
+            "text"
+        case .folderEnhance, .folderAnalyze, .mediaFilter, .mediaSort, .mediaGroup, .mediaMoments:
+            "media"
+        case .exportPresets, .exportSets, .exportSettings, .exportQueue:
+            "export"
+        case .batchApply, .batchExport:
+            "batch"
+        case .generationJobs:
+            "generation"
+        case .workflowSteps, .workflowLastRun:
+            "automation"
+        case .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
+            "settings"
         }
     }
 
@@ -37,14 +68,39 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .noiseReduction: "Noise Reduction"
         case .sharpness: "Sharpness"
         case .vignette: "Vignette"
+        case .styleLayers: "Style Layers"
+        case .tonalRGB: "Tonal RGB"
+        case .shotMatch: "Shot Match"
         case .sourceAuto: "Source Auto"
         case .personalAuto: "My Auto"
         case .cropPresets: "Crop Presets"
         case .autoFrame: "Auto Frame"
+        case .cropScale: "Crop Scale"
+        case .straighten: "Straighten"
+        case .perspective: "Perspective"
+        case .lensCorrection: "Lens Correction"
+        case .viewerZoom: "Viewer Zoom"
+        case .safeZoneGuide: "Safe-Zone Guide"
+        case .audioEqualizer: "Audio Equalizer"
         case .audioGain: "Audio Gain"
         case .normalizeLoudness: "Normalize Loudness"
+        case .audioDenoise: "Audio Denoise"
+        case .voiceIsolation: "Voice Isolation"
+        case .audioMatch: "Match Audio"
+        case .textPresets: "Text Presets"
+        case .textLayers: "Text Layers"
+        case .folderEnhance: "Enhance on Open"
+        case .folderAnalyze: "Analyse on Open"
+        case .mediaFilter: "Media Filters"
         case .mediaSort: "Sort Media"
         case .mediaGroup: "Group Media"
+        case .mediaMoments: "Moments"
+        case .exportPresets: "Export Presets"
+        case .exportSets: "Export Sets"
+        case .exportSettings: "Output Settings"
+        case .exportQueue: "Export Queue"
+        case .batchApply: "Batch Apply"
+        case .batchExport: "Batch Export"
         case .generationJobs: "AI Generation Jobs"
         case .workflowSteps: "Workflow Steps"
         case .workflowLastRun: "Workflow Last Run"
@@ -56,43 +112,91 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         }
     }
 
-    package func unavailableReason(hasSelection: Bool, isVideo: Bool) -> String? {
+    package func unavailableReason(hasSelection: Bool, isVideo: Bool, hasFolder: Bool = true) -> String? {
         switch self {
-        case .mediaSort, .mediaGroup, .generationJobs, .workflowSteps, .workflowLastRun,
+        case .folderEnhance, .folderAnalyze:
+            hasFolder ? nil : "Open a folder first"
+        case .mediaFilter, .mediaSort, .mediaGroup, .mediaMoments, .safeZoneGuide,
+             .exportPresets, .exportSets, .exportSettings, .exportQueue,
+             .batchApply, .batchExport,
+             .generationJobs, .workflowSteps, .workflowLastRun,
              .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
             nil
-        case .audioGain, .normalizeLoudness:
+        case .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
             hasSelection && isVideo ? nil : "Needs a selected video"
-        default:
+        case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint,
+             .saturation, .vibrance, .warmth, .tint, .definition, .noiseReduction, .sharpness, .vignette,
+             .styleLayers, .tonalRGB, .shotMatch, .sourceAuto, .personalAuto,
+             .cropPresets, .autoFrame, .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom,
+             .textPresets, .textLayers:
             hasSelection ? nil : "Needs selected media"
         }
     }
 
-    package func entry(hasSelection: Bool, isVideo: Bool) -> PaletteEntry {
-        let synonyms: [String]
+    package var synonyms: [String] {
         switch self {
-        case .warmth, .tint: synonyms = ["white balance", "colour temperature"]
-        case .exposure: synonyms = ["brightness", "stops"]
-        case .personalAuto: synonyms = ["personal auto", "make this my auto"]
-        case .audioGain: synonyms = ["volume", "level"]
-        case .normalizeLoudness: synonyms = ["volume", "lufs"]
-        case .autoFrame: synonyms = ["level", "straighten"]
-        case .keyboardSettings: synonyms = ["shortcuts", "keys"]
-        case .toolSettings: synonyms = ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance",
-                                        "place names", "locations"]
-        case .appearanceSettings: synonyms = ["appearance", "theme", "tooltips", "layout", "developer mode"]
-        case .modelsSettings: synonyms = ["models", "on-device models", "downloads", "core ml", "licences"]
-        case .generationSettings: synonyms = ["ai generation", "openrouter"]
-        case .mediaSort: synonyms = ["capture date", "order", "duration"]
-        case .mediaGroup: synonyms = ["camera", "day", "event", "place", "location"]
-        case .generationJobs: synonyms = ["ai", "jobs", "outputs", "generated"]
-        case .workflowSteps: synonyms = ["workflows", "steps", "draft"]
-        case .workflowLastRun: synonyms = ["workflows", "last run", "results", "report"]
-        default: synonyms = []
+        case .exposure: ["brightness", "stops", "iso"]
+        case .brilliance: ["midtones", "dynamic range", "lift"]
+        case .contrast: ["punch", "tone separation", "dynamic contrast"]
+        case .highlights: ["bright areas", "specular", "whites"]
+        case .shadows: ["dark areas", "fill light", "shadow lift"]
+        case .blackPoint: ["blacks", "black floor", "fade"]
+        case .saturation: ["color intensity", "chroma", "vivid"]
+        case .vibrance: ["muted colors", "skin safe saturation", "natural color"]
+        case .warmth: ["white balance", "colour temperature", "amber blue"]
+        case .tint: ["white balance", "green magenta", "color cast"]
+        case .definition: ["clarity", "local contrast", "midtone pop"]
+        case .noiseReduction: ["denoise picture", "grain smoothing", "chroma noise"]
+        case .sharpness: ["sharpen", "edge detail", "crispness"]
+        case .vignette: ["edge darken", "corner falloff", "lens shading"]
+        case .styleLayers: ["layer stack", "mask", "brush layer"]
+        case .tonalRGB: ["color balance", "shadows midtones highlights", "rgb channels"]
+        case .shotMatch: ["match color", "reference frame", "color match"]
+        case .sourceAuto: ["auto normalize", "input auto", "auto white balance"]
+        case .personalAuto: ["personal auto", "make this my auto", "auto bias"]
+        case .cropPresets: ["aspect ratio", "framing ratios", "square vertical"]
+        case .autoFrame: ["level", "reframe", "smart crop"]
+        case .cropScale: ["scale", "zoom crop", "resize frame"]
+        case .straighten: ["horizon", "level tilt", "angle"]
+        case .perspective: ["keystone", "vertical tilt", "horizontal skew"]
+        case .lensCorrection: ["distortion", "anamorphic", "chromatic aberration"]
+        case .viewerZoom: ["magnify", "preview zoom", "fit preview"]
+        case .safeZoneGuide: ["instagram", "reel overlay", "story guide"]
+        case .audioEqualizer: ["eq", "frequency bands", "audio tone"]
+        case .audioGain: ["volume", "audio level", "decibels"]
+        case .normalizeLoudness: ["volume", "lufs", "loudness target"]
+        case .audioDenoise: ["noise reduction", "background noise", "audio cleanup"]
+        case .voiceIsolation: ["dialogue", "speech", "reduce voice"]
+        case .audioMatch: ["loudness match", "reference audio", "match tone"]
+        case .textPresets: ["titles", "captions", "watermarks"]
+        case .textLayers: ["overlays", "text list", "tokens"]
+        case .folderEnhance: ["auto enhance", "folder enhance", "open folder"]
+        case .folderAnalyze: ["analyze on open", "background analysis", "watch folder"]
+        case .mediaFilter: ["orientation", "length", "has audio", "hdr"]
+        case .mediaSort: ["capture date", "order", "duration"]
+        case .mediaGroup: ["camera", "day", "event", "place"]
+        case .mediaMoments: ["find moments", "highlights", "clips", "interest"]
+        case .exportPresets: ["instagram", "youtube", "whatsapp", "prores"]
+        case .exportSets: ["multi preset", "export bundle", "poster frame"]
+        case .exportSettings: ["framing", "fill", "destination", "target size"]
+        case .exportQueue: ["active exports", "export progress", "jobs"]
+        case .batchApply: ["apply edits", "batch enhance", "apply recipe"]
+        case .batchExport: ["export selection", "carousel export", "batch preset"]
+        case .generationJobs: ["ai", "jobs", "outputs", "generated"]
+        case .workflowSteps: ["workflows", "steps", "draft"]
+        case .workflowLastRun: ["workflows", "last run", "results", "report"]
+        case .keyboardSettings: ["shortcuts", "keys", "keybindings"]
+        case .toolSettings: ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance", "place names", "locations"]
+        case .appearanceSettings: ["appearance", "theme", "tooltips", "layout", "developer mode"]
+        case .modelsSettings: ["models", "on-device models", "downloads", "core ml", "licences"]
+        case .generationSettings: ["ai generation", "openrouter", "api key"]
         }
+    }
+
+    package func entry(hasSelection: Bool, isVideo: Bool, hasFolder: Bool = true) -> PaletteEntry {
         let pageKeyword = pageName == "looks" ? "styles" : pageName
         return PaletteEntry(id: entryID, kind: kind, title: title, keywords: [pageKeyword] + synonyms,
                             suggestedAction: kind == .setting ? "Open Settings" : "Open Control",
-                            disabledReason: unavailableReason(hasSelection: hasSelection, isVideo: isVideo))
+                            disabledReason: unavailableReason(hasSelection: hasSelection, isVideo: isVideo, hasFolder: hasFolder))
     }
 }

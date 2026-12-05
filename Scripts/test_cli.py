@@ -1235,7 +1235,156 @@ def command_palette(cli, root):
     assert style["lookCommitted"] and style["committedLook"] == "warm" and style["history"]
     results = cli.call("palette", "search", "Palette Test Photo", "--limit", "1")
     assert results[0]["kind"] == "media" and results[0]["enabled"], results
+    # Plan 93 remainder: action synonyms and newly indexed inspector control destinations.
+    for query, expected_id in (
+        ("razor", "action:split"),
+        ("blemish", "action:retouch"),
+        ("culling", "action:toggleCullMode"),
+        ("multicam", "action:recordCompositeTab"),
+        ("rgb channels", "control:tonalRGB"),
+        ("keystone", "control:perspective"),
+        ("watch folder", "control:folderAnalyze"),
+        ("multi preset", "control:exportSets"),
+        ("carousel export", "control:batchExport"),
+        ("dialogue", "control:voiceIsolation"),
+    ):
+        found = cli.call("palette", "search", query, "--limit", "5")
+        assert any(item["id"] == expected_id for item in found), (query, expected_id, found)
+
+    # Folder-dependent controls are disabled without an open folder and enabled once a folder is open.
+    no_folder_analyze = cli.call("palette", "search", "Analyse on Open", "--limit", "1", without_workspace=True)[0]
+    assert no_folder_analyze["id"] == "control:folderAnalyze" and not no_folder_analyze["enabled"], no_folder_analyze
+    assert no_folder_analyze["disabledReason"] == "Open a folder first", no_folder_analyze
+    for query, expected_page, expected_dest in (
+        ("tonal rgb", "looks", "control:tonalRGB"),
+        ("shot match", "looks", "control:shotMatch"),
+        ("perspective", "picture", "control:perspective"),
+        ("analyse on open", "media", "control:folderAnalyze"),
+        ("export sets", "export", "control:exportSets"),
+        ("batch export", "batch", "control:batchExport"),
+    ):
+        jumped = cli.call("ui", "action", "palette", "--value", json.dumps({"query": query, "run": 0}))["state"]
+        assert jumped["page"] == expected_page and jumped["paletteDestination"] == expected_dest, (query, jumped)
+        assert jumped["inspector"], jumped
+    cli.call("ui", "action", "palette", "--value", '{"query":"voice isolation","run":0}', expected=("E_UI", 1))
     assert digest(cli.workspace) == start
+
+
+def analyse_on_open(cli, root):
+    def write_png(path, width, height, rgb):
+        row = b"\x00" + bytes(rgb) * width
+
+        def chunk(tag, payload):
+            crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+            return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
+
+    cli.call("workspace", "init")
+    # Rejects --analyze without an open folder.
+    cli.call("workspace", "defaults", "--analyze", "on", expected=("E_USAGE", 2))
+
+    folder = root / "analyse-folder"
+    folder.mkdir()
+    still_a = folder / "a.png"
+    still_b = folder / "b.png"
+    write_png(still_a, 64, 36, (180, 90, 50))
+    write_png(still_b, 64, 36, (40, 120, 200))
+
+    # With Analyse on Open off (default), media open omits the analysis payload.
+    first_off = cli.call("media", "open", folder)
+    assert "analysis" not in first_off, first_off
+
+    # Turn Analyse on Open on for this folder (and reject invalid --analyze values).
+    cli.call("workspace", "defaults", "--analyze", "maybe", expected=("E_USAGE", 2))
+    defaults = cli.call("workspace", "defaults", "--analyze", "on")
+    assert defaults.get("analyzeOnOpen") is True, defaults
+    assert cli.call("workspace", "defaults").get("analyzeOnOpen") is True
+
+    # Opening the folder runs local analysis (metadata + cull + moments on videos) without creating edits/history.
+    first_on = cli.call("media", "open", folder)
+    analysis1 = first_on["analysis"]
+    assert analysis1["totalFiles"] == 2, analysis1
+    assert analysis1["newlyAnalyzedCount"] == 4, analysis1
+    assert analysis1["cachedCount"] == 0, analysis1
+    assert analysis1["failedCount"] == 0 and not analysis1["cancelled"], analysis1
+    steps1 = {step["step"]: step for step in analysis1["steps"]}
+    assert steps1["metadata"]["status"] == "completed", steps1
+    assert steps1["cull"]["status"] == "completed", steps1
+    assert steps1["moments"]["status"] == "skipped-cached" and steps1["moments"]["totalCount"] == 0, steps1
+
+    status = cli.call("workspace", "status")
+    assert status["decisions"] == {}, status
+    assert status.get("history") in (None, []), status
+    for path in (str(still_a), str(still_b)):
+        assert "analyzeOnOpen" not in status["inheritedDefaults"][path], status["inheritedDefaults"][path]
+
+    # Reopening the folder hits cache with zero new decoding work.
+    second_on = cli.call("media", "open", folder)
+    analysis2 = second_on["analysis"]
+    assert analysis2["totalFiles"] == 2, analysis2
+    assert analysis2["cachedCount"] == 4, analysis2
+    assert analysis2["newlyAnalyzedCount"] == 0, analysis2
+    steps2 = {step["step"]: step for step in analysis2["steps"]}
+    assert steps2["metadata"]["status"] == "skipped-cached", steps2
+    assert steps2["cull"]["status"] == "skipped-cached", steps2
+
+    # Adding a new file inside the watched/open folder analyses only that new file.
+    still_c = folder / "c.png"
+    write_png(still_c, 64, 36, (90, 200, 110))
+    added = cli.call("media", "add", still_c)
+    analysis_add = added["analysis"]
+    assert analysis_add["totalFiles"] == 1, analysis_add
+    assert analysis_add["newlyAnalyzedCount"] == 2, analysis_add
+    assert analysis_add["cachedCount"] == 0, analysis_add
+    status_after_add = cli.call("workspace", "status")
+    assert "analyzeOnOpen" not in status_after_add["inheritedDefaults"][str(still_c)]
+
+    # Adding a file outside the open folder omits the analysis payload.
+    outside_dir = root / "outside-folder"
+    outside_dir.mkdir()
+    outside_still = outside_dir / "outside.png"
+    write_png(outside_still, 64, 36, (120, 120, 120))
+    added_outside = cli.call("media", "add", outside_still)
+    assert "analysis" not in added_outside, added_outside
+
+    # Dropping a new file inside the open folder analyses only that newly dropped file.
+    still_d = folder / "d.png"
+    write_png(still_d, 64, 36, (210, 160, 70))
+    dropped_file = cli.call("media", "drop", still_d)
+    analysis_drop_file = dropped_file["analysis"]
+    assert analysis_drop_file["totalFiles"] == 1, analysis_drop_file
+    assert analysis_drop_file["newlyAnalyzedCount"] == 2, analysis_drop_file
+    assert analysis_drop_file["cachedCount"] == 0, analysis_drop_file
+
+    # Re-dropping the already-open folder still runs analysis across the folder (hitting cache cleanly).
+    dropped_folder = cli.call("media", "drop", folder)
+    analysis_drop_folder = dropped_folder["analysis"]
+    assert analysis_drop_folder["totalFiles"] == 4, analysis_drop_folder
+    assert analysis_drop_folder["cachedCount"] == 8, analysis_drop_folder
+    assert analysis_drop_folder["newlyAnalyzedCount"] == 0, analysis_drop_folder
+    steps_drop = {step["step"]: step for step in analysis_drop_folder["steps"]}
+    assert steps_drop["metadata"]["status"] == "skipped-cached", steps_drop
+    assert steps_drop["cull"]["status"] == "skipped-cached", steps_drop
+
+    # Opening recursively discovers and analyses nested subfolder files while reusing top-level cache.
+    nested = folder / "nested"
+    nested.mkdir()
+    still_sub = nested / "sub.png"
+    write_png(still_sub, 64, 36, (60, 180, 190))
+    opened_recursive = cli.call("media", "open", folder, "--recursive")
+    analysis_rec = opened_recursive["analysis"]
+    assert analysis_rec["totalFiles"] == 5, analysis_rec
+    assert analysis_rec["cachedCount"] == 8, analysis_rec
+    assert analysis_rec["newlyAnalyzedCount"] == 2, analysis_rec
+    assert analysis_rec["failedCount"] == 0 and not analysis_rec["cancelled"], analysis_rec
+
+    # Turning Analyse on Open off removes the setting and omits analysis on reopen.
+    defaults_off = cli.call("workspace", "defaults", "--analyze", "off")
+    assert "analyzeOnOpen" not in defaults_off, defaults_off
+    reopened_off = cli.call("media", "open", folder)
+    assert "analysis" not in reopened_off, reopened_off
 
 
 def manual_moments(cli, root):
@@ -7240,7 +7389,7 @@ def media_missing(cli, root):
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
-             command_palette, manual_moments, automation_moments, auto_moments, one_press_enhance, personal_auto_preferences,
+             command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
              instagram_carousel, adjustment_brushes, updates_cli, media_missing]
@@ -7278,8 +7427,8 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets", "auto_moments", "media_missing"}
-    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open"}
+    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
