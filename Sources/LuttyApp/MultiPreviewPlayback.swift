@@ -807,8 +807,12 @@ final class MultiPreviewModel: ObservableObject {
             if cell.inGap {
                 stamp += Data("|gap".utf8)
             }
-            if let tokenContext = grade.textTokenContext, let data = try? JSONEncoder().encode(tokenContext) {
-                stamp += data
+            if let tokenContext = grade.textTokenContext {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .sortedKeys
+                if let data = try? encoder.encode(tokenContext) {
+                    stamp += data
+                }
             }
             let frameKey = MultiPreviewFrameKey(file: cell.url, fingerprint: stamp,
                                                 time: cell.isVideo ? (cell.frameTime ?? 0) : nil, size: cell.renderSize)

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Frozen per-item metadata used to resolve text overlay tokens at render time.
 ///
@@ -18,7 +19,7 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
         fileName: String? = nil,
         captureDate: Date? = nil,
         captureUTCOffsetSeconds: Int? = nil,
-        fallbackTimeZoneSeconds: Int = TimeZone.current.secondsFromGMT(),
+        fallbackTimeZoneSeconds: Int? = nil,
         savedPlaceName: String? = nil,
         camera: String? = nil,
         index: Int? = nil
@@ -27,6 +28,7 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
         self.captureDate = captureDate
         self.captureUTCOffsetSeconds = captureUTCOffsetSeconds
         self.fallbackTimeZoneSeconds = fallbackTimeZoneSeconds
+            ?? (captureDate.map { TimeZone.current.secondsFromGMT(for: $0) } ?? TimeZone.current.secondsFromGMT())
         self.savedPlaceName = Self.nonEmpty(savedPlaceName)
         self.camera = Self.nonEmpty(camera)
         self.index = index.flatMap { $0 >= 1 ? $0 : nil }
@@ -40,7 +42,7 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
         fallbackTimeZone: TimeZone = .current
     ) {
         let stem = source.deletingPathExtension().lastPathComponent
-        self.fileName = stem.isEmpty ? nil : stem
+        self.fileName = Self.nonEmpty(stem)
         let captured = metadata?.captureDate
         self.captureDate = captured
         self.captureUTCOffsetSeconds = metadata?.utcOffsetSeconds
@@ -272,14 +274,24 @@ public enum TextTokens {
                 return
             }
             let format = pattern.map(String.init) ?? defaultDatePattern
-            output.append(formatDate(date, format: format, timeZone: context.effectiveTimeZone))
+            let formatted = formatDate(date, format: format, timeZone: context.effectiveTimeZone)
+            if formatted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                issues.append(.unknown(raw))
+                return
+            }
+            output.append(formatted)
         case .time:
             guard let context, let date = context.captureDate else {
                 issues.append(.empty(.time, raw: raw))
                 return
             }
             let format = pattern.map(String.init) ?? defaultTimePattern
-            output.append(formatDate(date, format: format, timeZone: context.effectiveTimeZone))
+            let formatted = formatDate(date, format: format, timeZone: context.effectiveTimeZone)
+            if formatted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                issues.append(.unknown(raw))
+                return
+            }
+            output.append(formatted)
         case .place:
             guard let place = context?.savedPlaceName, !place.isEmpty else {
                 issues.append(.empty(.place, raw: raw))
@@ -307,17 +319,72 @@ public enum TextTokens {
         }
     }
 
+    private static let validFieldSymbols: Set<Unicode.Scalar> = Set(
+        "GyYuUrQqMLwWdDFgEecabBhHKkjJCmsSAzZOvVXx".unicodeScalars
+    )
+
+    private struct FormatterKey: Hashable, Sendable {
+        let format: String
+        let offsetSeconds: Int
+    }
+
+    private struct CachedFormatter: @unchecked Sendable {
+        let value: DateFormatter
+    }
+
+    private static let maxCachedFormatters = 64
+    private static let formatterCache = OSAllocatedUnfairLock(initialState: [FormatterKey: CachedFormatter]())
+
     private static func isValidPattern(_ pattern: Substring) -> Bool {
         guard !pattern.isEmpty, pattern.count <= maxPatternLength else { return false }
-        return !pattern.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        guard !pattern.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return false
+        }
+        var inQuotes = false
+        var hasFieldSymbol = false
+        let scalars = pattern.unicodeScalars
+        var cursor = scalars.startIndex
+        while cursor < scalars.endIndex {
+            let scalar = scalars[cursor]
+            let next = scalars.index(after: cursor)
+            if scalar == "'" {
+                if next < scalars.endIndex, scalars[next] == "'" {
+                    cursor = scalars.index(after: next)
+                    continue
+                }
+                inQuotes.toggle()
+                cursor = next
+                continue
+            }
+            if !inQuotes {
+                let isASCIILetter = (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                    || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                if isASCIILetter {
+                    guard validFieldSymbols.contains(scalar) else { return false }
+                    hasFieldSymbol = true
+                }
+            }
+            cursor = next
+        }
+        return !inQuotes && hasFieldSymbol
     }
 
     private static func formatDate(_ date: Date, format: String, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = timeZone
-        formatter.dateFormat = format
-        return formatter.string(from: date)
+        let key = FormatterKey(format: format, offsetSeconds: timeZone.secondsFromGMT(for: date))
+        return formatterCache.withLock { cache in
+            if let existing = cache[key] {
+                return existing.value.string(from: date)
+            }
+            if cache.count >= maxCachedFormatters {
+                cache.removeAll(keepingCapacity: true)
+            }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.timeZone = timeZone
+            formatter.dateFormat = format
+            cache[key] = CachedFormatter(value: formatter)
+            return formatter.string(from: date)
+        }
     }
 }

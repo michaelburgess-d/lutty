@@ -18,12 +18,16 @@ final class WorkflowStore {
     private var marksTable: MediaMarkTable
     /// Invoked when live marks change via `applyMarks(_:)` or `mark(_:urls:)` so the library persists them.
     var onMarksChanged: (([String: MediaMark]?) -> Void)?
+    /// Invoked whenever `markRevision` advances (marks or the mark filter changed).
+    var onMarkVisibilityChanged: (() -> Void)?
     let recoveryMessage: String?
     /// The one library filter's mark (`Workspace.libraryFilter`). Session-only, like search and kind.
     var mediaMarkFilter: MediaMark? {
         didSet { if oldValue != mediaMarkFilter { markRevision += 1 } }
     }
-    private(set) var markRevision = 0
+    private(set) var markRevision = 0 {
+        didSet { if oldValue != markRevision { onMarkVisibilityChanged?() } }
+    }
     /// The recipe and groups Batch's Apply section commits to the selection.
     var selectedBatchRecipeID: UUID?
     var batchRecipeGroups: Set<RecipeGroup> = []

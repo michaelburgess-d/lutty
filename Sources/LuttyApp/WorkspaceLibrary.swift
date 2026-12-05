@@ -384,6 +384,8 @@ extension Workspace {
             enhancePreferenceRevision += 1
         }
         enhanceReceipts[missing.standardizedFileURL] = nil
+        resetTextTokenMetadata(for: missing)
+        resetTextTokenMetadata(for: replacement)
         relinkMark(from: missing, to: replacement)
     }
 }

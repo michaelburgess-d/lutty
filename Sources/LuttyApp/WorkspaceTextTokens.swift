@@ -12,9 +12,11 @@ final class TextTokenMetadataStore {
 
 @MainActor
 extension Workspace {
-    /// 1-based position of `url` in the active library order (`visibleMedia`), falling back to all media.
+    /// 1-based position of `url` in the active library order (`visibleMedia` / `visibleExamples`),
+    /// falling back to all media and examples.
     func textTokenIndex(for url: URL) -> Int? {
         if let index = visibleMedia.firstIndex(of: url) { return index + 1 }
+        if let index = workflow.visibleMarkedMedia(visibleExamples).firstIndex(of: url) { return index + 1 }
         if let index = media.firstIndex(of: url) { return index + 1 }
         if let index = examples.firstIndex(of: url) { return index + 1 }
         return nil
@@ -47,26 +49,55 @@ extension Workspace {
     }
 
     /// Token issues to show in the UI for `overlay` on `url`, suppressing transient metadata-dependent
-    /// empty warnings while metadata is still loading.
+    /// empty warnings while metadata is still loading and deduplicating repeated issues in order.
     func visibleTextTokenIssues(for overlay: TextOverlay, url: URL) -> [TextTokens.Issue] {
         let issues = TextTokens.resolve(overlay.content, in: textTokenContext(for: url)).issues
-        guard isLoadingTextTokenMetadata(for: url) else { return issues }
+        let loading = isLoadingTextTokenMetadata(for: url)
+        var seen = Set<TextTokens.Issue>()
         return issues.filter { issue in
-            switch issue {
-            case .unknown, .empty(.name, _), .empty(.index, _):
-                return true
-            case .empty(.date, _), .empty(.time, _), .empty(.place, _), .empty(.camera, _):
-                return false
+            if loading {
+                switch issue {
+                case .unknown, .empty(.name, _), .empty(.index, _):
+                    break
+                case .empty(.date, _), .empty(.time, _), .empty(.place, _), .empty(.camera, _):
+                    return false
+                }
             }
+            return seen.insert(issue).inserted
         }
     }
 
-    /// Triggers an on-demand metadata read for `url` when it has token overlays and no metadata yet,
-    /// publishing and redrawing the viewer once the metadata arrives.
-    func ensureTextTokenMetadata(for url: URL) {
-        let overlays = url == selection ? grade.textOverlays : resolvedGrade(for: url).textOverlays
-        guard overlays.contains(where: { TextTokens.containsTokens($0.content) }) else { return }
+    /// Triggers an on-demand metadata read for `url` when it has token overlays (or when `force` is true)
+    /// and no metadata yet, publishing and redrawing the viewer once the metadata arrives.
+    func ensureTextTokenMetadata(for url: URL, force: Bool = false) {
+        if !force {
+            let overlays = url == selection ? grade.textOverlays : resolvedGrade(for: url).textOverlays
+            guard overlays.contains(where: { TextTokens.containsTokens($0.content) }) else { return }
+        }
         fetchTextTokenMetadataIfNeeded(for: url)
+    }
+
+    /// Cancels and clears cached on-demand token metadata for one file or the entire workspace.
+    func resetTextTokenMetadata(for url: URL? = nil) {
+        if let url {
+            textTokenMetadata.tasks.removeValue(forKey: url)?.cancel()
+            textTokenMetadata.inFlight.remove(url)
+            textTokenMetadata.failed.remove(url)
+            textTokenMetadata.entries.removeValue(forKey: url)
+        } else {
+            for task in textTokenMetadata.tasks.values {
+                task.cancel()
+            }
+            textTokenMetadata.tasks.removeAll()
+            textTokenMetadata.inFlight.removeAll()
+            textTokenMetadata.failed.removeAll()
+            textTokenMetadata.entries.removeAll()
+        }
+    }
+
+    /// Clears failed on-demand token metadata attempts so a refresh can retry them.
+    func clearFailedTextTokenMetadata() {
+        textTokenMetadata.failed.removeAll()
     }
 
     private func fetchTextTokenMetadataIfNeeded(for url: URL) {
@@ -104,31 +135,52 @@ extension Workspace {
     }
 
     /// Runs `work` synchronously when every file in `files` with token overlays already has metadata
-    /// (or has already been attempted). Otherwise reads the missing metadata off the main actor, caches it,
-    /// and invokes `work` afterwards, returning `false`.
+    /// (or has already been attempted). Otherwise reads the missing metadata off the main actor, tracks it
+    /// on `exportPreparation` and `jobs`, caches it, and invokes `work` afterwards, returning `false`.
     func whenTextTokenMetadataKnown(_ files: [URL], _ work: @escaping @MainActor () -> Void) -> Bool {
+        var seen = Set<URL>()
         let pending = files.filter { url in
-            guard cachedTextTokenMetadata(for: url) == nil,
+            guard seen.insert(url).inserted,
+                  cachedTextTokenMetadata(for: url) == nil,
                   !textTokenMetadata.failed.contains(url) else { return false }
             let overlays = url == selection ? grade.textOverlays : resolvedGrade(for: url).textOverlays
             return overlays.contains { TextTokens.containsTokens($0.content) }
         }
         guard !pending.isEmpty else { return true }
-        Task { [weak self] in
+        guard exportPreparation == nil else {
+            status = "Already preparing an export."
+            return false
+        }
+        let prepID = UUID()
+        let detail = pending.count == 1 ? "1 item" : "\(pending.count) items"
+        status = "Preparing export metadata…"
+        let task = Task { [weak self] in
             let read = Task.detached(priority: .userInitiated) { () -> [URL: MediaMetadata] in
                 if let catalog = try? await MediaMetadataReader.readCatalog(pending) {
                     return catalog
                 }
+                guard !Task.isCancelled else { return [:] }
                 var results: [URL: MediaMetadata] = [:]
                 for url in pending {
+                    guard !Task.isCancelled else { break }
                     if let metadata = try? await MediaMetadataReader.read(url) {
                         results[url] = metadata
                     }
                 }
                 return results
             }
-            let results = await read.value
+            let results = await withTaskCancellationHandler(
+                operation: { await read.value },
+                onCancel: { read.cancel() }
+            )
             guard let self else { return }
+            if self.exportPreparation?.id == prepID {
+                self.exportPreparation = nil
+            }
+            if Task.isCancelled {
+                self.jobs.finish(prepID, state: .cancelled)
+                return
+            }
             var changed = false
             for url in pending {
                 if let metadata = results[url] {
@@ -139,7 +191,20 @@ extension Workspace {
                 }
             }
             if changed { self.objectWillChange.send() }
+            self.jobs.finish(prepID, state: .completed)
             work()
+        }
+        exportPreparation = (id: prepID, task: task)
+        jobs.queue([
+            BackgroundJob(
+                id: prepID,
+                title: "Preparing export metadata",
+                kind: .export,
+                state: .running,
+                detail: detail
+            ),
+        ]) { _ in
+            task.cancel()
         }
         return false
     }

@@ -67,8 +67,16 @@ struct TextPanel: View {
                 Text("Add a preset to create a text layer.")
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             } else {
-                overlayRows
-                tokenIssueCallout
+                let tokenContext = workspace.currentTextTokenContext
+                let names = Self.layerNames(workspace.grade.textOverlays, context: tokenContext)
+                let issuesByID: [UUID: [TextTokens.Issue]] = workspace.selection.map { asset in
+                    Dictionary(
+                        workspace.grade.textOverlays.map { ($0.id, workspace.visibleTextTokenIssues(for: $0, url: asset)) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
+                } ?? [:]
+                overlayRows(names: names, issuesByID: issuesByID)
+                tokenIssueCallout(names: names, issuesByID: issuesByID)
                 Text("Double-click text in the preview, or right-click it or its layer, to adjust it. Drag text to move it, or drag a corner to resize. Hold Shift to scale each axis independently. Press Delete or use the menu to remove the selected layer.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(.secondary)
@@ -84,13 +92,10 @@ struct TextPanel: View {
     }
 
     /// Topmost layer first, matching what a click in the preview reaches.
-    private var overlayRows: some View {
-        let tokenContext = workspace.currentTextTokenContext
-        let names = Self.layerNames(workspace.grade.textOverlays, context: tokenContext)
-        return VStack(alignment: .leading, spacing: 4) {
+    private func overlayRows(names: [UUID: String], issuesByID: [UUID: [TextTokens.Issue]]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(workspace.grade.textOverlays.reversed()) { overlay in
-                let issues = workspace.selection.map { workspace.visibleTextTokenIssues(for: overlay, url: $0) } ?? []
-                overlayRow(overlay, name: names[overlay.id] ?? overlay.kind.title, issues: issues)
+                overlayRow(overlay, name: names[overlay.id] ?? overlay.kind.title, issues: issuesByID[overlay.id] ?? [])
             }
         }
         .accessibilityElement(children: .contain)
@@ -98,20 +103,17 @@ struct TextPanel: View {
     }
 
     @ViewBuilder
-    private var tokenIssueCallout: some View {
-        if let asset = workspace.selection {
-            let selectedIssues = workspace.grade.textOverlays
-                .first { $0.id == workspace.selectedTextOverlay }
-                .map { workspace.visibleTextTokenIssues(for: $0, url: asset) } ?? []
+    private func tokenIssueCallout(names: [UUID: String], issuesByID: [UUID: [TextTokens.Issue]]) -> some View {
+        if workspace.selection != nil {
+            let selectedIssues = workspace.selectedTextOverlay.flatMap { issuesByID[$0] } ?? []
             if !selectedIssues.isEmpty {
                 tokenIssueLines(selectedIssues.map(\.message))
             } else {
                 let flagged = workspace.grade.textOverlays.reversed().compactMap { overlay -> (TextOverlay, [TextTokens.Issue])? in
-                    let issues = workspace.visibleTextTokenIssues(for: overlay, url: asset)
+                    let issues = issuesByID[overlay.id] ?? []
                     return issues.isEmpty ? nil : (overlay, issues)
                 }
                 if !flagged.isEmpty {
-                    let names = Self.layerNames(workspace.grade.textOverlays, context: workspace.currentTextTokenContext)
                     let messages = flagged.flatMap { overlay, issues in
                         let layerName = names[overlay.id] ?? overlay.kind.title
                         return issues.map { "\(layerName): \($0.message)" }
@@ -127,10 +129,18 @@ struct TextPanel: View {
             ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private static func tooltipDetail(for issues: [TextTokens.Issue]) -> String {
+        if issues.count <= 3 {
+            return issues.map(\.message).joined(separator: "\n")
+        }
+        let head = issues.prefix(2).map(\.message)
+        return (head + ["+ \(issues.count - 2) more token issues"]).joined(separator: "\n")
     }
 
     /// Row names by overlay. Layers with the same text are numbered from the bottom of the stack, so two "Name"
@@ -164,49 +174,54 @@ struct TextPanel: View {
         let accessibilityValue = issues.isEmpty
             ? baseValue
             : baseValue + ", " + issues.map(\.message).joined(separator: "; ")
+        let rowButton = HStack(spacing: 6) {
+            Image(systemName: overlay.enabled ? overlay.kind.layerSymbol : "eye.slash")
+                .foregroundStyle(LuttyTheme.secondary)
+                .frame(width: 16)
+            Text(name).lineLimit(1)
+            Spacer(minLength: 4)
+            if !issues.isEmpty {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(minHeight: 30)
+        .background { LuttyTheme.optionSurface(selected: selected) }
+        .contentShape(Rectangle())
+        .overlay {
+            StyleTilePointer(single: { _ in choose() }, double: nil)
+                .accessibilityHidden(true)
+        }
+        .contextMenu {
+            TextOverlayMenuContent(entries: menu.entries)
+        }
+        .focusable()
+        .onKeyPress(keys: [.return, .space]) { press in
+            guard press.phase == .down else { return .ignored }
+            choose()
+            return .handled
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { choose() }
+        .accessibilityAction(named: "Adjust Text") { menu.adjust() }
+        .accessibilityAction(named: "Delete Text") { workspace.deleteTextOverlay(overlay.id) }
+
         return HStack(spacing: 6) {
             // Not a SwiftUI Button: a plain Button under the pointer kept a secondary click from reaching the row
             // menu. The primary click goes through the style tile's AppKit surface, which passes secondary and
             // Control-clicks on to the menu attached here. Keyboard focus, Return and Space, and the VoiceOver
             // button and actions are kept.
-            HStack(spacing: 6) {
-                Image(systemName: overlay.enabled ? overlay.kind.layerSymbol : "eye.slash")
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 16)
-                Text(name).lineLimit(1)
-                Spacer(minLength: 4)
-                if !issues.isEmpty {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.yellow)
-                        .optionTooltip("Text token issue", detail: issues.map(\.message).joined(separator: "\n"))
-                        .accessibilityHidden(true)
-                }
+            if !issues.isEmpty {
+                rowButton.optionTooltip("Text token issue", detail: Self.tooltipDetail(for: issues))
+            } else {
+                rowButton
             }
-            .padding(.horizontal, 6)
-            .frame(minHeight: 30)
-            .background { LuttyTheme.optionSurface(selected: selected) }
-            .contentShape(Rectangle())
-            .overlay {
-                StyleTilePointer(single: { _ in choose() }, double: nil)
-                    .accessibilityHidden(true)
-            }
-            .contextMenu {
-                TextOverlayMenuContent(entries: menu.entries)
-            }
-            .focusable()
-            .onKeyPress(keys: [.return, .space]) { press in
-                guard press.phase == .down else { return .ignored }
-                choose()
-                return .handled
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(name)
-            .accessibilityValue(accessibilityValue)
-            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { choose() }
-            .accessibilityAction(named: "Adjust Text") { menu.adjust() }
-            .accessibilityAction(named: "Delete Text") { workspace.deleteTextOverlay(overlay.id) }
 
             LuttyIconMenu(title: "Text Actions for \(name)", systemImage: "ellipsis.circle",
                           detail: "The same actions appear when you right-click this layer or its text in the preview.") {

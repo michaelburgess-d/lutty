@@ -286,7 +286,6 @@ final class Workspace: ObservableObject {
                 enhanceSelectionChanged()
                 retouchSelectionChanged()
                 shotSelectionChanged()
-                if let selection { ensureTextTokenMetadata(for: selection) }
             }
         }
     }
@@ -1167,6 +1166,13 @@ final class Workspace: ObservableObject {
         workflow.onMarksChanged = { [weak self] marks in
             guard let self, !self.isCaptureSession, !launchedForCapture else { return }
             self.persistMarks(marks)
+        }
+        workflow.onMarkVisibilityChanged = { [weak self] in
+            guard let self else { return }
+            self.objectWillChange.send()
+            if self.grade.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                self.requestViewerRedraw()
+            }
         }
         placeNames.setLookupEnabled(!launchedForCapture && !isCaptureSession && LuttySettings.shared.lookUpPlaceNames)
         placeNameSettingsObserver = LuttySettings.shared.$lookUpPlaceNames.dropFirst().removeDuplicates()

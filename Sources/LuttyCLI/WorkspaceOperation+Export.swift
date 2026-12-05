@@ -13,7 +13,9 @@ extension WorkspaceOperation {
     func thumbnails() async throws -> [String: Any] {
         let file = try state.item()
         let render = Render()
-        let grade = try await render.prepare(state.decision(file).grade(library: state.styleURLs), source: file)
+        var grade = try state.decision(file).grade(library: state.styleURLs)
+        grade.textTokenContext = await TextCommands.tokenContext(for: file, in: state, overlays: grade.textOverlays)
+        grade = try await render.prepare(grade, source: file)
         let edge = try command.integer(command["long-edge"] ?? "160", in: 1...4096, label: "long edge")
         let playbackTime = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
         let frame = try await render.frame(file, at: playbackTime, grade: grade)

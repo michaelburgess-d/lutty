@@ -1,14 +1,15 @@
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import LuttyCore
 
-@Suite(.fastTest, .timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(1)))
 struct TextTokensTests {
-    @Test func resolvesAllSixTokensAndFormatsInCaptureZone() throws {
+    @Test(.fastTest) func resolvesAllSixTokensAndFormatsInCaptureZone() throws {
         // 2026-07-14 01:15:00 +09:00 == 2026-07-13 16:15:00 UTC
         let date = try #require(ISO8601DateFormatter().date(from: "2026-07-13T16:15:00Z"))
         var metadata = MediaMetadata()
@@ -40,7 +41,7 @@ struct TextTokensTests {
         #expect(custom.text == "2026/07/14 01:15:00")
     }
 
-    @Test func missingOffsetUsesInjectedFallbackTimeZone() throws {
+    @Test(.fastTest) func missingOffsetUsesInjectedFallbackTimeZone() throws {
         // 2026-07-13 22:30:00 UTC -> in -05:00 it's 2026-07-13 17:30, in +04:00 it's 2026-07-14 02:30
         let date = try #require(ISO8601DateFormatter().date(from: "2026-07-13T22:30:00Z"))
         var metadata = MediaMetadata()
@@ -64,7 +65,7 @@ struct TextTokensTests {
         #expect(TextTokens.resolve("{date} {time}", in: decoded).text == "2026-07-14 02:30")
     }
 
-    @Test func escapesUnclosedBracesAndInvalidTokens() throws {
+    @Test(.fastTest) func escapesUnclosedBracesAndInvalidTokens() throws {
         let date = try #require(ISO8601DateFormatter().date(from: "2026-01-23T12:00:00Z"))
         let context = TextTokenContext(
             fileName: "IMG_001",
@@ -126,7 +127,7 @@ struct TextTokensTests {
         #expect(TextTokens.containsTokens("{unknown}"))
     }
 
-    @Test func emptyValuesUndatedAndMKVLikeNilMetadataFlagIssues() throws {
+    @Test(.fastTest) func emptyValuesUndatedAndMKVLikeNilMetadataFlagIssues() throws {
         // Undated metadata with a fileCreationDate must NOT use fileCreationDate for {date}/{time},
         // and coordinates without a saved place name must NOT fall back to coordinates.
         var undated = MediaMetadata()
@@ -174,7 +175,7 @@ struct TextTokensTests {
         #expect(TextPreset.cornerNote.overlay().content == "Location")
     }
 
-    @Test func hitBoundsUseResolvedTextAndEmptyResolvedOverlayHasNoHitTarget() throws {
+    @Test(.fastTest) func hitBoundsUseResolvedTextAndEmptyResolvedOverlayHasNoHitTarget() throws {
         let canvas = CGRect(x: 0, y: 0, width: 640, height: 360)
         var shortAndLong = TextOverlay(kind: .text)
         shortAndLong.content = "{camera}"
@@ -218,7 +219,7 @@ struct TextTokensTests {
         #expect(pixel[2] > 180) // blue channel from the title card background
     }
 
-    @Test func transientContextIsExcludedFromRecipesHistoryAndAutomation() throws {
+    @Test(.fastTest) func transientContextIsExcludedFromRecipesHistoryAndAutomation() throws {
         var overlay = TextOverlay(kind: .text)
         overlay.content = "{date} {place}"
 
@@ -253,7 +254,7 @@ struct TextTokensTests {
         #expect(text.contains("{date} {place}"))
     }
 
-    @Test func previewAndExportMatchPixelsForEXIFDateAndOffset() async throws {
+    @Test(.fastTest) func previewAndExportMatchPixelsForEXIFDateAndOffset() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lutty-tokens-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -319,7 +320,7 @@ struct TextTokensTests {
         #expect(Self.maxChannelDiff(exported, safetyRender, in: bounds, engine: engine) <= 0.002)
     }
 
-    @Test func oneDateOverlayProducesThreeDistinctRendersAcrossThreeStills() async throws {
+    @Test(.fastTest) func oneDateOverlayProducesThreeDistinctRendersAcrossThreeStills() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lutty-tokens-three-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -355,6 +356,158 @@ struct TextTokensTests {
         #expect(renders[0] != renders[1])
         #expect(renders[1] != renders[2])
         #expect(renders[0] != renders[2])
+    }
+
+    @Test(.fastTest) func validatesUTS35DatePatternsAndQuotedLiterals() throws {
+        // 2026-07-14 01:15:00 +09:00
+        let date = try #require(ISO8601DateFormatter().date(from: "2026-07-13T16:15:00Z"))
+        let context = TextTokenContext(
+            captureDate: date,
+            captureUTCOffsetSeconds: 9 * 3600,
+            fallbackTimeZoneSeconds: 0
+        )
+
+        let invalid = [
+            "{date:yyyy'}",
+            "{date:foo}",
+            "{date:invalid}",
+            "{date:   }",
+            "{date:---}",
+            "{date:'hello'}",
+            "{time:foo}",
+            "{time:''}",
+        ]
+        for token in invalid {
+            let res = TextTokens.resolve(token, in: context)
+            #expect(res.text.isEmpty, "Expected empty output for \(token), got \(res.text)")
+            #expect(res.issues == [.unknown(token)], "Expected .unknown for \(token), got \(res.issues)")
+        }
+
+        // Valid quoted literals with field symbols and escaped apostrophes.
+        let quoted = TextTokens.resolve("{date:yyyy 'at' HH:mm}", in: context)
+        #expect(!quoted.hasIssues)
+        #expect(quoted.text == "2026 at 01:15")
+
+        let escapedQuote = TextTokens.resolve("{date:yyyy''MM}", in: context)
+        #expect(!escapedQuote.hasIssues)
+        #expect(escapedQuote.text == "2026'07")
+
+        let innerEscapedQuote = TextTokens.resolve("{time:HH 'o''clock'}", in: context)
+        #expect(!innerEscapedQuote.hasIssues)
+        #expect(innerEscapedQuote.text == "01 o'clock")
+    }
+
+    @Test(.fastTest) func initializerFallbackTimeZoneAndWhitespaceStemNormalization() throws {
+        let winter = try #require(ISO8601DateFormatter().date(from: "2026-01-15T12:00:00Z"))
+        let summer = try #require(ISO8601DateFormatter().date(from: "2026-07-15T12:00:00Z"))
+
+        let winterContext = TextTokenContext(captureDate: winter)
+        let summerContext = TextTokenContext(captureDate: summer)
+        let undatedContext = TextTokenContext()
+
+        #expect(winterContext.fallbackTimeZoneSeconds == TimeZone.current.secondsFromGMT(for: winter))
+        #expect(summerContext.fallbackTimeZoneSeconds == TimeZone.current.secondsFromGMT(for: summer))
+        #expect(undatedContext.fallbackTimeZoneSeconds == TimeZone.current.secondsFromGMT())
+
+        let explicitOffset = TextTokenContext(captureDate: summer, fallbackTimeZoneSeconds: -7 * 3600)
+        #expect(explicitOffset.fallbackTimeZoneSeconds == -7 * 3600)
+
+        let whitespaceStem = TextTokenContext(source: URL(fileURLWithPath: "/tmp/   .jpg"), metadata: nil)
+        #expect(whitespaceStem.fileName == nil)
+        let paddedStem = TextTokenContext(source: URL(fileURLWithPath: "/tmp/  frame_01  .jpg"), metadata: nil)
+        #expect(paddedStem.fileName == "frame_01")
+    }
+
+    @Test(.tags(.media), .mediaTest) func frameCaptureResolvesTokensOnActiveAndRetainedGapFrames() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-tokens-video-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let clip = dir.appending(path: "clip.mov")
+        let width = 64
+        let height = 36
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        try await writeTestVideo(
+            to: clip,
+            width: width,
+            height: height,
+            frameRate: .rate30,
+            frameCount: 30,
+            colorForFrame: { _ in (24, 32, 48) }
+        )
+
+        let sourceDuration = CMTime(value: 30, timescale: 30)
+        let date = try #require(ISO8601DateFormatter().date(from: "2026-07-13T16:15:00Z"))
+        var overlay = TextOverlay(kind: .text)
+        overlay.content = "{date} {place}"
+        overlay.fontName = "Menlo-Regular"
+        overlay.fontScale = 0.22
+        overlay.position = CGPoint(x: 0.5, y: 0.5)
+        overlay.opacity = 1
+
+        var tokenGrade = Grade()
+        tokenGrade.timeline.rippleDelete = false
+        let midIDRaw = tokenGrade.splitTimeline(at: CMTime(value: 9, timescale: 30), sourceDuration: sourceDuration)
+        let midID = try #require(midIDRaw)
+        let tailIDRaw = tokenGrade.splitTimeline(at: CMTime(value: 18, timescale: 30), sourceDuration: sourceDuration)
+        _ = try #require(tailIDRaw)
+        let deletedMid = tokenGrade.deleteTimelineSegment(id: midID, sourceDuration: sourceDuration.seconds)
+        #expect(deletedMid)
+        tokenGrade.textOverlays = [overlay]
+        tokenGrade.textTokenContext = TextTokenContext(
+            fileName: "clip",
+            captureDate: date,
+            captureUTCOffsetSeconds: 9 * 3600,
+            fallbackTimeZoneSeconds: 0,
+            savedPlaceName: "Tokyo"
+        )
+
+        var literalGrade = tokenGrade
+        var literalOverlay = overlay
+        literalOverlay.content = "2026-07-14 Tokyo"
+        literalGrade.textOverlays = [literalOverlay]
+        literalGrade.textTokenContext = nil
+
+        var noTextGrade = tokenGrade
+        noTextGrade.textOverlays = []
+
+        let engine = GradeEngine()
+        let activeTime = CMTime(value: 3, timescale: 30)
+        let gapTime = CMTime(value: 14, timescale: 30)
+
+        let activeRaw = try await engine.editedVideoFrameWithOwner(from: clip, at: activeTime, with: tokenGrade)
+        let gapRaw = try await engine.editedVideoFrameWithOwner(from: clip, at: gapTime, with: tokenGrade)
+        #expect(!activeRaw.isGap)
+        #expect(gapRaw.isGap)
+
+        let activeToken = try await engine.captureVideoFrame(from: clip, at: activeTime, with: tokenGrade)
+        let activeLiteral = try await engine.captureVideoFrame(from: clip, at: activeTime, with: literalGrade)
+        let activePlain = try await engine.captureVideoFrame(from: clip, at: activeTime, with: noTextGrade)
+        #expect(Self.maxChannelDiff(activeToken.image, activeLiteral.image, in: bounds, engine: engine) <= 0.002)
+        #expect(Self.maxChannelDiff(activeToken.image, activePlain.image, in: bounds, engine: engine) > 0.1)
+
+        let gapToken = try await engine.captureVideoFrame(from: clip, at: gapTime, with: tokenGrade)
+        let gapLiteral = try await engine.captureVideoFrame(from: clip, at: gapTime, with: literalGrade)
+        let gapPlain = try await engine.captureVideoFrame(from: clip, at: gapTime, with: noTextGrade)
+        #expect(Self.maxChannelDiff(gapToken.image, gapLiteral.image, in: bounds, engine: engine) <= 0.002)
+        #expect(Self.maxChannelDiff(gapToken.image, gapPlain.image, in: bounds, engine: engine) > 0.1)
+
+        // Retained gap frame also populates textTokenContext via safety net when nil.
+        var unprimedGapGrade = tokenGrade
+        var nameOverlay = overlay
+        nameOverlay.content = "{name}"
+        unprimedGapGrade.textOverlays = [nameOverlay]
+        unprimedGapGrade.textTokenContext = nil
+
+        var literalNameGapGrade = unprimedGapGrade
+        var literalNameOverlay = overlay
+        literalNameOverlay.content = "clip"
+        literalNameGapGrade.textOverlays = [literalNameOverlay]
+
+        let gapSafety = try await engine.captureVideoFrame(from: clip, at: gapTime, with: unprimedGapGrade)
+        let gapSafetyLiteral = try await engine.captureVideoFrame(from: clip, at: gapTime, with: literalNameGapGrade)
+        #expect(Self.maxChannelDiff(gapSafety.image, gapSafetyLiteral.image, in: bounds, engine: engine) <= 0.002)
     }
 
     // MARK: - Helpers

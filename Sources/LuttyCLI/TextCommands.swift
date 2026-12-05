@@ -110,8 +110,52 @@ enum TextCommands {
         }
     }
 
-    static func tokenIndex(for file: String, in state: WorkspaceState, fallbackOrder: [String]? = nil) -> Int? {
-        if let index = state.filtered().firstIndex(of: file) { return index + 1 }
+    static func filteredOrder(
+        in state: WorkspaceState,
+        preloadedCatalog: [URL: MediaMetadata] = [:],
+        readOnly: Bool = false
+    ) async -> [String] {
+        guard !state.filter.search.isEmpty, !state.savedPlaceNames.isEmpty else {
+            return state.filtered()
+        }
+        let searchQuery = state.filter.search
+        var filter = state.filter
+        filter.search = ""
+        let candidates = state.filtered(using: filter)
+        let savedNames = state.savedPlaceNames
+        var catalog = preloadedCatalog
+        let missing = candidates
+            .map { URL(fileURLWithPath: $0) }
+            .filter { catalog[$0] == nil }
+        if !missing.isEmpty {
+            if let loaded = try? await MediaMetadataReader.readCatalog(missing, cache: readOnly ? nil : .shared) {
+                for (url, metadata) in loaded {
+                    catalog[url] = metadata
+                }
+            } else {
+                for url in missing {
+                    if let metadata = try? await MediaMetadataReader.read(url) {
+                        catalog[url] = metadata
+                    }
+                }
+            }
+        }
+        return candidates.filter { path in
+            let url = URL(fileURLWithPath: path)
+            if url.lastPathComponent.localizedCaseInsensitiveContains(searchQuery) { return true }
+            return MediaPlaces.Coordinate(catalog[url])
+                .flatMap { savedNames.nearestName(for: $0) }?
+                .localizedCaseInsensitiveContains(searchQuery) == true
+        }
+    }
+
+    static func tokenIndex(
+        for file: String,
+        in state: WorkspaceState,
+        filtered: [String]? = nil,
+        fallbackOrder: [String]? = nil
+    ) -> Int? {
+        if let index = (filtered ?? state.filtered()).firstIndex(of: file) { return index + 1 }
         if let index = state.files.firstIndex(of: file) { return index + 1 }
         if let index = fallbackOrder?.firstIndex(of: file) { return index + 1 }
         return nil
@@ -126,18 +170,22 @@ enum TextCommands {
     ) async -> TextTokenContext? {
         guard overlays.contains(where: { TextTokens.containsTokens($0.content) }) else { return nil }
         let url = URL(fileURLWithPath: file)
+        var catalog: [URL: MediaMetadata] = [:]
         let metadata: MediaMetadata?
-        if let catalog = try? await MediaMetadataReader.readCatalog([url], cache: readOnly ? nil : .shared),
-           let entry = catalog[url] {
+        if let loaded = try? await MediaMetadataReader.readCatalog([url], cache: readOnly ? nil : .shared),
+           let entry = loaded[url] {
             metadata = entry
+            catalog[url] = entry
         } else {
             metadata = try? await MediaMetadataReader.read(url)
+            if let metadata { catalog[url] = metadata }
         }
+        let filtered = await filteredOrder(in: state, preloadedCatalog: catalog, readOnly: readOnly)
         return TextTokenContext(
             source: url,
             metadata: metadata,
             savedPlaces: state.savedPlaceNames,
-            index: tokenIndex(for: file, in: state, fallbackOrder: fallbackOrder)
+            index: tokenIndex(for: file, in: state, filtered: filtered, fallbackOrder: fallbackOrder)
         )
     }
 
@@ -161,10 +209,11 @@ enum TextCommands {
                 }
             }
         }
-        let filteredMap = Dictionary(uniqueKeysWithValues: state.filtered().enumerated().map { ($0.element, $0.offset + 1) })
-        let allMap = Dictionary(uniqueKeysWithValues: state.files.enumerated().map { ($0.element, $0.offset + 1) })
+        let filtered = await filteredOrder(in: state, preloadedCatalog: catalog, readOnly: readOnly)
+        let filteredMap = Dictionary(filtered.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
+        let allMap = Dictionary(state.files.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
         let fallbackMap = fallbackOrder.map {
-            Dictionary(uniqueKeysWithValues: $0.enumerated().map { ($0.element, $0.offset + 1) })
+            Dictionary($0.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
         } ?? [:]
         let savedPlaces = state.savedPlaceNames
         var contexts: [String: TextTokenContext] = [:]

@@ -3882,6 +3882,7 @@ def text_tokens(cli, root):
     folder.mkdir()
     tokyo = folder / "01-tokyo.jpg"
     plain = folder / "02-plain.jpg"
+    harbor = folder / "03-harbor.jpg"
     write_jpeg_with_exif(
         tokyo, width=160, height=90,
         date_original="2026:07:14 01:15:00", offset_original="+09:00",
@@ -3891,15 +3892,25 @@ def text_tokens(cli, root):
         plain, width=160, height=90,
         date_original="2026:08:20 09:30:00", offset_original="+00:00",
     )
+    write_jpeg_with_exif(
+        harbor, width=160, height=90,
+        date_original="2026:09:05 14:45:00", offset_original="+09:00",
+        latitude=35.0116, longitude=135.7681,
+    )
 
     cli.call("workspace", "init")
     cli.call("media", "open", folder)
 
     fixture_path = root / "places-fixture.json"
-    fixture_path.write_text(json.dumps({"35.676,139.650": {"locality": "Tokyo"}}))
+    fixture_path.write_text(json.dumps({
+        "35.676,139.650": {"locality": "Tokyo"},
+        "35.012,135.768": {"locality": "Kyoto"},
+    }))
     env_overrides = {"LUTTY_PLACES_RESOLVER_FIXTURE": str(fixture_path)}
     places = cli.call("media", "places", "--resolve", env_overrides=env_overrides)
-    assert places["savedCount"] == 1 and places["places"][0]["savedName"] == "Tokyo", places
+    assert places["savedCount"] == 2, places
+    saved_names = {entry["savedName"] for entry in places["places"]}
+    assert saved_names == {"Tokyo", "Kyoto"}, places
 
     # Add token overlay to first still (with saved place and +09:00 capture offset).
     template = "{date} {place} {index}"
@@ -3938,11 +3949,21 @@ def text_tokens(cli, root):
     max_diff = max(abs(a - b) for a, b in zip(viewer_pixels, export_pixels))
     assert max_diff <= 2, f"viewer and export differ by {max_diff}/255"
 
+    # `look thumbnails` resolves {place} and {index} identically to `view render`.
+    thumbs_dir = root / "thumbs-tokens"
+    thumbs = cli.call("look", "thumbnails", thumbs_dir, "--long-edge", 160)
+    natural_thumb = next(item for item in thumbs["items"] if item["look"] == "natural")
+    thumb_pixels = decode_rgba_pixels(Path(natural_thumb["output"]), 160, 90)
+    thumb_diff = max(abs(a - b) for a, b in zip(viewer_pixels, thumb_pixels))
+    assert thumb_diff <= 2, f"look thumbnails and viewer differ by {thumb_diff}/255"
+
     # Verify the rendered pixels match a literal "2026-07-14 Tokyo 1" overlay byte-for-byte.
     cli.call("text", "set", overlay_id, json.dumps({"content": "2026-07-14 Tokyo 1"}))
     literal_png = root / "viewer-literal.png"
     cli.call("view", "render", literal_png, "--width", 160, "--height", 90)
     assert digest(viewer_png) == digest(literal_png)
+    # Restore token template on tokyo for subsequent batch and retry checks.
+    cli.call("text", "set", overlay_id, json.dumps({"content": template}))
 
     # Second still has no GPS/saved place: {place} and unknown token resolve empty and report issues.
     cli.call("media", "select", plain)
@@ -3957,6 +3978,96 @@ def text_tokens(cli, root):
         {"kind": "empty", "token": "place", "raw": "{place}"},
         {"kind": "unknown", "raw": "{bogus}"},
     ], res2
+
+    # `media filter --search <savedPlace>` updates `{index}` consistently across media list, text list,
+    # view render, look thumbnails, and export even when the filename does not contain the place name.
+    cli.call("media", "select", harbor)
+    added3 = cli.call("text", "add", "--content", "{place} #{index}")
+    id3 = added3["overlay"]["id"]
+    assert cli.call("text", "list")["resolved"] == [{"id": id3, "text": "Kyoto #3", "issues": []}]
+
+    cli.call("media", "filter", "--search", "Kyoto")
+    filtered_list = cli.call("media", "list")
+    assert [item["name"] for item in filtered_list["items"]] == ["03-harbor.jpg"], filtered_list
+    filtered_text = cli.call("text", "list")
+    assert filtered_text["resolved"] == [{"id": id3, "text": "Kyoto #1", "issues": []}], filtered_text
+
+    filtered_view = root / "viewer-kyoto-filtered.png"
+    cli.call("view", "render", filtered_view, "--width", 160, "--height", 90)
+    filtered_export_dir = root / "export-kyoto-filtered"
+    filtered_export = cli.call(
+        "export", "run", filtered_export_dir, "--preset", "custom",
+        "--settings", json.dumps({"format": "png"}),
+    )
+    fjob = filtered_export["jobs"][0]
+    assert fjob["status"] == "done", fjob
+    assert fjob["recipe"]["tokenContext"]["savedPlaceName"] == "Kyoto", fjob
+    assert fjob["recipe"]["tokenContext"]["index"] == 1, fjob
+    filtered_view_px = decode_rgba_pixels(filtered_view, 160, 90)
+    filtered_exp_px = decode_rgba_pixels(Path(fjob["output"]), 160, 90)
+    assert max(abs(a - b) for a, b in zip(filtered_view_px, filtered_exp_px)) <= 2
+
+    filtered_thumbs_dir = root / "thumbs-kyoto-filtered"
+    filtered_thumbs = cli.call("look", "thumbnails", filtered_thumbs_dir, "--long-edge", 160)
+    filtered_nat = next(item for item in filtered_thumbs["items"] if item["look"] == "natural")
+    filtered_thumb_px = decode_rgba_pixels(Path(filtered_nat["output"]), 160, 90)
+    assert max(abs(a - b) for a, b in zip(filtered_view_px, filtered_thumb_px)) <= 2
+
+    cli.call("text", "set", id3, json.dumps({"content": "Kyoto #1"}))
+    filtered_literal = root / "viewer-kyoto-literal.png"
+    cli.call("view", "render", filtered_literal, "--width", 160, "--height", 90)
+    assert digest(filtered_view) == digest(filtered_literal)
+    cli.call("media", "filter", "--search", "")
+
+    # `export batch` with a `{date}` recipe renders distinct dates across items while preserving raw templates.
+    cli.call("text", "set", id3, json.dumps({"content": "{date}"}))
+    date_recipe = root / "date-token-recipe.json"
+    cli.call("recipe", "save", "Date Token", date_recipe, "--groups", "text")
+    cli.call("media", "select", tokyo, plain, harbor)
+    batch_dir = root / "export-batch-tokens"
+    batched = cli.call(
+        "export", "batch", batch_dir, "--scope", "selection",
+        "--preset", "custom", "--settings", json.dumps({"format": "png"}),
+        "--recipe-file", date_recipe,
+    )
+    assert batched["failures"] == 0 and len(batched["jobs"]) == 3, batched
+    batch_digests = set()
+    for bjob in batched["jobs"]:
+        assert bjob["status"] == "done", bjob
+        overlays = bjob["recipe"]["decision"]["textOverlays"]
+        assert len(overlays) == 1 and overlays[0]["content"] == "{date}", bjob
+        batch_digests.add(digest(Path(bjob["output"])))
+    assert len(batch_digests) == 3, "Expected distinct rendered dates across all three stills"
+
+    # `export retry` preserves the frozen tokenContext after saved place names and filters change.
+    cli.call("media", "select", tokyo)
+    retry_dir = root / "export-retry-tokens"
+    retry_dir.mkdir()
+    os.chmod(retry_dir, 0o500)
+    try:
+        failed_run = cli.call(
+            "export", "run", retry_dir, "--preset", "custom",
+            "--settings", json.dumps({"format": "png"}),
+        )
+    finally:
+        os.chmod(retry_dir, 0o755)
+    failed_job = failed_run["jobs"][0]
+    assert failed_job["status"] == "failed", failed_job
+    assert failed_job["recipe"]["tokenContext"]["savedPlaceName"] == "Tokyo", failed_job
+    assert failed_job["recipe"]["tokenContext"]["index"] == 1, failed_job
+
+    # Mutate workspace state: clear saved places and filter out tokyo before retrying.
+    cli.call("media", "places", "--clear")
+    cli.call("media", "filter", "--search", "plain")
+    retried = cli.call("export", "retry", failed_job["id"])
+    finished_retry = cli.call("export", "wait", retried["id"])
+    assert finished_retry["status"] == "done", finished_retry
+    retry_ctx = finished_retry["recipe"]["tokenContext"]
+    assert retry_ctx["savedPlaceName"] == "Tokyo", retry_ctx
+    assert retry_ctx["index"] == 1, retry_ctx
+    retry_pixels = decode_rgba_pixels(Path(finished_retry["output"]), 160, 90)
+    retry_diff = max(abs(a - b) for a, b in zip(viewer_pixels, retry_pixels))
+    assert retry_diff <= 2, f"retried export differs from original frozen render by {retry_diff}/255"
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,

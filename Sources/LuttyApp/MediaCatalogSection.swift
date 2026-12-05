@@ -435,7 +435,10 @@ extension Workspace {
             mediaCatalog.onFinish = { [weak self] in self?.resolvePlaceNamesIfNeeded() }
         }
         // Reopening a folder also retries place-name lookups that failed or ran offline this session.
-        if retryFailed { placeNames.resetSessionAttempts() }
+        if retryFailed {
+            placeNames.resetSessionAttempts()
+            clearFailedTextTokenMetadata()
+        }
         var seen = Set<URL>()
         let files = (media + examples).filter { seen.insert($0).inserted }
         mediaCatalog.refresh(files, needed: mediaCatalogNeeded, retryFailed: retryFailed)
@@ -444,6 +447,9 @@ extension Workspace {
     private func mediaCatalogChanged() {
         invalidateMediaLists()
         objectWillChange.send()
+        if grade.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+            requestViewerRedraw()
+        }
     }
 
     /// Asks for names of the places in the loaded capture info, when lookups are on and a catalog-backed view
