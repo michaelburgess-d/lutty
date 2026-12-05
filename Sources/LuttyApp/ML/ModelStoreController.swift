@@ -19,6 +19,8 @@ struct ModelDownloadActivity: Equatable {
     var totalBytes: Int64
     /// Nil until the rate settles, a few seconds into the download.
     var secondsLeft: Double?
+    /// Queued behind a download that is running, rather than about to start.
+    var behindAnother = false
 
     var fraction: Double {
         guard totalBytes > 0 else { return 0 }
@@ -28,7 +30,7 @@ struct ModelDownloadActivity: Equatable {
     /// The caption under the progress bar, such as "Downloading 42 / 94 MB · 11 s left".
     var caption: String {
         switch phase {
-        case .queued: "Queued · Starts after the current download"
+        case .queued: behindAnother ? "Queued · Starts after the current download" : "Queued"
         case .preparing: "Preparing download…"
         case .downloading:
             "Downloading " + ModelFormat.progress(bytesDownloaded, of: totalBytes)
@@ -75,6 +77,11 @@ struct ModelRowState: Equatable {
     var installedBytes: Int64 = 0
     var activity: ModelDownloadActivity?
     var failure: ModelDownloadFailure?
+    /// Why Verify Installed rejected the installed copy. Kept across refreshes, since `ModelStore.status` checks
+    /// only the layout; a reinstall or Remove clears it. The model then shows Repair.
+    var verificationFailure: String?
+    /// The last Remove's error, shown in Settings until the next Remove or download.
+    var removeError: String?
 
     var partialBytes: Int64 {
         if case .partial(let bytes) = status { return bytes }
@@ -184,6 +191,11 @@ final class ModelStoreController: ObservableObject {
     @Published private(set) var isOffline = ModelStore.defaultIsOffline()
     @Published private(set) var totalInstalledBytes: Int64 = 0
     @Published private(set) var totalPartialBytes: Int64 = 0
+    /// Interrupted installs and removals awaiting cleanup.
+    @Published private(set) var totalStagingBytes: Int64 = 0
+    @Published private(set) var verifying = false
+    /// Verify Installed's result line, nil until it runs.
+    @Published private(set) var verificationSummary: String?
     /// Free space on the models volume, nil until measured.
     @Published private(set) var availableVolumeBytes: Int64?
     @Published private(set) var refreshing = false
@@ -203,6 +215,10 @@ final class ModelStoreController: ObservableObject {
     private var bulkQueue: [String] = []
     private var bulkWorker: Task<Void, Never>?
     private var refreshed = false
+    /// The refresh in flight, so concurrent callers share one snapshot.
+    private var refreshTask: (id: UUID, task: Task<Void, Never>)?
+    /// Bumped on every row change, per model, so a snapshot taken before a change never overwrites it.
+    private var rowEpochs: [String: Int] = [:]
     private var builtInChecked = false
     private var pathMonitor: NWPathMonitor?
 
@@ -210,7 +226,7 @@ final class ModelStoreController: ObservableObject {
         let jobID: UUID
         let token = UUID()
         var task: Task<Void, Never>?
-        var completions: [@MainActor () -> Void] = []
+        var completions: [(token: UUID, run: @MainActor () -> Void)] = []
         var rateStart: (date: Date, bytes: Int64)?
     }
 
@@ -231,6 +247,7 @@ final class ModelStoreController: ObservableObject {
         guard model.downloadPackage != nil else {
             return row.available ? .ready : .unavailable(Self.unavailableReason(model))
         }
+        if let reason = row.verificationFailure { return .needsRepair(reason) }
         if case .installed = row.status { return .ready }
         if let reason = row.unsupportedReason { return .unsupported(reason) }
         switch row.failure {
@@ -256,7 +273,7 @@ final class ModelStoreController: ObservableObject {
         models.filter { model in
             guard model.downloadPackage != nil, let row = rows[model.id], row.unsupportedReason == nil,
                   active[model.id] == nil else { return false }
-            if case .installed = row.status { return false }
+            if case .installed = row.status, row.verificationFailure == nil { return false }
             return true
         }
     }
@@ -276,17 +293,39 @@ final class ModelStoreController: ObservableObject {
         await refresh()
     }
 
-    /// Reads every model's status, disk usage and free space from the store, off the main actor.
+    /// Reads every model's status, disk usage and free space from the store, off the main actor. A refresh in
+    /// flight is joined rather than repeated.
     func refresh() async {
+        if let running = refreshTask {
+            await running.task.value
+            return
+        }
+        let id = UUID()
+        let task = Task { await performRefresh() }
+        refreshTask = (id, task)
+        await task.value
+        if refreshTask?.id == id { refreshTask = nil }
+    }
+
+    private func performRefresh() async {
         startMonitoringPath()
         refreshing = true
         defer { refreshing = false }
         let checkBuiltIn = !builtInChecked
+        let epochs = rowEpochs
         let snapshot = await Self.snapshot(store: store, models: models, checkBuiltIn: checkBuiltIn)
         refreshed = true
         builtInChecked = true
         var updated = rows
+        var changedSince = false
         for (id, entry) in snapshot.entries {
+            // A row that changed while the snapshot was read, such as a download that just installed, keeps its
+            // newer state; only the built-in check, which nothing else writes, still applies.
+            if rowEpochs[id, default: 0] != epochs[id, default: 0] {
+                changedSince = true
+                if let available = entry.available { updated[id, default: ModelRowState()].available = available }
+                continue
+            }
             var row = updated[id] ?? ModelRowState()
             if let status = entry.status { row.status = status }
             if let available = entry.available { row.available = available }
@@ -296,8 +335,11 @@ final class ModelStoreController: ObservableObject {
             updated[id] = row
         }
         if updated != rows { rows = updated }
+        // Totals from an outdated snapshot wait for the per-model refresh that follows the change.
+        guard !changedSince else { return }
         totalInstalledBytes = snapshot.installedBytes
         totalPartialBytes = snapshot.partialBytes
+        totalStagingBytes = snapshot.stagingBytes
         availableVolumeBytes = snapshot.freeBytes
     }
 
@@ -312,6 +354,7 @@ final class ModelStoreController: ObservableObject {
         var entries: [String: Entry] = [:]
         var installedBytes: Int64 = 0
         var partialBytes: Int64 = 0
+        var stagingBytes: Int64 = 0
         var freeBytes: Int64?
     }
 
@@ -337,6 +380,7 @@ final class ModelStoreController: ObservableObject {
         let usage = await store.diskUsage()
         snapshot.installedBytes = usage.totalInstalledBytes
         snapshot.partialBytes = usage.totalPartialBytes
+        snapshot.stagingBytes = usage.totalStagingBytes
         snapshot.freeBytes = try? ModelStore.defaultAvailableDiskSpace(at: store.rootDirectory)
         return snapshot
     }
@@ -344,16 +388,20 @@ final class ModelStoreController: ObservableObject {
     private func refresh(_ id: String) async {
         guard let model = descriptor(id), model.downloadPackage != nil else { return }
         let store = self.store
+        let epoch = rowEpochs[id, default: 0]
         let status = await store.status(for: id)
         let bytes = await store.installedBytes(for: id)
         let usage = await store.diskUsage()
-        update(id) {
-            $0.status = status
-            $0.installedBytes = bytes
-            if case .installed = status { $0.failure = nil }
+        if rowEpochs[id, default: 0] == epoch {
+            update(id) {
+                $0.status = status
+                $0.installedBytes = bytes
+                if case .installed = status { $0.failure = nil }
+            }
         }
         totalInstalledBytes = usage.totalInstalledBytes
         totalPartialBytes = usage.totalPartialBytes
+        totalStagingBytes = usage.totalStagingBytes
         availableVolumeBytes = try? ModelStore.defaultAvailableDiskSpace(at: store.rootDirectory)
     }
 
@@ -378,39 +426,78 @@ final class ModelStoreController: ObservableObject {
 
     // MARK: Downloads
 
-    /// Downloads and installs a model, or joins its download in progress. `completion` runs on the main actor once
-    /// the model is installed, so a feature can run the action that asked for it; it never runs after a failure or
-    /// a cancel. A model that is already ready runs `completion` at once.
-    func download(_ id: String, completion: (@MainActor () -> Void)? = nil) {
-        guard let model = descriptor(id), model.downloadPackage != nil else {
+    /// Downloads and installs a model, or joins its download in progress.
+    ///
+    /// `completion` runs on the main actor once the model installs, so a feature can run the action that asked for
+    /// it. It never runs after a failure or a cancel, nor when a cancel arrives after the install committed. The
+    /// returned token lets the caller withdraw it with `cancelCompletion(_:)`, as the inline prompt does when it
+    /// leaves the screen. The feature action must still re-check its target (the selected asset, tab or layer),
+    /// since the person may have moved on while the model downloaded. A ready model runs `completion` at once and
+    /// returns nil.
+    ///
+    /// Offline, unsupported and low-disk checks run first, so a download that cannot start shows its state in the
+    /// row without adding a failed Jobs entry.
+    @discardableResult
+    func download(_ id: String, completion: (@MainActor () -> Void)? = nil) -> UUID? {
+        guard let model = descriptor(id), let package = model.downloadPackage else {
             if isReady(id) { completion?() }
-            return
+            return nil
         }
+        let token = UUID()
         if var download = active[id] {
-            if let completion { download.completions.append(completion) }
+            if let completion { download.completions.append((token, completion)) }
             active[id] = download
             // Downloading a model Download All queued starts it now.
             if download.task == nil {
                 bulkQueue.removeAll { $0 == id }
                 begin(id)
             }
-            return
+            return completion == nil ? nil : token
         }
-        if case .installed = rows[id]?.status {
+        if isReady(id) {
             completion?()
-            return
+            return nil
+        }
+        if let failure = preflightFailure(id, package: package) {
+            update(id) {
+                $0.failure = failure
+                $0.removeError = nil
+            }
+            return nil
         }
         let jobID = jobs.start(model.displayName, kind: .modelDownload, detail: "Preparing download…") { [weak self] in
             self?.jobCancelled(id)
         }
-        active[id] = ActiveDownload(jobID: jobID, completions: completion.map { [$0] } ?? [])
+        active[id] = ActiveDownload(jobID: jobID, completions: completion.map { [(token, $0)] } ?? [])
         begin(id)
+        return completion == nil ? nil : token
+    }
+
+    /// Withdraws a completion passed to `download` or `retry`. The download itself carries on.
+    func cancelCompletion(_ token: UUID) {
+        for (id, var download) in active where download.completions.contains(where: { $0.token == token }) {
+            download.completions.removeAll { $0.token == token }
+            active[id] = download
+        }
+    }
+
+    /// Why a download cannot start now, checked before it gets a Jobs row. The store repeats these checks.
+    private func preflightFailure(_ id: String, package: ModelDescriptor.DownloadPackage) -> ModelDownloadFailure? {
+        if let reason = rows[id]?.unsupportedReason { return .unsupported(reason) }
+        if isOffline { return .offline }
+        if let free = try? ModelStore.defaultAvailableDiskSpace(at: store.rootDirectory) {
+            availableVolumeBytes = free
+            let required = ModelStore.requiredDiskSpace(for: package.downloadBytes)
+            if free < required { return .lowDisk(required: required, available: free) }
+        }
+        return nil
     }
 
     /// Clears the last failure and downloads again; partial bytes resume.
-    func retry(_ id: String, completion: (@MainActor () -> Void)? = nil) {
+    @discardableResult
+    func retry(_ id: String, completion: (@MainActor () -> Void)? = nil) -> UUID? {
         update(id) { $0.failure = nil }
-        download(id, completion: completion)
+        return download(id, completion: completion)
     }
 
     /// Clears a failure without downloading, as an inline prompt's Cancel does.
@@ -423,7 +510,8 @@ final class ModelStoreController: ObservableObject {
         let ids = downloadAllCandidates.map(\.id)
         guard !ids.isEmpty else { return }
         var queued: [BackgroundJob] = []
-        for id in ids {
+        let running = active.values.contains { $0.task != nil }
+        for (index, id) in ids.enumerated() {
             guard let model = descriptor(id) else { continue }
             let job = BackgroundJob(title: model.displayName, kind: .modelDownload, state: .queued,
                                     detail: "Waiting for the current download")
@@ -431,7 +519,8 @@ final class ModelStoreController: ObservableObject {
             active[id] = ActiveDownload(jobID: job.id)
             update(id) {
                 $0.failure = nil
-                $0.activity = ModelDownloadActivity(phase: .queued, totalBytes: model.sizeBytes ?? 0)
+                $0.activity = ModelDownloadActivity(phase: .queued, totalBytes: model.sizeBytes ?? 0,
+                                                    behindAnother: running || index > 0)
             }
         }
         jobs.queue(queued) { [weak self] jobID in
@@ -521,7 +610,9 @@ final class ModelStoreController: ObservableObject {
             let result = try await store.install(id, progress: { continuation.yield($0) })
             continuation.finish()
             pump.cancel()
-            finishInstalled(id, token: token, bytes: result.installedBytes)
+            // A cancel that arrived after the install committed leaves the model installed, but the action that
+            // asked for it no longer runs.
+            finishInstalled(id, token: token, bytes: result.installedBytes, runCompletions: !Task.isCancelled)
         } catch {
             continuation.finish()
             pump.cancel()
@@ -567,17 +658,22 @@ final class ModelStoreController: ObservableObject {
                             detail: activity.caption)
     }
 
-    private func finishInstalled(_ id: String, token: UUID, bytes: Int64) {
+    private func finishInstalled(_ id: String, token: UUID, bytes: Int64, runCompletions: Bool) {
         guard let download = active[id], download.token == token else { return }
         active[id] = nil
-        jobs.finish(download.jobID, detail: "Installed · \(ModelFormat.bytes(bytes))")
+        jobs.finish(download.jobID, detail: "Installed · \(ModelFormat.bytes(bytes))"
+                    + (runCompletions ? "" : " · Finished before the cancel arrived"))
         update(id) {
             $0.activity = nil
             $0.failure = nil
+            $0.verificationFailure = nil
+            $0.removeError = nil
             $0.status = .installed(version: descriptor(id)?.version ?? "")
             $0.installedBytes = bytes
         }
-        for completion in download.completions { completion() }
+        if runCompletions {
+            for completion in download.completions { completion.run() }
+        }
         Task { await refresh(id) }
     }
 
@@ -651,13 +747,53 @@ final class ModelStoreController: ObservableObject {
     /// Removes an installed model and any partial download. Edits already made with it stay intact.
     func remove(_ id: String) async {
         guard active[id] == nil else { return }
+        update(id) { $0.removeError = nil }
         do {
             _ = try await store.remove(id)
-            update(id) { $0.failure = nil }
+            update(id) {
+                $0.failure = nil
+                $0.verificationFailure = nil
+            }
         } catch {
-            update(id) { $0.failure = .failed(error.localizedDescription) }
+            // The model may still be installed and usable, so the error shows beside its status, not as a state.
+            update(id) { $0.removeError = "Couldn’t remove: \(error.localizedDescription)" }
         }
         await refresh(id)
+    }
+
+    // MARK: Verifying
+
+    /// Checks every installed downloadable model against its receipt and pinned digests. A model that fails shows
+    /// Repair with the reason, and `verificationSummary` gives the result line.
+    func verifyInstalled() async {
+        guard !verifying else { return }
+        verifying = true
+        defer { verifying = false }
+        let ids = models.filter { $0.downloadPackage != nil && active[$0.id] == nil }.map(\.id)
+            .filter { if case .installed = rows[$0]?.status { true } else { false } }
+        guard !ids.isEmpty else {
+            verificationSummary = "No downloaded models to verify."
+            return
+        }
+        var failed: [String] = []
+        for id in ids {
+            var reason: String?
+            do {
+                let result = try await store.verify(id)
+                if !result.valid { reason = result.reason ?? "Verification failed." }
+            } catch let error as ModelStoreError {
+                if case .verificationFailed(_, let why) = error { reason = why } else { reason = error.localizedDescription }
+            } catch {
+                reason = error.localizedDescription
+            }
+            // A download that started meanwhile replaces whatever is on disk, so its row is left alone.
+            guard active[id] == nil else { continue }
+            update(id) { $0.verificationFailure = reason }
+            if reason != nil { failed.append(descriptor(id)?.shortName ?? id) }
+        }
+        verificationSummary = failed.isEmpty
+            ? "All \(ids.count) installed model\(ids.count == 1 ? "" : "s") verified."
+            : "\(ListFormatter.localizedString(byJoining: failed)) failed verification — Repair to re-download."
     }
 
     // MARK: Navigation
@@ -676,6 +812,8 @@ final class ModelStoreController: ObservableObject {
     private func update(_ id: String, _ change: (inout ModelRowState) -> Void) {
         var row = rows[id] ?? ModelRowState()
         change(&row)
-        if rows[id] != row { rows[id] = row }
+        guard rows[id] != row else { return }
+        rows[id] = row
+        rowEpochs[id, default: 0] += 1
     }
 }

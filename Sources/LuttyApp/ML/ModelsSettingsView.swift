@@ -69,6 +69,9 @@ struct ModelsSettingsView: View {
                 if controller.totalPartialBytes > 0 {
                     value("Partial downloads", ModelFormat.bytes(controller.totalPartialBytes))
                 }
+                if controller.totalStagingBytes > 0 {
+                    value("Temporary files", ModelFormat.bytes(controller.totalStagingBytes))
+                }
                 value("Available on volume", controller.availableVolumeBytes.map(ModelFormat.bytes) ?? "—")
             }
             if controller.isOffline {
@@ -96,6 +99,25 @@ struct ModelsSettingsView: View {
                         controller.cancelAll()
                     }
                 }
+            }
+            HStack(spacing: 8) {
+                LuttyIconButton(title: controller.verifying ? "Verifying…" : "Verify Installed",
+                                systemImage: "checkmark.shield",
+                                detail: "Checks each downloaded model against its pinned SHA-256 digests. A damaged "
+                                    + "model shows Repair.", showsTitle: true) {
+                    Task { await controller.verifyInstalled() }
+                }
+                .disabled(controller.verifying || controller.models.allSatisfy {
+                    $0.downloadPackage == nil || !controller.isInstalled($0.id)
+                })
+                .accessibilityIdentifier("lutty.settings.models.verify")
+                if controller.verifying { ProgressView().controlSize(.small) }
+            }
+            if let summary = controller.verificationSummary {
+                Text(summary)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             LuttyIconButton(title: "Licences & Acknowledgements…", systemImage: "doc.text",
                             detail: "Every model’s licence, upstream source and full notice.", showsTitle: true) {
@@ -188,6 +210,12 @@ private struct ModelSettingsRow: View {
                 }
             } else {
                 status(state)
+                if let error = controller.rows[model.id]?.removeError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 actions(state)
             }
         }
@@ -378,6 +406,12 @@ struct AcknowledgementsView: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 14)
                 }
+                // A search opens every match once; each stays collapsible afterwards.
+                .onChange(of: sheet.search) { _, search in
+                    if !search.trimmingCharacters(in: .whitespaces).isEmpty {
+                        sheet.expanded.formUnion(filtered.map(\.id))
+                    }
+                }
                 .onChange(of: sheet.loaded) { _, loaded in
                     if loaded, let focus { proxy.scrollTo(focus, anchor: .top) }
                 }
@@ -409,7 +443,7 @@ struct AcknowledgementsView: View {
 
     private func entry(_ model: ModelDescriptor) -> some View {
         let isOpen = Binding {
-            sheet.expanded.contains(model.id) || !sheet.search.trimmingCharacters(in: .whitespaces).isEmpty
+            sheet.expanded.contains(model.id)
         } set: { open in
             if open { sheet.expanded.insert(model.id) } else { sheet.expanded.remove(model.id) }
         }

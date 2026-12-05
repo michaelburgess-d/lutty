@@ -67,10 +67,12 @@ struct InlineModelDownloadPrompt: View {
     @ObservedObject var controller: ModelStoreController
     /// Collapses the card: Cancel before a download starts, or after a failure.
     var dismiss: () -> Void
-    /// Runs on the main actor once the model installs, such as the feature action that asked for it.
+    /// Runs on the main actor once the model installs, such as the feature action that asked for it. It is
+    /// withdrawn if the prompt leaves the screen first, and the action must re-check its target when it runs.
     var onInstalled: (@MainActor () -> Void)?
     /// The feature's fallback when this Mac cannot run the model, shown as Use Basic Mode.
     var basicMode: (() -> Void)?
+    @StateObject private var completions = PromptCompletions()
 
     var body: some View {
         let state = controller.availability(modelID)
@@ -88,8 +90,33 @@ struct InlineModelDownloadPrompt: View {
         .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider, lineWidth: 1))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Download \(controller.descriptor(modelID)?.displayName ?? modelID)")
+        .accessibilityLabel(Self.accessibilityLabel(state, name: controller.descriptor(modelID)?.displayName ?? modelID))
         .task { await controller.refreshIfNeeded() }
+        // A feature action must not run against whatever is on screen after the person moved on.
+        .onDisappear {
+            for token in completions.tokens { controller.cancelCompletion(token) }
+            completions.tokens.removeAll()
+        }
+    }
+
+    /// Starts or retries the download, keeping the completion's token so it can be withdrawn.
+    private func start(retrying: Bool) {
+        let token = retrying ? controller.retry(modelID, completion: onInstalled)
+            : controller.download(modelID, completion: onInstalled)
+        if let token { completions.tokens.append(token) }
+    }
+
+    private static func accessibilityLabel(_ state: ModelAvailability, name: String) -> String {
+        switch state {
+        case .ready: "\(name) ready"
+        case .active: "Downloading \(name)"
+        case .failed: "\(name) download failed"
+        case .offline: "\(name) download, offline"
+        case .lowDisk: "\(name) download, not enough free space"
+        case .unsupported, .unavailable: "\(name) unavailable on this Mac"
+        case .needsRepair: "Repair \(name)"
+        case .unknown, .missing: "Download \(name)"
+        }
     }
 
     @ViewBuilder
@@ -103,7 +130,7 @@ struct InlineModelDownloadPrompt: View {
                     text: "Offline — connect to download \(model.shortName) (\(size)).") {
                 LuttyIconButton(title: "Retry", systemImage: "arrow.clockwise",
                                 detail: "Check the connection and download again.", showsTitle: true) {
-                    controller.retry(modelID, completion: onInstalled)
+                    start(retrying: true)
                 }
                 cancelButton
             }
@@ -137,7 +164,7 @@ struct InlineModelDownloadPrompt: View {
                                 detail: partial > 0 ? "Continue from \(ModelFormat.bytes(partial))."
                                     : "Download \(model.shortName) again.",
                                 prominent: true, showsTitle: true) {
-                    controller.retry(modelID, completion: onInstalled)
+                    start(retrying: true)
                 }
                 cancelButton
             }
@@ -173,7 +200,7 @@ struct InlineModelDownloadPrompt: View {
             }
             HStack(spacing: 8) {
                 Button {
-                    controller.download(modelID, completion: onInstalled)
+                    start(retrying: false)
                 } label: {
                     Text(partial > 0 ? "Resume" : repair ? "Repair" : "Download")
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
@@ -266,6 +293,11 @@ struct ModelProgressBar: View {
                 .accessibilityHidden(true)
         }
     }
+}
+
+/// The completion tokens an `InlineModelDownloadPrompt` has handed to the controller.
+@MainActor private final class PromptCompletions: ObservableObject {
+    var tokens: [UUID] = []
 }
 
 /// Whether a `ModelActionButton`'s prompt is open. Outside the generic view, so it stays non-generic.
