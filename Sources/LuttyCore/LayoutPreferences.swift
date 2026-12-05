@@ -131,11 +131,17 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public var multiPerPage: Int
     /// Placement for each preview overlay. Encoded as an object keyed by the overlay's name.
     public var overlays: [PreviewOverlay: PreviewOverlayPlacement]
+    /// Active view-only safe-zone framing guide (plan 84).
+    public var safeZoneGuide: SafeZoneGuide
+    /// Whether the Instagram Reel guide also draws the centred 3:4 profile-grid crop frame.
+    public var showReelGridCrop: Bool
 
     public init(selector: SelectorSize = .strip, gridFraction: Double = Self.defaultGridFraction,
                 lanes: Bool = true, inspector: Bool = true, arrangement: PreviewArrangement = .single,
                 multiPerPage: Int = Self.defaultMultiPerPage,
-                overlays: [PreviewOverlay: PreviewOverlayPlacement] = Self.defaultOverlays) {
+                overlays: [PreviewOverlay: PreviewOverlayPlacement] = Self.defaultOverlays,
+                safeZoneGuide: SafeZoneGuide = .off,
+                showReelGridCrop: Bool = true) {
         self.selector = selector
         self.gridFraction = gridFraction
         self.lanes = lanes
@@ -143,6 +149,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         self.arrangement = arrangement
         self.multiPerPage = multiPerPage
         self.overlays = overlays
+        self.safeZoneGuide = safeZoneGuide
+        self.showReelGridCrop = showReelGridCrop
     }
 
     /// The defaults with the selector the legacy gallery setting stands for.
@@ -180,6 +188,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case selector, gridFraction, lanes, inspector, arrangement, multiPerPage, overlays
+        case safeZoneGuide, showReelGridCrop
     }
 
     private struct NameKey: CodingKey {
@@ -219,6 +228,12 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
                 overlays[overlay] = placement
             }
         }
+        if let value = try? container.decodeIfPresent(SafeZoneGuide.self, forKey: .safeZoneGuide) {
+            safeZoneGuide = value
+        }
+        if let value = try? container.decodeIfPresent(Bool.self, forKey: .showReelGridCrop) {
+            showReelGridCrop = value
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -234,6 +249,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         for overlay in PreviewOverlay.allCases {
             try entries.encode(value.placement(for: overlay), forKey: NameKey(stringValue: overlay.rawValue))
         }
+        try container.encode(value.safeZoneGuide, forKey: .safeZoneGuide)
+        try container.encode(value.showReelGridCrop, forKey: .showReelGridCrop)
     }
 }
 
@@ -345,6 +362,18 @@ extension LayoutPreferences {
         for overlay in PreviewOverlay.allCases {
             resetOverlayPosition(overlay)
         }
+    }
+
+    public mutating func setSafeZoneGuide(_ guide: SafeZoneGuide) {
+        safeZoneGuide = guide
+    }
+
+    public mutating func setShowReelGridCrop(_ show: Bool) {
+        showReelGridCrop = show
+    }
+
+    public mutating func cycleSafeZoneGuide() {
+        safeZoneGuide = safeZoneGuide.cycled
     }
 
     public mutating func reset() {

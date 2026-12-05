@@ -86,6 +86,120 @@ extension WorkspaceOperation {
         return settings
     }
 
+    func exportPreflight() async throws -> [String: Any] {
+        let preset = try Preset.named(command["preset"])
+        let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
+        _ = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
+        let settings = try exportSettings()
+        let stringSettings = settings.mapValues { String(describing: $0) }
+        let chosenDirectory = args.first.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
+        let files = try state.scope(command["scope"] ?? "current")
+        var names = ExportNames(jobs: state.jobs)
+        let library = state.styleURLs
+
+        var items: [[String: Any]] = []
+        var skipped: [String] = []
+        var warningCount = 0
+        var infoCount = 0
+        var blockedCount = 0
+
+        for file in files {
+            let input = URL(fileURLWithPath: file)
+            let destination = chosenDirectory ?? input.deletingLastPathComponent()
+                .appending(path: "export", directoryHint: .isDirectory)
+            let formats: [String]
+            do {
+                formats = preset.id == "prototype"
+                    ? (GradeEngine.isVideo(input) ? preset.video : preset.still)
+                    : try ProductionExport.outputExtensions(source: input, preset: preset.id, settings: stringSettings)
+            } catch {
+                blockedCount += 1
+                items.append([
+                    "file": file,
+                    "output": NSNull(),
+                    "preflight": [],
+                    "warnings": [],
+                    "blocked": true,
+                    "error": error.localizedDescription,
+                ])
+                continue
+            }
+            guard !formats.isEmpty else {
+                skipped.append(file)
+                blockedCount += 1
+                let reason: String
+                if preset.id == "instagram-reel" && !GradeEngine.isVideo(input) {
+                    reason = "Instagram Reel exports video only. Choose Instagram Story or Instagram Feed for photos."
+                } else if preset.id == "instagram-portrait" && GradeEngine.isVideo(input) {
+                    reason = "Instagram Feed (3:4) exports photos only. Choose Instagram Feed (4:5) or Instagram Reel for video."
+                } else {
+                    reason = "The export preset \(preset.id) does not support this media type."
+                }
+                items.append([
+                    "file": file,
+                    "output": NSNull(),
+                    "preflight": [],
+                    "warnings": [],
+                    "blocked": true,
+                    "error": reason,
+                ])
+                continue
+            }
+            let decision = state.decision(file)
+            for ext in formats {
+                let stem = input.deletingPathExtension().lastPathComponent + "__" + preset.id
+                let output = names.allocate(destination.appending(path: "\(stem).\(ext)"))
+                if preset.id == "prototype" {
+                    items.append([
+                        "file": file,
+                        "output": output.path,
+                        "preflight": [],
+                        "warnings": [],
+                        "blocked": false,
+                    ])
+                    continue
+                }
+                do {
+                    let plan = try await ProductionExport.plan(
+                        source: input,
+                        grade: decision.grade(library: library),
+                        destination: output,
+                        preset: preset.id,
+                        aspect: aspect,
+                        settings: stringSettings
+                    )
+                    warningCount += plan.preflight.filter { $0.severity == .warning }.count
+                    infoCount += plan.preflight.filter { $0.severity == .info }.count
+                    items.append([
+                        "file": file,
+                        "output": output.path,
+                        "preflight": try json(plan.preflight),
+                        "warnings": plan.warnings,
+                        "blocked": false,
+                    ])
+                } catch {
+                    blockedCount += 1
+                    items.append([
+                        "file": file,
+                        "output": output.path,
+                        "preflight": [],
+                        "warnings": [],
+                        "blocked": true,
+                        "error": error.localizedDescription,
+                    ])
+                }
+            }
+        }
+        return [
+            "preset": try json(preset),
+            "items": items,
+            "warningCount": warningCount,
+            "infoCount": infoCount,
+            "blockedCount": blockedCount,
+            "skipped": skipped,
+        ]
+    }
+
     mutating func export() async throws -> (Any, WorkspaceState?) {
         if id == "export queue" { return (try json(state.jobs), nil) }
         let automationRun = id == "automation run"

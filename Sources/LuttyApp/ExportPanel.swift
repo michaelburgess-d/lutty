@@ -4,6 +4,8 @@ import SwiftUI
 
 enum ExportTarget: String, CaseIterable, Identifiable {
     case instagramFeed = "instagram-feed"
+    case instagramPortrait = "instagram-portrait"
+    case instagramReel = "instagram-reel"
     case instagramStory = "instagram-story"
     case youtubeHD = "youtube-1080p"
     case youtube4K = "youtube-4k"
@@ -17,8 +19,10 @@ enum ExportTarget: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .instagramFeed: "Instagram Feed"
-        case .instagramStory: "Instagram Story / Reel"
+        case .instagramFeed: "Instagram Feed (4:5)"
+        case .instagramPortrait: "Instagram Feed (3:4)"
+        case .instagramReel: "Instagram Reel"
+        case .instagramStory: "Instagram Story"
         case .youtubeHD: "YouTube 1080p"
         case .youtube4K: "YouTube 4K"
         case .whatsapp: "WhatsApp"
@@ -32,6 +36,8 @@ enum ExportTarget: String, CaseIterable, Identifiable {
     var summary: String {
         switch self {
         case .instagramFeed: "1080 × 1350"
+        case .instagramPortrait: "1080 × 1440"
+        case .instagramReel: "1080 × 1920"
         case .instagramStory: "1080 × 1920"
         case .youtubeHD: "1920 × 1080"
         case .youtube4K: "3840 × 2160"
@@ -45,8 +51,10 @@ enum ExportTarget: String, CaseIterable, Identifiable {
 
     var tileTitle: String {
         switch self {
-        case .instagramFeed: "Feed"
-        case .instagramStory: "Story / Reel"
+        case .instagramFeed: "Feed 4:5"
+        case .instagramPortrait: "Feed 3:4"
+        case .instagramReel: "Reel"
+        case .instagramStory: "Story"
         case .youtubeHD: "YouTube HD"
         case .youtube4K: "YouTube 4K"
         case .whatsapp, .whatsapp480p: "WhatsApp"
@@ -58,7 +66,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
 
     var tileSubtitle: String {
         switch self {
-        case .instagramFeed, .instagramStory: "Instagram · " + summary
+        case .instagramFeed, .instagramPortrait, .instagramReel, .instagramStory: "Instagram · " + summary
         case .whatsapp480p: "480p · 854 × 480"
         default: summary
         }
@@ -67,7 +75,9 @@ enum ExportTarget: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .instagramFeed: "camera"
-        case .instagramStory: "play.rectangle"
+        case .instagramPortrait: "rectangle.portrait"
+        case .instagramReel: "play.rectangle"
+        case .instagramStory: "rectangle.portrait.on.rectangle.portrait"
         case .youtubeHD, .youtube4K: "play.fill"
         case .whatsapp, .whatsapp480p: "phone.bubble.fill"
         case .highDefImage: "photo"
@@ -78,7 +88,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
 
     var tint: Color {
         switch self {
-        case .instagramFeed, .instagramStory: .pink
+        case .instagramFeed, .instagramPortrait, .instagramReel, .instagramStory: .pink
         case .youtubeHD, .youtube4K: .red
         case .whatsapp, .whatsapp480p: .green
         case .highDefImage: .cyan
@@ -89,8 +99,10 @@ enum ExportTarget: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .instagramFeed: "Portrait 4:5 output. Exports JPEG or H.264 video at 30 fps."
-        case .instagramStory: "Vertical 9:16 output. Exports JPEG or H.264 video at 30 fps."
+        case .instagramFeed: "Portrait 4:5 output. Exports sRGB JPEG or H.264 video at up to 30 fps."
+        case .instagramPortrait: "Native 3:4 portrait photo for Instagram's profile grid. Exports 1080 × 1440 sRGB JPEG."
+        case .instagramReel: "Vertical 9:16 video at up to 60 fps. Defaults to SDR H.264 with optional HLG HEVC 10-bit."
+        case .instagramStory: "Vertical 9:16 photo or video up to 60 seconds at 30 fps."
         case .youtubeHD: "Full HD MP4 with H.264 video and AAC audio."
         case .youtube4K: "4K UHD MP4 with H.264 video and AAC audio."
         case .whatsapp: "JPEG for photos or H.264 and AAC for video. Reduces video bitrate when the estimated file exceeds 16 MB."
@@ -169,11 +181,44 @@ struct ExportPanel: View {
                     }
                 }
                 .font(LuttyTheme.secondaryFont)
-                ForEach(plan.warnings, id: \.self) { warning in
+                let preflightMessages = Set(plan.preflight.map(\.message))
+                ForEach(plan.preflight) { notice in
+                    Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(notice.severity == .warning ? Color.orange : LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if plan.preflight.contains(where: { $0.code == "still-file-size" }),
+                   !workspace.isVideo, !workspace.instagramStillAutoFit, !workspace.deliveryBudget.enabled {
+                    LuttyIconButton(title: "Auto-fit ≤ 8 MB", systemImage: "arrow.down.right.and.arrow.up.left",
+                                    detail: "Automatically fit this JPEG under Instagram's 8 MB upload ceiling.",
+                                    showsTitle: true) {
+                        workspace.instagramStillAutoFit = true
+                    }
+                }
+                ForEach(plan.warnings.filter { !preflightMessages.contains($0) }, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            } else if let unavailableReason = workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope) {
+                Label(unavailableReason, systemImage: "exclamationmark.triangle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            if workspace.exportTarget == .instagramReel {
+                LuttyPicker("Dynamic range", selection: $workspace.instagramReelDynamicRange,
+                            choices: [.init(.sdr, "SDR · H.264"), .init(.hlg, "HLG · HEVC 10-bit")])
+                Text("SDR H.264 is the default for compatibility. Opt in to HLG (HEVC 10-bit) to preserve HDR highlights on supported displays.")
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if workspace.isInstagramStillTarget && !workspace.isVideo && !workspace.deliveryBudget.enabled {
+                Toggle("Fit under 8 MB", isOn: $workspace.instagramStillAutoFit)
+            }
+            LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
+                        choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
             if workspace.exportTarget == .highDefVideo && !workspace.deliveryBudget.enabled {
                 LuttyPicker("Codec", selection: $workspace.highDefCodec,
                             choices: [.init("prores", "ProRes 422"), .init("hevc-10bit", "HEVC 10-bit")])
@@ -356,18 +401,32 @@ struct ExportPanel: View {
     }
 
     private var deliveryActions: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let unavailableReason = workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope)
+        let exportAllowed = unavailableReason == nil
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up", prominent: true,
-                                showsTitle: true, action: { workspace.export() })
-                    .disabled(!canExport || tutorials.run?.pendingExport != nil)
-                    .tutorialTarget(.export, enabled: canExport)
+                LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up",
+                                detail: unavailableReason ?? "Export using the chosen preset and settings.",
+                                prominent: true, showsTitle: true, action: { workspace.export() })
+                    .disabled(!exportAllowed || tutorials.run?.pendingExport != nil)
+                    .tutorialTarget(.export, enabled: exportAllowed)
                 if workspace.workflow.lastExport != nil {
                     LuttyIconButton(title: "Quick Export", systemImage: "bolt",
                                     detail: "Export using your last settings.", shortcut: .quickExport,
                                     showsTitle: true, action: workspace.quickExport)
                         .disabled(workspace.selection == nil)
                 }
+            }
+            if let unavailableReason {
+                Label(unavailableReason, systemImage: "exclamationmark.triangle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let skipNotice = workspace.exportPartialSkipNotice(for: workspace.exportTarget, scope: workspace.exportScope) {
+                Label(skipNotice, systemImage: "exclamationmark.triangle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let last = workspace.workflow.lastExport {
                 Text("Quick Export · \(ExportTarget(rawValue: last.preset)?.title ?? last.preset) · \(last.destination?.path ?? "Beside source")")
@@ -376,10 +435,6 @@ struct ExportPanel: View {
                     .lineLimit(2)
             }
         }
-    }
-
-    private var canExport: Bool {
-        workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope) == nil
     }
 
     private func exportJobRow(_ job: AppExportJob) -> some View {

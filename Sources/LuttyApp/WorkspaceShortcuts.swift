@@ -326,6 +326,7 @@ extension Workspace {
             toggleQuickLookOriginal()
         case .matchToReference: openMatchPicker()
         case .toggleMatchReference: toggleMatchReferenceComparison()
+        case .toggleSafeZoneGuide: toggleSafeZoneGuide()
         }
     }
 

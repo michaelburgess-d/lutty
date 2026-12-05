@@ -143,6 +143,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case matchToReference, toggleMatchReference
     /// Plan 53 / 94: preview the selected file's unmodified original in Quick Look (`⌘Y`).
     case quickLookOriginal
+    /// Instagram safe-zone guides (plan 84): cycle through the view-only safe-zone guide overlays.
+    case toggleSafeZoneGuide
 
     public var id: Self { self }
 
@@ -172,7 +174,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .previousInGroup, .nextInGroup, .quickLookOriginal:
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
-             .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized:
+             .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized,
+             .toggleSafeZoneGuide:
             .viewer
         case .split, .freezeFrame, .detectShots, .deleteSection, .rippleDelete, .resetCuts,
              .addMoment, .previousMoment, .nextMoment, .dismissMoment, .toggleTimelineLanes:
@@ -321,6 +324,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .matchToReference: "Match to Reference"
         case .toggleMatchReference: "Toggle Match Reference View"
         case .quickLookOriginal: "Quick Look Original"
+        case .toggleSafeZoneGuide: "Cycle Safe-Zone Guide"
         }
     }
 
@@ -357,7 +361,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
-             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab:
+             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .toggleSafeZoneGuide:
             .global
         }
     }

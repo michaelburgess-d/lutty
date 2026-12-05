@@ -90,6 +90,8 @@ struct PicturePanel: View {
                 }
                 .disabled(workspace.cropEditing || workspace.selection == nil)
             }
+            LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
+                        choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
 
             HStack(spacing: 6) {
                 Text("Exposure, color and detail are Style Controls in Styles.")

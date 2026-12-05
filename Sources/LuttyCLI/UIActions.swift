@@ -112,6 +112,7 @@ enum WorkspaceInteraction {
     case setSelector(SelectorSize)
     case toggleLanes
     case toggleInspector
+    case setSafeZoneGuide(SafeZoneGuide)
     /// Reset UI: the CLI's view layout returns to the defaults, as `view layout-reset`. Sections are app-only.
     case resetUI
     case setArrangement(PreviewArrangement)
@@ -184,6 +185,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let selector: SelectorSize
     let lanes: Bool
     let inspector: Bool
+    let safeZoneGuide: String
     let previewArrangement: PreviewArrangement
     let multiPerPage: Int
     /// The Multi page shown (one-based) and the page count, when Multi shows; Single otherwise.
@@ -285,6 +287,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             shotSuggestions: source.flatMap { edits.shotSuggestions(for: $0, in: state) }, history: edits.entries,
             previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.gallery,
             selector: preferences.selector, lanes: preferences.lanes, inspector: preferences.inspector,
+            safeZoneGuide: preferences.safeZoneGuide.rawValue,
             previewArrangement: preferences.arrangement, multiPerPage: preferences.multiPerPage,
             multiPage: multi.map { $0.0.page + 1 }, multiPages: multi.map { $0.0.pageCount }, multiFiles: multi.map { $0.1 },
             cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
@@ -384,6 +387,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             state.view.updateLayout { $0.toggle(.lanes) }
         case .toggleInspector:
             state.view.updateLayout { $0.toggle(.inspector) }
+        case .setSafeZoneGuide(let guide):
+            state.view.updateLayout { $0.setSafeZoneGuide(guide) }
         case .resetUI:
             state.view.resetLayout()
         case .setArrangement(let arrangement):
@@ -659,6 +664,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.current != nil { try openMatchPicker() }
         case .toggleMatchReference:
             toggleMatchReference()
+        case .toggleSafeZoneGuide:
+            state.view.updateLayout { $0.cycleSafeZoneGuide() }
         default: break
         }
     }
@@ -1270,6 +1277,11 @@ extension AdditionalCommands {
         case "toggle-lanes": return .toggleLanes
         case "toggle-inspector": return .toggleInspector
         case "reset-ui": return .resetUI
+        case "safe-zone-guide":
+            guard let guide = jsonString(data).flatMap(SafeZoneGuide.init(rawValue:)) else {
+                throw CLIError.usage("Safe-zone guide must be off, follow-export-preset, instagram-reel, instagram-story, or instagram-grid-crop.")
+            }
+            return .setSafeZoneGuide(guide)
         case "set-selector":
             guard let size = jsonString(data).flatMap(SelectorSize.init(rawValue:)) else {
                 throw CLIError.usage("Selector size must be \"hidden\", \"strip\", \"rows\", or \"grid\".")

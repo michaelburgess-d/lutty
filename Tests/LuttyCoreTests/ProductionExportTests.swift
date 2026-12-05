@@ -149,12 +149,29 @@ private actor ExportProgressRecorder {
     #expect(over.videoBitrate == 1_200_000 && over.estimatedBytes == 19_440_000)
     #expect(over.warnings.count == 2)
 
-    let story = try ProductionExport.Configuration(source: source, preset: "instagram-reel", settings: [:])
+    let story = try ProductionExport.Configuration(source: source, preset: "instagram-story", settings: [:])
     let storyPlan = try story.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
-                                     duration: 120, fps: 60)
+                                      duration: 120, fps: 60)
     #expect(storyPlan.width == 1080 && storyPlan.height == 1920)
     #expect(storyPlan.framesPerSecond == 30 && storyPlan.duration == 120)
     #expect(storyPlan.warnings.count == 1)
+    #expect(storyPlan.preflight.contains { $0.code == "story-duration" && $0.severity == .warning })
+
+    let reel = try ProductionExport.Configuration(source: source, preset: "instagram-reel", settings: [:])
+    let reelPlan = try reel.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
+                                    duration: 120, fps: 60)
+    #expect(reelPlan.width == 1080 && reelPlan.height == 1920)
+    #expect(reelPlan.framesPerSecond == 60 && reelPlan.duration == 120)
+    #expect(reelPlan.warnings.isEmpty)
+    #expect(reelPlan.preflight.contains { $0.code == "reel-duration-recommended" && $0.severity == .info })
+    let shortReel = try reel.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
+                                     duration: 2, fps: 30)
+    #expect(shortReel.warnings.count == 1)
+    #expect(shortReel.preflight.contains { $0.code == "reel-duration-short" && $0.severity == .warning })
+    let longReel = try reel.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",
+                                    duration: 901, fps: 30)
+    #expect(longReel.warnings.count == 1)
+    #expect(longReel.preflight.contains { $0.code == "reel-duration-long" && $0.severity == .warning })
 
     let uhd = try ProductionExport.Configuration(source: source, preset: "youtube-4k", settings: [:])
     let uhdPlan = try uhd.resolve(bounds: bounds, grade: grade, aspect: "keep", ext: "mp4",

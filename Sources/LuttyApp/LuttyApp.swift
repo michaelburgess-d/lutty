@@ -61,6 +61,24 @@ struct LuttyApp: App {
                 // The media selector's size: Hidden, Strip, Rows or Grid, plus the cycle and hide shortcuts' commands.
                 MediaSelectorCommands(workspace: workspace)
                 Divider()
+                Menu("Safe-Zone Guides") {
+                    Picker("Safe-Zone Guide", selection: Binding(
+                        get: { workspace.layout.safeZoneGuide },
+                        set: { workspace.setSafeZoneGuide($0) }
+                    )) {
+                        ForEach(SafeZoneGuide.allCases) { guide in
+                            Text(guide.title).tag(guide)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    Divider()
+                    Toggle("Show 3:4 Grid Crop on Reel", isOn: Binding(
+                        get: { workspace.layout.showReelGridCrop },
+                        set: { workspace.setShowReelGridCrop($0) }
+                    ))
+                }
+                Divider()
                 // Inspector, timeline lanes, Single | Multi, the Info overlay and Reset Layout (PreviewOverlays.swift).
                 LayoutCommands(workspace: workspace)
                 // Reset Layout, then the section reset that plan 57 Slice C adds (WorkspaceResetUI.swift).

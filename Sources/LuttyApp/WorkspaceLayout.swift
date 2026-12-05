@@ -63,6 +63,18 @@ extension Workspace {
         changeLayout { $0.resetOverlayPositions() }
     }
 
+    func setSafeZoneGuide(_ guide: SafeZoneGuide) {
+        changeLayout { $0.setSafeZoneGuide(guide) }
+    }
+
+    func setShowReelGridCrop(_ show: Bool) {
+        changeLayout { $0.setShowReelGridCrop(show) }
+    }
+
+    func toggleSafeZoneGuide() {
+        changeLayout { $0.cycleSafeZoneGuide() }
+    }
+
     /// Reset Layout: the default layout only. Reset UI (`resetUI`) also collapses the sections.
     func resetLayout() {
         changeLayout { $0.reset() }

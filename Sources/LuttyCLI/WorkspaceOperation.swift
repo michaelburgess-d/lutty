@@ -300,13 +300,16 @@ struct WorkspaceOperation {
         case "look preview", "look compare", "view render":
             return (try await renderFrame(), nil)
         case "view page", "view zoom", "view pan", "view status", "view fullscreen", "view gallery",
-             "view selector", "view lanes", "view inspector", "view preview", "view overlay", "view layout-reset":
+             "view selector", "view lanes", "view inspector", "view preview", "view overlay", "view safe-zone",
+             "view layout-reset":
             return try changeView()
         case "view layout":
             return (try await previewLayout(), nil)
         case "transport status", "transport seek", "transport scrub", "transport step",
              "transport speed", "transport play", "transport pause":
             return try await transport()
+        case "export preflight":
+            return (try await exportPreflight(), nil)
         case "export plan", "export run", "export quick", "export batch", "export queue", "automation run":
             return try await export()
         case "export cancel":

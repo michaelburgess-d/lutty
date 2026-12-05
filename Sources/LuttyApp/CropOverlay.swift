@@ -124,6 +124,15 @@ struct CropOverlay: View {
                         }
                     }
                     .allowsHitTesting(false)
+                    if let safeZones = SafeZoneLayout.regions(
+                        for: workspace.layout.safeZoneGuide,
+                        in: screen,
+                        exportPreset: workspace.exportTarget.rawValue,
+                        showGridCrop: workspace.layout.showReelGridCrop,
+                        topLeftOrigin: true
+                    ) {
+                        SafeZoneOverlayView(geometry: safeZones)
+                    }
                     Rectangle()
                         .fill(.clear)
                         .contentShape(Rectangle())
