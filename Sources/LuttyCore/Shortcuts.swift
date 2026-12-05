@@ -2,10 +2,12 @@ import Foundation
 
 public enum ShortcutScope: String, Codable, Hashable, Sendable {
     case global, asset, media, browser, picture, crop, retouch, styles, audio, text, batch, export, video, timelineSelection, overlaySelection, momentSelection, generation
+    /// The Record tab (plan 82): start and stop a recording and switch its Capture, Composite and Stream subtabs.
+    case record
 
     private var page: Self? {
         switch self {
-        case .media, .picture, .styles, .audio, .text, .batch, .export, .generation: self
+        case .media, .picture, .styles, .audio, .text, .batch, .export, .generation, .record: self
         case .crop, .retouch: .picture
         case .overlaySelection: .text
         default: nil
@@ -119,7 +121,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var worksWhileTyping: Bool {
         switch self {
         case .openFolder, .importMedia, .importStyles, .settingsTab, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
-             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch:
+             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch,
+             .recordTab, .startRecording:
             true
         default: false
         }
@@ -132,6 +135,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     /// Reset UI (plan 57): the default layout, and later every section collapsed. A layout preference with no
     /// default chord, listed here so the palette, Settings ▸ Keys and the CLI reach it like any other action.
     case resetUI
+    /// Plan 82: Go to Record, start or stop a recording, and the Record tab's three subtabs.
+    case recordTab, startRecording, recordCaptureTab, recordCompositeTab, recordStreamTab
 
     public var id: Self { self }
 
@@ -146,13 +151,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case delivery = "Export and Batch"
         case history = "History"
         case generation = "AI Generation"
+        case record = "Record"
     }
 
     public var group: Group {
         switch self {
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .commandPalette, .toggleInspector,
-             .resetUI:
+             .resetUI, .recordTab:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
              .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector:
@@ -178,6 +184,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .history
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration:
             .generation
+        case .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab:
+            .record
         }
     }
 
@@ -289,6 +297,11 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleInspector: "Hide or Show Inspector"
         case .toggleTimelineLanes: "Hide or Show Timeline Lanes"
         case .resetUI: "Reset UI"
+        case .recordTab: "Go to Record"
+        case .startRecording: "Start or Stop Recording"
+        case .recordCaptureTab: "Show Capture"
+        case .recordCompositeTab: "Show Composite"
+        case .recordStreamTab: "Show Stream"
         }
     }
 
@@ -318,10 +331,11 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
+        case .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab: .record
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
-             .toggleInspector, .toggleTimelineLanes, .resetUI:
+             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab:
             .global
         }
     }
@@ -416,6 +430,12 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleMediaSelector: [.init("m", [.command, .control])]
         case .toggleInspector: [.init("i", [.command, .option])]
         case .toggleTimelineLanes: [.init("l", [.command, .option])]
+        // ⌘R rotates, so Record takes ⇧⌘R. ⌘Return and ⌃1–⌃3 act only while the Record tab is in front.
+        case .recordTab: [.init("r", [.command, .shift])]
+        case .startRecording: [.init("return", .command)]
+        case .recordCaptureTab: [.init("1", .control)]
+        case .recordCompositeTab: [.init("2", .control)]
+        case .recordStreamTab: [.init("3", .control)]
         default: []
         }
     }
@@ -464,7 +484,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance,
                        .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .freezeFrame, .detectShots,
                        .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes,
-                       .markPick, .markReject, .clearMark]
+                       .markPick, .markReject, .clearMark,
+                       .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

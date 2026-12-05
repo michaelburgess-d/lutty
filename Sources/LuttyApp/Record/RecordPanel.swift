@@ -1,0 +1,426 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The Record tab's inspector (plan 82). On Capture: Record (the button, time left and warnings), Sources, Background
+/// and Content, Layout, Save To, Formats and Permissions; after a take, its Review. Composite and Stream show one
+/// section each until they are built. Every setting is saved for next time; recording itself is not an edit.
+struct RecordPanel: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var record: RecordWorkspace
+
+    var body: some View {
+        switch record.section {
+        case .capture:
+            if record.phase == .review, let review = record.review {
+                LuttyDisclosure("Review", id: "record.review", systemImage: "play.rectangle", revealed: true) {
+                    RecordReviewSection(record: record, review: review)
+                }
+            } else {
+                // Held open while a recording is under way, so Stop and Mark stay in reach.
+                LuttyDisclosure("Record", id: "record.recording", systemImage: "record.circle",
+                                detail: recordDetail, revealed: record.phase != .idle) { recordControls }
+                LuttyDisclosure("Sources", id: "record.sources", systemImage: "video",
+                                revealed: !record.hasAnySource && record.phase == .idle) { sources }
+                LuttyDisclosure("Background and Content", id: "record.attachments", systemImage: "photo.on.rectangle") {
+                    attachments
+                }
+                LuttyDisclosure("Layout", id: "record.layout", systemImage: "rectangle.3.group",
+                                detail: record.layoutName) { layout }
+                LuttyDisclosure("Save To", id: "record.save", systemImage: "folder") { saveTo }
+                LuttyDisclosure("Formats", id: "record.formats", systemImage: "slider.horizontal.3") { formats }
+                LuttyDisclosure("Permissions", id: "record.permissions", systemImage: "lock.shield",
+                                revealed: record.needsPermission && record.phase == .idle) { permissions }
+            }
+        case .composite:
+            LuttyDisclosure("Composite", id: "record.composite", systemImage: "rectangle.3.group") {
+                note("Composite will arrange your camera, screen, background and content with layouts, switch "
+                     + "between them as scenes, and export one video. Takes recorded now open there already in sync.")
+            }
+        case .stream:
+            LuttyDisclosure("Stream", id: "record.stream", systemImage: "dot.radiowaves.left.and.right") {
+                note("Stream will show your composition on a virtual display of a size you choose, to share into a "
+                     + "video call. Nothing leaves your Mac except what you share.")
+            }
+        }
+    }
+
+    // MARK: Record
+
+    private var recordDetail: String? {
+        switch record.phase {
+        case .recording, .finalising: record.elapsedText
+        case .countdown(let count): "\(count)"
+        default: record.takeText
+        }
+    }
+
+    private var recordControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            recordButtons
+            if record.phase == .recording || record.phase == .finalising {
+                LuttyValueRow("Elapsed", value: record.elapsedText)
+            }
+            if let take = record.takeText, record.phase == .idle { LuttyValueRow("Next", value: take) }
+            if let size = record.sizePerMinuteText { LuttyValueRow("Size", value: size) }
+            if let left = record.minutesLeftText { LuttyValueRow("Disk", value: left) }
+            if let error = record.startError { warning(error, symbol: "exclamationmark.octagon", color: .red) }
+            if let disk = record.diskWarning {
+                warning(disk, symbol: "externaldrive.badge.exclamationmark", color: .yellow)
+            } else if record.phase == .idle, record.diskStatus == .warn {
+                warning("Less than 10 minutes of disk space at this quality. Free some space or choose another "
+                        + "folder in Save To.", symbol: "externaldrive.badge.exclamationmark", color: .yellow)
+            }
+            ForEach(record.faults) { fault in warning(fault.message, symbol: "exclamationmark.triangle", color: .yellow) }
+            if let error = record.planError, record.phase == .idle {
+                warning(error, symbol: "exclamationmark.triangle", color: .yellow)
+            }
+            ForEach(record.plan?.warnings ?? [], id: \.self) { text in
+                warning(text, symbol: "info.circle", color: LuttyTheme.secondary)
+            }
+            if record.phase == .idle {
+                note("Turn on a Focus, such as Do Not Disturb, so notifications don’t appear in the screen "
+                     + "recording.")
+            }
+        }
+    }
+
+    @ViewBuilder private var recordButtons: some View {
+        switch record.phase {
+        case .idle, .review:
+            LuttyIconButton(title: "Record", systemImage: "record.circle",
+                            detail: record.recordUnavailableReason
+                                ?? "Count down from 3, then record every chosen source together.",
+                            shortcut: .startRecording, prominent: true, showsTitle: true, action: record.startRecording)
+                .disabled(!record.canRecord)
+                .accessibilityIdentifier("lutty.record.start")
+        case .preparing, .countdown:
+            LuttyIconButton(title: "Cancel Countdown", systemImage: "xmark.circle",
+                            detail: "Stop the countdown without recording.", shortcut: .startRecording,
+                            showsTitle: true, action: record.cancelCountdown)
+        case .starting:
+            ProgressView("Starting…").controlSize(.small)
+        case .recording:
+            HStack(spacing: 8) {
+                LuttyIconButton(title: "Stop", systemImage: "stop.fill",
+                                detail: "Stop recording and finish the take’s files.", shortcut: .startRecording,
+                                role: .destructive, showsTitle: true) {
+                    Task { await record.stopRecording() }
+                }
+                .accessibilityIdentifier("lutty.record.stop")
+                LuttyIconButton(title: "Mark", systemImage: "bookmark",
+                                detail: "Mark this moment in the take.", showsTitle: true, action: record.addMark)
+            }
+        case .finalising:
+            ProgressView("Finishing files…").controlSize(.small)
+        }
+    }
+
+    // MARK: Sources
+
+    private var sources: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LuttyPicker("Camera", selection: deviceBinding(\.cameraID),
+                        choices: deviceChoices(record.cameras))
+                .disabled(record.phase != .idle)
+            LuttyPicker("Microphone", selection: deviceBinding(\.microphoneID),
+                        choices: deviceChoices(record.microphones))
+                .disabled(record.phase != .idle)
+            if record.microphoneID != nil {
+                RecordLevelMeter(reading: record.micLevel)
+                    .padding(.vertical, 2)
+                if let error = record.monitorError { warning(error, symbol: "mic.slash", color: .yellow) }
+            }
+            LuttyFormRow("Screen", field: true) { screenMenu }
+            Toggle("System audio", isOn: $record.systemAudio)
+                .disabled(record.screen == .none || record.phase != .idle)
+                .optionTooltip("System Audio", detail: "Record the sound your Mac plays into screen.mov. Lutty’s own "
+                               + "sound is left out.")
+            Toggle("Separate voice.wav", isOn: $record.separateVoiceFile)
+                .disabled(record.microphoneID == nil || record.phase != .idle)
+                .optionTooltip("Separate Voice File", detail: "Also write the microphone to voice.wav, lossless at "
+                               + "48 kHz. camera.mov keeps its own copy of the sound.")
+        }
+    }
+
+    private func deviceBinding(_ keyPath: ReferenceWritableKeyPath<RecordWorkspace, String?>) -> Binding<String> {
+        Binding(get: { record[keyPath: keyPath] ?? RecordPreferences.none },
+                set: { record[keyPath: keyPath] = $0 == RecordPreferences.none ? nil : $0 })
+    }
+
+    private func deviceChoices(_ devices: [RecordCaptureDeviceDescriptor]) -> [LuttyChoice<String>] {
+        [LuttyChoice(RecordPreferences.none, "None")] + devices.map { LuttyChoice($0.id, $0.name) }
+    }
+
+    private var screenMenu: some View {
+        Menu {
+            screenItem(.none, "None")
+            if let targets = record.screenTargets {
+                if !targets.displays.isEmpty {
+                    Section("Displays") {
+                        ForEach(targets.displays, id: \.displayID) { display in
+                            screenItem(.display(display.displayID), display.name)
+                        }
+                    }
+                }
+                if !targets.windows.isEmpty {
+                    Section("Windows") {
+                        ForEach(targets.windows, id: \.windowID) { window in
+                            screenItem(.window(window.windowID), window.displayName)
+                        }
+                    }
+                }
+                if !targets.applications.isEmpty {
+                    Section("Apps") {
+                        ForEach(targets.applications, id: \.bundleIdentifier) { app in
+                            screenItem(.application(app.bundleIdentifier), app.name)
+                        }
+                    }
+                }
+            } else if record.permission(.screen) != .authorized {
+                Button("Allow Screen Recording…") { record.requestPermission(.screen) }
+            }
+            Divider()
+            Button("Refresh List", action: record.refreshScreenTargets)
+                .disabled(record.permission(.screen) != .authorized)
+        } label: {
+            HStack(spacing: 7) {
+                Text(screenTitle).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if record.loadingScreenTargets { ProgressView().controlSize(.mini) }
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            .foregroundStyle(LuttyTheme.primary)
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .disabled(record.phase != .idle)
+        .accessibilityLabel("Screen")
+        .accessibilityValue(screenTitle)
+        .optionTooltip("Screen", detail: "Record a whole display, one window or one app. Lutty’s own windows are "
+                       + "always left out.")
+    }
+
+    private func screenItem(_ selection: RecordScreenSelection, _ title: String) -> some View {
+        Button {
+            record.screen = selection
+        } label: {
+            if record.screen == selection { Label(title, systemImage: "checkmark") } else { Text(title) }
+        }
+    }
+
+    private var screenTitle: String {
+        let targets = record.screenTargets
+        switch record.screen {
+        case .none: return "None"
+        case .display(let id): return targets?.display(withID: id)?.name ?? "Display \(id)"
+        case .window(let id): return targets?.window(withID: id)?.displayName ?? "Window \(id)"
+        case .application(let bundle): return targets?.application(bundleIdentifier: bundle)?.name ?? bundle
+        }
+    }
+
+    // MARK: Background and content
+
+    private var attachments: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            fileRow("Background", url: $record.background)
+            fileRow("Content 1", url: $record.content1)
+            fileRow("Content 2", url: $record.content2)
+            Toggle("Copy into the session folder", isOn: $record.copyAttachments)
+                .optionTooltip("Copy Into Session", detail: "Copy these files next to the takes, so the session "
+                               + "folder works on its own. Otherwise Lutty refers to them where they are.")
+            note("Existing videos or pictures placed in the layout’s background and content slots.")
+        }
+        .disabled(record.phase != .idle)
+    }
+
+    private func fileRow(_ title: String, url: Binding<URL?>) -> some View {
+        LuttyFormRow(title, field: true) {
+            HStack(spacing: 4) {
+                Button {
+                    if let chosen = Self.chooseMedia(title: title) { url.wrappedValue = chosen }
+                } label: {
+                    Text(url.wrappedValue?.lastPathComponent ?? "Choose…")
+                        .lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityLabel(title)
+                .accessibilityValue(url.wrappedValue?.lastPathComponent ?? "None")
+                if url.wrappedValue != nil {
+                    LuttyIconButton(title: "Remove \(title)", systemImage: "xmark",
+                                    detail: "Leave the \(title.lowercased()) slot empty.") { url.wrappedValue = nil }
+                }
+            }
+        }
+    }
+
+    private static func chooseMedia(title: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a video or picture for \(title)"
+        panel.allowedContentTypes = [.movie, .image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    // MARK: Layout
+
+    private var layout: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LuttyPicker("Layout", selection: $record.layoutID,
+                        choices: RecordWorkspace.layoutOptions.map { LuttyChoice($0.id, "\($0.number). \($0.name)") })
+            note("The preview shows this layout with your sources in place. The take opens in Composite with it.")
+        }
+    }
+
+    // MARK: Save to
+
+    private var saveTo: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LuttyFormRow("Folder", field: true) {
+                Button {
+                    if let folder = chooseFolder() { record.sessionsFolder = folder }
+                } label: {
+                    Text(Self.abbreviated(record.sessionsFolder))
+                        .lineLimit(1).truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityLabel("Save to folder")
+                .accessibilityValue(record.sessionsFolder.path)
+            }
+            LuttyFormRow("Name", field: true) {
+                TextField("Name", text: $record.name)
+                    .accessibilityLabel("Session name")
+            }
+            if let plan = record.plan {
+                LuttyValueRow("Session", value: plan.sessionFolder.lastPathComponent)
+                LuttyValueRow("Next", value: plan.takeFolderName)
+                ForEach(plan.files, id: \.fileName) { file in
+                    LuttyValueRow(file.fileName, value: fileDetail(file))
+                }
+            }
+            LuttyIconButton(title: "Reveal Sessions Folder", systemImage: "folder",
+                            detail: "Show the folder where sessions are saved.", showsTitle: true) {
+                let folder = record.sessionsFolder
+                if FileManager.default.fileExists(atPath: folder.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([folder])
+                } else {
+                    NSWorkspace.shared.activateFileViewerSelecting([folder.deletingLastPathComponent()])
+                }
+            }
+        }
+        .disabled(record.phase != .idle)
+    }
+
+    private func fileDetail(_ file: RecordPlannedFile) -> String {
+        var parts: [String] = []
+        if let width = file.width, let height = file.height { parts.append("\(width) × \(height)") }
+        if let rate = file.frameRate { parts.append("\(Int(rate.rounded())) fps") }
+        if let audio = file.audioDescription { parts.append(audio) }
+        parts.append("\(RecordWorkspace.bytesText(file.estimatedBytesPerMinute))/min")
+        return parts.joined(separator: ", ")
+    }
+
+    private func chooseFolder() -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose where Record saves sessions"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = record.sessionsFolder
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private static func abbreviated(_ url: URL) -> String {
+        (url.path as NSString).abbreviatingWithTildeInPath
+    }
+
+    // MARK: Formats
+
+    private var formats: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LuttyPicker("Camera", selection: $record.cameraCodec, choices: codecChoices)
+                .disabled(record.cameraID == nil)
+            LuttyPicker("Screen", selection: $record.screenCodec, choices: codecChoices)
+                .disabled(record.screen == .none)
+            LuttyPicker("Screen rate", selection: $record.screenFrameRate,
+                        choices: [LuttyChoice(30, "30 fps"), LuttyChoice(60, "60 fps")])
+                .disabled(record.screen == .none)
+            Toggle("Full Retina size", isOn: $record.screenFullRetina)
+                .disabled(record.screen == .none)
+                .optionTooltip("Full Retina Size", detail: "Record the screen at its full pixel size. Off, it is capped "
+                               + "at 4K on the long edge, which keeps files from a 5K display much smaller.")
+        }
+        .disabled(record.phase != .idle)
+    }
+
+    private var codecChoices: [LuttyChoice<RecordVideoCodecChoice>] {
+        RecordVideoCodecChoice.allCases.map { LuttyChoice($0, RecordWorkspace.codecTitle($0)) }
+    }
+
+    // MARK: Permissions
+
+    private var permissions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(RecordStreamKind.allCases, id: \.self) { stream in permissionRow(stream) }
+            if record.screenPermissionRequested && record.permission(.screen) != .authorized {
+                note("After allowing Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, "
+                     + "quit and reopen Lutty.")
+            }
+            note("Nothing you record leaves your Mac. The system’s camera, microphone and screen indicators stay on "
+                 + "while Lutty uses them.")
+        }
+    }
+
+    private func permissionRow(_ stream: RecordStreamKind) -> some View {
+        let status = record.permission(stream)
+        let name = RecordWorkspace.streamName(stream)
+        let statusText: String = switch status {
+        case .authorized: "Allowed"
+        case .notDetermined: stream == .screen ? "Not allowed yet" : "Not asked yet"
+        case .denied: "Not allowed"
+        case .restricted: "Restricted"
+        }
+        return LuttyFormRow(name) {
+            HStack(spacing: 8) {
+                Text(statusText)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(status == .authorized ? LuttyTheme.secondary : .yellow)
+                if status != .authorized {
+                    LuttyIconButton(title: status == .notDetermined ? "Allow…" : "Open Settings",
+                                    systemImage: status == .notDetermined ? "checkmark.shield" : "gear",
+                                    detail: status == .notDetermined
+                                        ? "Ask macOS for \(name.lowercased()) access."
+                                        : "Open System Settings › Privacy & Security › \(name), then allow Lutty.",
+                                    showsTitle: true) { record.requestPermission(stream) }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(name) permission, \(statusText)")
+    }
+
+    // MARK: Helpers
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(LuttyTheme.secondaryFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func warning(_ text: String, symbol: String, color: Color) -> some View {
+        Label(text, systemImage: symbol)
+            .font(LuttyTheme.secondaryFont)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}

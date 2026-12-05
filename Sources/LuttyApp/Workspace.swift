@@ -39,6 +39,8 @@ final class Workspace: ObservableObject {
     }()
     /// Set once `unify` exists, so quitting can ask about its work without creating it.
     var unifyLoaded = false
+    /// The Record tab (plan 82), created when first opened. Quitting reads `RecordWorkspace.loaded` instead.
+    private(set) lazy var record = RecordWorkspace(jobs: jobs)
     let tutorials = GuidedTutorials()
     /// The ⌘K palette's search, results and local usage counts (CommandPalette.swift).
     let commandPalette = CommandPaletteModel()

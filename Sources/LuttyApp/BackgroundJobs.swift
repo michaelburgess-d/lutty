@@ -9,6 +9,8 @@ struct BackgroundJob: Identifiable, Equatable {
         case automation = "Workflows"
         case media = "Media"
         case unify = "Unify"
+        /// A Record tab capture in progress (plan 82). It runs until stopped; Stop is its cancellation.
+        case recording = "Record"
 
         var symbol: String {
             switch self {
@@ -18,6 +20,7 @@ struct BackgroundJob: Identifiable, Equatable {
             case .automation: "play.square.stack"
             case .media: "film"
             case .unify: "film.stack"
+            case .recording: "record.circle"
             }
         }
     }

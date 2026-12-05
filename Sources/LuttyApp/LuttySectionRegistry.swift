@@ -78,7 +78,7 @@ enum LuttySectionRegistry {
     /// Every disclosure in an inspector, in panel order within each scope. A new `LuttyDisclosure` in an inspector
     /// is added here with the same id and level.
     static let entries: [LuttySectionEntry] = Array([
-        media, styles, picture, audio, text, export, unify, batch, generation, workflows, help, settings,
+        media, styles, picture, audio, text, export, record, unify, batch, generation, workflows, help, settings,
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
@@ -130,6 +130,21 @@ enum LuttySectionRegistry {
         .section("export.settings", .page(.export)),
         .section("export.deliver", .page(.export)),
         .section("export.queue", .page(.export)),
+    ]
+
+    /// Record (plan 82). The inspector shows Capture's sections, or the take's Review after a recording, or the
+    /// Composite or Stream subtab's one section.
+    private static let record: [LuttySectionEntry] = [
+        .section("record.recording", .page(.record)),
+        .section("record.sources", .page(.record)),
+        .section("record.attachments", .page(.record)),
+        .section("record.layout", .page(.record)),
+        .section("record.save", .page(.record)),
+        .section("record.formats", .page(.record)),
+        .section("record.permissions", .page(.record)),
+        .section("record.review", .page(.record)),
+        .section("record.composite", .page(.record)),
+        .section("record.stream", .page(.record)),
     ]
 
     private static let unify: [LuttySectionEntry] = [

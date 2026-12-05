@@ -21,6 +21,30 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !deciding else { return .terminateLater }
         guard let workspace else { return .terminateNow }
+        // A recording asks first, then finishes its files before the other quit checks run (plan 82).
+        if let record = RecordWorkspace.loaded, record.blocksQuit {
+            deciding = true
+            Task { @MainActor in
+                let alert = NSAlert()
+                alert.messageText = "Stop recording and quit?"
+                alert.informativeText = "Lutty will stop the recording and finish writing this take’s files before "
+                    + "quitting. Nothing recorded so far is lost."
+                alert.addButton(withTitle: "Keep Recording")
+                alert.addButton(withTitle: "Stop Recording and Quit")
+                guard alert.runModal() == .alertSecondButtonReturn else {
+                    deciding = false
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+                await record.finishForQuit()
+                deciding = false
+                // Exports and unsaved library changes still get their own questions; those flows reply later.
+                if applicationShouldTerminate(sender) == .terminateNow {
+                    sender.reply(toApplicationShouldTerminate: true)
+                }
+            }
+            return .terminateLater
+        }
         guard workspace.hasPendingExports else {
             guard workspace.hasDirtyLibrary else { return .terminateNow }
             deciding = true

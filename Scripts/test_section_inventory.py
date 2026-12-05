@@ -28,7 +28,7 @@ PREFIXES = {
     "page.media": ("media.",), "page.looks": ("styles.", "styleLayers."), "page.picture": ("picture.",),
     "page.audio": ("audio.",), "page.text": ("text.",), "page.export": ("export.",), "page.unify": ("unify.",),
     "page.batch": ("batch.",), "page.generation": ("generation.",), "page.automation": ("workflows.",),
-    "page.help": ("help.",), "settings.shortcuts": ("settings.keys.", "settings.shortcuts."),
+    "page.help": ("help.",), "page.record": ("record.",), "settings.shortcuts": ("settings.keys.", "settings.shortcuts."),
     "settings.interface": ("settings.ui.",), "settings.editing": ("settings.editing.",),
     "settings.ai": ("settings.ai.",),
 }
@@ -138,7 +138,8 @@ def head(m, s, e):
 class Source:
     def __init__(self, root):
         self.root = pathlib.Path(root)
-        self.files = {p: p.read_text() for p in sorted((self.root / APP).glob("*.swift"))}
+        # Recursive: tab folders such as Sources/LuttyApp/Record hold their panels too.
+        self.files = {p: p.read_text() for p in sorted((self.root / APP).rglob("*.swift"))}
         self.masked = {p: mask(t) for p, t in self.files.items()}
         self.types = {}
         for path, m in self.masked.items():

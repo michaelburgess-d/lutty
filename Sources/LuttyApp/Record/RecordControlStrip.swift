@@ -1,0 +1,154 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+
+/// The controls shown while recording (plan 82): a small floating strip and a menu-bar item, both with the elapsed
+/// time, Mark and Stop. The strip is a non-activating panel left out of every screen capture (`sharingType = .none`),
+/// so it never appears in the recording and clicking it does not bring Lutty forward. Neither needs a permission.
+@MainActor
+final class RecordControlStrip: NSObject {
+    private weak var record: RecordWorkspace?
+    private var panel: NSPanel?
+    private var statusItem: NSStatusItem?
+    private var headerItem: NSMenuItem?
+
+    init(record: RecordWorkspace) {
+        self.record = record
+    }
+
+    func show() {
+        guard let record else { return }
+        if panel == nil {
+            let hosting = NSHostingView(rootView: RecordControlStripView(record: record))
+            let size = hosting.fittingSize
+            let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.contentView = hosting
+            panel.isFloatingPanel = true
+            panel.level = .floating
+            panel.hidesOnDeactivate = false
+            panel.isMovableByWindowBackground = true
+            panel.backgroundColor = .clear
+            panel.isOpaque = false
+            panel.hasShadow = true
+            panel.becomesKeyOnlyIfNeeded = true
+            panel.sharingType = .none
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            panel.setAccessibilityLabel("Recording controls")
+            if let screen = NSScreen.main?.visibleFrame {
+                panel.setFrameOrigin(NSPoint(x: screen.midX - size.width / 2, y: screen.maxY - size.height - 12))
+            }
+            self.panel = panel
+        }
+        panel?.orderFrontRegardless()
+        if statusItem == nil { makeStatusItem() }
+        refresh()
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+        panel = nil
+        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
+        statusItem = nil
+        headerItem = nil
+    }
+
+    /// Updates the menu-bar item's time and fault mark. The strip follows the model itself.
+    func refresh() {
+        guard let record, let button = statusItem?.button else { return }
+        let fault = !record.faults.isEmpty
+        button.title = " " + record.elapsedText
+        button.image = NSImage(systemSymbolName: fault ? "exclamationmark.triangle" : "record.circle",
+                               accessibilityDescription: fault ? "Recording, with a problem" : "Recording")
+        button.setAccessibilityLabel("Lutty recording, \(record.elapsedText)" + (fault ? ", with a problem" : ""))
+        headerItem?.title = fault ? "Recording \(record.elapsedText) — \(record.faults.last?.message ?? "")"
+            : "Recording \(record.elapsedText)"
+    }
+
+    private func makeStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.imagePosition = .imageLeading
+        item.button?.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let menu = NSMenu()
+        let header = NSMenuItem(title: "Recording", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        menu.addItem(.separator())
+        let mark = NSMenuItem(title: "Mark", action: #selector(markPressed(_:)), keyEquivalent: "")
+        mark.target = self
+        menu.addItem(mark)
+        let stop = NSMenuItem(title: "Stop Recording", action: #selector(stopPressed(_:)), keyEquivalent: "")
+        stop.target = self
+        menu.addItem(stop)
+        menu.addItem(.separator())
+        let show = NSMenuItem(title: "Show Lutty", action: #selector(showLutty(_:)), keyEquivalent: "")
+        show.target = self
+        menu.addItem(show)
+        item.menu = menu
+        headerItem = header
+        statusItem = item
+    }
+
+    @objc private func markPressed(_ sender: Any?) { record?.addMark() }
+
+    @objc private func stopPressed(_ sender: Any?) {
+        Task { @MainActor [weak self] in await self?.record?.stopRecording() }
+    }
+
+    @objc private func showLutty(_ sender: Any?) {
+        NSApp.activate()
+        NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// The floating strip's content: a red dot and the elapsed time, the latest fault, Mark and Stop.
+struct RecordControlStripView: View {
+    @ObservedObject var record: RecordWorkspace
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "record.circle.fill")
+                .foregroundStyle(.red)
+                .accessibilityHidden(true)
+            Text(record.elapsedText)
+                .font(LuttyTheme.bodyFont.monospacedDigit().weight(.semibold))
+                .accessibilityLabel("Elapsed")
+                .accessibilityValue(record.elapsedText)
+            if let fault = record.faults.last {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                    .help(fault.message)
+                    .accessibilityLabel(fault.message)
+            }
+            if !record.marks.isEmpty {
+                Text("\(record.marks.count) \(record.marks.count == 1 ? "mark" : "marks")")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            Button {
+                record.addMark()
+            } label: {
+                Label("Mark", systemImage: "bookmark")
+            }
+            .help("Mark this moment in the take.")
+            .accessibilityLabel("Mark")
+            Button(role: .destructive) {
+                Task { await record.stopRecording() }
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+            .help("Stop recording and finish the take’s files.")
+            .accessibilityLabel("Stop recording")
+            .disabled(record.phase != .recording)
+        }
+        .buttonStyle(LuttyButtonStyle())
+        .foregroundStyle(LuttyTheme.primary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(LuttyTheme.inspector, in: Capsule())
+        .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
+        .padding(6)
+        .fixedSize()
+        .preferredColorScheme(.dark)
+    }
+}

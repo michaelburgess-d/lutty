@@ -51,6 +51,11 @@ extension Workspace {
             scopes.insert(.browser)
             if isVideo { scopes.insert(.video) }
             return scopes
+        case .record:
+            // ⌘Return records and ⌃1–⌃3 switch subtabs; the shared tray's keys work as on the other full pages.
+            scopes.formUnion([.record, .browser])
+            if isVideo { scopes.insert(.video) }
+            return scopes
         }
         // Select Shown and Clear Selection act on the one selection, which the tray shows on every tab with it.
         scopes.insert(.browser)
@@ -133,6 +138,7 @@ extension Workspace {
         case .retouch: retouchEditing || canRetouch
         case .nextRetouchSource: selectedRetouchSpotValue != nil
         case .smallerRetouchBrush, .largerRetouchBrush: canRetouch
+        case .startRecording: record.canToggleRecording
         default: true
         }
     }
@@ -154,6 +160,11 @@ extension Workspace {
         case .automationTab: page = .automation
         case .workflowsTab: page = .automation
         case .settingsTab: page = .settings
+        case .recordTab: page = .record
+        case .startRecording: record.toggleRecording()
+        case .recordCaptureTab: record.section = .capture
+        case .recordCompositeTab: record.section = .composite
+        case .recordStreamTab: record.section = .stream
         case .focusGenerationPrompt: generation.focusPrompt()
         case .addGenerationReference:
             if let selection { generation.addReferences([selection]) }
@@ -303,6 +314,7 @@ extension Workspace {
             case .overlaySelection: "Needs a selected text overlay on the Text tab"
             case .momentSelection: "Needs a selected moment"
             case .generation: "Only on AI Generation"
+            case .record: "Only on the Record tab"
             case .global: nil
             }
         }
@@ -331,6 +343,7 @@ extension Workspace {
         case .retouch: retouchUnavailableReason ?? "Open Picture"
         case .nextRetouchSource: "Select a retouch spot"
         case .smallerRetouchBrush, .largerRetouchBrush: retouchUnavailableReason ?? "Open Picture › Retouch"
+        case .startRecording: record.recordUnavailableReason ?? "Not available now"
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
     }

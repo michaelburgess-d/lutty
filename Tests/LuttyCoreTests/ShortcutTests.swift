@@ -210,3 +210,31 @@ import Testing
     #expect(migrated.bindings(for: .toggleInspector).isEmpty)
     #expect(migrated.bindings(for: .toggleTimelineLanes) == ShortcutAction.toggleTimelineLanes.defaults)
 }
+
+/// Plan 82: Go to Record (⇧⌘R) works everywhere; ⌘Return and ⌃1–⌃3 act only on the Record tab and take free chords.
+@Test(.fastTest, .timeLimit(.minutes(1))) func recordShortcutsTakeFreeChordsScopedToTheRecordTab() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    #expect(ShortcutAction.recordTab.defaults == [ShortcutChord("r", [.command, .shift])])
+    #expect(ShortcutAction.recordTab.scope == .global && ShortcutAction.recordTab.group == .navigation)
+    #expect(ShortcutAction.startRecording.defaults == [ShortcutChord("return", .command)])
+    for action in [ShortcutAction.startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab] {
+        #expect(action.scope == .record && action.group == .record)
+        for chord in action.defaults {
+            #expect(chord.isValid && !chord.isReserved)
+            #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
+            #expect(profile.matching(chord, in: [.record, .browser, .video]) == action)
+            #expect(profile.matching(chord, in: [.media, .browser, .video, .asset]) == nil)
+        }
+    }
+    for action in [ShortcutAction.recordTab] {
+        for chord in action.defaults { #expect(profile.conflicts(for: chord, assigning: action).isEmpty) }
+    }
+    // A saved profile that already used ⇧⌘R keeps it; Go to Record then has no chord.
+    var previous = ShortcutProfile()
+    previous.set(ShortcutChord("r", [.command, .shift]), for: .resetGeometry)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .resetGeometry) == [ShortcutChord("r", [.command, .shift])])
+    #expect(migrated.bindings(for: .recordTab).isEmpty)
+}

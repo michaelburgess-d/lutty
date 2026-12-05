@@ -14,6 +14,8 @@ enum Page: String, CaseIterable {
     case audio = "Audio"
     case text = "Text"
     case export = "Export"
+    /// Record: capture camera, microphone and screen (Capture), arrange them (Composite) and present live (Stream).
+    case record = "Record"
     case unify = "Unify"
     case batch = "Batch"
     case generation = "AI Generation"
@@ -62,6 +64,7 @@ enum Page: String, CaseIterable {
         case .audio: "waveform"
         case .text: "textformat"
         case .export: "square.and.arrow.up"
+        case .record: "record.circle"
         case .unify: "film.stack"
         case .batch: "square.stack"
         case .generation: "sparkles.rectangle.stack"
@@ -79,6 +82,7 @@ enum Page: String, CaseIterable {
         case .audio: "Adjust stereo EQ, levels, loudness and voice cleanup."
         case .text: "Add titles, text overlays, and watermarks."
         case .export: "Choose an output preset, framing, and destination for the current file."
+        case .record: "Record your camera, microphone and screen as separate, synced files for a talk or demo."
         case .unify: "Turn many photos and videos into one finished video with a chosen style."
         case .batch: "Apply edits to the selected files, then export them all with one preset."
         case .generation: "Generate and clean up images and videos with OpenRouter."
@@ -102,7 +106,8 @@ enum Page: String, CaseIterable {
     /// Other words the command palette finds this page by, such as the names it had before.
     var paletteKeywords: [String] {
         switch self {
-        case .automation: ["automation", "repeat", "record", "workflow"]
+        case .automation: ["automation", "repeat", "workflow"]
+        case .record: ["record", "capture", "composite", "stream", "camera", "screen recording"]
         default: []
         }
     }
@@ -127,6 +132,7 @@ enum Page: String, CaseIterable {
         case .audio: .audioTab
         case .text: .textTab
         case .export: .exportTab
+        case .record: .recordTab
         case .unify: .unifyTab
         case .batch: .batchTab
         case .generation: .generationTab

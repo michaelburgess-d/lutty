@@ -8,7 +8,7 @@ struct WorkspaceStageTests {
     @Test func everyPageHasExactlyOneSurface() {
         let pages = WorkspaceSurface.allPages
         #expect(Set(pages).count == pages.count)
-        #expect(pages.count == 12)
+        #expect(pages.count == 13)
         // Workflows and Repeat are one page, named `automation`; the CLI accepts `workflows` as an alias for it.
         #expect(WorkspaceSurface.fullPages == ["generation", "automation"])
         #expect(WorkspaceSurface(page: "workflows") == nil)
@@ -16,6 +16,7 @@ struct WorkspaceStageTests {
         for page in WorkspaceSurface.previewPages { #expect(WorkspaceSurface(page: page) == .stage) }
         #expect(WorkspaceSurface(page: "batch") == .stage)
         #expect(WorkspaceSurface(page: "settings") == .stage)
+        #expect(WorkspaceSurface(page: "record") == .stage)
         #expect(WorkspaceSurface(page: "unify") == .storyboard)
         for page in WorkspaceSurface.fullPages { #expect(WorkspaceSurface(page: page) == .page) }
         #expect(WorkspaceSurface(page: "styles") == nil)

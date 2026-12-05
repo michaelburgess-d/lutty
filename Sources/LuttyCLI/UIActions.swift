@@ -686,7 +686,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private let shortcutPages: [ShortcutAction: String] = [
         .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .audioTab: "audio", .textTab: "text",
         .exportTab: "export", .unifyTab: "unify", .batchTab: "batch", .generationTab: "generation", .automationTab: "automation",
-        .workflowsTab: "automation", .settingsTab: "settings",
+        .workflowsTab: "automation", .settingsTab: "settings", .recordTab: "record",
     ]
 
     private var shortcutScopes: Set<ShortcutScope> {
@@ -694,7 +694,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         var scopes: Set<ShortcutScope> = [.global, .browser]
         if let tab = ShortcutScope(rawValue: page) { scopes.insert(tab) }
         if page == "unify" { return scopes }
-        if ["settings", "generation", "automation", "help"].contains(page) {
+        // Record (plan 82) shows its own stage and holds no media edits, like the utility pages.
+        if ["settings", "generation", "automation", "help", "record"].contains(page) {
             if (try? state.video()) != nil { scopes.insert(.video) }
             return scopes
         }

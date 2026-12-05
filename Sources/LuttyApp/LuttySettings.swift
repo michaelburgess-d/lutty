@@ -23,6 +23,30 @@ struct TooltipPreferences: Codable, Equatable {
     static let fadeDuration = 0.5
 }
 
+/// The Record tab's last-used setup (plan 82): devices, screen target, formats, layout, sessions folder and name.
+/// A setting, not an edit. Every field is optional, so an older or newer saved copy always decodes; nil means the
+/// default. Background and content files are chosen per session and are not saved.
+struct RecordPreferences: Codable, Equatable {
+    /// Saved for a camera or microphone set to None, so None stays chosen rather than falling back to the default.
+    static let none = "none"
+
+    var camera: String?
+    var microphone: String?
+    /// "display:ID", "window:ID", "app:BUNDLE" or `none`. Window ids do not survive a relaunch; a missing one reads
+    /// as None.
+    var screen: String?
+    var systemAudio: Bool?
+    var separateVoiceFile: Bool?
+    var cameraCodec: String?
+    var screenCodec: String?
+    var screenFrameRate: Int?
+    var screenFullRetina: Bool?
+    var copyAttachments: Bool?
+    var layoutID: String?
+    var sessionsFolder: String?
+    var name: String?
+}
+
 enum LuttyAppearance: String, CaseIterable, Codable, Identifiable {
     case nearBlack, graphite
 
@@ -55,6 +79,8 @@ final class LuttySettings: ObservableObject {
         var sectionStateVersion: Int? = nil
         /// Opt-in reverse-geocoding of rounded media coordinates into saved place names (plan 53). Off by default.
         var lookUpPlaceNames: Bool? = nil
+        /// The Record tab's last-used setup (plan 82).
+        var record: RecordPreferences? = nil
     }
 
     private let defaults: UserDefaults
@@ -70,6 +96,8 @@ final class LuttySettings: ObservableObject {
     @Published var developerMode: Bool { didSet { save() } }
     /// Opt-in reverse-geocoding of rounded media coordinates into saved place names (plan 53). Off by default.
     @Published var lookUpPlaceNames: Bool { didSet { save() } }
+    /// The Record tab's last-used devices, formats and sessions folder (plan 82). Not undoable.
+    @Published var record: RecordPreferences { didSet { if record != oldValue { save() } } }
     /// The left column's layout (plan 56). A setting, not an edit: it is not undoable and Automation does not
     /// record it. The CLI keeps its own copy in its view state.
     @Published var layout: LayoutPreferences {
@@ -115,6 +143,7 @@ final class LuttySettings: ObservableObject {
         ffprobePath = stored.ffprobePath
         developerMode = stored.developerMode ?? false
         lookUpPlaceNames = stored.lookUpPlaceNames ?? false
+        record = stored.record ?? RecordPreferences()
         // Before plan 56 the selector's one or two rows were saved on their own as `LuttyPreviewGallery`.
         layout = (stored.layout ?? LayoutPreferences(gallery: defaults.string(forKey: "LuttyPreviewGallery")
             .flatMap(PreviewGallery.init(rawValue:)))).normalized()
@@ -193,7 +222,7 @@ final class LuttySettings: ObservableObject {
                                     collapsedSections: collapsedSections.isEmpty ? nil : collapsedSections,
                                     expandedSections: expandedSections.isEmpty ? nil : expandedSections,
                                     developerMode: developerMode, layout: layout, sectionStateVersion: 1,
-                                    lookUpPlaceNames: lookUpPlaceNames)
+                                    lookUpPlaceNames: lookUpPlaceNames, record: record)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: storageKey)
         }

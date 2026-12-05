@@ -18,11 +18,13 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     /// Tabs whose primary content is the shared canvas: the editing tabs, Batch, Settings and Help. Settings and Help
     /// keep every control in their inspectors, so their left-hand columns show the current media like the editing
     /// tabs (plan 57 D for Help).
-    public static let previewPages = stagePages + ["batch", "settings", "help"]
+    /// Record (plan 82) draws its own stage — the layout preview, recording status or the take's player — in place of
+    /// the shared canvas, with every Capture control in its inspector.
+    public static let previewPages = stagePages + ["record", "batch", "settings", "help"]
     /// Full pages. `automation` is the Workflows page, which also took over the former separate `workflows` page.
     public static let fullPages = ["generation", "automation"]
     /// Every tab in rail order.
-    public static let allPages = stagePages + ["unify", "batch", "generation", "automation", "settings", "help"]
+    public static let allPages = stagePages + ["record", "unify", "batch", "generation", "automation", "settings", "help"]
 
     /// The surface for an automation page name, such as `looks` or `generation`.
     public init?(page: String) {

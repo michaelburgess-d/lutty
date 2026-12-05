@@ -150,6 +150,9 @@ struct WorkspaceView: View {
                 if workspace.page == .unify {
                     UnifyBrowser(workspace: workspace, unify: workspace.unify)
                         .devLabel("UnifyBrowser")
+                } else if workspace.page == .record {
+                    RecordStage(workspace: workspace, record: workspace.record)
+                        .devLabel("RecordStage")
                 } else {
                     WorkspaceStage(workspace: workspace)
                         .devLabel("WorkspaceStage")
@@ -160,7 +163,8 @@ struct WorkspaceView: View {
             .background {
                 // Settings and Help keep every control in the inspector. With no media selected nothing on the
                 // canvas reports readiness, so this probe does; with media selected the Viewer's frame finishes it.
-                if (workspace.page == .settings || workspace.page == .help) && workspace.awaitingCapture {
+                if (workspace.page == .settings || workspace.page == .help || workspace.page == .record)
+                    && workspace.awaitingCapture {
                     SettingsCaptureProbe(workspace: workspace)
                 }
             }
@@ -224,6 +228,8 @@ struct WorkspaceView: View {
         case .help:
             // Help's left-hand column is the shared preview and tray; the tutorials and their feedback are here.
             TutorialPanel(workspace: workspace).devLabel("TutorialPanel", .above)
+        case .record:
+            RecordPanel(workspace: workspace, record: workspace.record).devLabel("RecordPanel", .above)
         case .generation, .automation:
             EmptyView()
         }
@@ -238,7 +244,8 @@ struct NavigationRail: View {
     @ObservedObject var workspace: Workspace
     @Environment(\.workspaceChromeBleed) private var chromeBleed
 
-    private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .unify, .batch, .export]
+    /// Record leads the lower group (plan 82): Record, Unify, Batch.
+    private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .record, .unify, .batch, .export]
 
     var body: some View {
         VStack(spacing: 6) {
@@ -292,6 +299,7 @@ struct NavigationRail: View {
             case .photos, .media: workspace.page = .media
             case .automation: workspace.page = .automation
             case .unify: workspace.page = .unify
+            case .recording: workspace.page = .record
             }
         }
     }
