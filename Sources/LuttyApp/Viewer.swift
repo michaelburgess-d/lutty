@@ -61,6 +61,17 @@ final class CanvasView: MTKView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    override func layout() {
+        super.layout()
+        renderer?.scheduleMetricsUpdate(for: self)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        renderer?.scheduleMetricsUpdate(for: self)
+        needsDisplay = true
+    }
+
     /// Content capture only: the rendered frame, drawn below the text selection. AppKit's view capture cannot read
     /// the Metal layer, so this stands in for it while every other subview stays live.
     private var captureSnapshot: CaptureSnapshotView?
@@ -243,9 +254,8 @@ final class CanvasView: MTKView {
         } else if workspace.isVideo, abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) {
             handleSpeedScroll(event, workspace: workspace)
         } else if !workspace.cropEditing, workspace.zoom > 1, event.hasPreciseScrollingDeltas {
-            let scale = window?.backingScaleFactor ?? 1
-            workspace.pan.width += event.scrollingDeltaX * scale
-            workspace.pan.height -= event.scrollingDeltaY * scale
+            workspace.pan.width += event.scrollingDeltaX
+            workspace.pan.height -= event.scrollingDeltaY
             needsDisplay = true
         }
     }
@@ -280,9 +290,8 @@ final class CanvasView: MTKView {
             return
         }
         guard let workspace = renderer?.workspace, !workspace.cropEditing, workspace.zoom > 1 else { return }
-        let scale = window?.backingScaleFactor ?? 1
-        workspace.pan.width += event.deltaX * scale
-        workspace.pan.height -= event.deltaY * scale
+        workspace.pan.width += event.deltaX
+        workspace.pan.height -= event.deltaY
         needsDisplay = true
     }
 }
@@ -324,6 +333,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var redrawRequest: AnyCancellable?
     private var displaySettingsChange: AnyCancellable?
     private var retryDraw: Task<Void, Never>?
+    private var pendingMetricsUpdate: Task<Void, Never>?
     private var profileLastTrace: UInt64?
     private var profileLastSample: UInt64 = 0
     private var displayLink: CADisplayLink?
@@ -420,6 +430,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let highDynamicRange: Bool
         let headroom: CGFloat
         let anchor: PictureAnchor
+        let backingScale: CGFloat
     }
 
     init(workspace: Workspace) {
@@ -504,6 +515,34 @@ final class Renderer: NSObject, MTKViewDelegate {
     func invalidateDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
+        pendingMetricsUpdate?.cancel()
+        pendingMetricsUpdate = nil
+    }
+
+    fileprivate func scheduleMetricsUpdate(for view: MTKView) {
+        let pointSize = view.bounds.size
+        let drawableSize = view.drawableSize
+        let backingScale = Self.backingScale(for: view)
+        let metrics = workspace.viewerMetrics
+        guard metrics.pointSize != pointSize || metrics.drawableSize != drawableSize ||
+              metrics.backingScale != backingScale else { return }
+        pendingMetricsUpdate?.cancel()
+        pendingMetricsUpdate = Task { @MainActor [weak self, weak view] in
+            guard !Task.isCancelled, let self, let view else { return }
+            self.pendingMetricsUpdate = nil
+            let currentPoints = view.bounds.size
+            let currentDrawable = view.drawableSize
+            let currentScale = Self.backingScale(for: view)
+            let metrics = self.workspace.viewerMetrics
+            if metrics.pointSize != currentPoints { metrics.pointSize = currentPoints }
+            if metrics.drawableSize != currentDrawable { metrics.drawableSize = currentDrawable }
+            if metrics.backingScale != currentScale { metrics.backingScale = currentScale }
+        }
+    }
+
+    private static func backingScale(for view: MTKView) -> CGFloat {
+        let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+        return scale.isFinite && scale > 0 ? scale : 1
     }
 
     /// Resolves the owning timeline `Section.id` for the displayed video frame against snapped rational segments.
@@ -536,6 +575,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         workspace.viewportSize = size
+        scheduleMetricsUpdate(for: view)
         view.needsDisplay = true
     }
 
@@ -569,9 +609,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         let time = workspace.overlayTime
         let pictureOwner = resolvedPictureOwner(for: workspace.grade)
         let shotPictureDelta = workspace.grade.shotGrades.pictureDelta(for: pictureOwner)
+        let backingScale = Self.backingScale(for: view)
+        let panScaleX = view.bounds.width > 0 ? bounds.width / view.bounds.width : backingScale
+        let panScaleY = view.bounds.height > 0 ? bounds.height / view.bounds.height : backingScale
+        let pixelPan = CGSize(width: workspace.pan.width * panScaleX, height: workspace.pan.height * panScaleY)
+        scheduleMetricsUpdate(for: view)
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
-           lastRender.size == bounds.size, lastRender.usesLanczos == usesLanczos, lastPan == workspace.pan,
+           lastRender.size == bounds.size, lastRender.backingScale == backingScale,
+           lastRender.usesLanczos == usesLanczos, lastPan == pixelPan,
            lastRender.pictureOwner == pictureOwner, lastRender.shotPictureDelta == shotPictureDelta,
            workspace.grade.textOverlays.isEmpty || lastOverlayTime == time { return }
         controlsChanged = true
@@ -595,7 +641,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
         let exportPlan = workspace.page == .export ? workspace.exportPreviewPlan : nil
         var zoom = workspace.zoom
-        var pan = workspace.pan
+        var pan = pixelPan
         if workspace.cropEditing || workspace.brushEditing {
             // The rectangle only places text in the frame it will be delivered in; the whole canvas is still shown.
             // Without visible text it stays nil, so moving the crop does not re-render the picture.
@@ -643,11 +689,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let canvasView {
             if workspace.page == .text, let source, let asset = workspace.selection {
                 let canvas = CGRect(origin: .zero, size: grade.cropBounds(in: source.extent).size)
-                if let fit = PictureFit(extent: canvas, in: bounds.size, zoom: zoom, pan: pan, anchor: anchor) {
-                    let points = CGAffineTransform(scaleX: canvasView.bounds.width / bounds.width,
-                                                   y: canvasView.bounds.height / bounds.height)
+                if let fit = PictureFit(extent: canvas, in: bounds.size, zoom: zoom, pan: pan, anchor: anchor),
+                   let projected = fit.projected(to: canvasView.bounds.size) {
                     canvasView.textInteraction.update(asset: asset, overlays: overlays, canvas: canvas,
-                                                      transform: fit.transform.concatenating(points),
+                                                      transform: projected.transform,
                                                       selected: workspace.selectedTextOverlay)
                 } else { canvasView.textInteraction.clear() }
             } else { canvasView.textInteraction.clear() }
@@ -672,9 +717,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, overlays: overlays, fullResolution: fullResolution,
                             viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom,
-                            anchor: anchor)
+                            anchor: anchor, backingScale: backingScale)
         lastOverlayTime = time
-        lastPan = workspace.pan
+        lastPan = pixelPan
         if requestedFrame != key {
             requestedFrame = key
             renderVersion.withLock { $0.request &+= 1 }
@@ -716,7 +761,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       showFullCanvas: workspace.cropEditing || workspace.brushEditing,
                                       sourceScale: workspace.isVideo || fullResolution ? 1 : workspace.stillSourceScale,
                                       pictureAnchor: anchor,
-                                      pictureOwner: pictureOwner)
+                                      pictureOwner: pictureOwner,
+                                      backingScale: backingScale)
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {

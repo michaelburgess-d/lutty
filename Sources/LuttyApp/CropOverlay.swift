@@ -59,11 +59,12 @@ final class CropDraft {
 
 struct CropOverlay: View {
     @ObservedObject var workspace: Workspace
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { geometry in
             let framing = workspace.activeFraming
-            let frame = workspace.fittedCanvasFrame(in: geometry.size)
+            let frame = workspace.fittedCanvasFrame(in: geometry.size, displayScale: displayScale)
             if frame.width > 0, frame.height > 0 {
                 let crop = workspace.cropRegion.rect
                 let screen = screenRect(for: crop, in: frame)

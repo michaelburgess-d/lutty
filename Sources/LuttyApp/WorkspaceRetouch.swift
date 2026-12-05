@@ -67,7 +67,6 @@ final class RetouchSession: ObservableObject {
     var pressStart: CGPoint?
     var pressLast: CGPoint?
     var pressMoved = false
-    var backingScale: CGFloat = 2
     var scrollDistance = 0.0
     var searchTask: Task<Void, Never>?
     var searchRequest = 0
@@ -402,9 +401,8 @@ extension Workspace {
             return
         }
         if !event.modifierFlags.contains(.option), zoom > 1, event.hasPreciseScrollingDeltas {
-            let scale = session.backingScale
-            pan.width += event.scrollingDeltaX * scale
-            pan.height -= event.scrollingDeltaY * scale
+            pan.width += event.scrollingDeltaX
+            pan.height -= event.scrollingDeltaY
             session.revision &+= 1
             requestViewerRedraw()
             return
@@ -432,9 +430,8 @@ extension Workspace {
 
     func retouchPan(by delta: CGSize) {
         guard zoom > 1 else { return }
-        let scale = retouchSession.backingScale
-        pan.width += delta.width * scale
-        pan.height -= delta.height * scale
+        pan.width += delta.width
+        pan.height -= delta.height
         retouchSession.revision &+= 1
         requestViewerRedraw()
     }

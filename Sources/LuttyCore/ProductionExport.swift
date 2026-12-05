@@ -685,6 +685,7 @@ public enum ProductionExport {
     }
 
     /// The whole-pixel rectangle a picture of `source` size occupies when fitted inside `rect`.
+    /// Callers should pass whole-pixel `rect` dimensions (as `PictureFit.deliveryFrame` supplies).
     /// The margins on opposite sides are equal, and a margin under half a pixel collapses to
     /// none, so the picture never leaves a partly covered row or column for the fill to show through.
     static func fittedRect(for source: CGSize, in rect: CGRect) -> CGRect? {

@@ -12,6 +12,29 @@ private final class PlaybackPosition {
     var seconds = 0.0
 }
 
+@Observable @MainActor
+final class ViewerMetrics {
+    var pointSize = CGSize.zero
+    var drawableSize = CGSize.zero
+    var backingScale: CGFloat = 1
+
+    /// Resolves the exact drawable pixel size for a SwiftUI overlay of `pointSize` and `displayScale`.
+    /// Uses `MTKView`'s actual `drawableSize` when its bounds match `pointSize`, falling back
+    /// synchronously to `round(pointSize * displayScale)` before the first AppKit layout pass.
+    func resolvedDrawableSize(for pointSize: CGSize, displayScale: CGFloat) -> CGSize {
+        guard pointSize.width.isFinite, pointSize.height.isFinite,
+              pointSize.width > 0, pointSize.height > 0 else { return .zero }
+        if drawableSize.width >= 1, drawableSize.height >= 1,
+           abs(self.pointSize.width - pointSize.width) < 0.5,
+           abs(self.pointSize.height - pointSize.height) < 0.5 {
+            return drawableSize
+        }
+        let scale = displayScale.isFinite && displayScale > 0 ? displayScale : 1
+        return CGSize(width: max(1, (pointSize.width * scale).rounded()),
+                      height: max(1, (pointSize.height * scale).rounded()))
+    }
+}
+
 /// A Focus Search request. Media and Styles focus their inspector's search and every other tab the media selector's,
 /// so the request names its field: only that field acts on it and clears it, and a request left over while its field
 /// was off screen never moves focus elsewhere. The serial makes a repeated request a change.
@@ -498,10 +521,13 @@ final class Workspace: ObservableObject {
     /// The delivered canvas fitted into the preview canvas, in its top-left coordinates (SwiftUI's), at zoom 1 and no
     /// pan, as the viewer draws it while cropping or brushing. The crop overlay and style brush use it. While
     /// cropping it is the draft framing's canvas, otherwise the committed one's.
-    func fittedCanvasFrame(in size: CGSize) -> CGRect {
+    func fittedCanvasFrame(in pointSize: CGSize, displayScale: CGFloat) -> CGRect {
         let canvas = (cropEditing ? activeFraming : currentFraming).canvas.size
-        return PictureFit(extent: CGRect(origin: .zero, size: canvas), in: size, zoom: 1, pan: .zero,
-                          anchor: pictureAnchor)?.flippedFrame ?? .zero
+        let drawable = viewerMetrics.resolvedDrawableSize(for: pointSize, displayScale: displayScale)
+        guard let fit = PictureFit(extent: CGRect(origin: .zero, size: canvas), in: drawable,
+                                   zoom: 1, pan: .zero, anchor: pictureAnchor),
+              let projected = fit.projected(to: pointSize) else { return .zero }
+        return projected.flippedFrame
     }
 
     /// Adds the strokes of one brush gesture to the selected layer in a single grade change, so a drag split where
@@ -994,6 +1020,7 @@ final class Workspace: ObservableObject {
     let shortcuts = ShortcutRouter()
     var shortcutFocusObserver: NSObjectProtocol?
     var viewportSize = CGSize.zero
+    let viewerMetrics = ViewerMetrics()
     @Published var scrubbing = false
     var queuedSeek: (time: CMTime, precise: Bool)?
     /// The selected clip's frame timeline. A failed read is not kept, so the next split or step reads again.
@@ -1004,6 +1031,7 @@ final class Workspace: ObservableObject {
     var navigationRevision = 0
     var activeSeek: CMTime?
     var seeking: Bool { activeSeek != nil }
+    /// Viewer pan offset in logical view points (y up).
     var pan = CGSize.zero
 
     let player = AVPlayer()

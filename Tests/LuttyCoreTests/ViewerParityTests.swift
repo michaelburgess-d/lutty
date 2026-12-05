@@ -282,6 +282,161 @@ struct ViewerParityTests {
         }
     }
 
+    /// Odd-viewport Lanczos downscale lands on exact whole device pixels with zero edge-alpha bleed and matches
+    /// both its zero-origin copy and `GradeEngine.viewport`.
+    @Test(.fastTest) func oddViewportLanczosDownscaleHasZeroEdgeBleedAndMatchesViewport() throws {
+        let engine = GradeEngine()
+        let red = SIMD3<Float>(0.9, 0.05, 0.05)
+        let zero = CIImage(color: CIColor(red: CGFloat(red.x), green: CGFloat(red.y), blue: CGFloat(red.z),
+                                          colorSpace: GradeEngine.rec709)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
+        let translated = zero.transformed(by: CGAffineTransform(translationX: 13, y: -7))
+        let bounds = CGRect(x: 0, y: 0, width: 53, height: 49)
+        let black = CIImage(color: .black).cropped(to: bounds)
+        for (anchor, expectedMinY) in [(PictureAnchor.bottom, CGFloat(0)), (.center, 9)] {
+            let fit = try #require(PictureFit(extent: translated.extent, in: bounds.size, zoom: 1, pan: .zero,
+                                              anchor: anchor))
+            let expectedFrame = CGRect(x: 0, y: expectedMinY, width: 53, height: 30)
+            #expect(fit.frame == expectedFrame && fit.frame == fit.frame.integral, "\(anchor): \(fit.frame)")
+
+            let placed = ViewerRenderFrame.placeDownscaled(translated, fit: fit)
+            #expect(placed.extent == expectedFrame, "\(anchor): \(placed.extent)")
+            let composited = placed.composited(over: black).cropped(to: bounds)
+
+            let zeroFit = try #require(PictureFit(extent: zero.extent, in: bounds.size, zoom: 1, pan: .zero,
+                                                  anchor: anchor))
+            let zeroComposited = ViewerRenderFrame.placeDownscaled(zero, fit: zeroFit)
+                .composited(over: black).cropped(to: bounds)
+            #expect(Self.maximumDifference(composited, zeroComposited, in: bounds, engine: engine) <= 0.002,
+                    "\(anchor)")
+
+            let viewport = engine.viewport(translated, size: bounds.size, zoom: 1, pan: .zero, anchor: anchor)
+            #expect(Self.maximumDifference(composited, viewport, in: bounds, engine: engine) <= 0.002,
+                    "\(anchor)")
+
+            // Outermost picture rows and columns carry pure red with zero dark edge-alpha seam.
+            let edgeRows = [expectedFrame.minY, expectedFrame.maxY - 1]
+            for y in edgeRows {
+                let row = Self.pixels(composited, in: CGRect(x: 0, y: y, width: bounds.width, height: 1), engine: engine)
+                #expect(row.allSatisfy { simd_reduce_max(simd_abs(SIMD3($0.x, $0.y, $0.z) - red)) <= 0.004 },
+                        "\(anchor) edge row \(y)")
+            }
+            for x in [CGFloat(0), bounds.width - 1] {
+                let column = Self.pixels(composited, in: CGRect(x: x, y: expectedFrame.minY, width: 1,
+                                                                height: expectedFrame.height), engine: engine)
+                #expect(column.allSatisfy { simd_reduce_max(simd_abs(SIMD3($0.x, $0.y, $0.z) - red)) <= 0.004 },
+                        "\(anchor) edge col \(x)")
+            }
+
+            // Adjacent letterbox rows are pure black.
+            let aboveRow = Self.pixels(composited, in: CGRect(x: 0, y: expectedFrame.maxY, width: bounds.width, height: 1),
+                                       engine: engine)
+            #expect(aboveRow.allSatisfy { $0.x + $0.y + $0.z < 0.01 }, "\(anchor) row above frame")
+            if anchor == .center {
+                let belowRow = Self.pixels(composited, in: CGRect(x: 0, y: expectedFrame.minY - 1, width: bounds.width,
+                                                                  height: 1), engine: engine)
+                #expect(belowRow.allSatisfy { $0.x + $0.y + $0.z < 0.01 }, "row below frame")
+            }
+        }
+    }
+
+    /// Odd-viewport Export Preview keeps whole-pixel parity with `ProductionExport.fittedRect`, eliminates outline
+    /// bleed on interior edges, and scales the 2 pt outline and 12 pt transparency checkerboard by `backingScale`.
+    @Test(.fastTest) func oddViewportExportPreviewMatchesWholePixelsAndScalesOutlineAndCheckerboard() throws {
+        let engine = GradeEngine()
+        let red = SIMD3<Float>(0.9, 0.05, 0.05)
+        let source = CIImage(color: CIColor(red: CGFloat(red.x), green: CGFloat(red.y), blue: CGFloat(red.z),
+                                            colorSpace: GradeEngine.rec709)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
+        let plan = Self.plan(width: 32, height: 18, normalizedCrop: CropGeometry.full)
+        let bounds = CGRect(x: 0, y: 0, width: 63, height: 66)
+
+        func colour(_ red: Double, _ blue: Double) -> SIMD4<Float> {
+            Self.pixels(CIImage(color: CIColor(red: red, green: red, blue: blue)),
+                        in: CGRect(x: 0, y: 0, width: 1, height: 1), engine: engine)[0]
+        }
+        let fill = colour(0.11, 0.12), outline = colour(0.46, 0.48)
+        func matches(_ value: SIMD4<Float>, _ expected: SIMD4<Float>, tolerance: Float = 0.01) -> Bool {
+            simd_reduce_max(simd_abs(SIMD3(value.x, value.y, value.z) - SIMD3(expected.x, expected.y, expected.z)))
+                <= tolerance
+        }
+
+        // Large odd viewport sanity check: 977×801 produces whole-pixel delivery & fittedRect.
+        let retinaDelivery = try #require(PictureFit.deliveryFrame(width: 1920, height: 1080,
+                                                                   in: CGSize(width: 977, height: 801),
+                                                                   anchor: .center))
+        #expect(retinaDelivery == CGRect(x: 0, y: 125, width: 977, height: 550))
+        #expect(ProductionExport.fittedRect(for: CGSize(width: 1920, height: 1080),
+                                            in: CGRect(origin: .zero, size: retinaDelivery.size))
+                == CGRect(x: 0, y: 0, width: 977, height: 550))
+
+        for (anchor, expectedMinY) in [(PictureAnchor.bottom, CGFloat(0)), (.center, 15)] {
+            let frame1x = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
+                                            pan: .zero, usesLanczos: true, exportPlan: plan, pictureAnchor: anchor,
+                                            backingScale: 1)
+            let exportFrame = try #require(frame1x.exportFrame)
+            let expected = CGRect(x: 0, y: expectedMinY, width: 63, height: 35)
+            #expect(exportFrame == expected && exportFrame == exportFrame.integral, "\(anchor): \(exportFrame)")
+            #expect(ProductionExport.fittedRect(for: source.extent.size,
+                                                in: CGRect(origin: .zero, size: exportFrame.size))
+                    == CGRect(origin: .zero, size: expected.size), "\(anchor)")
+
+            let viewer1x = frame1x.image(using: engine)
+            for y in [exportFrame.minY, exportFrame.maxY - 1] {
+                let row = Self.pixels(viewer1x, in: CGRect(x: 0, y: y, width: bounds.width, height: 1), engine: engine)
+                #expect(row.allSatisfy { simd_reduce_max(simd_abs(SIMD3($0.x, $0.y, $0.z) - red)) <= 0.004 },
+                        "\(anchor) interior row \(y) bled outline")
+            }
+            for x in [CGFloat(0), bounds.width - 1] {
+                let col = Self.pixels(viewer1x, in: CGRect(x: x, y: exportFrame.minY, width: 1,
+                                                           height: exportFrame.height), engine: engine)
+                #expect(col.allSatisfy { simd_reduce_max(simd_abs(SIMD3($0.x, $0.y, $0.z) - red)) <= 0.004 },
+                        "\(anchor) interior col \(x) bled outline")
+            }
+        }
+
+        // Backing scale 1× (2 px outline) vs 2× (4 px outline) on `.center` (`exportFrame = (0, 15, 63, 35)`).
+        func sampleRow(_ image: CIImage, _ y: CGFloat) -> SIMD4<Float> {
+            Self.pixels(image, in: CGRect(x: 31, y: y, width: 1, height: 1), engine: engine)[0]
+        }
+        let viewer1x = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
+                                         pan: .zero, usesLanczos: true, exportPlan: plan, pictureAnchor: .center,
+                                         backingScale: 1).image(using: engine)
+        for y in [CGFloat(13), 14, 50, 51] { #expect(matches(sampleRow(viewer1x, y), outline), "1x outline y=\(y)") }
+        for y in [CGFloat(12), 52] { #expect(matches(sampleRow(viewer1x, y), fill), "1x fill y=\(y)") }
+
+        let viewer2x = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
+                                         pan: .zero, usesLanczos: true, exportPlan: plan, pictureAnchor: .center,
+                                         backingScale: 2).image(using: engine)
+        for y in [CGFloat(11), 12, 13, 14, 50, 51, 52, 53] {
+            #expect(matches(sampleRow(viewer2x, y), outline), "2x outline y=\(y)")
+        }
+        for y in [CGFloat(10), 54] { #expect(matches(sampleRow(viewer2x, y), fill), "2x fill y=\(y)") }
+
+        // Transparency checkerboard pitch scales from 12 px (1×) to 24 px (2×).
+        let clearSource = CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
+        let alphaPlan = ProductionExport.Plan(
+            width: 32, height: 18, crop: CGRect(x: 0, y: 0, width: 32, height: 18),
+            normalizedCrop: CropGeometry.full, codec: "png", container: "png", backend: "coreimage",
+            preservesAlpha: true, jpegBackground: nil, framesPerSecond: nil, frameRate: nil,
+            regridsFrameRate: false, duration: nil, videoBitrate: nil, audioBitrate: nil, audioMode: .none,
+            jpegQuality: nil, estimatedBytes: nil, targetBytes: nil, compressionRatio: nil, qualityLoss: nil, warnings: []
+        )
+        let alpha1x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
+                                        pan: .zero, usesLanczos: true, exportPlan: alphaPlan, pictureAnchor: .center,
+                                        backingScale: 1).image(using: engine)
+        let alpha2x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
+                                        pan: .zero, usesLanczos: true, exportPlan: alphaPlan, pictureAnchor: .center,
+                                        backingScale: 2).image(using: engine)
+        func sampleX(_ image: CIImage, _ x: CGFloat) -> SIMD4<Float> {
+            Self.pixels(image, in: CGRect(x: x, y: 15, width: 1, height: 1), engine: engine)[0]
+        }
+        #expect(matches(sampleX(alpha1x, 0), sampleX(alpha1x, 6)), "1x same checker square")
+        #expect(!matches(sampleX(alpha1x, 0), sampleX(alpha1x, 12)), "1x checker flips at 12 px")
+        #expect(matches(sampleX(alpha2x, 0), sampleX(alpha2x, 18)), "2x same checker square up to 24 px")
+        #expect(!matches(sampleX(alpha2x, 0), sampleX(alpha2x, 24)), "2x checker flips at 24 px")
+    }
+
     // MARK: Video geometry
 
     @Test(.fastTest) func viewerPlacesCleanApertureAndNaturalSizeLikeExport() {
@@ -484,6 +639,78 @@ struct ViewerParityTests {
                                               viewing: .standard).image, engine: engine)
         #expect(abs(sdrScreen.max() - 1) < 0.01)
         #expect(ViewerSurface.quantizedHeadroom(3.337) == 3.3 && ViewerSurface.quantizedHeadroom(.nan) == 1)
+    }
+
+    @Test(.fastTest) func mixedHDRAndSDRCompositePreservesBothHalvesOnEDRSurface() {
+        let engine = GradeEngine()
+        let edr = ViewerSurface(depth: .float16, extendedDynamicRange: true)
+        let leftRect = CGRect(x: 0, y: 0, width: 4, height: 4)
+        let rightRect = CGRect(x: 4, y: 0, width: 4, height: 4)
+        let combinedBounds = CGRect(x: 0, y: 0, width: 8, height: 4)
+
+        func swatch(_ rgb: SIMD3<Float>, in rect: CGRect) -> CIImage {
+            CIImage(color: CIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z),
+                                   colorSpace: GradeEngine.rec709)!).cropped(to: rect)
+        }
+        func sample(_ image: CIImage, x: CGFloat, colorSpace: CGColorSpace) -> SIMD3<Float> {
+            var pixel = [Float](repeating: 0, count: 4)
+            pixel.withUnsafeMutableBytes { buffer in
+                engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: 16,
+                                      bounds: CGRect(x: x, y: 1, width: 1, height: 1), format: .RGBAf,
+                                      colorSpace: colorSpace)
+            }
+            return SIMD3(pixel[0], pixel[1], pixel[2])
+        }
+
+        let sdrColor = SIMD3<Float>(0.6, 0.45, 0.3)
+        let sdrPatch = swatch(sdrColor, in: leftRect)
+        let hdrPeakPatch = swatch(.one, in: rightRect)
+
+        for viewing in [ViewingTransform.standard, .bt1886] {
+            let sdrHalf = edr.preparedForComposite(sdrPatch, sourceIsHDR: false, headroom: 16,
+                                                   viewing: viewing, compositeIsHDR: true)
+            let hdrHalf = edr.preparedForComposite(hdrPeakPatch, sourceIsHDR: true, headroom: 16,
+                                                   viewing: viewing, compositeIsHDR: true)
+            let composite = hdrHalf.composited(over: sdrHalf).cropped(to: combinedBounds)
+            let output = edr.compositeOutput(composite, compositeIsHDR: true)
+            #expect(output.isHighDynamicRange && !output.isClamped)
+            #expect(output.colorSpace === GradeEngine.rec709)
+
+            // SDR half matches solo `edr.output(..., sourceIsHDR: false, ...)` rendered to extendedLinearSRGB.
+            let solo = edr.output(sdrPatch, sourceIsHDR: false, exportPlan: nil, headroom: 16, viewing: viewing)
+            let compositeSDR = sample(output.image, x: 1, colorSpace: output.colorSpace)
+            let soloSDR = sample(solo.image, x: 1, colorSpace: solo.colorSpace)
+            #expect(simd_reduce_max(simd_abs(compositeSDR - soloSDR)) <= 0.003,
+                    "\(viewing): composite SDR \(compositeSDR) vs solo \(soloSDR)")
+
+            // Adjacent HDR half restores peak white (~4.93× SDR white) at headroom 16.
+            let compositeHDR = sample(output.image, x: 5, colorSpace: output.colorSpace)
+            let expectedPeak = HDRToneMapping.peakNits / HDRToneMapping.referenceWhiteNits
+            #expect(abs(compositeHDR.x - expectedPeak) < 0.03, "\(viewing): HDR peak \(compositeHDR)")
+        }
+
+        // Headroom clamping applies to the HDR half without pushing SDR white past 1.0.
+        let sdrWhite = edr.preparedForComposite(swatch(.one, in: leftRect), sourceIsHDR: false, headroom: 2,
+                                                viewing: .standard, compositeIsHDR: true)
+        let hdrClamped = edr.preparedForComposite(swatch(SIMD3<Float>(1, 0.95, 0.7), in: rightRect),
+                                                  sourceIsHDR: true, headroom: 2, viewing: .standard,
+                                                  compositeIsHDR: true)
+        let clampedOutput = edr.compositeOutput(hdrClamped.composited(over: sdrWhite).cropped(to: combinedBounds),
+                                                compositeIsHDR: true)
+        let sdrWhitePixel = sample(clampedOutput.image, x: 1, colorSpace: clampedOutput.colorSpace)
+        let hdrClampedPixel = sample(clampedOutput.image, x: 5, colorSpace: clampedOutput.colorSpace)
+        #expect(abs(sdrWhitePixel.max() - 1.0) <= 0.003, "SDR white stayed at 1.0: \(sdrWhitePixel)")
+        #expect(abs(hdrClampedPixel.max() - 2.0) < 0.01, "HDR clamped to headroom 2.0: \(hdrClampedPixel)")
+
+        // Non-EDR composite keeps SDR colour-matching destination contract.
+        let sdrSurface = ViewerSurface(depth: .float16, extendedDynamicRange: false)
+        let sdrPrepared = sdrSurface.preparedForComposite(sdrPatch, sourceIsHDR: false, headroom: 1,
+                                                          viewing: .bt1886, compositeIsHDR: false)
+        let sdrOutput = sdrSurface.compositeOutput(sdrPrepared, compositeIsHDR: false)
+        #expect(!sdrOutput.isHighDynamicRange && sdrOutput.isClamped)
+        #expect(sdrOutput.colorSpace === sdrSurface.layerColorSpace)
+        let expectedSolo = sdrSurface.output(sdrPatch, sourceIsHDR: false, exportPlan: nil, headroom: 1, viewing: .bt1886)
+        #expect(Self.maximumDifference(sdrOutput.image, expectedSolo.image, in: leftRect, engine: engine) <= 0.001)
     }
 
     @Test(.fastTest) func sdrDeliveriesAndStillsPreviewAsSDROnAnEDRSurface() throws {

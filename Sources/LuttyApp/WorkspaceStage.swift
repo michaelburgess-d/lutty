@@ -17,6 +17,7 @@ struct WorkspaceStage: View {
     @ObservedObject private var settings = LuttySettings.shared
     @Environment(\.workspaceStyleShelfHeight) private var styleShelfHeight
     @Environment(\.workspacePreviewControlsHeight) private var controlsRowHeight
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { geometry in
@@ -86,7 +87,8 @@ struct WorkspaceStage: View {
             }
             if let mask = workspace.activeBrushMask {
                 GeometryReader { proxy in
-                    StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size),
+                    StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size,
+                                                                               displayScale: displayScale),
                                      framing: workspace.currentFraming,
                                      brush: workspace.styleBrush, mask: mask, onStroke: workspace.addStroke)
                 }

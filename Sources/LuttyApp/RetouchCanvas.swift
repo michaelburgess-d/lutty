@@ -9,13 +9,13 @@ struct RetouchViewMapping {
     let framing: PictureFraming
     /// The delivered crop in canvas pixels of a source of `sourceSize`.
     let crop: CGRect
-    /// The shared fit from crop-local canvas pixels to view points (lower-left origin).
-    let fit: PictureFit
+    /// The pixel-snapped viewer fit projected into view points (lower-left origin).
+    let projected: PictureFit.Projected
     let inverse: CGAffineTransform
     let sourceSize: CGSize
 
     @MainActor
-    init?(workspace: Workspace, size: CGSize, backingScale: CGFloat) {
+    init?(workspace: Workspace, size: CGSize, displayScale: CGFloat) {
         let source = workspace.sourceSize
         guard source.width > 0, source.height > 0, size.width > 0, size.height > 0 else { return nil }
         let bounds = CGRect(origin: .zero, size: source)
@@ -23,26 +23,28 @@ struct RetouchViewMapping {
         framing = PictureFraming(source: bounds, geometry: grade.geometry)
         crop = grade.cropBounds(in: bounds)
         guard crop.width > 0, crop.height > 0, framing.canvas.width > 0, framing.canvas.height > 0 else { return nil }
-        // The viewer works in drawable pixels and pans by drawable pixels; the fit scales with both, so the same fit
-        // in points needs the pan in points. The anchor is the viewer's own.
-        let scale = max(1, backingScale)
-        let pan = CGSize(width: workspace.pan.width / scale, height: workspace.pan.height / scale)
-        guard let fit = PictureFit(extent: CGRect(origin: .zero, size: crop.size), in: size,
-                                   zoom: workspace.zoom, pan: pan, anchor: workspace.pictureAnchor) else { return nil }
-        self.fit = fit
-        inverse = fit.transform.inverted()
+        // Compute the same pixel-snapped fit as MTKView in drawable pixels, then project into view points.
+        let drawable = workspace.viewerMetrics.resolvedDrawableSize(for: size, displayScale: displayScale)
+        guard drawable.width >= 1, drawable.height >= 1 else { return nil }
+        let pixelPan = CGSize(width: workspace.pan.width * (drawable.width / size.width),
+                              height: workspace.pan.height * (drawable.height / size.height))
+        guard let pixelFit = PictureFit(extent: CGRect(origin: .zero, size: crop.size), in: drawable,
+                                        zoom: workspace.zoom, pan: pixelPan, anchor: workspace.pictureAnchor),
+              let projected = pixelFit.projected(to: size) else { return nil }
+        self.projected = projected
+        inverse = projected.transform.inverted()
         sourceSize = source
     }
 
     var longEdge: CGFloat { max(sourceSize.width, sourceSize.height) }
 
     /// The visible picture on screen, in view points.
-    var pictureRect: CGRect { fit.flippedFrame }
+    var pictureRect: CGRect { projected.flippedFrame }
 
     func viewPoint(sourcePixel point: CGPoint) -> CGPoint {
         let canvas = framing.point(point)
-        let drawn = CGPoint(x: canvas.x - crop.minX, y: canvas.y - crop.minY).applying(fit.transform)
-        return PictureFit.flipped(drawn, height: fit.viewSize.height)
+        let drawn = CGPoint(x: canvas.x - crop.minX, y: canvas.y - crop.minY).applying(projected.transform)
+        return PictureFit.flipped(drawn, height: projected.viewSize.height)
     }
 
     func viewPoint(fraction: CGPoint) -> CGPoint {
@@ -52,7 +54,7 @@ struct RetouchViewMapping {
     /// The source position under a view point, or nil off the picture. With `insideCrop`, only the delivered
     /// crop counts, which is all the viewer shows.
     func fraction(at view: CGPoint, insideCrop: Bool) -> CGPoint? {
-        let local = PictureFit.flipped(view, height: fit.viewSize.height).applying(inverse)
+        let local = PictureFit.flipped(view, height: projected.viewSize.height).applying(inverse)
         guard local.x.isFinite, local.y.isFinite else { return nil }
         if insideCrop, !CGRect(origin: .zero, size: crop.size).contains(local) { return nil }
         let canvas = framing.canvas
@@ -90,6 +92,7 @@ struct RetouchViewMapping {
 struct RetouchCanvas: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var session: RetouchSession
+    @Environment(\.displayScale) private var displayScale
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -99,7 +102,7 @@ struct RetouchCanvas: View {
     var body: some View {
         GeometryReader { proxy in
             let _ = session.revision
-            let mapping = RetouchViewMapping(workspace: workspace, size: proxy.size, backingScale: session.backingScale)
+            let mapping = RetouchViewMapping(workspace: workspace, size: proxy.size, displayScale: displayScale)
             ZStack {
                 if let mapping {
                     Canvas { context, _ in draw(in: &context, mapping: mapping) }
@@ -268,12 +271,7 @@ struct RetouchCanvas: View {
                 if session.hover != point { session.hover = point }
             },
             scroll: { event in workspace.retouchScroll(event) },
-            magnify: { event in workspace.retouchMagnify(event) },
-            backing: { scale in
-                guard session.backingScale != scale else { return }
-                session.backingScale = scale
-                session.revision &+= 1
-            }
+            magnify: { event in workspace.retouchMagnify(event) }
         )
     }
 }
@@ -288,7 +286,6 @@ struct RetouchInputView: NSViewRepresentable {
         var moved: (CGPoint?) -> Void
         var scroll: (NSEvent) -> Void
         var magnify: (NSEvent) -> Void
-        var backing: (CGFloat) -> Void
     }
 
     let handlers: Handlers
@@ -310,22 +307,6 @@ struct RetouchInputView: NSViewRepresentable {
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            reportBacking()
-        }
-
-        override func viewDidChangeBackingProperties() {
-            super.viewDidChangeBackingProperties()
-            reportBacking()
-        }
-
-        private func reportBacking() {
-            guard let scale = window?.backingScaleFactor else { return }
-            // Outside SwiftUI's update pass, so the published change is safe.
-            Task { @MainActor [weak self] in self?.handlers?.backing(scale) }
-        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()

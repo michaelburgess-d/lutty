@@ -164,6 +164,41 @@ public extension ViewerSurface {
                             isHighDynamicRange: false)
     }
 
+    /// Converts a single working-space picture into the common colour space for a composite
+    /// whose destination uses `compositeOutput` (`compositeIsHDR == true` when either half shows HDR on an EDR layer).
+    ///
+    /// - When `compositeIsHDR` is false, returns the viewing-transformed working image (Core Image matches to the layer).
+    /// - When `compositeIsHDR` is true, returns extended linear Rec.709 light (1.0 = SDR white) so both an HDR half
+    ///   (inverse shoulder + headroom clamp) and an SDR half (viewing transform + [0, 1] clamp + `rec709 → extendedLinearSRGB`)
+    ///   can be composited and rendered with `destination.colorSpace = GradeEngine.rec709, isClamped = false`.
+    func preparedForComposite(_ working: CIImage, sourceIsHDR: Bool, headroom: CGFloat,
+                              viewing: ViewingTransform, exportPlan: ProductionExport.Plan? = nil,
+                              compositeIsHDR: Bool) -> CIImage {
+        if compositeIsHDR {
+            if showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan) {
+                let light = HDRTransform.extendedLinear(working, sourceIsHDR: true)
+                return ViewerHeadroom.clamp(light, to: headroom)
+            }
+            let viewed = ViewingTransform.forViewer(viewing, exportPlan: exportPlan).apply(to: working)
+            let clamped = viewed.applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
+            return clamped.matchedFromWorkingSpace(to: Self.extendedLinearSRGB) ?? clamped
+        }
+        return ViewingTransform.forViewer(viewing, exportPlan: exportPlan).apply(to: working)
+    }
+
+    /// Wraps an already-prepared composite image (built from `preparedForComposite` halves) into a `ViewerOutput`.
+    func compositeOutput(_ composite: CIImage, compositeIsHDR: Bool) -> ViewerOutput {
+        if compositeIsHDR {
+            return ViewerOutput(image: composite, colorSpace: GradeEngine.rec709,
+                                isClamped: false, isDithered: false, isHighDynamicRange: true)
+        }
+        return ViewerOutput(image: composite, colorSpace: layerColorSpace,
+                            isClamped: true, isDithered: isDithered, isHighDynamicRange: false)
+    }
+
     /// EDR headroom quantized for render keys, so small brightness changes do not re-render every frame.
     static func quantizedHeadroom(_ headroom: CGFloat) -> CGFloat {
         guard headroom.isFinite, headroom > 1 else { return 1 }
@@ -297,11 +332,14 @@ public struct ViewerRenderFrame: Sendable {
     public let pictureAnchor: PictureAnchor
     /// Owning timeline `Section.id` for per-shot grading, or nil when clip-level / gap.
     public let pictureOwner: UUID?
+    /// Display backing scale (drawable pixels per point), used to size the export preview outline and
+    /// transparency checkerboard consistently across 1× and Retina displays.
+    public let backingScale: CGFloat
 
     public init(source: CIImage?, grade: Grade, time: Double?, bounds: CGRect, zoom: Double, pan: CGSize,
                 usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false,
                 sourceScale: CGFloat = 1, pictureAnchor: PictureAnchor = .bottom,
-                pictureOwner: UUID? = nil) {
+                pictureOwner: UUID? = nil, backingScale: CGFloat = 1) {
         self.source = source
         self.sourceScale = sourceScale
         self.grade = grade
@@ -314,6 +352,19 @@ public struct ViewerRenderFrame: Sendable {
         self.showFullCanvas = showFullCanvas
         self.pictureAnchor = pictureAnchor
         self.pictureOwner = pictureOwner
+        self.backingScale = Self.sanitizedBackingScale(backingScale)
+    }
+
+    private static func sanitizedBackingScale(_ backingScale: CGFloat) -> CGFloat {
+        backingScale.isFinite && backingScale > 0 ? backingScale : 1
+    }
+
+    static func exportOutlinePixels(backingScale: CGFloat) -> CGFloat {
+        max(1, (2 * sanitizedBackingScale(backingScale)).rounded())
+    }
+
+    static func checkerboardPitchPixels(backingScale: CGFloat) -> CGFloat {
+        max(1, (12 * sanitizedBackingScale(backingScale)).rounded())
     }
 
     /// The Export frame in `bounds` (y up): the delivery's aspect at its largest, placed by `pictureAnchor`. The
@@ -331,7 +382,7 @@ public struct ViewerRenderFrame: Sendable {
             guard usesLanczos,
                   let fit = PictureFit(extent: graded.extent, in: bounds.size, zoom: zoom, pan: pan,
                                        anchor: pictureAnchor),
-                  fit.scale < 1 else {
+                  fit.scaleX < 1 || fit.scaleY < 1 else {
                 return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan, anchor: pictureAnchor)
             }
             let positioned = Self.placeDownscaled(graded, fit: fit)
@@ -339,13 +390,14 @@ public struct ViewerRenderFrame: Sendable {
         }
         guard let frame = exportFrame else { return CIImage(color: .black).cropped(to: bounds) }
         let workspaceFill = CIImage(color: CIColor(red: 0.11, green: 0.11, blue: 0.12)).cropped(to: bounds)
+        let outlineWidth = Self.exportOutlinePixels(backingScale: backingScale)
         let outline = CIImage(color: CIColor(red: 0.46, green: 0.46, blue: 0.48))
-            .cropped(to: frame.insetBy(dx: -2, dy: -2).intersection(bounds))
+            .cropped(to: frame.insetBy(dx: -outlineWidth, dy: -outlineWidth).intersection(bounds))
         let preview = ProductionExport.renderPreview(source, plan: exportPlan, grade: grade,
                                                      engine: engine, time: time, size: frame.size,
                                                      sourceScale: sourceScale, pictureOwner: pictureOwner)
         var backing = outline.composited(over: workspaceFill)
-        if exportPlan.preservesAlpha, let pattern = Self.transparencyPattern {
+        if exportPlan.preservesAlpha, let pattern = Self.transparencyPattern(backingScale: backingScale) {
             backing = pattern.cropped(to: frame).composited(over: backing)
         }
         return preview.transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
@@ -355,14 +407,17 @@ public struct ViewerRenderFrame: Sendable {
 
     /// Downscales `image` with Lanczos and places its zero-origin output at `fit.frame.origin`.
     static func placeDownscaled(_ image: CIImage, fit: PictureFit) -> CIImage {
-        let scaled = PreviewMedia.downscale(image, scaleX: fit.scale, scaleY: fit.scale,
+        let scaled = PreviewMedia.downscale(image, scaleX: fit.scaleX, scaleY: fit.scaleY,
                                             targetSize: fit.frame.size)
         return scaled.transformed(by: CGAffineTransform(translationX: fit.frame.minX, y: fit.frame.minY))
     }
 
-    private static let transparencyPattern = CIFilter(name: "CICheckerboardGenerator", parameters: [
-        "inputColor0": CIColor(red: 0.19, green: 0.19, blue: 0.20),
-        "inputColor1": CIColor(red: 0.27, green: 0.27, blue: 0.29),
-        "inputWidth": 12
-    ])?.outputImage
+    private static func transparencyPattern(backingScale: CGFloat) -> CIImage? {
+        CIFilter(name: "CICheckerboardGenerator", parameters: [
+            "inputCenter": CIVector(x: 0, y: 0),
+            "inputColor0": CIColor(red: 0.19, green: 0.19, blue: 0.20),
+            "inputColor1": CIColor(red: 0.27, green: 0.27, blue: 0.29),
+            "inputWidth": checkerboardPitchPixels(backingScale: backingScale),
+        ])?.outputImage
+    }
 }
