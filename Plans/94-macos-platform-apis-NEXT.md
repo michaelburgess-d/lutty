@@ -102,7 +102,7 @@ Details that belong with the catalogue; the behaviour is specified in each home 
 
 - **Spotlight metadata** is a fast first answer, not the last word. It may be missing on external or excluded volumes, and it does not keep the original time zone of a capture date. Plan 53 reads Spotlight first to sort at once, then confirms from the file in the background.
 - **ShazamKit** is designed for recognising music. Whether its signatures locate speech, wind and engine noise reliably is unknown. Plan 53's script compares it with envelope correlation on real clips before either is chosen.
-- **Spatial audio.** The reference folder's iPhone clips carry a 4-channel spatial track beside the stereo one, and in one of 59 clips the spatial track came first. The system's audio mix for such recordings is believed to need a recent macOS. Until confirmed, plan 22's rule of using the stereo track stands.
+- **Spatial audio.** The reference folder's iPhone clips carry a 4-channel spatial track beside the stereo one, and in one of 59 clips the spatial track came first. The system's audio mix needs macOS 26: the SDK marks `Cinematic.CNAssetSpatialAudioInfo` and AudioToolbox's `kAudioUnitSubType_AUAudioMix` as macOS 26.0 and later. On macOS 14 and 15, plan 22's rule of using the stereo track stands.
 - **Process taps** are believed to need macOS 14.2 and their own permission prompt for audio capture.
 - **MapKit snapshots** use the network, so they sit behind the same Privacy switch as place names.
 - **Notifications** from an ad hoc signed app should be checked; if they are unreliable, Dock progress alone is enough.
@@ -114,13 +114,22 @@ One script per system feature in `Scripts/`, each printing whether the feature i
 | Script | Prints |
 |---|---|
 | `probe_spotlight.py` | Indexed fields for each file in a folder, and how many files had none |
-| `probe_shazam.py` | The offset found for a known trimmed pair, beside the envelope method's offset |
+| `probe_shazam.swift` | The offset found for a known trimmed pair, beside the envelope method's offset |
 | `probe_text.py` | Text read from sampled frames of a screen recording, with time taken |
 | `probe_auxiliary.py` | Which depth maps and mattes each photo in a folder carries, and their sizes |
 | `probe_cinematic.py` | Whether a clip is Cinematic and its focus events |
 | `probe_spatial_audio.py` | Audio tracks and layouts per clip, and whether a system mix is offered |
 
 These are measurements, not tests. Their results are recorded in this plan and decide which items proceed.
+
+### What the SDK confirmed
+
+Checked against the macOS 27.2 SDK headers and Swift interfaces on 5 December 2026. Results from running the probes are in `OPEN_ISSUES.md`.
+
+- **Text recognition.** `VNRecognizeTextRequest` revision 3, with automatic language detection, works from macOS 13, so it covers Lutty's macOS 14 floor. The Swift `RecognizeTextRequest` needs macOS 15. `RecognizeDocumentsRequest`, which returns a document's title, paragraphs and tables directly, needs macOS 26; it suits naming scenes from slide titles where available.
+- **Depth and mattes.** All ImageIO auxiliary types Lutty needs (depth, disparity, portrait matte, skin, hair, teeth, glasses and sky mattes) are available well below macOS 14. Only the ISO gain map needs macOS 15.
+- **Cinematic.** `CNAssetInfo`, `CNScript`, `CNDecision` and `CNRenderingSession` are macOS 14. `CNAssetInfo.isCinematic(asset:)` is deprecated in macOS 27 in favour of `cinematicCapability(for:)`, which needs an availability check.
+- **Spatial audio mix.** macOS 26 only, through `Cinematic.CNAssetSpatialAudioInfo` and `AUAudioMix`, as noted above.
 
 ## Verification
 
