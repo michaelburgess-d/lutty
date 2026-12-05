@@ -50,8 +50,17 @@ struct StyleLayerMenu: View {
             let isCameraMatte = layer.mask == .smart && layer.smartMask?.kind.isCameraAuxiliary == true
             ForEach(StyleMaskChoice.allCases) { choice in
                 let title = choice == .click ? "Select Object…" : choice.title
-                checked(title, !isCameraMatte && layer.maskChoice == choice) {
-                    workspace.setStyleLayerMaskChoice(layer.id, to: choice)
+                let selected = !isCameraMatte && layer.maskChoice == choice
+                if choice == .depth {
+                    Button {
+                        workspace.setStyleLayerMaskChoice(layer.id, to: choice)
+                    } label: {
+                        Label(title, systemImage: selected ? "checkmark" : "square.3.layers.3d")
+                    }
+                } else {
+                    checked(title, selected) {
+                        workspace.setStyleLayerMaskChoice(layer.id, to: choice)
+                    }
                 }
             }
             if !cameraMattes.isEmpty {
@@ -212,6 +221,15 @@ struct StyleMaskQuickActionsMenu: View {
                 Text("Select Object…")
             }
         }
+        Button {
+            workspace.setStyleLayerMaskChoice(layer.id, to: .depth)
+        } label: {
+            if !isCameraMatte && layer.maskChoice == .depth {
+                Label("Mask Depth", systemImage: "checkmark")
+            } else {
+                Label("Mask Depth", systemImage: "square.3.layers.3d")
+            }
+        }
         Divider()
         Button {
             workspace.setStyleLayerMaskInverted(layer.id, !layer.maskInverted)
@@ -260,6 +278,9 @@ struct StyleViewerContextMenu {
         }
         addItem(to: menu, title: "Select Object…", checked: !isCameraMatte && layer.maskChoice == .click) { [workspace, id = layer.id] in
             workspace.setStyleLayerMaskChoice(id, to: .click)
+        }
+        addItem(to: menu, title: "Mask Depth", checked: !isCameraMatte && layer.maskChoice == .depth) { [workspace, id = layer.id] in
+            workspace.setStyleLayerMaskChoice(id, to: .depth)
         }
         menu.addItem(.separator())
         addItem(to: menu, title: "Invert Mask", checked: layer.maskInverted, enabled: layer.mask != .whole) { [workspace, id = layer.id, inverted = !layer.maskInverted] in

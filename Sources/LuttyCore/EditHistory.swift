@@ -60,6 +60,29 @@ public struct EditHistoryChange: Sendable {
         case .auto: return "Change Auto"
         case .autoBias: return "Change Personal Auto"
         case .picture:
+            var depthProbe = before.picture
+            depthProbe.depth = after.picture.depth
+            if depthProbe == after.picture && before.picture.depth != after.picture.depth {
+                let oldDepth = before.picture.effectiveDepth
+                let newDepth = after.picture.effectiveDepth
+                if oldDepth.haze == newDepth.haze && oldDepth.blur != newDepth.blur {
+                    if oldDepth.blur.amount == newDepth.blur.amount &&
+                        oldDepth.blur.focusRange == newDepth.blur.focusRange &&
+                        oldDepth.blur.highlightBoost == newDepth.blur.highlightBoost &&
+                        oldDepth.blur.aperture == newDepth.blur.aperture &&
+                        oldDepth.blur.edgeProtect == newDepth.blur.edgeProtect &&
+                        (oldDepth.blur.focus != newDepth.blur.focus ||
+                            oldDepth.blur.focusPoint != newDepth.blur.focusPoint ||
+                            oldDepth.blur.focusMode != newDepth.blur.focusMode) {
+                        return "Pick Focus"
+                    }
+                    return "Lens Blur"
+                }
+                if oldDepth.blur == newDepth.blur && oldDepth.haze != newDepth.haze {
+                    return "Atmospheric Haze"
+                }
+                return "Depth Effects"
+            }
             var probe = before.picture
             probe.rgb = after.picture.rgb
             if probe == after.picture && before.picture.rgb != after.picture.rgb {
@@ -176,6 +199,9 @@ public struct EditHistoryChange: Sendable {
                             oldConfig.instances == newConfig.instances &&
                             oldConfig.sourceTime == newConfig.sourceTime {
                             return "Invert Mask"
+                        }
+                        if oldConfig.depthRange != newConfig.depthRange {
+                            return "Depth Mask"
                         }
                         if oldConfig.refinement != newConfig.refinement {
                             return "Refine Mask"

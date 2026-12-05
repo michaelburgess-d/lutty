@@ -290,7 +290,8 @@ extension Workspace {
         status = "Applied the current style to \(grades.count) files."
     }
 
-    func applySavedRecipe(_ recipe: PortableEditRecipe, groups: Set<RecipeGroup>, targets: Set<URL>) async {
+    func applySavedRecipe(_ recipe: PortableEditRecipe, groups: Set<RecipeGroup>, targets: Set<URL>,
+                          autoFocusDepthForeground: Bool = false) async {
         do {
             let prepared = try recipe.prepared(groups: groups, availableStyles: importedLayerStyles)
             var changes: [EditHistoryChange] = []
@@ -298,6 +299,10 @@ extension Workspace {
             for url in targets {
                 let original = resolvedGrade(for: url)
                 var next = prepared.applying(to: original, isVideo: GradeEngine.isVideo(url))
+                if autoFocusDepthForeground, next.picture.depth?.blur.focusMode == .point {
+                    next.picture.depth?.blur.focusMode = .autoForeground
+                    next.picture.depth?.blur.focusPoint = nil
+                }
                 if prepared.runsAutoFrame { next = try await GradeEngine().autoFramed(next, source: url) }
                 changes.append(.init(media: url, before: original, after: next))
                 grades[url] = next

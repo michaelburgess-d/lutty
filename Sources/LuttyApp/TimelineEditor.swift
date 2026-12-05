@@ -74,6 +74,16 @@ struct TimelineEditor: View {
                     if workspace.duration > 0 {
                         if let coverage = workspace.smartMaskTimelineCoverage {
                             SmartMaskTimelineCoverageBar(coverage: coverage, width: proxy.size.width, scale: scale)
+                        } else if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.spans.isEmpty {
+                            DepthTimelineCoverageBar(coverage: depthCoverage, width: proxy.size.width, scale: scale)
+                        }
+                        if let depthCoverage = workspace.depthTimelineCoverage, !depthCoverage.keyframes.isEmpty {
+                            DepthFocusKeyframeMarkers(
+                                keyframes: depthCoverage.keyframes,
+                                width: proxy.size.width,
+                                height: proxy.size.height,
+                                scale: scale
+                            )
                         }
                         ShotSuggestionTicks(workspace: workspace, suggestions: suggestions, scale: scale,
                                             height: proxy.size.height)
@@ -469,5 +479,80 @@ private struct SmartMaskTimelineCoverageBar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Smart mask tracking coverage")
         .accessibilityValue(coverage.accessibilitySummary)
+    }
+}
+
+/// Thin 4 pt depth stabilization coverage band pinned along the top edge of the cut strip (shared with Plan 10).
+/// Shows stabilized shots in cyan/teal, pending intervals as a dimmed dashed band, and shot boundaries as ticks.
+private struct DepthTimelineCoverageBar: View {
+    let coverage: DepthTimelineCoverage
+    let width: CGFloat
+    let scale: CGFloat
+
+    private static let barHeight: CGFloat = 4
+
+    var body: some View {
+        Canvas { canvas, size in
+            for span in coverage.spans {
+                let x = CGFloat(span.start) * scale
+                let w = max(1, CGFloat(span.end - span.start) * scale)
+                let rect = CGRect(x: x, y: 0, width: w, height: size.height)
+                if span.analyzed {
+                    canvas.fill(Path(rect), with: .color(Color.cyan.opacity(0.85)))
+                } else {
+                    canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
+                    var dashLine = Path()
+                    dashLine.move(to: CGPoint(x: rect.minX, y: size.height * 0.5))
+                    dashLine.addLine(to: CGPoint(x: rect.maxX, y: size.height * 0.5))
+                    canvas.stroke(
+                        dashLine,
+                        with: .color(Color.white.opacity(0.30)),
+                        style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
+                    )
+                }
+            }
+            for boundary in coverage.shotBoundaries {
+                let bx = min(size.width - 1.5, max(0, CGFloat(boundary) * scale - 0.75))
+                let tick = CGRect(x: bx, y: 0, width: 1.5, height: size.height)
+                canvas.fill(Path(tick), with: .color(.white.opacity(0.85)))
+            }
+        }
+        .frame(width: width, height: Self.barHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 1.5))
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Video depth analysis coverage")
+        .accessibilityValue(coverage.accessibilitySummary)
+    }
+}
+
+/// Diamond markers rendered along the timeline strip for video `DepthFocusKeyframe` focus-rack points.
+private struct DepthFocusKeyframeMarkers: View {
+    let keyframes: [DepthTimelineCoverage.KeyframeMarker]
+    let width: CGFloat
+    let height: CGFloat
+    let scale: CGFloat
+
+    var body: some View {
+        Canvas { canvas, size in
+            let r: CGFloat = 4
+            let cy = size.height - 6
+            for marker in keyframes {
+                let cx = min(size.width - r, max(r, CGFloat(marker.editedTime) * scale))
+                var diamond = Path()
+                diamond.move(to: CGPoint(x: cx, y: cy - r))
+                diamond.addLine(to: CGPoint(x: cx + r, y: cy))
+                diamond.addLine(to: CGPoint(x: cx, y: cy + r))
+                diamond.addLine(to: CGPoint(x: cx - r, y: cy))
+                diamond.closeSubpath()
+                canvas.fill(diamond, with: .color(.cyan))
+                canvas.stroke(diamond, with: .color(.black.opacity(0.8)), lineWidth: 1)
+            }
+        }
+        .frame(width: width, height: height)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Focus rack keyframes")
+        .accessibilityValue("\(keyframes.count) focus keyframe" + (keyframes.count == 1 ? "" : "s"))
     }
 }

@@ -153,8 +153,31 @@ public extension GradeEngine {
     package func exportVideoVerified(from source: URL, with grade: Grade, to destination: URL,
                                      maximumDuration: Double = 3) async throws -> UnifyFileIdentity {
         try grade.timeline.requireUnretimedPlayback()
+        var exportGrade = grade
+        if DepthResolver.gradeRequiresDepth(exportGrade) {
+            let depthResolver = DepthResolver.override ?? .live
+            let duration = (try? await Self.videoInfo(source).duration) ?? exportGrade.depthMap?.sourceDuration?.seconds ?? maximumDuration
+            let targetEnd = max(0, min(duration, maximumDuration) - 0.05)
+            let covered: Bool = if let track = exportGrade.depthMap?.track {
+                targetEnd <= 0 ? track.covers(sourceSeconds: 0) : track.covers(rangeStart: 0, rangeEnd: targetEnd)
+            } else {
+                false
+            }
+            if !covered {
+                let report = try await depthResolver.analyze(
+                    source: source,
+                    grade: exportGrade,
+                    scope: .clip,
+                    sourceTime: nil,
+                    maximumSourceSeconds: maximumDuration
+                )
+                exportGrade.depthMap = report.map
+                let maskResolver = SmartMaskResolver.override ?? .live
+                exportGrade = try await maskResolver.resolve(exportGrade, source: source)
+            }
+        }
         let asset = try await MediaFormats.prepareVideoAsset(source)
-        return try await exportVideo(asset, with: grade, to: destination, maximumDuration: maximumDuration,
+        return try await exportVideo(asset, with: exportGrade, to: destination, maximumDuration: maximumDuration,
                                      on: MediaReaderQueue("video.export"))
     }
 

@@ -82,6 +82,8 @@ struct PicturePanel: View {
             perspectiveAndLens
         }
 
+        DepthEffectsControls(workspace: workspace)
+
         // Tone and colour sliders moved to Styles as Style Controls; Picture keeps framing and the viewer zoom.
         LuttyDisclosure("Viewer", id: "picture.viewer", systemImage: "plus.magnifyingglass") {
             VStack(alignment: .leading, spacing: 2) {

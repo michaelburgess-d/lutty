@@ -737,6 +737,7 @@ extension Workspace {
         if let selection { decisions[selection] = gradeWithoutSmartMattes() }
         smartMaskSelectionChanged()
         stabilisationSelectionChanged()
+        depthSelectionChanged()
         loadTask?.cancel()
         loadTask = nil
         resetAudioPreview()

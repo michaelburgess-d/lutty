@@ -120,9 +120,11 @@ enum LuttySectionRegistry {
         // Opening enters Retouch (`Workspace.beginRetouch`), which can settle a crop draft; closing leaves it.
         .section("picture.retouch", .page(.picture), .tool),
         .section("picture.geometry", .page(.picture)),
+        .section("picture.depth", .page(.picture)),
         .section("picture.viewer", .page(.picture)),
         .group("picture.stabilisation.advanced", .page(.picture)),
         .group("picture.perspective", .page(.picture)),
+        .group("picture.depth.bokeh", .page(.picture)),
     ]
 
     private static let audio: [LuttySectionEntry] = [

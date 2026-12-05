@@ -362,12 +362,16 @@ public struct ViewerRenderFrame: Sendable {
     public let maskOverlay: StyleMaskOverlay?
     /// Exact decoded source presentation timestamp for stabilisation and source-timed warps.
     public let sourceTime: CMTime?
+    /// Preview-only depth overlay; never forwarded to export preview.
+    public let depthOverlay: DepthOverlay?
+    /// True during continuous depth slider drags or timeline scrubbing for fast interactive bokeh preview.
+    public let interactiveDepth: Bool
 
     public init(source: CIImage?, grade: Grade, time: Double?, bounds: CGRect, zoom: Double, pan: CGSize,
                 usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false,
                 sourceScale: CGFloat = 1, pictureAnchor: PictureAnchor = .bottom,
                 pictureOwner: UUID? = nil, backingScale: CGFloat = 1, maskOverlay: StyleMaskOverlay? = nil,
-                sourceTime: CMTime? = nil) {
+                sourceTime: CMTime? = nil, depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false) {
         self.source = source
         self.sourceScale = sourceScale
         self.grade = grade
@@ -383,6 +387,8 @@ public struct ViewerRenderFrame: Sendable {
         self.backingScale = Self.sanitizedBackingScale(backingScale)
         self.maskOverlay = maskOverlay
         self.sourceTime = sourceTime
+        self.depthOverlay = depthOverlay
+        self.interactiveDepth = interactiveDepth
     }
 
     private static func sanitizedBackingScale(_ backingScale: CGFloat) -> CGFloat {
@@ -409,7 +415,8 @@ public struct ViewerRenderFrame: Sendable {
         guard let exportPlan else {
             let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas,
                                        sourceScale: sourceScale, pictureOwner: pictureOwner,
-                                       maskOverlay: maskOverlay, sourceTime: sourceTime)
+                                       maskOverlay: maskOverlay, sourceTime: sourceTime,
+                                       depthOverlay: depthOverlay, interactiveDepth: interactiveDepth)
             guard usesLanczos,
                   let fit = PictureFit(extent: graded.extent, in: bounds.size, zoom: zoom, pan: pan,
                                        anchor: pictureAnchor),

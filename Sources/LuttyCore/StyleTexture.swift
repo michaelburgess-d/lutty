@@ -292,7 +292,8 @@ extension GradeEngine {
     /// Each style layer with texture contributes inside its brush mask.
     func sceneBloom(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?,
                     shotMatch: ShotMatchLayer? = nil, at time: Double?,
-                    referenceBounds: CGRect, resolve: (String) -> Cube?) -> CIImage? {
+                    referenceBounds: CGRect, precomputedSceneLight: CIImage? = nil,
+                    resolve: (String) -> Cube?) -> CIImage? {
         let extent = image.extent
         guard !extent.isInfinite, !extent.isEmpty else { return nil }
         let activeLayers: [(layer: StyleLayerDecision, coverage: StyleLayerCoverage)] = grade.styleLayers.compactMap { layer in
@@ -300,12 +301,13 @@ extension GradeEngine {
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
                   layer.styleKey.flatMap(resolve) != nil else { return nil }
             let coverage = Self.coverage(of: layer, extent: extent, mattes: grade.smartMattes,
+                                         depthMap: grade.depthMap,
                                          at: time, timeline: grade.timeline, guideSource: image)
             if case .none = coverage { return nil }
             return (layer, coverage)
         }
         guard !activeLayers.isEmpty else { return nil }
-        let light = sceneLight(image, with: grade, auto: auto, shotMatch: shotMatch)
+        let light = precomputedSceneLight ?? sceneLight(image, with: grade, auto: auto, shotMatch: shotMatch)
         let reference = StyleTexture.valid(referenceBounds) ?? extent
         guard let blurs = StyleTexture.highlightBlurs(of: light, threshold: StyleTexture.sceneThreshold,
                                                       bounds: extent, reference: reference) else { return nil }

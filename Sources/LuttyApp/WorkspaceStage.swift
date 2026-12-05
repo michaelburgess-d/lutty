@@ -78,6 +78,9 @@ struct WorkspaceStage: View {
             if !multi, generationJob == nil, workspace.page == .looks, workspace.selection != nil {
                 SmartMaskOverlay(workspace: workspace)
             }
+            if !multi, generationJob == nil, (workspace.page == .picture || workspace.page == .looks), workspace.selection != nil {
+                DepthFocusOverlay(workspace: workspace)
+            }
         }
         // The Info overlay, at the anchor the person chose. It hides while cropping, so it never covers the crop's
         // corner handles. The preview's controls are below the canvas, not over it.

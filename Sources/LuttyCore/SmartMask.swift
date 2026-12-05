@@ -28,6 +28,8 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
     public static let subject = Self(rawValue: "subject")
     public static let person = Self(rawValue: "person")
     public static let click = Self(rawValue: "click")
+    /// Plan 11 depth-range mask driven by the shared cached depth map.
+    public static let depth = Self(rawValue: "depth")
     /// Plan 94 camera-made ImageIO semantic segmentation mattes.
     public static let cameraHair = Self(rawValue: "hair")
     public static let cameraSkin = Self(rawValue: "skin")
@@ -38,7 +40,7 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
     }
 
     public var isSupported: Bool {
-        self == .subject || self == .person || self == .click || isCameraAuxiliary
+        self == .subject || self == .person || self == .click || self == .depth || isCameraAuxiliary
     }
 
     public var title: String {
@@ -46,6 +48,7 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
         case .subject: "Subject"
         case .person: "Person"
         case .click: "Click"
+        case .depth: "Depth"
         case .cameraHair: "Hair"
         case .cameraSkin: "Skin"
         case .cameraSky: "Sky"
@@ -58,6 +61,7 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
         case .subject: "masks.foreground"
         case .person: "masks.person"
         case .click: "masks.click"
+        case .depth: "depth.map"
         case .cameraHair: "masks.camera.hair"
         case .cameraSkin: "masks.camera.skin"
         case .cameraSky: "masks.camera.sky"
@@ -238,6 +242,8 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
     public var trackedSegments: [UUID]
     /// Optional model version stamp recorded when analyzed.
     public var modelVersion: String?
+    /// Depth selection window used when `kind == .depth` (excluded from `Identity` so range drags reuse cached depth).
+    public var depthRange: DepthMaskRange?
 
     public struct Identity: Hashable, Sendable {
         public let kind: SmartMaskKind
@@ -258,7 +264,8 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
                 refinement: SmartMaskRefinement = SmartMaskRefinement(),
                 prompts: [SmartMaskPrompt] = [],
                 trackedSegments: [UUID] = [],
-                modelVersion: String? = nil) {
+                modelVersion: String? = nil,
+                depthRange: DepthMaskRange? = nil) {
         self.kind = kind
         self.instances = instances
         self.sourceTime = sourceTime
@@ -266,10 +273,11 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         self.prompts = prompts
         self.trackedSegments = trackedSegments
         self.modelVersion = modelVersion
+        self.depthRange = depthRange
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, instances, sourceTime, refinement, prompts, trackedSegments, modelVersion
+        case kind, instances, sourceTime, refinement, prompts, trackedSegments, modelVersion, depthRange
     }
 
     public init(from decoder: Decoder) throws {
@@ -281,6 +289,7 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         prompts = try values.decodeIfPresent([SmartMaskPrompt].self, forKey: .prompts) ?? []
         trackedSegments = try values.decodeIfPresent([UUID].self, forKey: .trackedSegments) ?? []
         modelVersion = try values.decodeIfPresent(String.self, forKey: .modelVersion)
+        depthRange = try values.decodeIfPresent(DepthMaskRange.self, forKey: .depthRange)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -296,6 +305,7 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
             try container.encode(trackedSegments, forKey: .trackedSegments)
         }
         try container.encodeIfPresent(modelVersion, forKey: .modelVersion)
+        try container.encodeIfPresent(depthRange, forKey: .depthRange)
     }
 
     public var promptTokenCount: Int {
@@ -319,9 +329,9 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
     }
 }
 
-/// Mask picker choices in display order.
+/// Mask picker choices in display order (`Whole`, `Subject`, `Person`, `Click`, `Depth`, `Brush`).
 public enum StyleMaskChoice: String, CaseIterable, Identifiable, Sendable {
-    case whole, subject, person, click, brush
+    case whole, subject, person, click, depth, brush
 
     public var id: Self { self }
 
@@ -331,6 +341,7 @@ public enum StyleMaskChoice: String, CaseIterable, Identifiable, Sendable {
         case .subject: "Subject"
         case .person: "Person"
         case .click: "Click"
+        case .depth: "Depth"
         case .brush: "Brush"
         }
     }
@@ -420,6 +431,7 @@ extension StyleLayerDecision {
             case .subject: return .subject
             case .person: return .person
             case .click: return .click
+            case .depth: return .depth
             default: return .whole
             }
         }
@@ -452,7 +464,7 @@ public enum SmartMaskEditing {
             let inverted = layer.maskInverted
             layer.mask = inverted ? .inverseBrush : .brush
             layer.smartMask = nil
-        case .subject, .person, .click:
+        case .subject, .person, .click, .depth:
             break
         }
     }
@@ -526,6 +538,11 @@ public enum SmartMaskEditing {
                     throw LuttyError.message("Smart mask modelVersion is too long.")
                 }
             }
+            if let depthRange = config.depthRange {
+                guard depthRange.isValid else {
+                    throw LuttyError.message("Depth mask near/far bounds must be within 0...1 with near <= far, and falloff within 0...1.")
+                }
+            }
         } else if layer.smartMask != nil {
             throw LuttyError.message("Only smart mask layers can carry smartMask configuration.")
         }
@@ -547,6 +564,11 @@ public enum SmartMaskEditing {
         if expandProbe == new && oldConfig.refinement.expand != newConfig.refinement.expand {
             return "mask-expand.\(new.id.uuidString)"
         }
+        var depthRangeProbe = old
+        depthRangeProbe.smartMask?.depthRange = newConfig.depthRange
+        if depthRangeProbe == new && oldConfig.depthRange != newConfig.depthRange {
+            return "mask-depth-range.\(new.id.uuidString)"
+        }
         return nil
     }
 }
@@ -565,6 +587,8 @@ public final class SmartMatte: @unchecked Sendable, Equatable {
     public let origin: SmartMaskOrigin
     /// Optional tracked video matte pack; when present, `image(atEditedTime:timeline:)` resolves per-frame mattes.
     public let track: MaskTrackHandle?
+    /// Optional shared 16-bit depth map for `SmartMaskKind.depth` masks so range slider drags never re-run ML.
+    public let depthMap: DepthMap?
     /// Optional video source duration used with `TimelineTimeMap` when mapping edited timeline times to source times.
     public let sourceDuration: CMTime?
 
@@ -572,16 +596,18 @@ public final class SmartMatte: @unchecked Sendable, Equatable {
                 frameTime: Double? = nil, isEmpty: Bool? = nil, modelID: String = "",
                 origin: SmartMaskOrigin = .model,
                 track: MaskTrackHandle? = nil,
+                depthMap: DepthMap? = nil,
                 sourceDuration: CMTime? = nil) {
         self.key = key
         self.image = image
         self.instanceCount = instanceCount
         self.coverage = coverage
         self.frameTime = frameTime
-        self.isEmpty = isEmpty ?? (coverage <= 0 && (track?.frameCount ?? 0) == 0)
+        self.isEmpty = isEmpty ?? (coverage <= 0 && (track?.frameCount ?? 0) == 0 && depthMap == nil)
         self.modelID = modelID
         self.origin = origin
         self.track = track
+        self.depthMap = depthMap
         self.sourceDuration = sourceDuration
     }
 
@@ -619,7 +645,7 @@ public final class SmartMatte: @unchecked Sendable, Equatable {
     }
 
     public static func == (lhs: SmartMatte, rhs: SmartMatte) -> Bool {
-        lhs.key == rhs.key && lhs.origin == rhs.origin && lhs.track == rhs.track
+        lhs.key == rhs.key && lhs.origin == rhs.origin && lhs.track == rhs.track && lhs.depthMap == rhs.depthMap
     }
 }
 

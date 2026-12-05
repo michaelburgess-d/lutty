@@ -448,6 +448,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let maskTrackRevision: UInt64
         let hoverPreviewRevision: UInt64
         let trackedMaskTime: Double?
+        let depthMapKey: String?
+        let depthRevision: UInt64
+        let depthOverlay: DepthOverlay?
+        let interactiveDepth: Bool
+        let trackedDepthTime: Double?
         let overlays: [TextOverlay]
         let textTokenContext: TextTokenContext?
         let fullResolution: Bool
@@ -657,6 +662,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hasTrackedSmartMask = workspace.hasTrackedSmartMask
         let sourceTime = workspace.isVideo ? workspace.currentStabilisationSourceTime() : nil
         let stabRevision = workspace.stabilisationSession.solutionRevision
+        let depthRevision = workspace.depthSession.depthRevision
+        let hasTrackedDepthMap = workspace.hasTrackedDepthMap
+        let activeDepthOverlay = workspace.viewerDepthOverlay
+        let interactiveDepthNow = workspace.depthSession.interactiveDepth || workspace.scrubbing
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
            lastRender.size == bounds.size, lastRender.backingScale == backingScale,
@@ -667,7 +676,10 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.hoverPreviewRevision == hoverPreviewRevision,
            lastRender.stabilisationSolutionRevision == stabRevision,
            (!workspace.grade.stabilisation.enabled || lastRender.sourceTime == sourceTime),
-           (workspace.grade.textOverlays.isEmpty && !hasTrackedSmartMask) || lastOverlayTime == time { return }
+           lastRender.depthRevision == depthRevision,
+           lastRender.depthOverlay == activeDepthOverlay,
+           lastRender.interactiveDepth == interactiveDepthNow,
+           (workspace.grade.textOverlays.isEmpty && !hasTrackedSmartMask && !hasTrackedDepthMap) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
         if !workspace.isVideo {
@@ -779,6 +791,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let activeStabilisationWarp = source.map {
             grade.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: $0.extent)
         } ?? .identity
+        let depthOverlay = exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
+            ? activeDepthOverlay : nil
+        let interactiveDepth = exportPlan == nil && interactiveDepthNow
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
                             autoMode: grade.autoMode,
@@ -807,6 +822,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                             maskTrackRevision: maskTrackRevision,
                             hoverPreviewRevision: hoverPreviewRevision,
                             trackedMaskTime: hasTrackedSmartMask ? time : nil,
+                            depthMapKey: grade.depthMap?.key,
+                            depthRevision: depthRevision,
+                            depthOverlay: depthOverlay,
+                            interactiveDepth: interactiveDepth,
+                            trackedDepthTime: hasTrackedDepthMap ? time : nil,
                             overlays: overlays, textTokenContext: tokenContext,
                             fullResolution: fullResolution,
                             viewing: viewing, highDynamicRange: compositeIsHDR, headroom: headroom,
@@ -858,7 +878,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       pictureOwner: pictureOwner,
                                       backingScale: backingScale,
                                       maskOverlay: maskOverlay,
-                                      sourceTime: workspace.showingTimelineGap ? .invalid : sourceTime)
+                                      sourceTime: workspace.showingTimelineGap ? .invalid : sourceTime,
+                                      depthOverlay: depthOverlay,
+                                      interactiveDepth: interactiveDepth)
         let frameCompare = key.referenceCompare
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?

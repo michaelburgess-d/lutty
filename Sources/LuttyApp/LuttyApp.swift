@@ -19,8 +19,10 @@ struct LuttyApp: App {
                     WorkspaceView(workspace: workspace)
                         .task(id: workspace.autoTaskKey) { await workspace.refreshAuto() }
                         .task(id: workspace.smartMaskTaskKey) { await workspace.refreshSmartMattes() }
+                        .task(id: workspace.depthTaskKey) { await workspace.refreshDepthMap() }
                         .task(id: workspace.selection) { await workspace.refreshAvailableCameraMattes() }
                         .task(id: workspace.stabilisationTaskKey) { await workspace.refreshStabilisation() }
+                        .task(id: workspace.selection) { await workspace.refreshCameraAuxiliaryDepth() }
                         .task(id: workspace.exportPreviewKey) { await workspace.refreshExportPreview() }
                 } else {
                     Color.clear

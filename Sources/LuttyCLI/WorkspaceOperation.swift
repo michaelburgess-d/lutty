@@ -30,6 +30,9 @@ struct WorkspaceOperation {
         if id == "mask status" {
             return try await MaskCommands.run(command, state: state)
         }
+        if id == "depth status" || (["depth blur", "depth haze"].contains(id) && command["dry-run"] != nil) {
+            return try await DepthCommands.run(command, state: state)
+        }
         if id.hasPrefix("media moments ") {
             return try await MomentCommands.run(command, state: state)
         }
@@ -92,6 +95,8 @@ struct WorkspaceOperation {
             return try StyleLayerCommands.run(command, state: state)
         case "mask set", "mask click", "mask track", "mask clear", "mask export":
             return try await MaskCommands.run(command, state: state)
+        case "depth analyze", "depth blur", "depth haze", "depth export":
+            return try await DepthCommands.run(command, state: state)
         case "workspace defaults", "workspace recent", "workspace relink", "debug info":
             return try AdditionalCommands.workspace(command, state: &state)
         case "media missing list", "media missing relink", "media missing dismiss":

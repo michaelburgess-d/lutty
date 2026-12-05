@@ -77,7 +77,7 @@ Portrait photos, and many ordinary iPhone photos, carry extra images alongside t
 - **Where it shows.** A small "From camera" marker on a mask or depth map that came from the file.
 - **Fallback.** When the file has none, the model path in plans 10 and 11 runs as planned.
 - **Care needed.** The mattes are lower resolution than the photo and must be scaled and oriented with the picture, including after lens correction and crop.
-- **Status.** ImageIO auxiliary portrait/hair/skin/sky matte detection and import (`ImageIOMatteProvider`, `"From camera"` badge, `mask set --kind hair|skin|sky` and `person` preference) landed with [plan 10](10-smart-masks-NEXT.md) Milestone 2 on `ws2/a-ml-masks-depth`; auxiliary depth/disparity joins in [plan 11](11-depth-effects-NEXT.md).
+- **Status.** ImageIO auxiliary portrait/hair/skin/sky matte detection and import (`ImageIOMatteProvider`, `"From camera"` badge, `mask set --kind hair|skin|sky` and `person` preference) landed with [plan 10](10-smart-masks-NEXT.md) Milestone 2 on `ws2/a-ml-masks-depth`; ImageIO auxiliary disparity/depth detection, EXIF orientation decode, `"From camera"` badge, `depth analyze|status|export`, and seamless ML fallback (`ImageIODepthProvider`) landed with [plan 11](11-depth-effects-NEXT.md) Milestone 3 on `ws2/a-ml-masks-depth`.
 
 ### Cinematic-mode video
 

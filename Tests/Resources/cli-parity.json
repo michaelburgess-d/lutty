@@ -1888,6 +1888,34 @@
       "reason": "Native macOS AirDrop/Share sheet interaction; CLI exports return finished file paths directly."
     },
     {
+      "kind": "shortcutAction",
+      "id": "pickFocusPoint",
+      "where": "Sources/LuttyCore/Shortcuts.swift:167",
+      "cli": [
+        "depth blur",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleDepthOverlay",
+      "where": "Sources/LuttyCore/Shortcuts.swift:167",
+      "cli": [
+        "depth status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "uiAction",
       "id": "open-cleanup",
       "where": "Sources/LuttyCLI/UIActions.swift:760",
@@ -3628,7 +3656,7 @@
     {
       "kind": "automationStep",
       "id": "stabilisation",
-      "where": "Sources/LuttyCore/AutomationWorkflow.swift:734",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:748",
       "cli": [
         "picture stabilize",
         "automation apply",
@@ -3643,9 +3671,25 @@
     {
       "kind": "automationStep",
       "id": "reelCover",
-      "where": "Sources/LuttyCore/AutomationWorkflow.swift:749",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:765",
       "cli": [
         "edit reel-cover",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "depth",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:725",
+      "cli": [
+        "depth blur",
+        "depth haze",
         "automation apply",
         "automation run"
       ],
@@ -5979,6 +6023,31 @@
     },
     {
       "id": "mask export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "depth analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "depth blur",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "depth haze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "depth export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "depth status",
       "inCapabilities": true,
       "inCLIdoc": true
     },

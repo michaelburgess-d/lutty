@@ -96,6 +96,9 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
             guard adjustments.vignette == 0 else {
                 throw LuttyError.message("Vignette applies to the whole cropped frame and cannot be set on an adjustment layer.")
             }
+            guard !adjustments.hasDepthEffects else {
+                throw LuttyError.message("Depth effects apply in scene light to the whole frame and cannot be set on an adjustment layer.")
+            }
         }
     }
 
@@ -160,6 +163,7 @@ extension GradeEngine {
         of layer: StyleLayerDecision,
         extent: CGRect,
         mattes: SmartMatteSet,
+        depthMap: DepthMap? = nil,
         at time: Double? = nil,
         timeline: TimelineEdits = TimelineEdits(),
         guideSource: CIImage? = nil
@@ -176,24 +180,43 @@ extension GradeEngine {
             guard let raster = StyleMaskCache.shared.mask(for: layer, extent: extent) else { return .none }
             return .mask(raster.applyingFilter("CIColorInvert"))
         case .smart:
-            guard let config = layer.smartMask, config.kind.isSupported,
-                  let matte = mattes.matte(for: config) else { return .none }
+            guard let config = layer.smartMask, config.kind.isSupported else { return .none }
             let resolved: (image: CGImage, cacheTag: String)?
-            if matte.track != nil {
-                resolved = matte.resolvedImage(atEditedTime: time, timeline: timeline)
-            } else if !matte.isEmpty {
-                resolved = matte.resolvedImage(atEditedTime: time, timeline: timeline)
+            let fallbackWidth: Int
+            let fallbackHeight: Int
+            if config.kind == .depth {
+                let effectiveDepth = depthMap ?? mattes.matte(for: config)?.depthMap
+                guard let effectiveDepth,
+                      let depthFrame = effectiveDepth.resolvedImage(atEditedTime: time, timeline: timeline) else {
+                    return .none
+                }
+                fallbackWidth = depthFrame.image.width
+                fallbackHeight = depthFrame.image.height
+                resolved = DepthKernels.evaluateDepthRangeMask(
+                    depthImage: depthFrame.image,
+                    cacheTag: depthFrame.cacheTag,
+                    range: config.depthRange ?? DepthMaskRange()
+                )
             } else {
-                resolved = nil
+                guard let matte = mattes.matte(for: config) else { return .none }
+                fallbackWidth = matte.image.width
+                fallbackHeight = matte.image.height
+                if matte.track != nil {
+                    resolved = matte.resolvedImage(atEditedTime: time, timeline: timeline)
+                } else if !matte.isEmpty {
+                    resolved = matte.resolvedImage(atEditedTime: time, timeline: timeline)
+                } else {
+                    resolved = nil
+                }
             }
             guard let resolved else {
                 guard !layer.strokes.isEmpty,
                       let zeroBase = SmartMatteResult.makeGray8Image(
-                          pixels: [UInt8](repeating: 0, count: matte.image.width * matte.image.height),
-                          width: matte.image.width,
-                          height: matte.image.height
+                          pixels: [UInt8](repeating: 0, count: fallbackWidth * fallbackHeight),
+                          width: fallbackWidth,
+                          height: fallbackHeight
                       ) else { return .none }
-                let strokeKey = "\(layer.id.uuidString)|empty|\(matte.image.width)x\(matte.image.height)"
+                let strokeKey = "\(layer.id.uuidString)|empty|\(fallbackWidth)x\(fallbackHeight)"
                 guard let composited = MaskEdgeRefinement.compositeBrushStrokes(
                     layer.strokes, over: zeroBase, cacheKey: strokeKey
                 ), let placed = StyleMaskCache.place(composited, in: extent) else { return .none }
@@ -231,11 +254,13 @@ extension GradeEngine {
         at time: Double? = nil,
         cropBounds: CGRect? = nil,
         mattes: SmartMatteSet = .init(),
+        depthMap: DepthMap? = nil,
         timeline: TimelineEdits = TimelineEdits(),
         resolve: (String) -> Cube?
     ) -> CIImage {
         let result = applyStyleLayers(source, layers: layers, at: time, cropBounds: cropBounds,
-                                      bloomsFromSceneLight: false, mattes: mattes, timeline: timeline, resolve: resolve)
+                                      bloomsFromSceneLight: false, mattes: mattes, depthMap: depthMap,
+                                      timeline: timeline, resolve: resolve)
         guard let grain = result.grain else { return result.image }
         return StyleTexture.applyGrain(to: result.image, amount: grain,
                                        reference: StyleTexture.valid(cropBounds) ?? result.image.extent, at: time)
@@ -251,6 +276,7 @@ extension GradeEngine {
         cropBounds: CGRect? = nil,
         bloomsFromSceneLight: Bool,
         mattes: SmartMatteSet = .init(),
+        depthMap: DepthMap? = nil,
         timeline: TimelineEdits = TimelineEdits(),
         resolve: (String) -> Cube?
     ) -> (image: CIImage, grain: CIImage?) {
@@ -263,7 +289,7 @@ extension GradeEngine {
                 let local = adjustments.withoutVignette
                 guard local != PictureAdjustments() else { continue }
                 let mask: CIImage?
-                switch Self.coverage(of: layer, extent: image.extent, mattes: mattes, at: time, timeline: timeline, guideSource: source) {
+                switch Self.coverage(of: layer, extent: image.extent, mattes: mattes, depthMap: depthMap, at: time, timeline: timeline, guideSource: source) {
                 case .none: continue
                 case .whole: mask = nil
                 case .mask(let raster): mask = raster
@@ -280,7 +306,7 @@ extension GradeEngine {
             }
             guard let styleKey = layer.styleKey, let style = resolve(styleKey) else { continue }
             let mask: CIImage?
-            switch Self.coverage(of: layer, extent: image.extent, mattes: mattes, at: time, timeline: timeline, guideSource: source) {
+            switch Self.coverage(of: layer, extent: image.extent, mattes: mattes, depthMap: depthMap, at: time, timeline: timeline, guideSource: source) {
             case .none: continue
             case .whole: mask = nil
             case .mask(let raster): mask = raster

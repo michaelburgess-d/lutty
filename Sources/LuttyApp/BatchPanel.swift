@@ -176,7 +176,21 @@ struct BatchPanel: View {
         switch workspace.batchApplyKind {
         case .enhance: enhanceControls
         case .copiedEdits: copiedEditsControls
-        case .recipe: RecipeControls(workspace: workspace, batch: true)
+        case .recipe:
+            RecipeControls(workspace: workspace, batch: true)
+            if let recipe = workspace.workflow.batchRecipe {
+                if recipe.hasPointFocusDepth && workspace.workflow.batchRecipeGroups.contains(.picture) {
+                    note("Depth focus point is specific to source framing; enable Auto-focus foreground to focus each target automatically.")
+                    Toggle("Auto-focus foreground per file", isOn: Binding(
+                        get: { workspace.workflow.batchAutoFocusDepth },
+                        set: { workspace.workflow.batchAutoFocusDepth = $0 }
+                    ))
+                    .font(LuttyTheme.secondaryFont)
+                }
+                if recipe.hasClickSmartMasks && workspace.workflow.batchRecipeGroups.contains(.styles) {
+                    note("Click mask is specific to source framing; review prompts on target media.")
+                }
+            }
         case .workflow: workflowControls
         }
         if !(workspace.batchApplyKind == .enhance && workspace.batchEnhance.running) {
@@ -246,7 +260,9 @@ struct BatchPanel: View {
         case .recipe:
             guard let recipe = workspace.workflow.batchRecipe else { return }
             let groups = workspace.workflow.batchRecipeGroups
-            Task { await workspace.applySavedRecipe(recipe, groups: groups, targets: Set(files)) }
+            let autoFocusDepth = workspace.workflow.batchAutoFocusDepth
+            Task { await workspace.applySavedRecipe(recipe, groups: groups, targets: Set(files),
+                                                    autoFocusDepthForeground: autoFocusDepth) }
         case .workflow:
             guard let workflow = automation.batchWorkflow else { return }
             workspace.runAutomation(workflow, on: files, purpose: .apply)
@@ -317,6 +333,11 @@ struct BatchPanel: View {
             .disabled(automation.running)
         if automation.loaded, workflows.isEmpty {
             note("Record and save a workflow on the Workflows page to apply it to the selection.")
+        }
+        if let workflow = automation.batchWorkflow {
+            ForEach(workflow.smartMaskWarnings(), id: \.self) { warning in
+                note(warning)
+            }
         }
         LuttyIconButton(title: "Preview", systemImage: "eye",
                         detail: "Check which selected files the workflow can run on. Nothing is changed.",

@@ -271,6 +271,8 @@ package extension ShortcutAction {
         case .autoFrame: ["reframe", "smart crop", "auto level"]
         case .resetPicture: ["clear adjustments", "neutral tone", "zero sliders"]
         case .toggleStabilisation: ["stabilise", "stabilize", "shake", "smooth", "tripod", "rolling shutter"]
+        case .pickFocusPoint: ["depth", "focus", "lens blur", "bokeh", "refocus"]
+        case .toggleDepthOverlay: ["depth", "heatmap", "focus band", "depth map", "overlay"]
 
         // Styles
         case .disableStyle: ["mute layer", "hide look", "toggle style"]

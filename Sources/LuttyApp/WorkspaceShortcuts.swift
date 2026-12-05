@@ -106,6 +106,14 @@ extension Workspace {
                     endMatchReferenceComparison()
                     return true
                 }
+                if page == .picture, isPickingDepthFocus {
+                    endPickingDepthFocus()
+                    return true
+                }
+                if page == .looks, depthSession.depthMaskPickLayerID != nil {
+                    endPickingDepthMask()
+                    return true
+                }
                 if page == .looks, styleBrush.enabled,
                    let id = selectedStyleLayer,
                    grade.styleLayers.first(where: { $0.id == id })?.mask == .smart {
@@ -415,6 +423,10 @@ extension Workspace {
         case .toggleProfileGrid: toggleProfileGrid()
         case .copyCaption: _ = copyCaptionToPasteboard()
         case .shareLastExport: shareLastExportOutputs()
+        case .pickFocusPoint:
+            togglePickingDepthFocus()
+        case .toggleDepthOverlay:
+            toggleDepthOverlay()
         }
     }
 
