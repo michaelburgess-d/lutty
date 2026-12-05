@@ -6,7 +6,7 @@ This plan covers several separate sources ("multi-source"). [Plan 81](81-composi
 
 ## Scope guard
 
-Composite is **scenes and layouts**, not a layer editor. A scene is a stretch of time with one layout and one assignment of sources to its slots. There is no free layer stack, no per-layer keyframing and no multi-track clip editing. Each source is still cut, cropped, graded and cleaned in the ordinary per-file tabs. That limit is what keeps this fast, and it is a deliberate choice: a general compositor is one of the things Lutty should not become.
+Composite is **scenes and layouts**, not a keyframed motion-graphics timeline. A scene is a stretch of time with one layout and one assignment of sources to its slots. There is no per-layer keyframing and no multi-track clip editing. Per [plan 89](89-record-live-screen-share-and-layout-studio-NEXT.md) (owner update, 5 December 2026), parts inside a layout are directly editable on canvas (click-select, drag, resize, Z-order layer stack, rich right-click menu), support custom image/font overlays and alpha-cutout visual borders, and can save/apply reusable **Styles**. Each source is still cut, cropped, graded and cleaned in the ordinary per-file tabs.
 
 ## Concepts
 
@@ -68,7 +68,7 @@ Any layout can be adjusted by dragging slots in the viewer and saved as a custom
 
 ### Slots
 
-Each slot has a frame, a shape (rectangle, rounded, circle), a fit (fill or fit), a border, a shadow and an order. Slots use fractions of the canvas, so one layout works at 16:9, 9:16 and square, with a per-aspect variant where the default does not suit.
+Each slot has a frame, a shape (rectangle, rounded, circle, squircle, ellipse, pill), a fit (fill or fit), a border or custom alpha-cutout visual border image, a shadow, a style preset, and a Z-order layer index. Slots use fractions of the canvas, so one layout works at 16:9, 9:16 and square, with a per-aspect variant where the default does not suit. See [plan 89](89-record-live-screen-share-and-layout-studio-NEXT.md) for the interactive canvas, right-click menu, custom image/font layers, and Styles panel.
 
 ### Title cards and lower thirds
 

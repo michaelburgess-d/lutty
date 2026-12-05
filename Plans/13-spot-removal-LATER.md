@@ -2,6 +2,8 @@
 
 Click a blemish, a dust spot or a small distraction and it is gone. A heal brush in Picture fills the marked area from nearby picture, matched for brightness and colour. It works on stills first, then on fixed spots in video, with no download.
 
+> **Promoted to `-NEXT`:** Stage 1 (circular Heal and Clone spots) is shipped; continuous Photoshop-style brush strokes (Right-click / Option-click donor pick, click-drag strokes, live source crosshair, Patch, Dodge/Burn, Sponge, Detail & Red-Eye tools) now continue in **[Plan 14 · Retouch Brushes and Tools](14-retouch-brushes-NEXT.md)**.
+
 The first Stage 1 slice implements circular Heal and Clone in the shared renderer, including the source Auto sample path. The still CLI can list, add, adjust, remove and clear spots. History and version 7 Automation carry the edits. Generated pixel and CLI tests passed. Picture now has the Retouch disclosure, a zoomable canvas, source-handle dragging and registered shortcuts. The app builds. Pointer placement and accessibility still need a live check. Drawn strokes, timed video retouch and dust suggestions come later.
 
 ## Why

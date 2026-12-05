@@ -2,7 +2,32 @@
 
 Lutty's on-device ML foundation provides one shared model manager (`ModelStore`), a content-keyed `AnalysisCache` shared between the GUI app and `lutty-cli`, a thermal- and battery-aware `AnalysisScheduler` wired into the existing Jobs tray, and reusable UI building blocks so every ML feature downloads models inline, runs privately on this Mac, and stays distinct from cloud AI Generation.
 
-**Status (5 December 2026):** Stage 1 is complete and hardened (`ModelStore` atomic generation-suffixed `<version>-<uuid>` installs with legacy `active.json` fallback and orphaned-generation GC, off-actor cancellable `FileLockPool`, `F_FULLFSYNC` + directory sync, `Accept-Encoding: identity` + compressed-length guards, `VolumeSpace` + `LuttyLog.redactedPath`, off-main partial-aware preflight, `NWPathMonitor` deinit cleanup, `ExportAppDelegate` quit teardown, `requiresAppleSilicon: true`, `depth-anything-v2-small` `.heavy`, `OSAllocatedUnfairLock` conversions, `#if DEBUG` test hook, and `CLIError.partialFailure`). The inventory, `ModelStore`, pinned downloads of `sam2.1-small` and `depth-anything-v2-small`, and `models list|fetch|remove|verify` have landed. The Stage 3 analysis cache serves capture metadata and Stage 1 Smart Masks. Stage 5's first slice has landed: `ModelStoreController`, Settings › Models with Verify Installed and Licences & Acknowledgements, `InlineModelDownloadPrompt`, `ModelActionButton`, `OnDeviceBadge` and **Model Download** jobs. This slice departs from the plan in three ways. The manifest is Swift code with notices in `ModelNotices.swift`. Files are pinned per file to Apple's Hugging Face revisions until Lutty release assets exist. The transport is an ephemeral URLSession with Range resume. Next: `ModelRuntime`, `AnalysisScheduler`, and the `AnalysisArtifactStore` side-store as Smart Masks Click (Stage 2) and Depth Effects (Plan 11) need them, then compute-unit and cache settings. See [OPEN_ISSUES](../OPEN_ISSUES.md#on-device-ml-foundation).
+**Status (5 December 2026):** Stage 1 is complete and hardened (`ModelStore` atomic generation-suffixed `<version>-<uuid>` installs with legacy `active.json` fallback and orphaned-generation GC, off-actor cancellable `FileLockPool`, `F_FULLFSYNC` + directory sync, `Accept-Encoding: identity` + compressed-length guards, `VolumeSpace` + `LuttyLog.redactedPath`, off-main partial-aware preflight, `NWPathMonitor` deinit cleanup, `ExportAppDelegate` quit teardown, `requiresAppleSilicon: true`, `depth-anything-v2-small` `.heavy`, `OSAllocatedUnfairLock` conversions, `#if DEBUG` test hook, and `CLIError.partialFailure`). The inventory, `ModelStore`, pinned downloads of `sam2.1-small` and `depth-anything-v2-small`, and `models list|fetch|remove|verify` have landed. The Stage 3 analysis cache serves capture metadata and Stage 1 Smart Masks. Stage 5's first slice has landed: `ModelStoreController`, Settings › Models with Verify Installed and Licences & Acknowledgements, `InlineModelDownloadPrompt`, `ModelActionButton`, `OnDeviceBadge` and **Model Download** jobs. This slice departs from the plan in three ways. The manifest is Swift code with notices in `ModelNotices.swift`. Files are pinned per file to Apple's Hugging Face revisions until Lutty release assets exist. The transport is an ephemeral URLSession with Range resume. **Owner policy update (5 December 2026):** bundle all ML models used by Lutty whose model footprint is **≤ 100 MB** directly inside the app and CLI distribution (`rnnoise` 2.85 MB, `depth-anything-v2-small` 49.82 MB, `sam2.1-small` 93.89 MB) so core features work out of the box and offline, keeping download-on-demand only for models `> 100 MB`. Next: `ModelRuntime`, `AnalysisScheduler`, `AnalysisArtifactStore`, and `Scripts/fetch-models.sh` + `Scripts/build-app.sh` ≤ 100 MB model bundling as Smart Masks Click (Stage 2) and Depth Effects (Plan 11) land. See [OPEN_ISSUES](../OPEN_ISSUES.md#on-device-ml-foundation).
+
+## Bundled Model Policy (≤ 100 MB)
+
+**Owner decision (5 December 2026):** Every ML model actively used by the app ships bundled with `Lutty.app` and `lutty-cli` as long as the model's packaged footprint is **≤ 100 MB** (`100_000_000` decimal bytes per model). First-use downloads via `ModelStore` are reserved for models **> 100 MB** (such as Whisper Small at ~217 MB and Whisper Turbo at ~646 MB).
+
+| Model ID | Feature(s) | Exact Payload in `ModelManifest.swift` | Policy (5 Dec 2026) | Distribution Route |
+|---|---|---|---|---|
+| `rnnoise` | Audio Denoise | `2,849,789` bytes (**2.85 MB**) | **Bundled** (`≤ 100 MB`) | Existing `Lutty_CRNNoise.bundle` inside `Lutty.app/Contents/Resources/` & beside `lutty-cli`. |
+| `depth-anything-v2-small` | [Depth Effects](11-depth-effects-NEXT.md) | `49,819,122` bytes (**49.82 MB**) | **Bundled** (`≤ 100 MB`) | Fetched by `Scripts/fetch-models.sh`, compiled/packaged into `Lutty.app/Contents/Resources/Models/` & `dist/Lutty_Models.bundle`. |
+| `sam2.1-small` | [Smart Masks](10-smart-masks-NEXT.md) | `93,893,011` bytes across 3 components (**93.89 MB**) | **Bundled** (`≤ 100 MB`) | Fetched by `Scripts/fetch-models.sh`, compiled/packaged into `Lutty.app/Contents/Resources/Models/` & `dist/Lutty_Models.bundle`. |
+| Conditional future models `≤ 100 MB` | Shots ([30](30-shot-detection-and-per-shot-grading.md)), Stems ([21](21-music-ducking-and-stem-separation-LATER.md)) | TransNetV2 (~16 MB), SCNet Base (~34.5 MB) | **Bundled** once cleared & adopted (`≤ 100 MB`) | Added to `fetch-models.sh` + `build-app.sh` only when provenance gates pass. |
+| Large models `> 100 MB` | Captions ([20](20-captions-and-transcript-editing-LATER.md)), Semantic Search ([50](50-semantic-search-and-style-suggestions-LATER.md)) | Whisper Small (~217 MB), Whisper Turbo (~646 MB), OpenCLIP (~131–150 MB) | **Download on demand** (`> 100 MB`) | Inline download prompt + `Settings › Models` + `lutty-cli models fetch`. |
+
+### Implementation Requirements for ≤ 100 MB Bundling
+
+1. **No large binary blobs in Git.** Keep large `.mlpackage` / `.mlmodelc` weights out of `Sources/` and Git history. Add `Scripts/fetch-models.sh` to download and SHA-256-verify all manifest models marked `≤ 100 MB` into a shared machine cache (`${LUTTY_BUILD_MODELS_CACHE:-$HOME/Library/Caches/Lutty/BuildModels}`), re-using verified files across incremental builds and worktrees.
+2. **Release & app packaging (`Scripts/build-app.sh`).**
+   - Default `LUTTY_BUNDLE_MODELS=1` for release builds (enforced by `release-to-lutty-share.sh`); allow `LUTTY_BUNDLE_MODELS=0` for quick headless developer smoke builds when specified.
+   - Pre-compile `.mlpackage` components to `.mlmodelc` via `xcrun coremlcompiler compile` (or copy verified packages when `.mlmodelc` targets macOS 14+ compatibility) into `Lutty.app/Contents/Resources/Models/<modelID>/<version>/` and a sibling `dist/Lutty_Models.bundle` beside `lutty-cli` (matching how `Lutty_CRNNoise.bundle` ships today in [build-app.sh:63-64](../Scripts/build-app.sh#L63-L64)).
+   - Enforce a **per-model `≤ 100 MB` (`100_000_000` bytes)** size check in `Scripts/build-app.sh` so an oversized `> 100 MB` checkpoint cannot silently inflate the `.app` zip.
+   - Copy each bundled model's verbatim SPDX licence notice (`NOTICE.txt` / `COPYING`) alongside the bundle so `AcknowledgementsView` and offline installs always have complete attribution.
+3. **`ModelStore` resolution & CLI parity.**
+   - `ModelStore` resolves models in order: (a) bundled resource directory (`Bundle.main.resourceURL/Models/` or sibling `Lutty_Models.bundle` next to `lutty-cli`), then (b) user-managed `~/Library/Application Support/Lutty/Models/`, then (c) HTTPS download fallback (when running an unbundled dev binary).
+   - Models loaded from the app/CLI bundle report `"delivery": "bundled"` and `Bundled in app` in `Settings › Models` and `lutty-cli models list`, work with **zero network access** and zero first-use download prompt, cannot be removed (`E_MODEL_NOT_REMOVABLE`), and pass `lutty-cli models verify` against their pinned digests / receipts.
+   - Removing older user-downloaded copies on upgrade: if the running app bundles the same or newer version of `sam2.1-small` or `depth-anything-v2-small`, offer or run safe cleanup of redundant cached downloads in `~/Library/Application Support/Lutty/Models/` without breaking offline access.
 
 ## Experience
 
@@ -158,25 +183,25 @@ ASCII mockup (`LuttyWorkspaceSplit`, left `LuttyWorkspacePage` + right 378 pt in
 | | Network access is used only to download verified models.   | | | Downloaded models          144 MB    | |
 | +------------------------------------------------------------+ | | Analysis cache       312 MB / 4 GB   | |
 |                                                                | | | Available on volume        84.2 GB   | |
-| DOWNLOADABLE MODELS                                            | | +--------------------------------------+ |
-| +------------------------------------------------------------+ |                                          |
-| | Subject Masks (SAM 2.1 Small)          94 MB  [Apache-2.0] | | [ Download All (1.12 GB) ]               |
-| | Masks · v2.1 · Installed                       [ Remove ]  | | [ Verify Installed ]                     |
+| DOWNLOADABLE MODELS (> 100 MB)                               | | +--------------------------------------+ |
+| +------------------------------------------------------------+ | |                                          |
+| | Speech Transcription (Whisper Small)    217 MB       [MIT]   | | [ Download All (> 100 MB) ]              |
+| | Captions & Transcript · v3.0 · Not downloaded [ Download ] | | [ Verify Installed ]                     |
 | +------------------------------------------------------------+ | [ Clear Analysis Cache ]                 |
-| | Depth Map (Depth Anything V2 Small)    50 MB  [Apache-2.0] | | [ Licences & Acknowledgements… ]         |
-| | Depth Blur & Relight · v2.0 · Installed        [ Remove ]  | |                                          |
+| | Speech Transcription (Whisper Turbo)  ≈646 MB unpacked [MIT]   | | [ Licences & Acknowledgements… ]         |
+| | Captions & Transcript · v3.0 · Not downloaded [ Download ] | |                                          |
 | +------------------------------------------------------------+ | ---------------------------------------- |
-| | Shot Detector (TransNetV2)             16 MB       [MIT]   | | Performance                              |
-| | Shot Detection · v1.0 · Not downloaded       [ Download ]  | | Compute Units   [ Automatic          v ] |
+|                                                                | Performance                              |
+| BUILT-IN, BUNDLED (<= 100 MB) & APPLE FRAMEWORKS             | Compute Units   [ Automatic          v ] |
 | +------------------------------------------------------------+ | Analysis Cache  [ 4 GB               v ] |
-| | Speech Transcription (Whisper Turbo)  ≈646 MB unpacked [MIT]   | | [x] Pause background analysis on Low     |
-| | Captions & Transcript · v3.0 · Not downloaded [ Download ] | |     Power Mode                           |
+| | Voice Denoise (RNNoise v0.2)          2.85 MB [BSD-3-Cl.]   | | [x] Pause background analysis on Low     |
+| | Audio Denoise · Bundled in app                             | |     Power Mode                           |
 | +------------------------------------------------------------+ | [x] Remove older versions after upgrade  |
-|                                                                |                                          |
-| BUILT-IN & APPLE FRAMEWORKS                                    | ---------------------------------------- |
+| | Depth Map (Depth Anything V2 Small)  49.8 MB [Apache-2.0]  | |                                          |
+| | Depth Blur & Relight · Bundled in app                      | | ---------------------------------------- |
 | +------------------------------------------------------------+ | On-Device Privacy                        |
-| | Voice Denoise (RNNoise v0.2)          2.85 MB [BSD-3-Cl.]   | | Models are fetched only from pinned    |
-| | Audio Denoise · Bundled in app                             | | HTTPS URLs and verified by SHA-256.    |
+| | Subject Masks (SAM 2.1 Small)        93.9 MB [Apache-2.0]  | | Models <= 100 MB ship bundled in Lutty.  |
+| | Click & Tracked Masks · Bundled in app                     | | Larger models use pinned HTTPS + SHA-256.|
 | +------------------------------------------------------------+ |                                          |
 | | Apple Vision, Audio & VideoToolbox      OS   [macOS API]   | |                                          |
 | | Subject, Person, OCR, Voice Isolation · macOS 14–26        | |                                          |
@@ -922,7 +947,7 @@ Omitted IDs verify all installed models. Exits `0` if all pass (`"valid": true`)
   - `lutty-cli ui screenshot "$scratch/settings-models.png" --app dist/Lutty.app --page settings` (extended with `--settings-section models` or `ui action`) to inspect `Settings › Models` layout, dark surfaces, contrast, and 378 pt inspector alignment.
   - `lutty-cli ui screenshot "$scratch/generation-cloud.png" --app dist/Lutty.app --page generation` to verify `Cloud · OpenRouter` badge legibility.
   - `lutty-cli view layout --width 1120 --height 740` verifies filmstrip tile dimensions accommodate the 18 pt `AnalysisStatusChip` overlay without clipping titles.
-- **Release script check**: Run `Scripts/build-app.sh` and verify `Lutty_LuttyCore.bundle` is inside `Lutty.app/Contents/Resources/`, bundled model size check passes (`≤ 25 MB`), and `codesign --verify --deep --strict dist/Lutty.app` succeeds.
+- **Release script check**: Run `Scripts/fetch-models.sh` and `Scripts/build-app.sh` and verify `Lutty_CRNNoise.bundle`, `Lutty_Models.bundle` (beside `lutty-cli`), and `Lutty.app/Contents/Resources/Models/` (`sam2.1-small` 93.89 MB, `depth-anything-v2-small` 49.82 MB) are present, every bundled model passes the per-model `≤ 100 MB` (`100_000_000` bytes) guard and SHA-256 receipt check, and `codesign --verify --deep --strict dist/Lutty.app` succeeds.
 
 ---
 
@@ -940,8 +965,8 @@ Each stage is PR-sized, independently testable, and shippable without waiting on
    Add `AnalysisJob.swift` (`AnalysisScheduler`, `SystemResourceMonitor`, coalescing, priority boost), extend `BackgroundJobs.swift` / `BackgroundJobsTray.swift` with `.modelDownload`, `.analysis`, and paused-job Resume UI, add `ModelPreflight.swift`, and `AnalysisSchedulerTests`.
 5. **Stage 5 — Shared SwiftUI UX Building Blocks, `Settings › Models`, and `AcknowledgementsView`**:
    Add `ModelStoreController.swift`, `ModelDownloadViews.swift` (`ModelActionButton`, `InlineModelDownloadPrompt`, `OnDeviceBadge`, `CloudServiceBadge`, `AnalysisStatusChip`, `AnalysisInspectorStatusRow`), `ModelsSettingsView.swift`, `AcknowledgementsView`, `SettingsSection.models` in `LuttySettingsPanel.swift`, `Filmstrip.swift` tile overlay, `GenerationPanel.swift` cloud badge, `LuttySettings.swift` preferences, and `ExportAppDelegate.swift` shutdown hook.
-6. **Stage 6 — Build/Release Packaging, Size Guard, Acceptance Tests, and Docs**:
-   Update `Scripts/build-app.sh` (bundle resources, AOT `coremlcompiler`, 25 MB bundled-model guard), verify `release.sh` signing/verification, add CLI acceptance tests in `Scripts/test_cli.py`, and update `README.md` (Privacy & On-Device ML) and `CLI.md`.
+6. **Stage 6 — Build/Release Packaging, ≤ 100 MB Bundling Guard, Acceptance Tests, and Docs**:
+   Add `Scripts/fetch-models.sh`, update `Scripts/build-app.sh` (bundle `≤ 100 MB` models via AOT `coremlcompiler` + per-model `100_000_000` byte guard + notices, with `LUTTY_BUNDLE_MODELS=1` default for releases), wire `ModelStore` bundled-model precedence + redundant download GC, verify release signing/verification, add CLI acceptance tests in `Scripts/test_cli.py`, and update `README.md` (Privacy & On-Device ML) and `CLI.md`.
 
 ---
 
