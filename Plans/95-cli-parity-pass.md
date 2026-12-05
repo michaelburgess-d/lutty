@@ -155,7 +155,7 @@ Size: **M–L**, depending on what stage 1 finds.
 ## Risks and open questions
 
 - **The inventory may be larger than the table above.** It was made from the contract alone. Budget for more rows.
-- **`WorkspaceOperation.swift` is over 1,000 lines** and every group touches it. Split it by command group first, or agents will collide.
+- **`WorkspaceOperation.swift` is over 1,000 lines** and every group touches it. Split it by command group first, or agents will collide. *Done:* the dispatch switch stays in `WorkspaceOperation.swift`; helpers live in `WorkspaceOperation+Media/Looks/Edits/View/Timeline/Export.swift`.
 - **App and CLI use different state.** The CLI works on a workspace file and the app on its library. Parity means the same edit model and results, not the same storage; the pass should not try to merge them.
 - **Brush masks as images** lose stroke history. Acceptable for automation; noted in the docs.
 - **Exemptions can become an escape hatch.** Each needs the owner's agreement, not just a written reason.

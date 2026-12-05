@@ -9,6 +9,10 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 - Audio Match now has Batch (`batch.audio` / **Match Audio…**), Audio **Match to…** (`audio.match`), CLI (`audio profile`, `audio match`, `highPassHz` in recipes), and Automation v10 stored-value replay wired and verified with synthetic fast, media, and prototype CLI tests on `main`; real-footage live listening, speech fallback on real footage, non-unit-speed subrange/preroll checks, and live GUI verification remain open. Capture now has its camera/microphone AVFoundation adapter, macOS 14+ ScreenCaptureKit adapter, embedded system audio MOV muxing, and `RecordLiveCaptureCoordinator` multi-stream sync verified with synthetic fast/media tests on `main`; Composite handover, Record UI/CLI, and real-hardware permission/TCC, target closure/disconnect, long-take drift, sleep and abrupt-termination recovery checks remain open.
 - Continue on the Mac mini using the [development handoff](Plans/development-resume.md). Both debug builds/tests and the pinned release toolchain now target `mjb.mini`'s CLT 27.2 / Swift 6.4.2.1.9 / SDK `26B118` setup.
 
+### Workstream E: CLI parity, probes, settings registry and workflow additions
+
+- **`WorkspaceOperation.swift` split (Plan 95 prerequisite)**: `Sources/LuttyCLI/WorkspaceOperation.swift` now keeps the struct, `run()` and the dispatch switch (295 lines); helpers moved verbatim into `WorkspaceOperation+Media/Looks/Edits/View/Timeline/Export.swift`. Behaviour-neutral: the normalised line multiset matches the original apart from imports, extension wrappers and `private` dropped where a member is now used across files. Verified on `mjb.mini`: `LUTTY_NATIVE_DEBUG=1 Scripts/build.sh all` passed with no warnings in `LuttyCLI`; `python3 Scripts/test_section_inventory.py --self-test` passed; `LUTTY_NATIVE_DEBUG=1 Scripts/test.sh fast` passed 1,077 tests in 89 suites (95.8 s); `Scripts/test_cli.py --match media|view|export|edit` passed 3 + 3 + 1 + 1 scenarios. No live GUI checks needed.
+
 ### Post-v0.7.0 place names and Capture adapter
 
 - **Integrated verification on Mac mini (`mjb.mini`, CLT 27.2 / Swift 6.4.2 / SDK `26B118`)**:
