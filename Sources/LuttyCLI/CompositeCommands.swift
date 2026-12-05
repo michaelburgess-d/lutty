@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import CoreMedia
+import CoreText
 import Darwin
 import Foundation
 import ImageIO
@@ -12,6 +13,20 @@ enum CompositeCommands {
         switch command.command.id {
         case "composite layouts":
             return try layouts(command)
+        case "composite layout inspect":
+            return try layoutInspect(command)
+        case "composite layout slot set":
+            return try layoutSlotSet(command)
+        case "composite layout order":
+            return try layoutOrder(command)
+        case "composite layout part add":
+            return try layoutPartAdd(command)
+        case "composite layout part remove":
+            return try layoutPartRemove(command)
+        case "composite layout style list":
+            return try layoutStyleList(command)
+        case "composite layout style apply":
+            return try layoutStyleApply(command)
         case "composite new":
             return try await newProject(command)
         case "composite source":
@@ -58,6 +73,999 @@ enum CompositeCommands {
             merged.append(custom)
         }
         return ["layouts": try json(merged)]
+    }
+
+    // MARK: - composite layout studio commands
+
+    private enum LayoutTarget {
+        case projectScene(project: CompositeProject, url: URL, sceneIndex: Int, layout: CompositeLayout)
+        case projectNamedLayout(project: CompositeProject, url: URL, layoutID: String, layout: CompositeLayout)
+        case standalone(url: URL, layout: CompositeLayout)
+        case builtIn(CompositeLayout)
+
+        var layout: CompositeLayout {
+            switch self {
+            case let .projectScene(_, _, _, layout),
+                 let .projectNamedLayout(_, _, _, layout),
+                 let .standalone(_, layout),
+                 let .builtIn(layout):
+                return layout
+            }
+        }
+
+        var path: String? {
+            switch self {
+            case let .projectScene(_, url, _, _),
+                 let .projectNamedLayout(_, url, _, _),
+                 let .standalone(url, _):
+                return url.path
+            case .builtIn:
+                return nil
+            }
+        }
+
+        var targetKind: String {
+            switch self {
+            case .projectScene: "project-scene"
+            case .projectNamedLayout: "project-layout"
+            case .standalone: "layout-file"
+            case .builtIn: "built-in"
+            }
+        }
+
+        var canvasSize: CGSize {
+            switch self {
+            case let .projectScene(project, _, _, _),
+                 let .projectNamedLayout(project, _, _, _):
+                return project.output.canvasSize
+            case .standalone, .builtIn:
+                return CGSize(width: 1920, height: 1080)
+            }
+        }
+
+        var sceneID: String? {
+            switch self {
+            case let .projectScene(project, _, sceneIndex, _):
+                return project.scenes.indices.contains(sceneIndex) ? project.scenes[sceneIndex].id : nil
+            case .projectNamedLayout, .standalone, .builtIn:
+                return nil
+            }
+        }
+    }
+
+    private static func layoutInspect(_ command: Invocation) throws -> [String: Any] {
+        let aspect = try parseOptionalAspectClass(command["aspect"])
+        let target = try loadLayoutTarget(
+            rawPath: command.arguments[0],
+            sceneID: command["scene"],
+            layoutID: command["layout"],
+            allowBuiltInFallback: true
+        )
+        let layout = target.layout
+        let activeSlots: [CompositeSlot]
+        if let aspect, let variant = layout.aspectVariants?[aspect], !variant.isEmpty {
+            activeSlots = variant
+        } else {
+            activeSlots = layout.slots
+        }
+        var response: [String: Any] = [
+            "targetKind": target.targetKind,
+            "layoutID": layout.id,
+            "layout": try json(layout),
+            "slots": try json(activeSlots),
+            "customParts": try json(layout.customParts ?? []),
+            "unifiedLayerOrder": layout.unifiedLayerOrder(aspectClass: aspect),
+        ]
+        if let path = target.path { response["path"] = path }
+        if case let .projectScene(project, _, sceneIndex, _) = target {
+            response["sceneID"] = project.scenes[sceneIndex].id
+        }
+        if let aspect { response["aspect"] = aspect.rawValue }
+        return response
+    }
+
+    private static func layoutSlotSet(_ command: Invocation) throws -> [String: Any] {
+        let target = try loadLayoutTarget(
+            rawPath: command.arguments[0],
+            sceneID: command["scene"],
+            layoutID: command["layout"],
+            allowBuiltInFallback: false
+        )
+        let partID = command.arguments[1]
+        let aspect = try parseOptionalAspectClass(command["aspect"])
+        var layout = target.layout
+
+        let isSlot = layout.slot(id: partID, aspectClass: aspect) != nil
+        let isCustomPart = layout.customPart(id: partID) != nil
+        guard isSlot || isCustomPart else {
+            let knownSlots = layout.unifiedLayerOrder(aspectClass: aspect).joined(separator: ", ")
+            throw CLIError.usage("Unknown slot or part id '\(partID)'. Available parts: \(knownSlots).")
+        }
+
+        let currentFrame: CompositeRect = if let slot = layout.slot(id: partID, aspectClass: aspect) {
+            slot.frame
+        } else {
+            layout.customPart(id: partID)!.frame
+        }
+        let currentShape: CompositeSlotShape = if let slot = layout.slot(id: partID, aspectClass: aspect) {
+            slot.shape
+        } else {
+            layout.customPart(id: partID)!.shape
+        }
+        let currentBorder: CompositeSlotBorder? = if let slot = layout.slot(id: partID, aspectClass: aspect) {
+            slot.border
+        } else {
+            layout.customPart(id: partID)!.border
+        }
+        let currentShadow: CompositeSlotShadow? = if let slot = layout.slot(id: partID, aspectClass: aspect) {
+            slot.shadow
+        } else {
+            layout.customPart(id: partID)!.shadow
+        }
+        let currentVisualBorder: VisualBorderSpec? = if let slot = layout.slot(id: partID, aspectClass: aspect) {
+            slot.visualBorder
+        } else {
+            layout.customPart(id: partID)!.visualBorder
+        }
+
+        if command["rect"] != nil && command["quick-resize"] != nil {
+            throw CLIError.usage("Use either --rect or --quick-resize, not both.")
+        }
+        let nextFrame: CompositeRect?
+        if let rawRect = command["rect"] {
+            nextFrame = try parseNormalizedRect(rawRect, label: "rect")
+        } else if let rawPreset = command["quick-resize"] {
+            let preset = try parseQuickResizePreset(rawPreset)
+            nextFrame = CompositeLayoutGeometry.rect(
+                for: preset,
+                currentFrame: currentFrame,
+                canvasSize: target.canvasSize
+            )
+        } else {
+            nextFrame = nil
+        }
+
+        let nextShape = try parseOptionalShape(command, existing: currentShape)
+        let nextFit = try command["fit"].map(parseSlotFit)
+        let nextOpacity = try command["opacity"].map { try command.number($0, in: 0...1, label: "opacity") }
+        let nextBackdrop = try command["backdrop"].map(parseBackdropStyle)
+        let borderUpdate = try parseSolidBorderUpdate(command, existing: currentBorder)
+        let shadowUpdate = try parseShadowUpdate(command, existing: currentShadow)
+        let visualBorderUpdate = try parseVisualBorderUpdate(command, existing: currentVisualBorder)
+        let nextMirror = try command["mirror"].map { try parseBool($0, label: "mirror") }
+        let nextZIndex = try command["z-index"].map { try command.integer($0, in: -10_000...10_000, label: "z-index") }
+        let nextOrder = try command["order"].map { try command.choice($0.lowercased(), from: ["front", "forward", "backward", "back"], label: "order") }
+        let nextLock = try command["lock"].map { try parseBool($0, label: "lock") }
+        let nextHide = try command["hide"].map { try parseBool($0, label: "hide") }
+
+        let clearsStyleID = nextShape != nil
+            || nextOpacity != nil
+            || nextBackdrop != nil
+            || borderUpdate != nil
+            || shadowUpdate != nil
+            || visualBorderUpdate != nil
+
+        if isSlot {
+            layout = layout.updatingSlot(id: partID, aspectClass: aspect) { slot in
+                if let nextFrame { slot.frame = nextFrame }
+                if let nextShape { slot.shape = nextShape }
+                if let nextFit { slot.fit = nextFit }
+                if let nextOpacity { slot.opacity = nextOpacity }
+                if let nextBackdrop { slot.backdropStyle = nextBackdrop }
+                if let borderUpdate { slot.border = borderUpdate.value }
+                if let shadowUpdate {
+                    slot.shadow = shadowUpdate.value
+                    slot.hasShadow = shadowUpdate.value != nil
+                }
+                if let visualBorderUpdate { slot.visualBorder = visualBorderUpdate.value }
+                if clearsStyleID { slot.styleID = nil }
+                if let nextMirror { slot.isMirrored = nextMirror }
+                if let nextZIndex { slot.zOrder = nextZIndex }
+                if let nextLock { slot.isLocked = nextLock }
+                if let nextHide { slot.isHidden = nextHide }
+            }
+        } else {
+            layout = layout.updatingCustomPart(id: partID) { part in
+                if let nextFrame { part.frame = nextFrame }
+                if let nextShape { part.shape = nextShape }
+                if let nextFit { part.fit = nextFit }
+                if let nextOpacity { part.opacity = nextOpacity }
+                if let nextBackdrop { part.backdropStyle = nextBackdrop }
+                if let borderUpdate { part.border = borderUpdate.value }
+                if let shadowUpdate { part.shadow = shadowUpdate.value }
+                if let visualBorderUpdate { part.visualBorder = visualBorderUpdate.value }
+                if clearsStyleID { part.styleID = nil }
+                if let nextMirror { part.isMirrored = nextMirror }
+                if let nextZIndex { part.zOrder = nextZIndex }
+                if let nextLock { part.isLocked = nextLock }
+                if let nextHide { part.isHidden = nextHide }
+            }
+        }
+
+        if let nextOrder {
+            layout = applyLayerOrderAction(nextOrder, to: partID, in: layout, aspectClass: aspect)
+        }
+
+        let updatedProject = try saveLayoutTarget(target, updated: layout)
+        let workflowPath = try command["emit-workflow"].map {
+            try emitCompositeWorkflowStep(
+                AutomationCompositeStep(title: "Edit Layout Part \(partID)", change: .layoutStudio(layout, sceneID: target.sceneID)),
+                to: $0
+            )
+        }
+
+        var response: [String: Any] = [
+            "path": target.path ?? "",
+            "targetKind": target.targetKind,
+            "partID": partID,
+            "layout": try json(layout),
+            "unifiedLayerOrder": layout.unifiedLayerOrder(aspectClass: aspect),
+        ]
+        if let updatedSlot = layout.slot(id: partID, aspectClass: aspect) {
+            response["slot"] = try json(updatedSlot)
+        } else if let updatedPart = layout.customPart(id: partID) {
+            response["part"] = try json(updatedPart)
+        }
+        if let updatedProject { response["project"] = try json(updatedProject) }
+        if let workflowPath { response["workflowPath"] = workflowPath }
+        return response
+    }
+
+    private static func layoutOrder(_ command: Invocation) throws -> [String: Any] {
+        let target = try loadLayoutTarget(
+            rawPath: command.arguments[0],
+            sceneID: command["scene"],
+            layoutID: command["layout"],
+            allowBuiltInFallback: false
+        )
+        let partID = command.arguments[1]
+        let action = try command.choice(
+            command.arguments[2].lowercased(),
+            from: ["front", "forward", "backward", "back"],
+            label: "order"
+        )
+        let aspect = try parseOptionalAspectClass(command["aspect"])
+        var layout = target.layout
+
+        guard layout.slot(id: partID, aspectClass: aspect) != nil || layout.customPart(id: partID) != nil else {
+            let known = layout.unifiedLayerOrder(aspectClass: aspect).joined(separator: ", ")
+            throw CLIError.usage("Unknown slot or part id '\(partID)'. Available parts: \(known).")
+        }
+
+        layout = applyLayerOrderAction(action, to: partID, in: layout, aspectClass: aspect)
+        let updatedProject = try saveLayoutTarget(target, updated: layout)
+        let actionTitle: String = switch action {
+        case "front": "Bring to Front"
+        case "forward": "Bring Forward"
+        case "backward": "Send Backward"
+        default: "Send to Back"
+        }
+        let workflowPath = try command["emit-workflow"].map {
+            try emitCompositeWorkflowStep(
+                AutomationCompositeStep(title: "\(actionTitle) \(partID)", change: .layoutStudio(layout, sceneID: target.sceneID)),
+                to: $0
+            )
+        }
+
+        var response: [String: Any] = [
+            "path": target.path ?? "",
+            "targetKind": target.targetKind,
+            "partID": partID,
+            "action": action,
+            "layout": try json(layout),
+            "unifiedLayerOrder": layout.unifiedLayerOrder(aspectClass: aspect),
+        ]
+        if let updatedProject { response["project"] = try json(updatedProject) }
+        if let workflowPath { response["workflowPath"] = workflowPath }
+        return response
+    }
+
+    private static func layoutPartAdd(_ command: Invocation) throws -> [String: Any] {
+        let target = try loadLayoutTarget(
+            rawPath: command.arguments[0],
+            sceneID: command["scene"],
+            layoutID: command["layout"],
+            allowBuiltInFallback: false
+        )
+        guard let rawKind = command["kind"] else {
+            throw CLIError.usage("--kind image|text is required.")
+        }
+        let kind = try command.choice(rawKind.lowercased(), from: ["image", "text"], label: "kind")
+        var layout = target.layout
+
+        var usedIDs = Set(layout.slots.map(\.id))
+        if let variants = layout.aspectVariants {
+            for variant in variants.values {
+                usedIDs.formUnion(variant.map(\.id))
+            }
+        }
+        if let existingParts = layout.customParts {
+            usedIDs.formUnion(existingParts.map(\.id))
+        }
+
+        let partID: String
+        if let requestedID = command["id"] {
+            let trimmed = requestedID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw CLIError.usage("--id must not be empty.") }
+            guard !usedIDs.contains(trimmed) else {
+                throw CLIError.usage("A slot or custom part with id '\(trimmed)' already exists.")
+            }
+            partID = trimmed
+        } else {
+            var counter = 1
+            while usedIDs.contains("\(kind)-\(counter)") { counter += 1 }
+            partID = "\(kind)-\(counter)"
+        }
+
+        let importAsset = command["import-asset"] != nil
+        let content: CompositeOverlayPart.Content
+        let defaultName: String
+        let defaultFrame: CompositeRect
+        if kind == "image" {
+            guard let rawImagePath = command["path"] else {
+                throw CLIError.usage("--path PATH is required for --kind image.")
+            }
+            let resolvedPath = WorkspaceState.path(rawImagePath)
+            try requireReadableFile(resolvedPath)
+            let storedPath: String
+            if importAsset {
+                storedPath = try RecordLayoutAssetStore.importBorderImage(from: URL(fileURLWithPath: resolvedPath))
+            } else {
+                storedPath = resolvedPath
+            }
+            let fit = try command["fit"].map(parseSlotFit) ?? .fit
+            content = .image(path: storedPath, fit: fit)
+            defaultName = URL(fileURLWithPath: resolvedPath).deletingPathExtension().lastPathComponent
+            defaultFrame = CompositeRect(x: 0.72, y: 0.05, width: 0.22, height: 0.22)
+        } else {
+            guard let rawText = command["text"], !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CLIError.usage("--text TEXT is required for --kind text.")
+            }
+            var fontName = command["font"] ?? "HelveticaNeue-Bold"
+            var storedFontPath: String?
+            if let rawFontPath = command["font-path"] {
+                let resolvedFont = WorkspaceState.path(rawFontPath)
+                try requireReadableFile(resolvedFont)
+                let fontURL = URL(fileURLWithPath: resolvedFont)
+                if importAsset {
+                    let imported = try RecordLayoutAssetStore.importFont(from: fontURL)
+                    storedFontPath = imported.relativePath
+                    if command["font"] == nil, let psName = imported.postScriptName {
+                        fontName = psName
+                    }
+                } else {
+                    _ = RecordLayoutAssetStore.registerFontIfNeeded(at: fontURL)
+                    storedFontPath = resolvedFont
+                    if command["font"] == nil {
+                        let descriptors = CTFontManagerCreateFontDescriptorsFromURL(fontURL as CFURL) as? [CTFontDescriptor] ?? []
+                        if let psName = descriptors.compactMap({
+                            CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String
+                        }).first, !psName.isEmpty {
+                            fontName = psName
+                        }
+                    }
+                }
+            }
+            let fontScale = try command["font-scale"].map { try command.number($0, in: 0.01...1.0, label: "font-scale") } ?? 0.36
+            let textColor = try command["text-color"].map { try validateHexColor($0, label: "text-color") } ?? "#FFFFFF"
+            let alignRaw = try command["align"].map { try command.choice($0.lowercased(), from: ["left", "center", "right"], label: "align") } ?? "center"
+            let alignment = TextOverlay.Alignment(rawValue: alignRaw) ?? .center
+            let bgColor = try command["bg-color"].map { try validateHexColor($0, label: "bg-color") }
+            let bgCorner = try command["bg-corner"].map { try command.number($0, in: 0...0.5, label: "bg-corner") } ?? 0.20
+            let padding = try command["padding"].map { try command.number($0, in: 0...0.45, label: "padding") } ?? 0.16
+            let spec = CompositeOverlayTextSpec(
+                text: rawText,
+                fontName: fontName,
+                fontAssetPath: storedFontPath,
+                fontScale: fontScale,
+                fontWeight: command["font-weight"],
+                textColorHex: textColor,
+                alignment: alignment,
+                backgroundHex: bgColor,
+                backgroundCornerFraction: bgCorner,
+                paddingFraction: padding
+            )
+            content = .text(spec)
+            defaultName = "Text Overlay"
+            defaultFrame = CompositeRect(x: 0.06, y: 0.80, width: 0.34, height: 0.12)
+        }
+
+        let frame = try command["rect"].map { try parseNormalizedRect($0, label: "rect") } ?? defaultFrame
+        let shape = try parseOptionalShape(command, existing: .rectangle) ?? .rectangle
+        let maxZ = max(
+            layout.slots.map(\.zOrder).max() ?? 0,
+            layout.customParts?.map(\.zOrder).max() ?? 0
+        )
+        let zOrder = try command["z-index"].map { try command.integer($0, in: -10_000...10_000, label: "z-index") } ?? (maxZ + 1)
+        let opacity = try command["opacity"].map { try command.number($0, in: 0...1, label: "opacity") } ?? 1.0
+        let backdrop = try command["backdrop"].map(parseBackdropStyle) ?? .none
+        let border = try parseSolidBorderUpdate(command, existing: nil)?.value
+        let shadow = try parseShadowUpdate(command, existing: nil)?.value
+        let visualBorder = try parseVisualBorderUpdate(command, existing: nil)?.value
+        let mirrored = try command["mirror"].map { try parseBool($0, label: "mirror") } ?? false
+        let locked = try command["lock"].map { try parseBool($0, label: "lock") } ?? false
+        let hidden = try command["hide"].map { try parseBool($0, label: "hide") } ?? false
+
+        let part = CompositeOverlayPart(
+            id: partID,
+            name: command["name"] ?? defaultName,
+            content: content,
+            frame: frame,
+            shape: shape,
+            zOrder: zOrder,
+            opacity: opacity,
+            border: border,
+            shadow: shadow,
+            visualBorder: visualBorder,
+            backdropStyle: backdrop,
+            styleID: nil,
+            isMirrored: mirrored,
+            isLocked: locked,
+            isHidden: hidden
+        )
+
+        layout = layout.addingCustomPart(part)
+        if let styleID = command["style"] {
+            let style = try resolvePartStyle(id: styleID, stylesFile: command["styles-file"])
+            layout = layout.applyingStyle(style, to: partID)
+        }
+
+        let updatedProject = try saveLayoutTarget(target, updated: layout)
+        let workflowPath = try command["emit-workflow"].map {
+            try emitCompositeWorkflowStep(
+                AutomationCompositeStep(title: "Add \(kind.capitalized) Overlay \(partID)", change: .layoutStudio(layout, sceneID: target.sceneID)),
+                to: $0
+            )
+        }
+
+        var response: [String: Any] = [
+            "path": target.path ?? "",
+            "targetKind": target.targetKind,
+            "partID": partID,
+            "part": try json(layout.customPart(id: partID) ?? part),
+            "layout": try json(layout),
+            "unifiedLayerOrder": layout.unifiedLayerOrder(),
+        ]
+        if let updatedProject { response["project"] = try json(updatedProject) }
+        if let workflowPath { response["workflowPath"] = workflowPath }
+        return response
+    }
+
+    private static func layoutPartRemove(_ command: Invocation) throws -> [String: Any] {
+        let target = try loadLayoutTarget(
+            rawPath: command.arguments[0],
+            sceneID: command["scene"],
+            layoutID: command["layout"],
+            allowBuiltInFallback: false
+        )
+        let partID = command.arguments[1]
+        var layout = target.layout
+        guard layout.customPart(id: partID) != nil else {
+            throw CLIError.usage("Unknown custom overlay part id '\(partID)'.")
+        }
+        layout = layout.removingCustomPart(id: partID)
+        let updatedProject = try saveLayoutTarget(target, updated: layout)
+        let workflowPath = try command["emit-workflow"].map {
+            try emitCompositeWorkflowStep(
+                AutomationCompositeStep(title: "Remove Overlay \(partID)", change: .layoutStudio(layout, sceneID: target.sceneID)),
+                to: $0
+            )
+        }
+
+        var response: [String: Any] = [
+            "path": target.path ?? "",
+            "targetKind": target.targetKind,
+            "removedPartID": partID,
+            "layout": try json(layout),
+            "unifiedLayerOrder": layout.unifiedLayerOrder(),
+        ]
+        if let updatedProject { response["project"] = try json(updatedProject) }
+        if let workflowPath { response["workflowPath"] = workflowPath }
+        return response
+    }
+
+    private static func layoutStyleList(_ command: Invocation) throws -> [String: Any] {
+        let stylesURL = command["styles-file"].map { URL(fileURLWithPath: WorkspaceState.path($0)) }
+        let userStyles: [RecordPartStyle]
+        do {
+            userStyles = try RecordLayoutAssetStore.loadUserStyles(from: stylesURL)
+        } catch {
+            throw CLIError.failed("E_INVALID", "Could not load user part styles: \(error.localizedDescription)")
+        }
+        let builtIn = RecordPartStyle.builtIn
+        let combined = builtIn + userStyles
+        let borders: [[String: Any]] = RecordBuiltInBorders.catalog.map { item in
+            ["id": item.id, "title": item.title, "isCircular": item.isCircular]
+        }
+        return [
+            "builtIn": try json(builtIn),
+            "user": try json(userStyles),
+            "styles": try json(combined),
+            "builtInBorders": borders,
+        ]
+    }
+
+    private static func layoutStyleApply(_ command: Invocation) throws -> [String: Any] {
+        let target = try loadLayoutTarget(
+            rawPath: command.arguments[0],
+            sceneID: command["scene"],
+            layoutID: command["layout"],
+            allowBuiltInFallback: false
+        )
+        let partID = command.arguments[1]
+        let styleID = command.arguments[2]
+        let aspect = try parseOptionalAspectClass(command["aspect"])
+        var layout = target.layout
+
+        guard layout.slot(id: partID, aspectClass: aspect) != nil || layout.customPart(id: partID) != nil else {
+            let known = layout.unifiedLayerOrder(aspectClass: aspect).joined(separator: ", ")
+            throw CLIError.usage("Unknown slot or part id '\(partID)'. Available parts: \(known).")
+        }
+
+        let style = try resolvePartStyle(id: styleID, stylesFile: command["styles-file"])
+        layout = layout.applyingStyle(style, to: partID, aspectClass: aspect)
+        let updatedProject = try saveLayoutTarget(target, updated: layout)
+        let workflowPath = try command["emit-workflow"].map {
+            try emitCompositeWorkflowStep(
+                AutomationCompositeStep(
+                    title: "Apply Style \(style.name)",
+                    change: .partStyle(targetID: partID, style: style, sceneID: target.sceneID)
+                ),
+                to: $0
+            )
+        }
+
+        var response: [String: Any] = [
+            "path": target.path ?? "",
+            "targetKind": target.targetKind,
+            "partID": partID,
+            "style": try json(style),
+            "layout": try json(layout),
+            "unifiedLayerOrder": layout.unifiedLayerOrder(aspectClass: aspect),
+        ]
+        if let updatedProject { response["project"] = try json(updatedProject) }
+        if let workflowPath { response["workflowPath"] = workflowPath }
+        return response
+    }
+
+    // MARK: - Layout Studio Parsing & Persistence Helpers
+
+    private struct OptionalUpdate<T> {
+        let value: T?
+    }
+
+    private static func loadLayoutTarget(
+        rawPath: String,
+        sceneID: String?,
+        layoutID: String?,
+        allowBuiltInFallback: Bool
+    ) throws -> LayoutTarget {
+        let resolvedPath = WorkspaceState.path(rawPath)
+        if !FileManager.default.fileExists(atPath: resolvedPath) {
+            if allowBuiltInFallback, let builtIn = CompositeLayout.builtIn(id: rawPath) {
+                return .builtIn(builtIn)
+            }
+            throw CLIError.failed("E_IO", "Layout or Composite project file not found: \(resolvedPath).")
+        }
+        let url = URL(fileURLWithPath: resolvedPath)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw CLIError.failed("E_IO", "Could not read '\(resolvedPath)': \(error.localizedDescription)")
+        }
+
+        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CLIError.failed("E_INVALID", "File '\(resolvedPath)' is not a valid JSON object.")
+        }
+
+        let looksLikeProject = rawObject["scenes"] != nil || rawObject["sources"] != nil || rawObject["output"] != nil
+        if looksLikeProject {
+            let (project, _) = try loadProject(at: resolvedPath)
+            if let sceneID {
+                guard let idx = project.scenes.firstIndex(where: { $0.id == sceneID }) else {
+                    throw CLIError.usage("Unknown scene id '\(sceneID)'.")
+                }
+                let baseLayout = project.scenes[idx].customLayout
+                    ?? project.layout(forID: project.scenes[idx].layoutID)
+                    ?? CompositeLayout.builtIn[0]
+                return .projectScene(project: project, url: url, sceneIndex: idx, layout: baseLayout)
+            }
+            if let layoutID {
+                guard let found = project.layout(forID: layoutID) else {
+                    throw CLIError.usage("Unknown layout '\(layoutID)'.")
+                }
+                return .projectNamedLayout(project: project, url: url, layoutID: layoutID, layout: found)
+            }
+            guard !project.scenes.isEmpty else {
+                throw CLIError.failed("E_INVALID", "Composite project has no scenes to inspect or edit.")
+            }
+            let baseLayout = project.scenes[0].customLayout
+                ?? project.layout(forID: project.scenes[0].layoutID)
+                ?? CompositeLayout.builtIn[0]
+            return .projectScene(project: project, url: url, sceneIndex: 0, layout: baseLayout)
+        }
+
+        if sceneID != nil || layoutID != nil {
+            throw CLIError.usage("--scene and --layout apply only to Composite project files, not standalone layout JSON files.")
+        }
+        let layout: CompositeLayout
+        do {
+            layout = try JSONDecoder().decode(CompositeLayout.self, from: data)
+            try layout.validate()
+        } catch {
+            throw CLIError.failed("E_INVALID", "Invalid CompositeLayout JSON: \(error.localizedDescription)")
+        }
+        return .standalone(url: url, layout: layout)
+    }
+
+    private static func saveLayoutTarget(_ target: LayoutTarget, updated: CompositeLayout) throws -> CompositeProject? {
+        do {
+            try updated.validate()
+        } catch {
+            throw CLIError.failed("E_INVALID", error.localizedDescription)
+        }
+
+        switch target {
+        case .projectScene(var project, let url, let sceneIndex, _):
+            project.scenes[sceneIndex].customLayout = updated
+            if let idx = project.customLayouts.firstIndex(where: { $0.id == updated.id }) {
+                project.customLayouts[idx] = updated
+            } else if CompositeLayout.builtIn(id: updated.id) == nil {
+                project.customLayouts.append(updated)
+            }
+            try saveProject(project, to: url)
+            return project
+
+        case .projectNamedLayout(var project, let url, let layoutID, _):
+            if let idx = project.customLayouts.firstIndex(where: { $0.id == updated.id }) {
+                project.customLayouts[idx] = updated
+            } else {
+                project.customLayouts.append(updated)
+            }
+            for idx in project.scenes.indices {
+                if project.scenes[idx].layoutID == layoutID,
+                   project.scenes[idx].customLayout == nil || project.scenes[idx].customLayout?.id == layoutID {
+                    project.scenes[idx].customLayout = updated
+                }
+            }
+            try saveProject(project, to: url)
+            return project
+
+        case let .standalone(url, _):
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            do {
+                var data = try encoder.encode(updated)
+                data.append(0x0A)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                throw CLIError.failed("E_IO", "Could not save layout JSON to '\(url.path)': \(error.localizedDescription)")
+            }
+            return nil
+
+        case .builtIn:
+            throw CLIError.usage("Cannot modify a built-in layout directly; pass a project or layout JSON file.")
+        }
+    }
+
+    private static func emitCompositeWorkflowStep(_ step: AutomationCompositeStep, to rawPath: String) throws -> String {
+        let url = URL(fileURLWithPath: WorkspaceState.path(rawPath))
+        let workflow: AutomationWorkflow
+        if FileManager.default.fileExists(atPath: url.path) {
+            do {
+                let data = try Data(contentsOf: url)
+                let existing = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
+                workflow = AutomationWorkflow(
+                    id: existing.id,
+                    name: existing.name,
+                    steps: existing.steps,
+                    unify: existing.unify,
+                    audioMatch: existing.audioMatch,
+                    composite: existing.composite + [step]
+                )
+            } catch {
+                throw CLIError.failed("E_AUTOMATION", "Could not append to workflow '\(url.path)': \(error.localizedDescription)")
+            }
+        } else {
+            let name = url.deletingPathExtension().lastPathComponent
+            workflow = AutomationWorkflow(
+                name: name.isEmpty ? "Layout Studio Workflow" : name,
+                composite: [step]
+            )
+        }
+        do {
+            try workflow.validate()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            var data = try encoder.encode(workflow)
+            data.append(0x0A)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            throw CLIError.failed("E_AUTOMATION", "Could not write workflow '\(url.path)': \(error.localizedDescription)")
+        }
+        return url.path
+    }
+
+    private static func applyLayerOrderAction(
+        _ action: String,
+        to partID: String,
+        in layout: CompositeLayout,
+        aspectClass: CompositeAspectClass?
+    ) -> CompositeLayout {
+        switch action {
+        case "front": layout.bringingToFront(id: partID, aspectClass: aspectClass)
+        case "forward": layout.bringingForward(id: partID, aspectClass: aspectClass)
+        case "backward": layout.sendingBackward(id: partID, aspectClass: aspectClass)
+        default: layout.sendingToBack(id: partID, aspectClass: aspectClass)
+        }
+    }
+
+    private static func resolvePartStyle(id styleID: String, stylesFile: String?) throws -> RecordPartStyle {
+        let stylesURL = stylesFile.map { URL(fileURLWithPath: WorkspaceState.path($0)) }
+        let userStyles: [RecordPartStyle]
+        do {
+            userStyles = try RecordLayoutAssetStore.loadUserStyles(from: stylesURL)
+        } catch {
+            throw CLIError.failed("E_INVALID", "Could not load user part styles: \(error.localizedDescription)")
+        }
+        if let userMatch = userStyles.first(where: { $0.id == styleID }) {
+            return userMatch
+        }
+        if let builtInMatch = RecordPartStyle.builtIn(id: styleID) {
+            return builtInMatch
+        }
+        let available = (RecordPartStyle.builtIn + userStyles).map(\.id).joined(separator: ", ")
+        throw CLIError.usage("Unknown style '\(styleID)'. Available styles: \(available).")
+    }
+
+    private static func parseOptionalAspectClass(_ raw: String?) throws -> CompositeAspectClass? {
+        guard let raw else { return nil }
+        guard let aspect = CompositeAspectClass(rawValue: raw.lowercased()) else {
+            throw CLIError.usage("--aspect must be one of landscape, portrait, square.")
+        }
+        return aspect
+    }
+
+    private static func parseNormalizedRect(_ raw: String, label: String) throws -> CompositeRect {
+        let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard parts.count == 4,
+              let x = Double(parts[0]), x.isFinite,
+              let y = Double(parts[1]), y.isFinite,
+              let w = Double(parts[2]), w.isFinite, w >= 0,
+              let h = Double(parts[3]), h.isFinite, h >= 0 else {
+            throw CLIError.usage("--\(label) must be X,Y,W,H with finite numbers and non-negative width and height.")
+        }
+        return CompositeRect(x: x, y: y, width: w, height: h)
+    }
+
+    private static func parseQuickResizePreset(_ raw: String) throws -> CompositeQuickResizePreset {
+        switch raw.lowercased() {
+        case "fill-canvas", "fill": return .fillCanvas
+        case "fit-inside", "fit": return .fitInsideCanvas()
+        case "half-left": return .halfLeft
+        case "half-right": return .halfRight
+        case "top-half": return .topHalf
+        case "bottom-half": return .bottomHalf
+        case "left-third": return .leftThird
+        case "right-two-thirds": return .rightTwoThirds
+        case "quarter-tl": return .quarterCorner(.topLeft)
+        case "quarter-tr": return .quarterCorner(.topRight)
+        case "quarter-bl": return .quarterCorner(.bottomLeft)
+        case "quarter-br": return .quarterCorner(.bottomRight)
+        case "pip-small-tl": return .pip(.small, .topLeft)
+        case "pip-small-tr": return .pip(.small, .topRight)
+        case "pip-small-bl": return .pip(.small, .bottomLeft)
+        case "pip-small-br": return .pip(.small, .bottomRight)
+        case "pip-medium-tl": return .pip(.medium, .topLeft)
+        case "pip-medium-tr": return .pip(.medium, .topRight)
+        case "pip-medium-bl": return .pip(.medium, .bottomLeft)
+        case "pip-medium-br": return .pip(.medium, .bottomRight)
+        case "pip-large-tl": return .pip(.large, .topLeft)
+        case "pip-large-tr": return .pip(.large, .topRight)
+        case "pip-large-bl": return .pip(.large, .bottomLeft)
+        case "pip-large-br": return .pip(.large, .bottomRight)
+        case "center-h", "center-horizontally": return .centerHorizontally
+        case "center-v", "center-vertically": return .centerVertically
+        default:
+            throw CLIError.usage("Unknown --quick-resize preset '\(raw)'.")
+        }
+    }
+
+    private static func parseOptionalShape(_ command: Invocation, existing: CompositeSlotShape) throws -> CompositeSlotShape? {
+        let rawShape = command["shape"]
+        let rawCorner = command["corner-fraction"]
+        guard rawShape != nil || rawCorner != nil else { return nil }
+
+        let parsedCorner = try rawCorner.map { try command.number($0, in: 0...0.5, label: "corner-fraction") }
+        guard let rawShape else {
+            if let parsedCorner {
+                switch existing {
+                case .squircle:
+                    return .squircle(cornerFraction: parsedCorner)
+                default:
+                    return .rounded(cornerFraction: parsedCorner)
+                }
+            }
+            return nil
+        }
+
+        switch rawShape.lowercased() {
+        case "rectangle", "rect":
+            return .rectangle
+        case "rounded":
+            let defaultFraction: Double = if case let .rounded(f) = existing { f } else { 0.06 }
+            return .rounded(cornerFraction: parsedCorner ?? defaultFraction)
+        case "circle":
+            return .circle
+        case "squircle":
+            let defaultFraction: Double = if case let .squircle(f) = existing { f } else { CompositeSlotShape.defaultSquircleCornerFraction }
+            return .squircle(cornerFraction: parsedCorner ?? defaultFraction)
+        case "ellipse", "oval":
+            return .ellipse
+        case "pill", "capsule":
+            return .pill
+        default:
+            throw CLIError.usage("--shape must be one of rectangle, rounded, circle, squircle, ellipse, pill.")
+        }
+    }
+
+    private static func parseSlotFit(_ raw: String) throws -> CompositeSlotFit {
+        guard let fit = CompositeSlotFit(rawValue: raw.lowercased()) else {
+            throw CLIError.usage("--fit must be fill or fit.")
+        }
+        return fit
+    }
+
+    private static func parseBackdropStyle(_ raw: String) throws -> CompositeBackdropStyle {
+        switch raw.lowercased() {
+        case "none": return .none
+        case "frostedglass", "frosted-glass", "glass": return .frostedGlass
+        case "darkcard", "dark-card", "card": return .darkCard
+        default:
+            throw CLIError.usage("--backdrop must be one of none, frosted-glass, dark-card.")
+        }
+    }
+
+    private static func parseSolidBorderUpdate(
+        _ command: Invocation,
+        existing: CompositeSlotBorder?
+    ) throws -> OptionalUpdate<CompositeSlotBorder>? {
+        let rawWidth = command["border-width"]
+        let rawColor = command["border-color"]
+        guard rawWidth != nil || rawColor != nil else { return nil }
+
+        if let rawColor, ["none", "clear", "off"].contains(rawColor.lowercased()) {
+            return OptionalUpdate(value: nil)
+        }
+        let width: Double
+        if let rawWidth {
+            width = try command.number(rawWidth, in: 0...0.25, label: "border-width")
+            if width == 0 {
+                return OptionalUpdate(value: nil)
+            }
+        } else {
+            width = existing?.widthFraction ?? 0.004
+        }
+        let color: String
+        if let rawColor {
+            color = try validateHexColor(rawColor, label: "border-color")
+        } else {
+            color = existing?.colorHex ?? "#FFFFFF"
+        }
+        return OptionalUpdate(value: CompositeSlotBorder(widthFraction: width, colorHex: color))
+    }
+
+    private static func parseShadowUpdate(
+        _ command: Invocation,
+        existing: CompositeSlotShadow?
+    ) throws -> OptionalUpdate<CompositeSlotShadow>? {
+        let rawPreset = command["shadow"]
+        let rawOpacity = command["shadow-opacity"]
+        let rawBlur = command["shadow-blur"]
+        let rawOffsetY = command["shadow-offset-y"]
+        guard rawPreset != nil || rawOpacity != nil || rawBlur != nil || rawOffsetY != nil else { return nil }
+
+        var shadow = existing
+        if let rawPreset {
+            switch rawPreset.lowercased() {
+            case "off", "none":
+                shadow = nil
+            case "subtle":
+                shadow = CompositeSlotShadow(opacity: 0.25, blurFraction: 0.012, offsetYFraction: 0.006)
+            case "medium":
+                shadow = CompositeSlotShadow(opacity: 0.42, blurFraction: 0.022, offsetYFraction: 0.012)
+            case "deep":
+                shadow = CompositeSlotShadow(opacity: 0.62, blurFraction: 0.036, offsetYFraction: 0.018)
+            default:
+                throw CLIError.usage("--shadow must be one of off, subtle, medium, deep.")
+            }
+        }
+        if rawOpacity != nil || rawBlur != nil || rawOffsetY != nil {
+            var base = shadow ?? CompositeSlotShadow(opacity: 0.35, blurFraction: 0.015, offsetYFraction: 0.008)
+            if let rawOpacity {
+                base.opacity = try command.number(rawOpacity, in: 0...1, label: "shadow-opacity")
+            }
+            if let rawBlur {
+                base.blurFraction = try command.number(rawBlur, in: 0...0.5, label: "shadow-blur")
+            }
+            if let rawOffsetY {
+                base.offsetYFraction = try command.number(rawOffsetY, in: -0.5...0.5, label: "shadow-offset-y")
+            }
+            shadow = base
+        }
+        return OptionalUpdate(value: shadow)
+    }
+
+    private static func parseVisualBorderUpdate(
+        _ command: Invocation,
+        existing: VisualBorderSpec?
+    ) throws -> OptionalUpdate<VisualBorderSpec>? {
+        let clearFlag = command["clear-visual-border"] != nil
+        let rawImage = command["border-image"]
+        let rawAsset = command["border-asset"]
+        let rawInset = command["border-inset"]
+        let rawScale = command["border-scale"]
+        let rawOpacity = command["border-opacity"]
+        let rawTint = command["border-tint"]
+
+        guard clearFlag || rawImage != nil || rawAsset != nil || rawInset != nil
+                || rawScale != nil || rawOpacity != nil || rawTint != nil else {
+            return nil
+        }
+
+        if clearFlag {
+            return OptionalUpdate(value: nil)
+        }
+        if let rawImage, ["none", "clear", "off"].contains(rawImage.lowercased()) {
+            return OptionalUpdate(value: nil)
+        }
+        if let rawAsset, ["none", "clear", "off"].contains(rawAsset.lowercased()) {
+            return OptionalUpdate(value: nil)
+        }
+        if rawImage != nil && rawAsset != nil {
+            throw CLIError.usage("Use either --border-image or --border-asset, not both.")
+        }
+
+        var spec = existing ?? VisualBorderSpec()
+        if let rawImage {
+            let resolved = WorkspaceState.path(rawImage)
+            try requireReadableFile(resolved)
+            if command["import-asset"] != nil {
+                spec.relativePath = try RecordLayoutAssetStore.importBorderImage(from: URL(fileURLWithPath: resolved))
+            } else {
+                spec.relativePath = resolved
+            }
+            spec.assetID = nil
+        }
+        if let rawAsset {
+            guard RecordBuiltInBorders.builtInIDs.contains(rawAsset) else {
+                let choices = RecordBuiltInBorders.builtInIDs.joined(separator: ", ")
+                throw CLIError.usage("Unknown --border-asset '\(rawAsset)'. Built-in borders: \(choices).")
+            }
+            spec.assetID = rawAsset
+            spec.relativePath = nil
+        }
+        if let rawInset {
+            spec.insetFraction = try command.number(rawInset, in: VisualBorderSpec.insetRange, label: "border-inset")
+        }
+        if let rawScale {
+            spec.scale = try command.number(rawScale, in: VisualBorderSpec.scaleRange, label: "border-scale")
+        }
+        if let rawOpacity {
+            spec.opacity = try command.number(rawOpacity, in: VisualBorderSpec.opacityRange, label: "border-opacity")
+        }
+        if let rawTint {
+            if ["none", "clear", "off"].contains(rawTint.lowercased()) {
+                spec.tintHex = nil
+            } else {
+                spec.tintHex = try validateHexColor(rawTint, label: "border-tint")
+            }
+        }
+        if spec.isEmpty {
+            throw CLIError.usage("Specify --border-image PATH or --border-asset ID when setting visual border properties.")
+        }
+        return OptionalUpdate(value: spec)
     }
 
     // MARK: - composite new
@@ -376,12 +1384,13 @@ enum CompositeCommands {
 
             var titleCard: CompositeTitleCard?
             if layoutID == "title-card" || command["title"] != nil {
+                let bgHex = try command["background-hex"].map { try validateHexColor($0, label: "background-hex") } ?? "#111318"
                 titleCard = CompositeTitleCard(
                     title: command["title"] ?? command["name"] ?? project.name,
                     subtitle: command["subtitle"],
                     speaker: command["speaker"],
                     date: command["date"],
-                    background: .solid(hex: command["background-hex"] ?? "#111318")
+                    background: .solid(hex: bgHex)
                 )
             }
             let scene = CompositeScene(
@@ -443,7 +1452,9 @@ enum CompositeCommands {
                 if let subtitle = command["subtitle"] { card.subtitle = subtitle }
                 if let speaker = command["speaker"] { card.speaker = speaker }
                 if let date = command["date"] { card.date = date }
-                if let hex = command["background-hex"] { card.background = .solid(hex: hex) }
+                if let hex = command["background-hex"] {
+                    card.background = .solid(hex: try validateHexColor(hex, label: "background-hex"))
+                }
                 project.scenes[idx].titleCard = card
             }
             sortScenes(&project)
@@ -509,12 +1520,13 @@ enum CompositeCommands {
             }
             let time = parsedTime ?? 0
             let duration = parsedDuration ?? 3.0
+            let bgHex = try command["background-hex"].map { try validateHexColor($0, label: "background-hex") } ?? "#111318"
             let card = CompositeTitleCard(
                 title: title,
                 subtitle: command["subtitle"],
                 speaker: command["speaker"],
                 date: command["date"],
-                background: .solid(hex: command["background-hex"] ?? "#111318")
+                background: .solid(hex: bgHex)
             )
             project = project.insertingTitleCard(
                 card,
@@ -759,7 +1771,7 @@ enum CompositeCommands {
                 at: masterTime,
                 baseDirectory: prepared.baseDirectory,
                 sourceEdits: prepared.sourceEdits,
-                tokenContext: TextTokenContext(fileName: plan.project.name, captureDate: Date()),
+                tokenContext: makeTokenContext(for: plan.project),
                 engine: engine
             )
         } catch is CancellationError {
@@ -848,7 +1860,7 @@ enum CompositeCommands {
                 to: targetURL,
                 baseDirectory: prepared.baseDirectory,
                 sourceEdits: prepared.sourceEdits,
-                tokenContext: TextTokenContext(fileName: plan.project.name, captureDate: Date())
+                tokenContext: makeTokenContext(for: plan.project)
             )
             if stageForReplace {
                 try requireNotDirectory(outputURL)
@@ -1035,6 +2047,33 @@ enum CompositeCommands {
     }
 
     // MARK: - Helpers
+
+    private static func makeTokenContext(for project: CompositeProject) -> TextTokenContext {
+        let cameraSource = project.sources.first(where: { $0.role == .camera })
+        let cameraName: String?
+        if let cameraSource {
+            let trimmedLabel = cameraSource.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            cameraName = trimmedLabel.isEmpty
+                ? URL(fileURLWithPath: cameraSource.path).deletingPathExtension().lastPathComponent
+                : trimmedLabel
+        } else {
+            cameraName = nil
+        }
+        return TextTokenContext(
+            fileName: project.name,
+            captureDate: Date(),
+            camera: cameraName,
+            title: project.name
+        )
+    }
+
+    private static func validateHexColor(_ raw: String, label: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard CompositeRenderer.parseHexColor(trimmed) != nil else {
+            throw CLIError.usage("--\(label) must be a valid hex color (#RGB, #RRGGBB, or #RRGGBBAA); got '\(raw)'.")
+        }
+        return trimmed
+    }
 
     private static func loadProject(at rawPath: String) throws -> (project: CompositeProject, url: URL) {
         let url = URL(fileURLWithPath: WorkspaceState.path(rawPath))

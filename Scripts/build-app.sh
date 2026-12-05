@@ -532,5 +532,8 @@ if [[ -n "$codesign_entitlements" ]]; then
 fi
 codesign "${codesign_args[@]}" "$bundle"
 codesign --verify --deep --strict "$bundle"
+if [[ "$codesign_identity" == "-" ]]; then
+    printf 'Note: %s is ad-hoc signed ("-"); macOS TCC may require re-approving Screen Recording after rebuilds (set LUTTY_CODESIGN_IDENTITY to a stable signing identity, or run Scripts/record-tcc-check.sh).\n' "$bundle" >&2
+fi
 touch "$bundle"
 printf '%s\n' "$bundle"

@@ -57,7 +57,7 @@ extension Workspace {
         return issues.filter { issue in
             if loading {
                 switch issue {
-                case .unknown, .empty(.name, _), .empty(.index, _):
+                case .unknown, .empty(.name, _), .empty(.index, _), .empty(.title, _):
                     break
                 case .empty(.date, _), .empty(.time, _), .empty(.place, _), .empty(.camera, _):
                     return false

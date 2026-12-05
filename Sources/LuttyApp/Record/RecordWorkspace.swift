@@ -251,20 +251,49 @@ struct RecordLayoutOption: Identifiable, Hashable {
 
 /// One slot of the chosen layout placed on the preview, labelled with the source it shows.
 struct RecordLayoutSlot: Identifiable {
-    enum Shape: Equatable {
-        case rectangle
-        case rounded(Double)
-        case circle
-    }
-
     let id: String
+    let role: CompositeSlotRole
     let title: String
     let symbol: String
     let rect: CGRect
-    let shape: Shape
+    let shape: CompositeSlotShape
+    let fit: CompositeSlotFit
     let isCamera: Bool
+    let isScreen: Bool
+    let isMirrored: Bool
+    let opacity: Double
+    let border: CompositeSlotBorder?
+    let shadow: CompositeSlotShadow?
+    let hasShadow: Bool
+    let visualBorder: VisualBorderSpec?
+    let backdropStyle: CompositeBackdropStyle
+    let isLocked: Bool
+    let isHidden: Bool
+    let zOrder: Int
     /// False when no source is chosen for the slot yet.
     let filled: Bool
+    /// Optional local file URL backing a Background or Content slot.
+    let mediaURL: URL?
+}
+
+/// Unified Z-ordered layer item rendered on the Capture Layout Studio preview stage.
+enum RecordStageLayerItem: Identifiable {
+    case slot(RecordLayoutSlot)
+    case part(CompositeOverlayPart, CGRect)
+
+    var id: String {
+        switch self {
+        case let .slot(slot): slot.id
+        case let .part(part, _): part.id
+        }
+    }
+
+    var zOrder: Int {
+        switch self {
+        case let .slot(slot): slot.zOrder
+        case let .part(part, _): part.zOrder
+        }
+    }
 }
 
 /// The Record tab's state (plan 82): the subtab, the Capture setup, permissions, the live meter and preview, the
@@ -327,6 +356,9 @@ final class RecordWorkspace: ObservableObject {
         didSet {
             if layoutID != oldValue {
                 composite.syncLayoutFromCapture(layoutID)
+                if !loadingSetup, let builtIn = CompositeLayout.builtIn(id: layoutID) {
+                    applyTemplateLayoutSelection(builtIn, previousLayoutID: oldValue)
+                }
             }
             setupChanged(layoutID != oldValue)
         }
@@ -366,15 +398,48 @@ final class RecordWorkspace: ObservableObject {
 
     @Published private(set) var micLevel: RecordAudioMeterReading?
     @Published private(set) var monitorError: String?
+    /// Explicit user Pause Live Preview toggle (keeps sources intact while pausing monitors).
+    @Published var previewPaused = false { didSet { if previewPaused != oldValue { refreshMonitors() } } }
+    @Published private(set) var previewSuspensionReason: RecordPreviewSuspensionReason?
     let cameraPreview = RecordCameraPreview()
+    let screenPreview = RecordScreenPreview()
     private var stageVisible = false
-    /// Lutty is the active app. The preview and meter pause while it is not.
+    /// Lutty is the active app. Deliberately does NOT pause live preview while `windowVisible == true` (⌘Tab continuity).
     private var appActive = NSApp?.isActive ?? true
-    /// Some Lutty window is at least partly visible. The preview and meter pause while every window is covered.
+    /// Some main Lutty window is visible (not miniaturized or fully occluded).
     private var windowVisible = true
     private var monitor: RecordAVCaptureController?
     /// Meter starts and stops still under way, so the recording can wait for the microphone to be closed.
     private var micTasks: [UUID: Task<Void, Never>] = [:]
+    private var cameraStopTask: Task<Void, Never>?
+    private var screenStopTask: Task<Void, Never>?
+    private var cameraMonitorEpoch: UInt64 = 0
+    private var screenMonitorEpoch: UInt64 = 0
+
+    // MARK: Layout Studio (Plan 89)
+
+    private struct LayoutUndoSnapshot {
+        let label: String
+        let layout: CompositeLayout
+        let layoutID: String
+        let selectedPartID: String?
+    }
+
+    @Published private(set) var activeLayout: CompositeLayout
+    @Published var selectedStudioPartID: String?
+    @Published var studioSnapEnabled = true
+    @Published var studioShowSafeMargins = false
+    @Published private(set) var userStyles: [RecordPartStyle] = []
+    @Published private(set) var userLayouts: [CompositeLayout] = []
+    @Published private(set) var copiedPartStyle: RecordPartStyle?
+    @Published private(set) var canUndoLayout = false
+    @Published private(set) var canRedoLayout = false
+    @Published private(set) var undoLayoutTitle: String?
+    @Published private(set) var redoLayoutTitle: String?
+    private var layoutUndoStack: [LayoutUndoSnapshot] = []
+    private var layoutRedoStack: [LayoutUndoSnapshot] = []
+    private var dragBaselineLayout: CompositeLayout?
+    private let maxLayoutUndoDepth = 100
 
     // MARK: Recording
 
@@ -530,6 +595,8 @@ final class RecordWorkspace: ObservableObject {
     private var diskWriteSamples: [(elapsedSeconds: Double, bytes: Int64)] = []
     private var discardingTake = false
     private var pickerWindowExclusionActive = false
+    private var pickerExclusionForPreview = false
+    private var pickerExclusionForRecording = false
     private var jobID: UUID?
     private var lastDiskCheckHostNS: Int64 = 0
     private var loadingSetup = true
@@ -540,6 +607,16 @@ final class RecordWorkspace: ObservableObject {
         let saved = LuttySettings.shared.record
         let initialLayout = saved.layoutID.flatMap { id in Self.layoutOptions.contains { $0.id == id } ? id : nil } ?? "presenter"
         self.composite = CompositeWorkspace(jobs: jobs, initialLayoutID: initialLayout)
+        self.userStyles = (try? RecordLayoutAssetStore.loadUserStyles()) ?? []
+        let loadedUserLayouts = (try? RecordLayoutAssetStore.loadUserLayouts()) ?? []
+        self.userLayouts = loadedUserLayouts
+        if let persistedCapture = try? RecordLayoutAssetStore.loadCaptureActiveLayout() {
+            self.activeLayout = persistedCapture
+            self.layoutID = Self.layoutOptions.contains { $0.id == persistedCapture.id } ? persistedCapture.id : initialLayout
+        } else {
+            self.activeLayout = CompositeLayout.builtIn(id: initialLayout) ?? CompositeLayout.builtIn[0]
+            self.layoutID = initialLayout
+        }
         sessionsFolder = saved.sessionsFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? Self.defaultSessionsFolder
         name = saved.name ?? "Talk"
@@ -552,9 +629,11 @@ final class RecordWorkspace: ObservableObject {
         showsCursor = saved.showsCursor ?? true
         recordPointerLog = saved.recordPointerLog ?? false
         copyAttachments = saved.copyAttachments ?? false
-        layoutID = initialLayout
         screen = RecordScreenSelection(saved: saved.screen)
         Self.loaded = self
+        if hasCustomizedActiveLayout {
+            composite.syncStudioLayoutFromCapture(activeLayout)
+        }
         composite.onLayoutSynced = { [weak self] syncedLayoutID in
             guard let self, self.phase == .idle,
                   Self.layoutOptions.contains(where: { $0.id == syncedLayoutID }),
@@ -591,6 +670,42 @@ final class RecordWorkspace: ObservableObject {
     }
 
     var hasAnySource: Bool { cameraID != nil || microphoneID != nil || hasSelectedScreen }
+
+    var previewSuspendedByOcclusion: Bool { previewSuspensionReason == .windowOccluded }
+
+    var hasCustomizedActiveLayout: Bool {
+        guard let template = CompositeLayout.builtIn(id: layoutID) else { return true }
+        return activeLayout != template
+    }
+
+    var canRelaunchAppBundle: Bool {
+        Bundle.main.bundleURL.pathExtension.lowercased() == "app" && !blocksQuit
+    }
+
+    func togglePreviewPaused() {
+        previewPaused.toggle()
+    }
+
+    func setPreviewPaused(_ paused: Bool) {
+        previewPaused = paused
+    }
+
+    /// Relaunches the running `.app` bundle after macOS Screen Recording TCC changes require a restart.
+    func relaunchAppForPermissions() {
+        guard canRelaunchAppBundle else { return }
+        let appURL = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: appURL, configuration: config) { [weak self] _, error in
+            Task { @MainActor in
+                if let error {
+                    self?.startError = "Could not relaunch Lutty: \(error.localizedDescription)"
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
 
     var selectedCamera: RecordCaptureDeviceDescriptor? { cameras.first { $0.id == cameraID } }
     var selectedMicrophone: RecordCaptureDeviceDescriptor? { microphones.first { $0.id == microphoneID } }
@@ -697,54 +812,651 @@ final class RecordWorkspace: ObservableObject {
         RecordLayoutOption(id: $0.id, name: $0.name, number: $0.number)
     }
 
-    var layoutName: String { Self.layoutOptions.first { $0.id == layoutID }?.name ?? "Presenter" }
+    var layoutName: String { activeLayout.name }
 
     /// The chosen layout's slots placed in `size`, back to front, each labelled with the source it shows.
     func layoutSlots(in size: CGSize) -> [RecordLayoutSlot] {
-        guard let layout = CompositeLayout.builtIn(id: layoutID) else { return [] }
-        let frames = layout.resolvedFrames(canvasWidth: Double(size.width), canvasHeight: Double(size.height))
+        let frames = activeLayout.resolvedFrames(canvasWidth: Double(size.width), canvasHeight: Double(size.height))
         return frames.map { entry in
             let (slot, rect) = entry
-            let shape: RecordLayoutSlot.Shape = switch slot.shape {
-            case .rectangle: .rectangle
-            case .rounded(let fraction): .rounded(fraction)
-            case .circle: .circle
-            }
             let title: String
             let symbol: String
             let filled: Bool
+            let isScreen: Bool
+            let mediaURL: URL?
             switch slot.role {
             case .background:
                 title = background?.lastPathComponent ?? "Background"
                 symbol = "photo"
                 filled = background != nil
+                isScreen = false
+                mediaURL = background
             case .focus:
                 if hasSelectedScreen {
-                    title = "Screen"
+                    title = screenDisplayLabel
                     symbol = "display"
                     filled = true
+                    isScreen = true
+                    mediaURL = nil
                 } else {
                     title = content1?.lastPathComponent ?? "Screen"
                     symbol = content1 == nil ? "display" : "film"
                     filled = content1 != nil
+                    isScreen = false
+                    mediaURL = content1
                 }
             case .secondary:
                 let content = hasSelectedScreen ? content1 : content2
                 title = content?.lastPathComponent ?? "Content"
                 symbol = "film"
                 filled = content != nil
+                isScreen = false
+                mediaURL = content
             case .camera:
                 title = "Camera"
                 symbol = "video"
                 filled = cameraID != nil
+                isScreen = false
+                mediaURL = nil
             case .card:
                 title = "Title Card"
                 symbol = "textformat"
                 filled = true
+                isScreen = false
+                mediaURL = nil
             }
-            return RecordLayoutSlot(id: slot.id, title: title, symbol: symbol, rect: rect, shape: shape,
-                                    isCamera: slot.role == .camera, filled: filled)
+            return RecordLayoutSlot(
+                id: slot.id,
+                role: slot.role,
+                title: title,
+                symbol: symbol,
+                rect: rect,
+                shape: slot.shape,
+                fit: slot.fit,
+                isCamera: slot.role == .camera,
+                isScreen: isScreen,
+                isMirrored: slot.isMirrored,
+                opacity: slot.effectiveOpacity,
+                border: slot.border,
+                shadow: slot.shadow,
+                hasShadow: slot.hasShadow,
+                visualBorder: slot.visualBorder,
+                backdropStyle: slot.backdropStyle ?? .none,
+                isLocked: slot.isLocked,
+                isHidden: slot.isHidden,
+                zOrder: slot.zOrder,
+                filled: filled,
+                mediaURL: mediaURL
+            )
         }
+    }
+
+    /// Unified Z-ordered list of visible slots and custom overlay parts matching `CompositeRenderer.compose(...)`.
+    func stageLayers(in size: CGSize) -> [RecordStageLayerItem] {
+        let visibleSlots = layoutSlots(in: size).filter { !$0.isHidden }
+        let visibleParts = activeLayout.resolvedOverlayFrames(
+            canvasWidth: Double(size.width),
+            canvasHeight: Double(size.height),
+            origin: .topLeft,
+            snapToPixels: false
+        ).filter { !$0.0.isHidden }
+
+        var entries: [(item: RecordStageLayerItem, kindRank: Int, arrayIndex: Int)] = []
+        entries.reserveCapacity(visibleSlots.count + visibleParts.count)
+        for (idx, slot) in visibleSlots.enumerated() {
+            entries.append((.slot(slot), 0, idx))
+        }
+        for (idx, pair) in visibleParts.enumerated() {
+            entries.append((.part(pair.0, pair.1), 1, idx))
+        }
+        entries.sort { lhs, rhs in
+            if lhs.item.zOrder != rhs.item.zOrder {
+                return lhs.item.zOrder < rhs.item.zOrder
+            }
+            if lhs.kindRank != rhs.kindRank {
+                return lhs.kindRank < rhs.kindRank
+            }
+            return lhs.arrayIndex < rhs.arrayIndex
+        }
+        return entries.map(\.item)
+    }
+
+    var screenDisplayLabel: String {
+        switch screen {
+        case .none: return "Screen"
+        case .picker: return pickerScreenFilter?.displayName ?? screenPreview.activeDisplayName ?? "Selected Screen"
+        case .display(let id): return screenTargets?.display(withID: id)?.name ?? "Display \(id)"
+        case .window(let id): return screenTargets?.window(withID: id)?.displayName ?? "Window \(id)"
+        case .application(let bundle, _):
+            return screenTargets?.application(bundleIdentifier: bundle)?.name ?? screenPreview.activeDisplayName ?? "App"
+        }
+    }
+
+    // MARK: Layout Studio Actions & History
+
+    private func applyTemplateLayoutSelection(_ template: CompositeLayout, previousLayoutID: String) {
+        guard activeLayout != template else { return }
+        pushLayoutUndoSnapshot(
+            label: "Switch Layout to \(template.name)",
+            layout: activeLayout,
+            layoutID: previousLayoutID
+        )
+        activeLayout = template
+        dragBaselineLayout = nil
+        selectedStudioPartID = nil
+        composite.syncStudioLayoutFromCapture(template)
+        persistCaptureActiveLayout()
+    }
+
+    private func pushLayoutUndoSnapshot(label: String, layout: CompositeLayout, layoutID snapshotLayoutID: String? = nil) {
+        layoutUndoStack.append(LayoutUndoSnapshot(
+            label: label,
+            layout: layout,
+            layoutID: snapshotLayoutID ?? layoutID,
+            selectedPartID: selectedStudioPartID
+        ))
+        if layoutUndoStack.count > maxLayoutUndoDepth {
+            layoutUndoStack.removeFirst(layoutUndoStack.count - maxLayoutUndoDepth)
+        }
+        layoutRedoStack.removeAll()
+        syncLayoutHistoryFlags()
+    }
+
+    private func syncLayoutHistoryFlags() {
+        canUndoLayout = !layoutUndoStack.isEmpty
+        canRedoLayout = !layoutRedoStack.isEmpty
+        undoLayoutTitle = layoutUndoStack.last.map { "Undo \($0.label)" }
+        redoLayoutTitle = layoutRedoStack.last.map { "Redo \($0.label)" }
+    }
+
+    private func persistCaptureActiveLayout() {
+        let toSave: CompositeLayout? = hasCustomizedActiveLayout ? activeLayout : nil
+        try? RecordLayoutAssetStore.saveCaptureActiveLayout(toSave)
+    }
+
+    /// Updates `activeLayout` live during a drag or slider adjustment without creating an Undo entry per tick.
+    func previewLayoutChange(_ updated: CompositeLayout) {
+        if dragBaselineLayout == nil {
+            dragBaselineLayout = activeLayout
+        }
+        activeLayout = updated
+    }
+
+    /// Commits the live previewed `activeLayout` once after a drag, resize, slider, or text field edit finishes.
+    func commitPreviewedLayoutChange(label: String) {
+        commitLayoutChange(activeLayout, label: label)
+    }
+
+    /// Commits a Layout Studio edit to Undo/Redo history, syncs to Composite, persists Capture layout, and records Automation.
+    func commitLayoutChange(_ updated: CompositeLayout, label: String) {
+        let baseline = dragBaselineLayout ?? activeLayout
+        dragBaselineLayout = nil
+        guard updated != baseline else { return }
+        pushLayoutUndoSnapshot(label: label, layout: baseline)
+        activeLayout = updated
+        composite.syncStudioLayoutFromCapture(updated)
+        composite.recordStudioAutomationStep(label, change: .layoutStudio(updated))
+        persistCaptureActiveLayout()
+    }
+
+    func undoLayout() {
+        guard let snapshot = layoutUndoStack.popLast() else { return }
+        layoutRedoStack.append(LayoutUndoSnapshot(
+            label: snapshot.label,
+            layout: activeLayout,
+            layoutID: layoutID,
+            selectedPartID: selectedStudioPartID
+        ))
+        dragBaselineLayout = nil
+        let previousLoading = loadingSetup
+        loadingSetup = true
+        layoutID = snapshot.layoutID
+        loadingSetup = previousLoading
+        activeLayout = snapshot.layout
+        selectedStudioPartID = snapshot.selectedPartID
+        syncLayoutHistoryFlags()
+        composite.syncStudioLayoutFromCapture(activeLayout)
+        persistCaptureActiveLayout()
+    }
+
+    func redoLayout() {
+        guard let snapshot = layoutRedoStack.popLast() else { return }
+        layoutUndoStack.append(LayoutUndoSnapshot(
+            label: snapshot.label,
+            layout: activeLayout,
+            layoutID: layoutID,
+            selectedPartID: selectedStudioPartID
+        ))
+        dragBaselineLayout = nil
+        let previousLoading = loadingSetup
+        loadingSetup = true
+        layoutID = snapshot.layoutID
+        loadingSetup = previousLoading
+        activeLayout = snapshot.layout
+        selectedStudioPartID = snapshot.selectedPartID
+        syncLayoutHistoryFlags()
+        composite.syncStudioLayoutFromCapture(activeLayout)
+        persistCaptureActiveLayout()
+    }
+
+    func bringToFront(partID: String? = nil) {
+        guard let id = partID ?? selectedStudioPartID else { return }
+        let updated = activeLayout.bringingToFront(id: id)
+        commitLayoutChange(updated, label: "Bring to Front")
+    }
+
+    func bringForward(partID: String? = nil) {
+        guard let id = partID ?? selectedStudioPartID else { return }
+        let updated = activeLayout.bringingForward(id: id)
+        commitLayoutChange(updated, label: "Bring Forward")
+    }
+
+    func sendBackward(partID: String? = nil) {
+        guard let id = partID ?? selectedStudioPartID else { return }
+        let updated = activeLayout.sendingBackward(id: id)
+        commitLayoutChange(updated, label: "Send Backward")
+    }
+
+    func sendToBack(partID: String? = nil) {
+        guard let id = partID ?? selectedStudioPartID else { return }
+        let updated = activeLayout.sendingToBack(id: id)
+        commitLayoutChange(updated, label: "Send to Back")
+    }
+
+    func applyStyle(_ style: RecordPartStyle, to partID: String) {
+        let updated = activeLayout.applyingStyle(style, to: partID)
+        let baseline = dragBaselineLayout ?? activeLayout
+        dragBaselineLayout = nil
+        guard updated != baseline else { return }
+        pushLayoutUndoSnapshot(label: "Apply Style \(style.name)", layout: baseline)
+        activeLayout = updated
+        composite.syncStudioLayoutFromCapture(updated)
+        composite.recordStudioAutomationStep("Apply Style \(style.name)", change: .partStyle(targetID: partID, style: style))
+        persistCaptureActiveLayout()
+    }
+
+    func copyStyle(from partID: String, in layout: CompositeLayout? = nil, aspectClass: CompositeAspectClass? = nil) {
+        let targetLayout = layout ?? activeLayout
+        if let slot = targetLayout.slot(id: partID, aspectClass: aspectClass) {
+            copiedPartStyle = RecordPartStyle.capturing(from: slot, id: "clipboard-style", name: "Copied Style")
+        } else if let part = targetLayout.customPart(id: partID) {
+            copiedPartStyle = RecordPartStyle.capturing(from: part, id: "clipboard-style", name: "Copied Style")
+        }
+    }
+
+    func pasteStyle(to partID: String) {
+        guard let copiedPartStyle else { return }
+        applyStyle(copiedPartStyle, to: partID)
+    }
+
+    func saveCustomStyle(
+        from partID: String,
+        name: String,
+        in layout: CompositeLayout? = nil,
+        aspectClass: CompositeAspectClass? = nil
+    ) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let targetLayout = layout ?? activeLayout
+        let styleID = "user-\(UUID().uuidString.prefix(8).lowercased())"
+        let captured: RecordPartStyle
+        if let slot = targetLayout.slot(id: partID, aspectClass: aspectClass) {
+            captured = RecordPartStyle.capturing(from: slot, id: styleID, name: trimmed)
+        } else if let part = targetLayout.customPart(id: partID) {
+            captured = RecordPartStyle.capturing(from: part, id: styleID, name: trimmed)
+        } else {
+            return
+        }
+        userStyles.append(captured)
+        try? RecordLayoutAssetStore.saveUserStyles(userStyles)
+    }
+
+    func renameCustomStyle(id: String, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = userStyles.firstIndex(where: { $0.id == id }) else { return }
+        userStyles[idx].name = trimmed
+        try? RecordLayoutAssetStore.saveUserStyles(userStyles)
+    }
+
+    func deleteCustomStyle(id: String) {
+        userStyles.removeAll { $0.id == id }
+        try? RecordLayoutAssetStore.saveUserStyles(userStyles)
+    }
+
+    func saveNamedLayout(name: String, from sourceLayout: CompositeLayout? = nil) -> CompositeLayout? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var saved = sourceLayout ?? activeLayout
+        saved.id = "user-layout-\(UUID().uuidString.prefix(8).lowercased())"
+        saved.name = trimmed
+        let nextNumber = max(10, (userLayouts.map(\.number).max() ?? 9) + 1)
+        saved.number = nextNumber
+        guard (try? saved.validate()) != nil else { return nil }
+        userLayouts.append(saved)
+        try? RecordLayoutAssetStore.saveUserLayouts(userLayouts)
+        return saved
+    }
+
+    func selectNamedLayout(_ saved: CompositeLayout) {
+        commitLayoutChange(saved, label: "Use Layout \(saved.name)")
+        selectedStudioPartID = nil
+    }
+
+    func deleteNamedLayout(id: String) {
+        userLayouts.removeAll { $0.id == id }
+        try? RecordLayoutAssetStore.saveUserLayouts(userLayouts)
+    }
+
+    private func captureSourceSize(for partID: String) -> CGSize? {
+        if let part = activeLayout.customPart(id: partID) {
+            if case let .image(path, _) = part.content,
+               let img = RecordStudioAssetCache.overlayImage(path: path),
+               img.size.width > 0, img.size.height > 0 {
+                return img.size
+            }
+            return nil
+        }
+        guard let slot = activeLayout.slot(id: partID) else { return nil }
+        switch slot.role {
+        case .camera:
+            if let cam = selectedCamera, let w = cam.activeWidth, let h = cam.activeHeight, w > 0, h > 0 {
+                return CGSize(width: w, height: h)
+            }
+            if let file = plan?.files.first(where: { $0.kind == .camera }),
+               let w = file.width, let h = file.height, w > 0, h > 0 {
+                return CGSize(width: w, height: h)
+            }
+            return nil
+        case .focus:
+            if hasSelectedScreen {
+                if let liveSize = screenPreview.contentPixelSize, liveSize.width > 0, liveSize.height > 0 {
+                    return liveSize
+                }
+                if let native = screenPixelSize, native.width > 0, native.height > 0 {
+                    return CGSize(width: native.width, height: native.height)
+                }
+            }
+            if let url = content1, MediaFormats.isStill(url),
+               let img = RecordStudioAssetCache.overlayImage(path: url.path),
+               img.size.width > 0, img.size.height > 0 {
+                return img.size
+            }
+            return nil
+        case .secondary:
+            let url = hasSelectedScreen ? content1 : content2
+            if let url, MediaFormats.isStill(url),
+               let img = RecordStudioAssetCache.overlayImage(path: url.path),
+               img.size.width > 0, img.size.height > 0 {
+                return img.size
+            }
+            return nil
+        case .background:
+            if let url = background, MediaFormats.isStill(url),
+               let img = RecordStudioAssetCache.overlayImage(path: url.path),
+               img.size.width > 0, img.size.height > 0 {
+                return img.size
+            }
+            return nil
+        case .card:
+            return CGSize(width: 1920, height: 1080)
+        }
+    }
+
+    func addTextPart(text: String = "Speaker Name") {
+        let existingIDs = Set(activeLayout.slots.map(\.id) + (activeLayout.customParts ?? []).map(\.id))
+        let newID = Self.uniqueOverlayPartID(prefix: "text", existing: existingIDs)
+        let maxZ = activeLayout.slots.map(\.zOrder).max() ?? 0
+        let maxPartZ = activeLayout.customParts?.map(\.zOrder).max() ?? maxZ
+        let part = CompositeOverlayPart(
+            id: newID,
+            name: "Text Label",
+            content: .text(CompositeOverlayTextSpec(
+                text: text,
+                fontName: "HelveticaNeue-Bold",
+                fontScale: 0.34,
+                textColorHex: "#FFFFFF",
+                alignment: .center,
+                backgroundHex: "#111318CC",
+                backgroundCornerFraction: 0.24,
+                paddingFraction: 0.14
+            )),
+            frame: CompositeRect(x: 0.30, y: 0.80, width: 0.40, height: 0.11),
+            shape: .pill,
+            zOrder: max(maxZ, maxPartZ) + 1,
+            opacity: 1.0,
+            border: CompositeSlotBorder(widthFraction: 0.004, colorHex: "#FFFFFF2E"),
+            shadow: CompositeSlotShadow(opacity: 0.32, blurFraction: 0.016, offsetYFraction: 0.008),
+            backdropStyle: .darkCard
+        )
+        let updated = activeLayout.addingCustomPart(part)
+        commitLayoutChange(updated, label: "Add Text Overlay")
+        selectedStudioPartID = newID
+    }
+
+    func addImagePart(from url: URL, at normalizedCenter: CGPoint? = nil) {
+        guard let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: url) else { return }
+        let existingIDs = Set(activeLayout.slots.map(\.id) + (activeLayout.customParts ?? []).map(\.id))
+        let newID = Self.uniqueOverlayPartID(prefix: "image", existing: existingIDs)
+        let maxZ = activeLayout.slots.map(\.zOrder).max() ?? 0
+        let maxPartZ = activeLayout.customParts?.map(\.zOrder).max() ?? maxZ
+        let width = 0.24
+        let height = 0.24
+        let centerX = normalizedCenter.map { Double($0.x) } ?? 0.82
+        let centerY = normalizedCenter.map { Double($0.y) } ?? 0.18
+        let frame = CompositeLayoutGeometry.clamped(CompositeRect(
+            x: centerX - width * 0.5,
+            y: centerY - height * 0.5,
+            width: width,
+            height: height
+        ))
+        let label = url.deletingPathExtension().lastPathComponent
+        let part = CompositeOverlayPart(
+            id: newID,
+            name: label.isEmpty ? "Image Overlay" : label,
+            content: .image(path: importedPath, fit: .fit),
+            frame: frame,
+            shape: .rectangle,
+            zOrder: max(maxZ, maxPartZ) + 1
+        )
+        let updated = activeLayout.addingCustomPart(part)
+        commitLayoutChange(updated, label: "Add Image Overlay")
+        selectedStudioPartID = newID
+    }
+
+    func importVisualBorderImage(from url: URL, for partID: String) {
+        guard let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: url) else { return }
+        let updated: CompositeLayout
+        if activeLayout.slot(id: partID) != nil {
+            updated = activeLayout.updatingSlot(id: partID) { slot in
+                var spec = slot.visualBorder ?? VisualBorderSpec()
+                spec.assetID = nil
+                spec.relativePath = importedPath
+                slot.visualBorder = spec
+                slot.styleID = nil
+            }
+        } else if activeLayout.customPart(id: partID) != nil {
+            updated = activeLayout.updatingCustomPart(id: partID) { part in
+                var spec = part.visualBorder ?? VisualBorderSpec()
+                spec.assetID = nil
+                spec.relativePath = importedPath
+                part.visualBorder = spec
+                part.styleID = nil
+            }
+        } else {
+            return
+        }
+        commitLayoutChange(updated, label: "Import Visual Border")
+    }
+
+    func importCustomFont(from url: URL, for partID: String) {
+        guard let imported = try? RecordLayoutAssetStore.importFont(from: url) else { return }
+        let updated = activeLayout.updatingCustomPart(id: partID) { part in
+            guard case var .text(spec) = part.content else { return }
+            spec.fontAssetPath = imported.relativePath
+            if let psName = imported.postScriptName, !psName.isEmpty {
+                spec.fontName = psName
+            }
+            part.content = .text(spec)
+        }
+        commitLayoutChange(updated, label: "Import Custom Font")
+    }
+
+    func resetPartToTemplate(partID: String) {
+        guard let template = CompositeLayout.builtIn(id: layoutID),
+              let originalSlot = template.slot(id: partID) else { return }
+        let updated = activeLayout.updatingSlot(id: partID) { slot in
+            slot = originalSlot
+        }
+        commitLayoutChange(updated, label: "Reset Part to Template")
+    }
+
+    func resetLayoutToTemplate() {
+        guard let template = CompositeLayout.builtIn(id: layoutID) else { return }
+        commitLayoutChange(template, label: "Reset Layout to Template")
+        selectedStudioPartID = nil
+    }
+
+    func captureStudioAdapter() -> RecordLayoutStudioAdapter {
+        RecordLayoutStudioAdapter(
+            layout: activeLayout,
+            logicalCanvasSize: CGSize(width: 1920, height: 1080),
+            selectedPartID: selectedStudioPartID,
+            baseDirectory: nil,
+            userStyles: userStyles,
+            userLayouts: userLayouts,
+            copiedStyle: copiedPartStyle,
+            isEditable: phase == .idle,
+            canUndo: canUndoLayout,
+            canRedo: canRedoLayout,
+            undoTitle: undoLayoutTitle,
+            redoTitle: redoLayoutTitle,
+            snapEnabled: studioSnapEnabled,
+            showSafeMargins: studioShowSafeMargins,
+            assignableSources: [],
+            onSelectPart: { [weak self] id in self?.selectedStudioPartID = id },
+            onPreviewLayout: { [weak self] updated in self?.previewLayoutChange(updated) },
+            onCommitLayout: { [weak self] updated, label in self?.commitLayoutChange(updated, label: label) },
+            onCommitPreviewedLayout: { [weak self] label in self?.commitPreviewedLayoutChange(label: label) },
+            onApplyStyle: { [weak self] style, id in self?.applyStyle(style, to: id) },
+            onCopyStyle: { [weak self] id in self?.copyStyle(from: id) },
+            onPasteStyle: { [weak self] id in self?.pasteStyle(to: id) },
+            onSaveStyle: { [weak self] id, name in self?.saveCustomStyle(from: id, name: name) },
+            onRenameStyle: { [weak self] id, name in self?.renameCustomStyle(id: id, name: name) },
+            onDeleteStyle: { [weak self] id in self?.deleteCustomStyle(id: id) },
+            onSaveNamedLayout: { [weak self] name in
+                guard let self, let saved = self.saveNamedLayout(name: name) else { return }
+                self.selectNamedLayout(saved)
+            },
+            onSelectNamedLayout: { [weak self] saved in self?.selectNamedLayout(saved) },
+            onDeleteNamedLayout: { [weak self] id in self?.deleteNamedLayout(id: id) },
+            onApplyLayoutToAllScenes: nil,
+            onAddTextPart: { [weak self] in self?.addTextPart() },
+            onAddImagePart: { [weak self] url, pt in self?.addImagePart(from: url, at: pt) },
+            onImportVisualBorder: { [weak self] url, id in self?.importVisualBorderImage(from: url, for: id) },
+            onImportFont: { [weak self] url, id in self?.importCustomFont(from: url, for: id) },
+            onResetPart: { [weak self] id in self?.resetPartToTemplate(partID: id) },
+            onResetLayout: { [weak self] in self?.resetLayoutToTemplate() },
+            onSwitchPresetLayout: { [weak self] presetID in self?.layoutID = presetID },
+            onUndo: { [weak self] in self?.undoLayout() },
+            onRedo: { [weak self] in self?.redoLayout() },
+            onSetSnapEnabled: { [weak self] enabled in self?.studioSnapEnabled = enabled },
+            onSetShowSafeMargins: { [weak self] shown in self?.studioShowSafeMargins = shown },
+            onAssignSource: nil,
+            onSetFocusRegion: nil,
+            sourceSizeForPart: { [weak self] id in self?.captureSourceSize(for: id) }
+        )
+    }
+
+    func compositeStudioAdapter() -> RecordLayoutStudioAdapter {
+        let comp = composite
+        let canvasSize = CGSize(
+            width: max(2, comp.project.output.width),
+            height: max(2, comp.project.output.height)
+        )
+        let aspectClass = CompositeAspectClass.classify(
+            width: Double(canvasSize.width),
+            height: Double(canvasSize.height)
+        )
+        let visualSources = comp.project.sources
+            .filter(\.role.isVisual)
+            .map { (id: $0.id, label: CompositeWorkspace.displayLabel(for: $0)) }
+
+        return RecordLayoutStudioAdapter(
+            layout: comp.activeEditableLayout,
+            logicalCanvasSize: canvasSize,
+            selectedPartID: comp.selectedStudioPartID,
+            baseDirectory: comp.baseDirectory,
+            userStyles: userStyles,
+            userLayouts: userLayouts,
+            copiedStyle: copiedPartStyle,
+            isEditable: !comp.isPlaying,
+            canUndo: comp.canUndo,
+            canRedo: comp.canRedo,
+            undoTitle: comp.undoTitle,
+            redoTitle: comp.redoTitle,
+            snapEnabled: comp.studioSnapEnabled,
+            showSafeMargins: comp.studioShowSafeMargins,
+            assignableSources: visualSources,
+            onSelectPart: { [weak comp] id in comp?.selectedStudioPartID = id },
+            onPreviewLayout: { [weak comp] updated in comp?.previewStudioLayout(updated) },
+            onCommitLayout: { [weak comp] updated, label in comp?.commitStudioLayout(updated, label: label) },
+            onCommitPreviewedLayout: { [weak comp] label in comp?.commitPreviewedStudioLayout(label: label) },
+            onApplyStyle: { [weak comp] style, id in comp?.applyStudioStyle(style, to: id) },
+            onCopyStyle: { [weak self, weak comp] id in
+                guard let self, let comp else { return }
+                self.copyStyle(from: id, in: comp.activeEditableLayout, aspectClass: aspectClass)
+            },
+            onPasteStyle: { [weak self, weak comp] id in
+                guard let style = self?.copiedPartStyle else { return }
+                comp?.applyStudioStyle(style, to: id)
+            },
+            onSaveStyle: { [weak self, weak comp] id, name in
+                guard let self, let comp else { return }
+                self.saveCustomStyle(from: id, name: name, in: comp.activeEditableLayout, aspectClass: aspectClass)
+            },
+            onRenameStyle: { [weak self] id, name in self?.renameCustomStyle(id: id, name: name) },
+            onDeleteStyle: { [weak self] id in self?.deleteCustomStyle(id: id) },
+            onSaveNamedLayout: { [weak self, weak comp] name in
+                guard let self, let comp,
+                      let saved = self.saveNamedLayout(name: name, from: comp.activeEditableLayout) else { return }
+                comp.selectNamedUserLayout(saved)
+            },
+            onSelectNamedLayout: { [weak comp] saved in comp?.selectNamedUserLayout(saved) },
+            onDeleteNamedLayout: { [weak self] id in self?.deleteNamedLayout(id: id) },
+            onApplyLayoutToAllScenes: { [weak comp] in comp?.applyActiveLayoutToAllScenes() },
+            onAddTextPart: { [weak comp] in comp?.addStudioTextPart() },
+            onAddImagePart: { [weak comp] url, pt in comp?.addStudioImagePart(from: url, at: pt) },
+            onImportVisualBorder: { [weak comp] url, id in comp?.importStudioVisualBorder(from: url, for: id) },
+            onImportFont: { [weak comp] url, id in comp?.importStudioFont(from: url, for: id) },
+            onResetPart: { [weak comp] id in comp?.resetStudioPartToTemplate(id) },
+            onResetLayout: { [weak comp] in comp?.resetStudioLayoutToTemplate() },
+            onSwitchPresetLayout: { [weak comp] presetID in comp?.switchLayout(id: presetID) },
+            onUndo: { [weak comp] in comp?.undo() },
+            onRedo: { [weak comp] in comp?.redo() },
+            onSetSnapEnabled: { [weak comp] enabled in comp?.studioSnapEnabled = enabled },
+            onSetShowSafeMargins: { [weak comp] shown in comp?.studioShowSafeMargins = shown },
+            onAssignSource: { [weak comp] role, sourceID in
+                comp?.updateSelectedScene("Assign Slot Source") { scene in
+                    if role == .focus {
+                        scene.focusSourceID = sourceID
+                    } else if role == .secondary {
+                        scene.secondarySourceID = sourceID
+                    }
+                }
+            },
+            onSetFocusRegion: { [weak comp] region in
+                comp?.updateSelectedScene("Set Focus Region") { scene in
+                    scene.focusRegion = region
+                }
+            },
+            sourceSizeForPart: { [weak comp] id in comp?.sourceSize(for: id) }
+        )
+    }
+
+    private static func uniqueOverlayPartID(prefix: String, existing: Set<String>) -> String {
+        var n = 1
+        while existing.contains("\(prefix)-\(n)") { n += 1 }
+        return "\(prefix)-\(n)"
     }
 
     // MARK: Setup changes
@@ -979,6 +1691,19 @@ final class RecordWorkspace: ObservableObject {
         guard original != .none else { return }
         if cleanupStorage.appendExcludedWindowIfNeeded(window, originalSharingType: original) {
             window.sharingType = .none
+        }
+    }
+
+    /// Synchronizes Lutty window exclusion across live picker preview and active picker recording
+    /// without double-hiding or prematurely restoring during preview-to-recording handoff.
+    private func updatePickerWindowExclusion() {
+        let shouldExclude = pickerExclusionForPreview || pickerExclusionForRecording
+        if shouldExclude {
+            if !pickerWindowExclusionActive {
+                excludeLuttyWindowsForPickerCapture()
+            }
+        } else if pickerWindowExclusionActive {
+            restoreExcludedWindows()
         }
     }
 
@@ -1332,7 +2057,7 @@ final class RecordWorkspace: ObservableObject {
                 self.refreshMonitors()
             }
         })
-        // The preview and meter pause while Lutty is in the background or covered, and resume on return.
+        // Switching away (⌘Tab) keeps live preview & meter running while Lutty's window remains visible (Plan 89).
         cleanupStorage.addObserver(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
                                                       queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -1340,13 +2065,35 @@ final class RecordWorkspace: ObservableObject {
                 self?.refreshMonitors()
             }
         })
-        cleanupStorage.addObserver(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil,
+        for windowNote in [
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+        ] {
+            cleanupStorage.addObserver(center.addObserver(forName: windowNote, object: nil,
+                                                          queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let visible = self.recomputeWindowVisible()
+                    guard visible != self.windowVisible else { return }
+                    self.windowVisible = visible
+                    self.refreshMonitors()
+                }
+            })
+        }
+        cleanupStorage.addObserver(center.addObserver(forName: NSApplication.didHideNotification, object: nil,
+                                                      queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.windowVisible else { return }
+                self.windowVisible = false
+                self.refreshMonitors()
+            }
+        })
+        cleanupStorage.addObserver(center.addObserver(forName: NSApplication.didUnhideNotification, object: nil,
                                                       queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let visible = NSApp.windows.contains { window in
-                    window.canBecomeMain && window.isVisible && window.occlusionState.contains(.visible)
-                }
+                let visible = self.recomputeWindowVisible()
                 guard visible != self.windowVisible else { return }
                 self.windowVisible = visible
                 self.refreshMonitors()
@@ -1403,6 +2150,7 @@ final class RecordWorkspace: ObservableObject {
         guard stageVisible != visible else { return }
         stageVisible = visible
         if visible {
+            windowVisible = recomputeWindowVisible()
             refreshPermissions()
             refreshDevices()
             if screenTargets == nil { refreshScreenTargets() }
@@ -1412,21 +2160,134 @@ final class RecordWorkspace: ObservableObject {
         refreshMonitors()
     }
 
-    /// Runs the camera preview and the microphone meter only while setting up with the Capture stage on screen and
-    /// Lutty in front. While preparing and starting a take, `releaseMonitors()` closes both and waits for them, so
-    /// they are left alone here.
-    private func refreshMonitors() {
-        let active = stageVisible && section == .capture && phase == .idle && appActive && windowVisible
-        let releasing = phase == .preparing || phase == .starting
-        if active, let cameraID, permission(.camera) == .authorized {
-            cameraPreview.start(deviceID: cameraID)
-        } else if !releasing {
-            Task { await cameraPreview.stop() }
+    private func recomputeWindowVisible() -> Bool {
+        let mainWindows = NSApp.windows.filter { $0.canBecomeMain }
+        guard !mainWindows.isEmpty else { return true }
+        return mainWindows.contains { window in
+            !window.isMiniaturized && window.isVisible && window.occlusionState.contains(.visible)
         }
-        if active, let microphoneID, permission(.microphone) == .authorized {
-            startMicMonitor(deviceID: microphoneID)
-        } else if !releasing && !isRecording {
+    }
+
+    private var monitorSection: RecordMonitorSection {
+        switch section {
+        case .capture: .capture
+        case .composite: .composite
+        case .stream: .stream
+        }
+    }
+
+    private var monitorPhase: RecordMonitorPhase {
+        switch phase {
+        case .idle: .idle
+        case .preparing: .preparing
+        case .countdown: .countdown
+        case .starting: .starting
+        case .recording: .recording
+        case .finalising: .finalising
+        case .review: .review
+        }
+    }
+
+    /// Evaluates `RecordMonitorPolicy` to drive live camera preview, microphone meter, and screen preview.
+    /// Keeps all monitors running across `⌘Tab` whenever Lutty's window stays visible; pauses on occlusion,
+    /// miniaturization, explicit Pause Preview, leaving Capture, or recording transitions.
+    private func refreshMonitors() {
+        let screenAuthorizedOrPicker: Bool = switch screen {
+        case .none: false
+        case .picker: pickerScreenFilter != nil
+        case .display, .window, .application: permission(.screen) == .authorized
+        }
+
+        let input = RecordMonitorInput(
+            stageVisible: stageVisible,
+            section: monitorSection,
+            phase: monitorPhase,
+            appActive: appActive,
+            windowVisible: windowVisible,
+            previewPaused: previewPaused,
+            hasCamera: cameraID != nil,
+            cameraAuthorized: permission(.camera) == .authorized,
+            hasMicrophone: microphoneID != nil,
+            microphoneAuthorized: permission(.microphone) == .authorized,
+            hasScreen: hasSelectedScreen,
+            screenAuthorizedOrPicker: screenAuthorizedOrPicker
+        )
+        let decision = RecordMonitorPolicy.evaluate(input)
+        if previewSuspensionReason != decision.suspensionReason {
+            previewSuspensionReason = decision.suspensionReason
+        }
+
+        switch decision.camera {
+        case .run:
+            cameraMonitorEpoch &+= 1
+            cameraStopTask?.cancel()
+            cameraStopTask = nil
+            if let cameraID {
+                cameraPreview.start(deviceID: cameraID)
+            }
+        case .stop:
+            cameraMonitorEpoch &+= 1
+            let epoch = cameraMonitorEpoch
+            cameraStopTask?.cancel()
+            cameraStopTask = Task { @MainActor [weak self] in
+                guard !Task.isCancelled, let self, self.cameraMonitorEpoch == epoch else { return }
+                await self.cameraPreview.stop()
+                if self.cameraMonitorEpoch == epoch {
+                    self.cameraStopTask = nil
+                }
+            }
+        case .holdForRelease, .holdForRecording:
+            break
+        }
+
+        switch decision.microphone {
+        case .run:
+            if let microphoneID {
+                startMicMonitor(deviceID: microphoneID)
+            }
+        case .stop:
             stopMicMonitor()
+        case .holdForRelease, .holdForRecording:
+            break
+        }
+
+        switch decision.screen {
+        case .run:
+            screenMonitorEpoch &+= 1
+            screenStopTask?.cancel()
+            screenStopTask = nil
+            pickerExclusionForPreview = (screen == .picker)
+            updatePickerWindowExclusion()
+            screenPreview.start(
+                selection: screen,
+                prebuiltFilter: screen == .picker ? pickerScreenFilter : nil,
+                showsCursor: showsCursor
+            )
+        case .stop:
+            screenMonitorEpoch &+= 1
+            let epoch = screenMonitorEpoch
+            screenStopTask?.cancel()
+            pickerExclusionForPreview = false
+            updatePickerWindowExclusion()
+            let stopState: RecordScreenPreview.State
+            if !hasSelectedScreen {
+                stopState = .idle
+            } else if decision.suspensionReason == .pausedByUser {
+                stopState = .paused
+            } else if decision.suspensionReason == .windowOccluded {
+                stopState = .occluded
+            } else {
+                stopState = .stopped
+            }
+            screenStopTask = Task { @MainActor [weak self] in
+                guard !Task.isCancelled, let self, self.screenMonitorEpoch == epoch else { return }
+                await self.screenPreview.stop(reason: stopState)
+                if self.screenMonitorEpoch == epoch {
+                    self.screenStopTask = nil
+                }
+            }
+        case .holdForRelease, .holdForRecording:
+            break
         }
     }
 
@@ -1478,15 +2339,24 @@ final class RecordWorkspace: ObservableObject {
         trackMicTask { await controller.cancel() }
     }
 
-    /// Closes the preview camera and the meter's microphone before the recording opens them, and waits until both
-    /// are closed, including any start or stop still under way.
+    /// Closes the preview camera, live screen preview, and the meter's microphone before the recording opens them,
+    /// awaiting full teardown without clearing `pickerScreenFilter`.
     private func releaseMonitors() async {
+        cameraMonitorEpoch &+= 1
+        cameraStopTask?.cancel()
+        cameraStopTask = nil
+        screenMonitorEpoch &+= 1
+        screenStopTask?.cancel()
+        screenStopTask = nil
+        pickerExclusionForPreview = false
+        updatePickerWindowExclusion()
         stopMicMonitor()
         while let pending = micTasks.first {
             await pending.value.value
             micTasks[pending.key] = nil
         }
         await cameraPreview.stop()
+        await screenPreview.stop(reason: .stopped)
     }
 
     private func receiveLevel(_ reading: RecordAudioMeterReading) {
@@ -1562,7 +2432,8 @@ final class RecordWorkspace: ObservableObject {
         flowTask?.cancel()
         flowTask = nil
         cleanupStorage.setTask(nil, forKey: "flow")
-        restoreExcludedWindows()
+        pickerExclusionForRecording = false
+        updatePickerWindowExclusion()
         globalHotKeys.stop()
         globalHotKeyWarning = nil
         phase = .idle
@@ -1669,7 +2540,8 @@ final class RecordWorkspace: ObservableObject {
             }
 
             if prebuiltFilter != nil {
-                excludeLuttyWindowsForPickerCapture()
+                pickerExclusionForRecording = true
+                updatePickerWindowExclusion()
             }
 
             let coordinator = RecordLiveCaptureCoordinator(
@@ -1723,7 +2595,8 @@ final class RecordWorkspace: ObservableObject {
         } catch {
             globalHotKeys.stop()
             globalHotKeyWarning = nil
-            restoreExcludedWindows()
+            pickerExclusionForRecording = false
+            updatePickerWindowExclusion()
             coordinator = nil
             activePlan = nil
             activeTakeNumber = nil
@@ -1788,7 +2661,8 @@ final class RecordWorkspace: ObservableObject {
             }
             self.coordinator = nil
             self.endSleepGuard()
-            self.restoreExcludedWindows()
+            self.pickerExclusionForRecording = false
+            self.updatePickerWindowExclusion()
             self.controls.hide()
             let reason = [message, problem].compactMap { $0 }.joined(separator: " ")
             let summary = await self.makeSummary(
@@ -1838,6 +2712,11 @@ final class RecordWorkspace: ObservableObject {
         reviewPlayer?.pause()
         composite.pause()
         globalHotKeys.stop()
+        pickerExclusionForPreview = false
+        pickerExclusionForRecording = false
+        updatePickerWindowExclusion()
+        await cameraPreview.stop()
+        await screenPreview.stop(reason: .stopped)
     }
 
     private func currentElapsedSeconds() -> TimeInterval {
@@ -2182,13 +3061,15 @@ final class RecordWorkspace: ObservableObject {
         closeReview()
     }
 
-    /// Hands the finished take directly into Record › Composite via `CompositeProject.fromSession(at:)`.
+    /// Hands the finished take directly into Record › Composite via `CompositeProject.fromSession(at:)`,
+    /// preserving any Capture Layout Studio customizations.
     func continueInComposite() {
         guard phase == .review, !discardingTake, let directory = review?.takeDirectory else { return }
         reviewPlayer?.pause()
         section = .composite
+        let customized = hasCustomizedActiveLayout ? activeLayout : nil
         Task { @MainActor [weak self] in
-            await self?.composite.openFromSession(at: directory)
+            await self?.composite.openFromSession(at: directory, preferredLayout: customized)
         }
     }
 
@@ -2205,10 +3086,28 @@ final class RecordWorkspace: ObservableObject {
 
         reviewError = nil
         let title = "Quick Export \(review.name) · \(review.title)"
+        let customizedLayout = hasCustomizedActiveLayout ? activeLayout : nil
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let project = try await CompositeProject.fromSession(at: directory)
+                var project = try await CompositeProject.fromSession(at: directory)
+                if let customizedLayout, !project.scenes.isEmpty {
+                    let isBuiltIn = CompositeLayout.builtIn(id: customizedLayout.id) != nil
+                    var matchedAny = false
+                    for idx in project.scenes.indices where project.scenes[idx].layoutID == customizedLayout.id {
+                        project.scenes[idx].customLayout = customizedLayout
+                        matchedAny = true
+                    }
+                    if !matchedAny {
+                        project.scenes[0].layoutID = customizedLayout.id
+                        project.scenes[0].customLayout = customizedLayout
+                    }
+                    if let existingIdx = project.customLayouts.firstIndex(where: { $0.id == customizedLayout.id }) {
+                        project.customLayouts[existingIdx] = customizedLayout
+                    } else if !isBuiltIn {
+                        project.customLayouts.append(customizedLayout)
+                    }
+                }
                 let probes = try await CompositeRender.probeSourceMetadata(for: project, baseDirectory: directory)
                 var durations: [String: CMTime] = [:]
                 for (id, probe) in probes {

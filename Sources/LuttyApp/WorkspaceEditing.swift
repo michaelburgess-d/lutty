@@ -112,11 +112,16 @@ extension Workspace {
     }
 
     /// What Undo and Redo change on the current tab: the reel on Unify, the Composite project in
-    /// Record › Composite, and the selected media's edits elsewhere.
+    /// Record › Composite, the Capture Layout Studio in Record › Capture (while idle), and the selected media's edits elsewhere.
     /// The rail arrows, the Edit menu and the keyboard shortcuts all route through this.
     var historyDocument: HistoryDocument {
-        if page == .record, RecordWorkspace.loaded?.section == .composite {
-            return .composite
+        if page == .record, let rec = RecordWorkspace.loaded {
+            if rec.section == .composite {
+                return .composite
+            }
+            if rec.section == .capture && rec.phase == .idle {
+                return .recordCapture
+            }
         }
         return page.surface.historyDocument
     }
@@ -128,6 +133,8 @@ extension Workspace {
             if direction == .undo { unify.undo() } else { unify.redo() }
         case .composite:
             if direction == .undo { record.composite.undo() } else { record.composite.redo() }
+        case .recordCapture:
+            if direction == .undo { record.undoLayout() } else { record.redoLayout() }
         case .edits:
             applyHistory(direction)
         }

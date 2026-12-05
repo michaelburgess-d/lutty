@@ -66,6 +66,14 @@ struct CompositePanel: View {
                         detail: composite.activeLayoutName) {
             layoutsContent
         }
+        LuttyDisclosure("Layout Parts", id: "record.composite.layoutParts", systemImage: "square.3.layers.3d",
+                        detail: "\(composite.activeEditableLayout.unifiedLayerOrder().count)") {
+            RecordLayoutPartsContent(studio: record.compositeStudioAdapter())
+        }
+        LuttyDisclosure("Styles", id: "record.composite.styles", systemImage: "paintbrush",
+                        detail: selectedStudioStyleDetail) {
+            RecordStylesContent(studio: record.compositeStudioAdapter())
+        }
         LuttyDisclosure("Scene", id: "record.composite.scene", systemImage: "film.stack",
                         detail: composite.selectedScene.map { $0.name ?? composite.project.layout(forID: $0.layoutID)?.name ?? $0.layoutID }) {
             sceneContent
@@ -152,6 +160,12 @@ struct CompositePanel: View {
         .help("\(layout.name) (Key \(layout.number))")
     }
 
+    private var selectedStudioStyleDetail: String? {
+        let studio = record.compositeStudioAdapter()
+        guard let targetID = studio.effectiveInspectorTargetID else { return nil }
+        return studio.partName(for: targetID)
+    }
+
     private func schematicPreview(for layout: CompositeLayout) -> some View {
         GeometryReader { geo in
             let frames = layout.resolvedFrames(
@@ -164,11 +178,6 @@ struct CompositePanel: View {
                 Rectangle().fill(LuttyTheme.canvas)
                 ForEach(Array(frames.enumerated()), id: \.offset) { _, entry in
                     let (slot, rect) = entry
-                    let shape: RecordLayoutSlot.Shape = switch slot.shape {
-                    case .rectangle: .rectangle
-                    case .rounded(let f): .rounded(f)
-                    case .circle: .circle
-                    }
                     let fillColor: Color = switch slot.role {
                     case .background: LuttyTheme.inspector
                     case .focus: LuttyTheme.accent.opacity(0.28)
@@ -176,9 +185,9 @@ struct CompositePanel: View {
                     case .camera: LuttyTheme.primary.opacity(0.32)
                     case .card: LuttyTheme.raised
                     }
-                    RecordSlotShape(shape: shape)
+                    RecordSlotShape(shape: slot.shape)
                         .fill(fillColor)
-                        .overlay { RecordSlotShape(shape: shape).stroke(LuttyTheme.divider, lineWidth: 0.75) }
+                        .overlay { RecordSlotShape(shape: slot.shape).stroke(LuttyTheme.divider, lineWidth: 0.75) }
                         .frame(width: max(2, rect.width), height: max(2, rect.height))
                         .offset(x: rect.minX, y: rect.minY)
                 }
@@ -206,10 +215,13 @@ struct CompositePanel: View {
                         }
                     ))
                 }
+                let customLayoutChoices: [LuttyChoice<String>] = composite.project.customLayouts
+                    .filter { CompositeLayout.builtIn(id: $0.id) == nil }
+                    .map { LuttyChoice($0.id, $0.name) }
                 LuttyPicker("Layout", selection: Binding(
                     get: { scene.layoutID },
                     set: { composite.switchLayout(id: $0) }
-                ), choices: CompositeLayout.builtIn.map { LuttyChoice($0.id, "\($0.number). \($0.name)") })
+                ), choices: CompositeLayout.builtIn.map { LuttyChoice($0.id, "\($0.number). \($0.name)") } + customLayoutChoices)
 
                 LuttyPicker("Focus", selection: Binding(
                     get: { scene.focusSourceID ?? "" },

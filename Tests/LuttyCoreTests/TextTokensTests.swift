@@ -418,6 +418,32 @@ struct TextTokensTests {
         #expect(paddedStem.fileName == "frame_01")
     }
 
+    @Test(.fastTest) func titleTokenResolvesReportsEmptyAndRoundTripsCodable() throws {
+        let withTitle = TextTokenContext(fileName: "take-1", camera: "FaceTime HD", title: "Demo Launch")
+        let resolved = TextTokens.resolve("{title} — {camera}", in: withTitle)
+        #expect(!resolved.hasIssues)
+        #expect(resolved.text == "Demo Launch — FaceTime HD")
+
+        // Codable round-trip preserves `title`
+        let encoded = try JSONEncoder().encode(withTitle)
+        let decoded = try JSONDecoder().decode(TextTokenContext.self, from: encoded)
+        #expect(decoded == withTitle)
+        #expect(decoded.title == "Demo Launch")
+
+        // Missing or whitespace-only title produces `.empty(.title, raw: "{title}")`
+        let emptyCtx = TextTokenContext(fileName: "take-1", title: "   ")
+        #expect(emptyCtx.title == nil)
+        let missingRes = TextTokens.resolve("Header: {title}", in: emptyCtx)
+        #expect(missingRes.text == "Header: ")
+        #expect(missingRes.issues == [.empty(.title, raw: "{title}")])
+
+        // Legacy JSON without `title` decodes cleanly with `title == nil`
+        let legacyJSON = #"{"fileName":"clip","fallbackTimeZoneSeconds":0}"#
+        let legacyDecoded = try JSONDecoder().decode(TextTokenContext.self, from: Data(legacyJSON.utf8))
+        #expect(legacyDecoded.fileName == "clip")
+        #expect(legacyDecoded.title == nil)
+    }
+
     @Test(.tags(.media), .mediaTest) func frameCaptureResolvesTokensOnActiveAndRetainedGapFrames() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "lutty-tokens-video-\(UUID().uuidString)", directoryHint: .isDirectory)

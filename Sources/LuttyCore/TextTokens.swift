@@ -14,6 +14,7 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
     public var savedPlaceName: String?
     public var camera: String?
     public var index: Int?
+    public var title: String?
 
     public init(
         fileName: String? = nil,
@@ -22,7 +23,8 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
         fallbackTimeZoneSeconds: Int? = nil,
         savedPlaceName: String? = nil,
         camera: String? = nil,
-        index: Int? = nil
+        index: Int? = nil,
+        title: String? = nil
     ) {
         self.fileName = Self.nonEmpty(fileName)
         self.captureDate = captureDate
@@ -32,6 +34,7 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
         self.savedPlaceName = Self.nonEmpty(savedPlaceName)
         self.camera = Self.nonEmpty(camera)
         self.index = index.flatMap { $0 >= 1 ? $0 : nil }
+        self.title = Self.nonEmpty(title)
     }
 
     public init(
@@ -39,7 +42,8 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
         metadata: MediaMetadata?,
         savedPlaces: MediaPlaces.SavedNames? = nil,
         index: Int? = nil,
-        fallbackTimeZone: TimeZone = .current
+        fallbackTimeZone: TimeZone = .current,
+        title: String? = nil
     ) {
         let stem = source.deletingPathExtension().lastPathComponent
         self.fileName = Self.nonEmpty(stem)
@@ -52,6 +56,7 @@ public struct TextTokenContext: Codable, Hashable, Sendable {
         self.savedPlaceName = Self.nonEmpty(place)
         self.camera = Self.nonEmpty(AutoBiasCameraIdentity(metadata: metadata)?.displayName)
         self.index = index.flatMap { $0 >= 1 ? $0 : nil }
+        self.title = Self.nonEmpty(title)
     }
 
     var effectiveTimeZone: TimeZone {
@@ -79,7 +84,7 @@ public enum TextTokens {
     public static let defaultTimePattern = "HH:mm"
 
     public enum Kind: String, CaseIterable, Codable, Hashable, Sendable {
-        case date, time, place, name, camera, index
+        case date, time, place, name, camera, index, title
     }
 
     public enum Issue: Hashable, Codable, Sendable {
@@ -104,6 +109,7 @@ public enum TextTokens {
                 case .name: return "No file name for \(raw)"
                 case .camera: return "No camera metadata for \(raw)"
                 case .index: return "No library index for \(raw)"
+                case .title: return "No title for \(raw)"
                 }
             }
         }
@@ -316,6 +322,12 @@ public enum TextTokens {
                 return
             }
             output.append(String(idx))
+        case .title:
+            guard let title = context?.title, !title.isEmpty else {
+                issues.append(.empty(.title, raw: raw))
+                return
+            }
+            output.append(title)
         }
     }
 

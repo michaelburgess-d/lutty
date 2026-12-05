@@ -3490,7 +3490,9 @@
         "composite plan",
         "composite frame",
         "composite run",
-        "automation validate"
+        "automation validate",
+        "composite layout slot set",
+        "composite layout style apply"
       ],
       "status": "covered",
       "history": "n/a",
@@ -5023,7 +5025,8 @@
         "record plan",
         "record run",
         "record session show",
-        "record session recover"
+        "record session recover",
+        "record screen-preview"
       ],
       "status": "covered",
       "history": "n/a",
@@ -5044,7 +5047,14 @@
         "composite output",
         "composite plan",
         "composite frame",
-        "composite run"
+        "composite run",
+        "composite layout inspect",
+        "composite layout slot set",
+        "composite layout order",
+        "composite layout part add",
+        "composite layout part remove",
+        "composite layout style list",
+        "composite layout style apply"
       ],
       "status": "covered",
       "history": "n/a",
@@ -5116,6 +5126,238 @@
       "cli": [
         "export carousel",
         "export batch"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "record.select-part",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "composite layout inspect",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "record.bring-to-front",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "composite layout order",
+        "composite layout slot set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "record.bring-forward",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "composite layout order",
+        "composite layout slot set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "record.send-backward",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "composite layout order",
+        "composite layout slot set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "record.send-to-back",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "composite layout order",
+        "composite layout slot set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "record.pause-preview",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "record screen-preview",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "record.apply-style",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "composite layout style apply",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordWorkspace.togglePreviewPaused",
+      "where": "Sources/LuttyApp/Record/RecordWorkspace.swift:668",
+      "cli": [
+        "record screen-preview",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordWorkspace.relaunchAppForPermissions",
+      "where": "Sources/LuttyApp/Record/RecordWorkspace.swift:677",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "App-bundle NSWorkspace relaunch",
+      "decision": "exempt",
+      "reason": "App-only macOS NSWorkspace bundle relaunch after TCC Screen Recording change; CLI uses record screen-preview --check and Scripts/record-tcc-check.sh."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordWorkspace.bringToFront",
+      "where": "Sources/LuttyApp/Record/RecordWorkspace.swift:1003",
+      "cli": [
+        "composite layout order",
+        "composite layout slot set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordWorkspace.bringForward",
+      "where": "Sources/LuttyApp/Record/RecordWorkspace.swift:1009",
+      "cli": [
+        "composite layout order",
+        "composite layout slot set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordWorkspace.sendBackward",
+      "where": "Sources/LuttyApp/Record/RecordWorkspace.swift:1015",
+      "cli": [
+        "composite layout order",
+        "composite layout slot set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordWorkspace.sendToBack",
+      "where": "Sources/LuttyApp/Record/RecordWorkspace.swift:1021",
+      "cli": [
+        "composite layout order",
+        "composite layout slot set",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.previewStudioLayout",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:392",
+      "cli": [
+        "composite layout inspect",
+        "composite frame"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.commitStudioLayout",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:405",
+      "cli": [
+        "composite layout slot set",
+        "composite layout order",
+        "composite layout part add",
+        "composite layout part remove"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeWorkspace.applyStudioStyle",
+      "where": "Sources/LuttyApp/Record/CompositeWorkspace.swift:441",
+      "cli": [
+        "composite layout style list",
+        "composite layout style apply",
+        "ui action"
       ],
       "status": "covered",
       "history": "n/a",
@@ -6176,6 +6418,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "record screen-preview",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
       "id": "record session show",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -6189,6 +6436,41 @@
       "id": "composite layouts",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "composite layout inspect",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "composite layout slot set",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "composite layout order",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "composite layout part add",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "composite layout part remove",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "composite layout style list",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "composite layout style apply",
+      "inCapabilities": true,
+      "inCLIdoc": false
     },
     {
       "id": "composite new",

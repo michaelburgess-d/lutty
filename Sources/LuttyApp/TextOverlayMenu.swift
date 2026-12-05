@@ -595,6 +595,7 @@ private extension TextTokens.Kind {
         case .name: "File Name"
         case .camera: "Camera"
         case .index: "Index"
+        case .title: "Title"
         }
     }
 }

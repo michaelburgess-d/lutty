@@ -118,7 +118,11 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var planError: String?
     @Published var selectedSceneID: String?
     @Published var selectedSourceID: String?
+    @Published var selectedStudioPartID: String?
+    @Published var studioSnapEnabled = true
+    @Published var studioShowSafeMargins = false
     @Published private(set) var sourceDurations: [String: CMTime] = [:]
+    @Published private(set) var sourceSizes: [String: CGSize] = [:]
     @Published private(set) var isProbingSources = false
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double = 0
@@ -135,6 +139,7 @@ final class CompositeWorkspace: ObservableObject {
 
     private var undoStack: [HistorySnapshot] = []
     private var redoStack: [HistorySnapshot] = []
+    private var studioDragBaselineProject: CompositeProject?
     private let maxUndoDepth = 100
 
     private var playbackCancellables: Set<AnyCancellable> = []
@@ -234,7 +239,16 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     var activeLayoutName: String {
-        project.layout(forID: activeLayoutID)?.name ?? "Presenter"
+        selectedScene?.customLayout?.name ?? project.layout(forID: activeLayoutID)?.name ?? "Presenter"
+    }
+
+    /// Editable layout for the selected (or active) scene in Layout Studio.
+    var activeEditableLayout: CompositeLayout {
+        if let custom = selectedScene?.customLayout {
+            return custom
+        }
+        let id = selectedScene?.layoutID ?? activeLayoutID
+        return project.layout(forID: id) ?? CompositeLayout.builtIn[0]
     }
 
     var activeFocusLabel: String {
@@ -246,9 +260,14 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     var tokenContext: TextTokenContext {
-        TextTokenContext(
+        let cameraName = project.sources.first(where: { $0.role == .camera }).map(Self.displayLabel(for:))
+        let sceneName = selectedScene?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = (sceneName?.isEmpty == false) ? sceneName : project.name
+        return TextTokenContext(
             fileName: project.name,
-            captureDate: Date()
+            captureDate: Date(),
+            camera: cameraName,
+            title: effectiveTitle
         )
     }
 
@@ -345,6 +364,7 @@ final class CompositeWorkspace: ObservableObject {
               project.scenes[0].layoutID != layoutID else { return }
         var updated = project
         updated.scenes[0].layoutID = layoutID
+        updated.scenes[0].customLayout = nil
         if layoutID == "title-card" && updated.scenes[0].titleCard == nil {
             updated.scenes[0].titleCard = CompositeTitleCard(title: updated.name)
         } else if layoutID != "title-card" {
@@ -354,13 +374,357 @@ final class CompositeWorkspace: ObservableObject {
         replan(notifyPersistence: false)
     }
 
-    /// Loads a finished Capture take from disk via `CompositeProject.fromSession(at:)` into Composite.
-    func openFromSession(at takeDirectory: URL) async {
+    /// Keeps Capture Layout Studio edits synchronized into an empty Composite project.
+    func syncStudioLayoutFromCapture(_ layout: CompositeLayout) {
+        guard project.sources.isEmpty, project.scenes.count == 1 else { return }
+        var updated = project
+        updated.scenes[0].layoutID = layout.id
+        updated.scenes[0].customLayout = layout
+        if layout.id == "title-card" || layout.slots.contains(where: { $0.role == .card }) {
+            if updated.scenes[0].titleCard == nil {
+                updated.scenes[0].titleCard = CompositeTitleCard(title: updated.name)
+            }
+        } else {
+            updated.scenes[0].titleCard = nil
+        }
+        if let idx = updated.customLayouts.firstIndex(where: { $0.id == layout.id }) {
+            updated.customLayouts[idx] = layout
+        } else if CompositeLayout.builtIn(id: layout.id) == nil {
+            updated.customLayouts.append(layout)
+        }
+        project = updated
+        replan(notifyPersistence: false)
+    }
+
+    /// Emits a Composite Automation step from Capture Layout Studio so both subtabs share one Automation pipeline.
+    func recordStudioAutomationStep(_ title: String, change: AutomationCompositeStep.Change) {
+        emitAutomationStep(title, change: change)
+    }
+
+    // MARK: - Interactive Layout Studio Editing
+
+    /// Updates the selected scene's `customLayout` live during drag/resize/slider edits without pushing an Undo step per tick.
+    func previewStudioLayout(_ layout: CompositeLayout) {
+        guard let targetID = selectedScene?.id,
+              let idx = project.scenes.firstIndex(where: { $0.id == targetID }) else { return }
+        if studioDragBaselineProject == nil {
+            studioDragBaselineProject = project
+        }
+        var updated = project
+        updated.scenes[idx].customLayout = layout
+        project = updated
+        replan(notifyPersistence: false)
+    }
+
+    /// Commits the live previewed `activeEditableLayout` once after a drag, resize, slider, or text field edit ends.
+    func commitPreviewedStudioLayout(label: String) {
+        commitStudioLayout(activeEditableLayout, label: label)
+    }
+
+    /// Commits a Layout Studio edit to Undo/Redo history, persists, and records `.layoutStudio` Automation.
+    func commitStudioLayout(_ layout: CompositeLayout, label: String) {
+        guard let targetID = selectedScene?.id,
+              let idx = project.scenes.firstIndex(where: { $0.id == targetID }) else {
+            studioDragBaselineProject = nil
+            return
+        }
+        let baseline = studioDragBaselineProject ?? project
+        studioDragBaselineProject = nil
+
+        var next = project
+        next.scenes[idx].customLayout = layout
+        if let existingIdx = next.customLayouts.firstIndex(where: { $0.id == layout.id }) {
+            next.customLayouts[existingIdx] = layout
+        } else if CompositeLayout.builtIn(id: layout.id) == nil {
+            next.customLayouts.append(layout)
+        }
+        guard next != baseline else { return }
+
+        undoStack.append(HistorySnapshot(
+            label: label,
+            project: baseline,
+            selectedSceneID: selectedSceneID,
+            selectedSourceID: selectedSourceID
+        ))
+        if undoStack.count > maxUndoDepth {
+            undoStack.removeFirst(undoStack.count - maxUndoDepth)
+        }
+        redoStack.removeAll()
+        project = next
+        repairSelection()
+        syncHistoryFlags()
+        replan(notifyPersistence: true)
+        emitAutomationStep(label, change: .layoutStudio(layout, sceneID: targetID))
+    }
+
+    /// Applies a saved named user layout to the selected scene, registering it in `project.customLayouts`.
+    func selectNamedUserLayout(_ layout: CompositeLayout) {
+        guard let targetID = selectedScene?.id,
+              let idx = project.scenes.firstIndex(where: { $0.id == targetID }) else { return }
+        let before = project
+        commit("Use Layout \(layout.name)") { proj in
+            if let existingIdx = proj.customLayouts.firstIndex(where: { $0.id == layout.id }) {
+                proj.customLayouts[existingIdx] = layout
+            } else if CompositeLayout.builtIn(id: layout.id) == nil {
+                proj.customLayouts.append(layout)
+            }
+            proj.scenes[idx].layoutID = layout.id
+            proj.scenes[idx].customLayout = layout
+            if layout.id == "title-card" || layout.slots.contains(where: { $0.role == .card }) {
+                if proj.scenes[idx].titleCard == nil {
+                    proj.scenes[idx].titleCard = CompositeTitleCard(title: proj.name)
+                }
+            } else {
+                proj.scenes[idx].titleCard = nil
+            }
+        }
+        if project != before {
+            emitAutomationStep("Use Layout \(layout.name)", change: .layoutStudio(layout, sceneID: targetID))
+        }
+        selectedStudioPartID = nil
+    }
+
+    /// Applies the active editable layout across every scene in the project as one undoable step.
+    func applyActiveLayoutToAllScenes() {
+        let layout = activeEditableLayout
+        guard !project.scenes.isEmpty else { return }
+        let before = project
+        let targetSceneIDs = project.scenes.map(\.id)
+        commit("Apply \(layout.name) to All Scenes") { proj in
+            if let existingIdx = proj.customLayouts.firstIndex(where: { $0.id == layout.id }) {
+                proj.customLayouts[existingIdx] = layout
+            } else if CompositeLayout.builtIn(id: layout.id) == nil {
+                proj.customLayouts.append(layout)
+            }
+            for idx in proj.scenes.indices {
+                proj.scenes[idx].layoutID = layout.id
+                proj.scenes[idx].customLayout = layout
+                if layout.id == "title-card" || layout.slots.contains(where: { $0.role == .card }) {
+                    if proj.scenes[idx].titleCard == nil {
+                        proj.scenes[idx].titleCard = CompositeTitleCard(title: proj.name)
+                    }
+                } else {
+                    proj.scenes[idx].titleCard = nil
+                }
+            }
+        }
+        if project != before {
+            for sid in targetSceneIDs {
+                emitAutomationStep("Apply \(layout.name) to Scene", change: .layoutStudio(layout, sceneID: sid))
+            }
+            notice = "Applied \(layout.name) to all \(targetSceneIDs.count) \(targetSceneIDs.count == 1 ? "scene" : "scenes")."
+        }
+    }
+
+    /// Resolves the actual pixel dimensions of the media backing `partID` in the selected scene (for Match Source Aspect).
+    func sourceSize(for partID: String) -> CGSize? {
+        let aspect = CompositeAspectClass.classify(
+            width: Double(project.output.width),
+            height: Double(project.output.height)
+        )
+        let layout = activeEditableLayout
+        if let part = layout.customPart(id: partID) {
+            if case let .image(path, _) = part.content,
+               let img = RecordStudioAssetCache.overlayImage(path: path, baseDirectory: baseDirectory),
+               img.size.width > 0, img.size.height > 0 {
+                return img.size
+            }
+            return nil
+        }
+        guard let slot = layout.slot(id: partID, aspectClass: aspect) else { return nil }
+        let mappedSourceID: String?
+        switch slot.role {
+        case .camera:
+            mappedSourceID = project.sources.first(where: { $0.role == .camera })?.id
+        case .background:
+            mappedSourceID = project.sources.first(where: { $0.role == .background })?.id
+        case .focus:
+            mappedSourceID = selectedScene?.focusSourceID
+                ?? project.sources.first(where: { $0.role == .screen || $0.role == .content })?.id
+                ?? project.sources.first(where: { $0.role == .camera })?.id
+        case .secondary:
+            let focusID = selectedScene?.focusSourceID
+            mappedSourceID = selectedScene?.secondarySourceID
+                ?? project.sources.first(where: { ($0.role == .content || $0.role == .screen) && $0.id != focusID })?.id
+        case .card:
+            return CGSize(width: project.output.width, height: project.output.height)
+        }
+        if let mappedSourceID, let size = sourceSizes[mappedSourceID], size.width > 0, size.height > 0 {
+            return size
+        }
+        return nil
+    }
+
+    /// Applies a reusable `RecordPartStyle` to `partID` in the selected scene's layout, recording `.partStyle` Automation.
+    func applyStudioStyle(_ style: RecordPartStyle, to partID: String) {
+        guard let targetID = selectedScene?.id else { return }
+        let aspect = CompositeAspectClass.classify(
+            width: Double(project.output.width),
+            height: Double(project.output.height)
+        )
+        let styled = activeEditableLayout.applyingStyle(style, to: partID, aspectClass: aspect)
+        let before = project
+        commit("Apply Style \(style.name)") { proj in
+            guard let idx = proj.scenes.firstIndex(where: { $0.id == targetID }) else { return }
+            proj.scenes[idx].customLayout = styled
+        }
+        if project != before {
+            emitAutomationStep("Apply Style \(style.name)", change: .partStyle(targetID: partID, style: style, sceneID: targetID))
+        }
+    }
+
+    func addStudioTextPart(text: String = "Speaker Name") {
+        let current = activeEditableLayout
+        let existingIDs = Set(current.slots.map(\.id) + (current.customParts ?? []).map(\.id))
+        var n = 1
+        while existingIDs.contains("text-\(n)") { n += 1 }
+        let newID = "text-\(n)"
+        let maxZ = max(current.slots.map(\.zOrder).max() ?? 0, current.customParts?.map(\.zOrder).max() ?? 0)
+        let part = CompositeOverlayPart(
+            id: newID,
+            name: "Text Label",
+            content: .text(CompositeOverlayTextSpec(
+                text: text,
+                fontName: "HelveticaNeue-Bold",
+                fontScale: 0.34,
+                textColorHex: "#FFFFFF",
+                alignment: .center,
+                backgroundHex: "#111318CC",
+                backgroundCornerFraction: 0.24,
+                paddingFraction: 0.14
+            )),
+            frame: CompositeRect(x: 0.30, y: 0.80, width: 0.40, height: 0.11),
+            shape: .pill,
+            zOrder: maxZ + 1,
+            opacity: 1.0,
+            border: CompositeSlotBorder(widthFraction: 0.004, colorHex: "#FFFFFF2E"),
+            shadow: CompositeSlotShadow(opacity: 0.32, blurFraction: 0.016, offsetYFraction: 0.008),
+            backdropStyle: .darkCard
+        )
+        commitStudioLayout(current.addingCustomPart(part), label: "Add Text Overlay")
+        selectedStudioPartID = newID
+    }
+
+    func addStudioImagePart(from url: URL, at normalizedCenter: CGPoint? = nil) {
+        guard let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: url) else { return }
+        let current = activeEditableLayout
+        let existingIDs = Set(current.slots.map(\.id) + (current.customParts ?? []).map(\.id))
+        var n = 1
+        while existingIDs.contains("image-\(n)") { n += 1 }
+        let newID = "image-\(n)"
+        let maxZ = max(current.slots.map(\.zOrder).max() ?? 0, current.customParts?.map(\.zOrder).max() ?? 0)
+        let width = 0.24
+        let height = 0.24
+        let centerX = normalizedCenter.map { Double($0.x) } ?? 0.82
+        let centerY = normalizedCenter.map { Double($0.y) } ?? 0.18
+        let frame = CompositeLayoutGeometry.clamped(CompositeRect(
+            x: centerX - width * 0.5,
+            y: centerY - height * 0.5,
+            width: width,
+            height: height
+        ))
+        let label = url.deletingPathExtension().lastPathComponent
+        let part = CompositeOverlayPart(
+            id: newID,
+            name: label.isEmpty ? "Image Overlay" : label,
+            content: .image(path: importedPath, fit: .fit),
+            frame: frame,
+            shape: .rectangle,
+            zOrder: maxZ + 1
+        )
+        commitStudioLayout(current.addingCustomPart(part), label: "Add Image Overlay")
+        selectedStudioPartID = newID
+    }
+
+    func importStudioVisualBorder(from url: URL, for partID: String) {
+        guard let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: url) else { return }
+        let aspect = CompositeAspectClass.classify(
+            width: Double(project.output.width),
+            height: Double(project.output.height)
+        )
+        let current = activeEditableLayout
+        let updated: CompositeLayout
+        if current.slot(id: partID, aspectClass: aspect) != nil {
+            updated = current.updatingSlot(id: partID, aspectClass: aspect) { slot in
+                var spec = slot.visualBorder ?? VisualBorderSpec()
+                spec.assetID = nil
+                spec.relativePath = importedPath
+                slot.visualBorder = spec
+                slot.styleID = nil
+            }
+        } else if current.customPart(id: partID) != nil {
+            updated = current.updatingCustomPart(id: partID) { part in
+                var spec = part.visualBorder ?? VisualBorderSpec()
+                spec.assetID = nil
+                spec.relativePath = importedPath
+                part.visualBorder = spec
+                part.styleID = nil
+            }
+        } else {
+            return
+        }
+        commitStudioLayout(updated, label: "Import Visual Border")
+    }
+
+    func importStudioFont(from url: URL, for partID: String) {
+        guard let imported = try? RecordLayoutAssetStore.importFont(from: url) else { return }
+        let updated = activeEditableLayout.updatingCustomPart(id: partID) { part in
+            guard case var .text(spec) = part.content else { return }
+            spec.fontAssetPath = imported.relativePath
+            if let psName = imported.postScriptName, !psName.isEmpty {
+                spec.fontName = psName
+            }
+            part.content = .text(spec)
+        }
+        commitStudioLayout(updated, label: "Import Custom Font")
+    }
+
+    func resetStudioPartToTemplate(_ partID: String) {
+        let aspect = CompositeAspectClass.classify(
+            width: Double(project.output.width),
+            height: Double(project.output.height)
+        )
+        guard let template = project.layout(forID: selectedScene?.layoutID ?? activeLayoutID),
+              let originalSlot = template.slot(id: partID, aspectClass: aspect) else { return }
+        let updated = activeEditableLayout.updatingSlot(id: partID, aspectClass: aspect) { slot in
+            slot = originalSlot
+        }
+        commitStudioLayout(updated, label: "Reset Part to Template")
+    }
+
+    func resetStudioLayoutToTemplate() {
+        guard let targetID = selectedScene?.id,
+              let idx = project.scenes.firstIndex(where: { $0.id == targetID }) else { return }
+        commit("Reset Layout to Template") { proj in
+            proj.scenes[idx].customLayout = nil
+        }
+        selectedStudioPartID = nil
+    }
+
+    /// Loads a finished Capture take from disk via `CompositeProject.fromSession(at:)` into Composite,
+    /// optionally applying a customized Layout Studio `preferredLayout` carried over from Capture.
+    func openFromSession(at takeDirectory: URL, preferredLayout: CompositeLayout? = nil) async {
         pause()
         notice = nil
         exportError = nil
         do {
-            let loaded = try await CompositeProject.fromSession(at: takeDirectory)
+            var loaded = try await CompositeProject.fromSession(at: takeDirectory)
+            if let preferredLayout, !loaded.scenes.isEmpty {
+                var matchedAny = false
+                for idx in loaded.scenes.indices where loaded.scenes[idx].layoutID == preferredLayout.id {
+                    loaded.scenes[idx].customLayout = preferredLayout
+                    matchedAny = true
+                }
+                if !matchedAny {
+                    loaded.scenes[0].layoutID = preferredLayout.id
+                    loaded.scenes[0].customLayout = preferredLayout
+                }
+                if let idx = loaded.customLayouts.firstIndex(where: { $0.id == preferredLayout.id }) {
+                    loaded.customLayouts[idx] = preferredLayout
+                } else if CompositeLayout.builtIn(id: preferredLayout.id) == nil {
+                    loaded.customLayouts.append(preferredLayout)
+                }
+            }
             loadedProjectDirectory = nil
             commit("Open Take in Composite") { $0 = loaded }
             selectedSceneID = loaded.scenes.first?.id
@@ -1059,11 +1423,15 @@ final class CompositeWorkspace: ObservableObject {
             self.isProbingSources = false
             let probed = result.probes
             var durations = self.sourceDurations
+            var sizes = self.sourceSizes
             var projectChanged = false
             var updated = self.project
             for idx in updated.sources.indices {
                 let id = updated.sources[idx].id
                 guard let info = probed[id] else { continue }
+                if let naturalSize = info.naturalSize, naturalSize.width > 0, naturalSize.height > 0 {
+                    sizes[id] = naturalSize
+                }
                 if let dur = info.duration, dur.isNumeric, dur > .zero {
                     durations[id] = dur
                     if updated.sources[idx].durationSeconds == nil {
@@ -1085,6 +1453,7 @@ final class CompositeWorkspace: ObservableObject {
                 self.notice = "Could not inspect source media: \(names)."
             }
             self.sourceDurations = durations
+            self.sourceSizes = sizes
             if projectChanged {
                 self.project = updated
             }

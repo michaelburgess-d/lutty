@@ -84,6 +84,32 @@ enum WorkspaceInteraction {
         case workflow(String)
     }
 
+    /// A Layout Studio or live-preview action on the Record tab (`RecordWorkspace.swift`, Plan 89).
+    enum RecordStudioAction {
+        enum LayerOrder {
+            case front, forward, backward, back
+        }
+
+        struct TargetPayload: Decodable {
+            let partID: String?
+            let layout: String?
+            let project: String?
+        }
+
+        struct StylePayload: Decodable {
+            let partID: String
+            let styleID: String
+            let layout: String?
+            let project: String?
+            let stylesFile: String?
+        }
+
+        case selectPart(TargetPayload)
+        case reorder(LayerOrder, TargetPayload?)
+        case pausePreview(String?)
+        case applyStyle(StylePayload)
+    }
+
     case drop([String])
     case key(Key)
     case palette(PaletteRequest)
@@ -125,6 +151,7 @@ enum WorkspaceInteraction {
     case toggleMatchReference
     case history(History)
     case unify(UnifyEdit)
+    case recordStudio(RecordStudioAction)
     case sequence([WorkspaceInteraction])
 
     var needsVideo: Bool {
@@ -168,6 +195,15 @@ struct WorkspaceInteractionSnapshot: Encodable {
         let activeCount: Int
         let failedCount: Int
         let totalCount: Int
+    }
+
+    struct RecordStudioSnapshot: Encodable {
+        let layoutID: String
+        let selectedPartID: String?
+        let previewPaused: Bool
+        let suspensionReason: String?
+        let layerOrder: [String]
+        let layout: CompositeLayout
     }
 
     let folder: String?
@@ -225,6 +261,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let historyTray: HistoryTraySnapshot
     /// Lower-left status bar Background Jobs tray state (plan 58).
     let jobsTray: JobsTraySnapshot
+    /// Record Layout Studio & preview state (plan 89), shown on the Record tab or after a record.* action.
+    let recordStudio: RecordStudioSnapshot?
 }
 
 struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
@@ -243,6 +281,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var comparePhysicalCode: UInt16?
     /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
     private var reel = HeadlessUnifyReel()
+    /// Record Layout Studio & preview state (plan 89).
+    private var recordLayout: CompositeLayout = CompositeLayout.builtIn[0]
+    private var recordSelectedPartID: String?
+    private var recordPreviewPaused = false
+    private var recordStudioActive = false
     /// Cull mode session state (plan 51), matching `CullController` defaults.
     private var cullStacks = true
     private var cullAutoAdvance = true
@@ -329,7 +372,33 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                         faceLoupe: cullShowFaceLoupe, compareBest: nav.cullCompareWithBest,
                         autoAdvance: cullAutoAdvance, groupCount: cullGroups.count),
             historyTray: historyTray,
-            jobsTray: jobsTray
+            jobsTray: jobsTray,
+            recordStudio: recordStudioSnapshot
+        )
+    }
+
+    private var recordStudioSnapshot: WorkspaceInteractionSnapshot.RecordStudioSnapshot? {
+        guard state.view.page == "record" || recordStudioActive else { return nil }
+        let section = RecordMonitorSection(rawValue: state.view.recordSection ?? "capture") ?? .capture
+        let decision = RecordMonitorPolicy.evaluate(RecordMonitorInput(
+            stageVisible: true,
+            section: section,
+            phase: .idle,
+            appActive: true,
+            windowVisible: true,
+            previewPaused: recordPreviewPaused,
+            hasCamera: true,
+            cameraAuthorized: true,
+            hasScreen: true,
+            screenAuthorizedOrPicker: true
+        ))
+        return .init(
+            layoutID: recordLayout.id,
+            selectedPartID: recordSelectedPartID,
+            previewPaused: recordPreviewPaused,
+            suspensionReason: decision.suspensionReason?.rawValue,
+            layerOrder: recordLayout.unifiedLayerOrder(),
+            layout: recordLayout
         )
     }
 
@@ -534,8 +603,112 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try await applyNavigation(.navigate(page: "unify"))
             try await applyNavigation(.stopPlayback)
             try reel.perform(edit)
+        case .recordStudio(let action):
+            try performRecordStudio(action)
         case .sequence(let steps):
             for step in steps { try await perform(step) }
+        }
+    }
+
+    private mutating func performRecordStudio(_ action: WorkspaceInteraction.RecordStudioAction) throws {
+        recordStudioActive = true
+        state.view.navigate(to: "record")
+        state.transport.playing = false
+
+        func loadLayoutIfRequested(layoutID: String?, projectPath: String?) throws {
+            if let projectPath, !projectPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let url = URL(fileURLWithPath: WorkspaceState.path(projectPath))
+                let project: CompositeProject
+                do {
+                    project = try CompositeProject.load(from: url)
+                } catch {
+                    throw CLIError.failed("E_COMPOSITE", error.localizedDescription)
+                }
+                if let layoutID, !layoutID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    guard let explicit = project.layout(forID: layoutID) else {
+                        let known = (CompositeLayout.builtIn.map(\.id) + project.customLayouts.map(\.id)).joined(separator: ", ")
+                        throw CLIError.usage("Unknown layout '\(layoutID)' in project. Available layouts: \(known).")
+                    }
+                    recordLayout = explicit
+                } else if let firstScene = project.scenes.first {
+                    recordLayout = firstScene.customLayout
+                        ?? project.layout(forID: firstScene.layoutID)
+                        ?? CompositeLayout.builtIn[0]
+                } else {
+                    recordLayout = CompositeLayout.builtIn[0]
+                }
+            } else if let layoutID, !layoutID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let found = CompositeLayout.builtIn(id: layoutID) else {
+                    let known = CompositeLayout.builtIn.map(\.id).joined(separator: ", ")
+                    throw CLIError.usage("Unknown layout '\(layoutID)'. Built-in layouts: \(known).")
+                }
+                recordLayout = found
+            }
+        }
+
+        func requirePartExists(_ partID: String) throws {
+            guard recordLayout.slot(id: partID) != nil || recordLayout.customPart(id: partID) != nil else {
+                let known = recordLayout.unifiedLayerOrder().joined(separator: ", ")
+                throw CLIError.usage("Unknown layout part '\(partID)'. Available parts: \(known).")
+            }
+        }
+
+        switch action {
+        case let .selectPart(payload):
+            try loadLayoutIfRequested(layoutID: payload.layout, projectPath: payload.project)
+            if let partID = payload.partID, !partID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try requirePartExists(partID)
+                recordSelectedPartID = partID
+            } else {
+                recordSelectedPartID = nil
+            }
+
+        case let .reorder(direction, payload):
+            try loadLayoutIfRequested(layoutID: payload?.layout, projectPath: payload?.project)
+            let targetID = payload?.partID
+                ?? recordSelectedPartID
+                ?? recordLayout.slot(id: "focus")?.id
+                ?? recordLayout.slots.first?.id
+            guard let targetID else {
+                throw CLIError.usage("No layout part available to reorder.")
+            }
+            try requirePartExists(targetID)
+            recordSelectedPartID = targetID
+            switch direction {
+            case .front:
+                recordLayout = recordLayout.bringingToFront(id: targetID)
+            case .forward:
+                recordLayout = recordLayout.bringingForward(id: targetID)
+            case .backward:
+                recordLayout = recordLayout.sendingBackward(id: targetID)
+            case .back:
+                recordLayout = recordLayout.sendingToBack(id: targetID)
+            }
+
+        case let .pausePreview(mode):
+            switch (mode ?? "toggle").lowercased() {
+            case "on", "true", "1", "pause":
+                recordPreviewPaused = true
+            case "off", "false", "0", "resume":
+                recordPreviewPaused = false
+            case "toggle":
+                recordPreviewPaused.toggle()
+            default:
+                throw CLIError.usage("record.pause-preview expects \"on\", \"off\", or \"toggle\".")
+            }
+
+        case let .applyStyle(payload):
+            try loadLayoutIfRequested(layoutID: payload.layout, projectPath: payload.project)
+            try requirePartExists(payload.partID)
+            let stylesURL = payload.stylesFile.map { URL(fileURLWithPath: WorkspaceState.path($0)) }
+            let userStyles = (try? RecordLayoutAssetStore.loadUserStyles(from: stylesURL)) ?? []
+            guard let style = userStyles.first(where: { $0.id == payload.styleID })
+                ?? RecordPartStyle.builtIn(id: payload.styleID) else {
+                let available = (RecordPartStyle.builtIn + userStyles).map(\.id).joined(separator: ", ")
+                throw CLIError.usage("Unknown style '\(payload.styleID)'. Available styles: \(available).")
+            }
+            recordLayout = recordLayout.applyingStyle(style, to: payload.partID)
+            recordSelectedPartID = payload.partID
         }
     }
 
@@ -1049,6 +1222,11 @@ extension AdditionalCommands {
         if action == "jobs", command["value"] == nil { return .showJobs("toggle") }
         if action == "detect-shots", command["value"] == nil { return .detectShots }
         if action == "accept-shot-splits", command["value"] == nil { return .acceptShotSplits }
+        if action == "record.bring-to-front", command["value"] == nil { return .recordStudio(.reorder(.front, nil)) }
+        if action == "record.bring-forward", command["value"] == nil { return .recordStudio(.reorder(.forward, nil)) }
+        if action == "record.send-backward", command["value"] == nil { return .recordStudio(.reorder(.backward, nil)) }
+        if action == "record.send-to-back", command["value"] == nil { return .recordStudio(.reorder(.back, nil)) }
+        if action == "record.pause-preview", command["value"] == nil { return .recordStudio(.pausePreview("toggle")) }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
         return try uiInteraction(action: action, data: Data(value.utf8), command: command)
     }
@@ -1257,6 +1435,48 @@ extension AdditionalCommands {
         case "open-cleanup": return .openCleanup
         case "open-match-picker": return .openMatchPicker
         case "toggle-match-reference": return .toggleMatchReference
+        case "record.select-part":
+            if let payload = try? decoder.decode(WorkspaceInteraction.RecordStudioAction.TargetPayload.self, from: data) {
+                return .recordStudio(.selectPart(payload))
+            }
+            if let partID = jsonString(data), !partID.isEmpty {
+                return .recordStudio(.selectPart(.init(partID: partID, layout: nil, project: nil)))
+            }
+            throw CLIError.usage("record.select-part needs a part ID string or {\"partID\":\"...\"}.")
+        case "record.bring-to-front", "record.bring-forward", "record.send-backward", "record.send-to-back":
+            let direction: WorkspaceInteraction.RecordStudioAction.LayerOrder = switch action {
+            case "record.bring-to-front": .front
+            case "record.bring-forward": .forward
+            case "record.send-backward": .backward
+            default: .back
+            }
+            if let payload = try? decoder.decode(WorkspaceInteraction.RecordStudioAction.TargetPayload.self, from: data) {
+                return .recordStudio(.reorder(direction, payload))
+            }
+            if let partID = jsonString(data), !partID.isEmpty, partID != "null" {
+                return .recordStudio(.reorder(direction, .init(partID: partID, layout: nil, project: nil)))
+            }
+            return .recordStudio(.reorder(direction, nil))
+        case "record.pause-preview":
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let paused = object["paused"] as? Bool {
+                    return .recordStudio(.pausePreview(paused ? "on" : "off"))
+                }
+                if let mode = object["mode"] as? String {
+                    return .recordStudio(.pausePreview(mode))
+                }
+                return .recordStudio(.pausePreview("toggle"))
+            }
+            if let flag = try? decoder.decode(Bool.self, from: data) {
+                return .recordStudio(.pausePreview(flag ? "on" : "off"))
+            }
+            return .recordStudio(.pausePreview(jsonString(data) ?? "toggle"))
+        case "record.apply-style":
+            guard let payload = try? decoder.decode(WorkspaceInteraction.RecordStudioAction.StylePayload.self, from: data),
+                  !payload.partID.isEmpty, !payload.styleID.isEmpty else {
+                throw CLIError.usage("record.apply-style needs {\"partID\":\"...\",\"styleID\":\"...\"}.")
+            }
+            return .recordStudio(.applyStyle(payload))
         case "sequence":
             guard let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], (1...64).contains(steps.count) else {
                 throw CLIError.usage("Provide an array of one to 64 UI actions.")

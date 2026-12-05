@@ -175,12 +175,41 @@ struct CompositeStage: View {
     // MARK: - Center Viewer + Transport
 
     private var viewerColumn: some View {
-        VStack(spacing: 0) {
+        let studio = record.compositeStudioAdapter()
+        let logicalW = CGFloat(max(2, composite.project.output.width))
+        let logicalH = CGFloat(max(2, composite.project.output.height))
+
+        return VStack(spacing: 0) {
+            RecordLayoutStudioToolbar(studio: studio)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+
+            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+
             ZStack {
                 CompositeCanvasView(playback: composite.playback)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("Composite preview canvas")
                     .accessibilityIdentifier("lutty.composite.canvas")
+
+                // Direct-manipulation Layout Studio overlay aligned to the letterboxed Metal canvas rect.
+                if !composite.isPlaying {
+                    GeometryReader { geo in
+                        let scale = min(geo.size.width / logicalW, geo.size.height / logicalH)
+                        let fittedSize = CGSize(
+                            width: max(1, logicalW * scale),
+                            height: max(1, logicalH * scale)
+                        )
+                        RecordLayoutEditorCanvas(
+                            studio: studio,
+                            canvasSize: fittedSize,
+                            allowKeyboardCapture: true,
+                            suppressTabKey: composite.isPlaying
+                        )
+                        .frame(width: fittedSize.width, height: fittedSize.height)
+                        .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                    }
+                }
 
                 if composite.project.sources.isEmpty && composite.selectedScene?.titleCard == nil {
                     VStack(spacing: 8) {

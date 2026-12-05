@@ -77,6 +77,7 @@ struct WorkspaceView: View {
                            historyScope: workspace.currentEditScope,
                            historyReel: workspace.historyDocument == .reel ? workspace.unify : nil,
                            historyComposite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
+                           historyRecordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
                            showHistory: $workspace.showEditHistory,
                            applyHistory: { direction, scope, target in
                                // Quick Undo/Redo pass no scope or target: they follow the tab, as the Edit menu and
@@ -467,6 +468,7 @@ struct StatusLine: View {
     var historyScope: EditScope?
     var historyReel: UnifyWorkspace?
     var historyComposite: CompositeWorkspace?
+    var historyRecordCapture: RecordWorkspace?
     var showHistory: Binding<Bool> = .constant(false)
     var applyHistory: ((EditDirection, EditScope?, UUID?) -> Void)?
     var jobs: BackgroundJobs?
@@ -495,7 +497,8 @@ struct StatusLine: View {
             }
             if let history, let applyHistory {
                 HistoryStatusItem(history: history, scope: historyScope, reel: historyReel,
-                                  composite: historyComposite, showHistory: showHistory, apply: applyHistory)
+                                  composite: historyComposite, recordCapture: historyRecordCapture,
+                                  showHistory: showHistory, apply: applyHistory)
                     .devLabel("HistoryStatusItem")
             }
             if let jobs, let openJobTarget {
