@@ -339,6 +339,36 @@ fixture="$scratch/unify-fixture"
 "$cli" --json --workspace "$fixture/workspace.json" unify run "$fixture/out/night-vibe.mp4" --files-from "$fixture/order.txt" --options-file "$fixture/options-night-vibe.json"
 ```
 
+## Parity inventory
+
+Plan 95 checks that every committed app edit is also available from the CLI. The full inventory is in `Tests/Resources/cli-parity.json`. It lists 330 app-side items (shortcut actions, `ui action` entries, workspace methods that record history, Automation step kinds, saved-edit fields and project types) against the 167 contract commands. Each row has a status (covered, partial or none), whether the CLI records undo history, and a proposed decision. Exemptions are proposals until the owner confirms them. Summary as of 5 December 2026:
+
+| Area | App action | CLI | Status | Decision |
+|---|---|---|---|---|
+| Workspace | Open folder, recent folders, defaults, relink, reset layout | `workspace init/status/defaults/recent/relink`, `view layout-reset` | Covered; Enhance on open records no history | Extend (`media open` history) |
+| Media and selection | Open, add, drop, list, sort, group, filter, info, poster, places, versions, select, move | `media …` | Partial: no `media select --clear` or `--scope`; dropping a style records no history | Extend |
+| Marks | Pick, reject, clear | `media mark` | Partial: no `--dry-run`; no history (the app keeps marks outside history too) | Extend |
+| Moments | Add, adjust, keep or dismiss, remove | `media moments list/add/set/remove` | Partial: `set` has no `--label` | Extend |
+| Styles and layers | Import, inspect, remove, select, apply; layer stack and brush masks | `look …`, `style layers …` | Partial: `look select/apply/remove` record no history; `look apply --dry-run` takes the lock; no image-file masks | Add `style layers mask`; extend |
+| Grades and My Auto | Input, Auto modes, My Auto save, update, clear | `grade show/input/auto/analyze`, `auto bias …` | Partial: `grade input/auto` and `auto bias update` record no history; no per-item clear | Add `auto bias clear`; extend |
+| Picture and Auto Style | 14 controls, reset, Auto Style | `picture show/set/reset`, `style methods/auto` | Partial: `style auto` records no history and its dry run takes the lock | Extend |
+| Per-shot grading | Per-shot Picture changes and resets | `ShotGradingCommands.swift` exists but is not registered | None | Add (register `shots grade …`) |
+| Crop and geometry | Crop, nudge, Auto Frame, rotate, flip, straighten, perspective, stretch, distortion, lens, variants | `picture …` | Partial: scoped geometry has no `--dry-run`; `auto-frame --dry-run` takes the lock | Extend |
+| Retouch | Add, adjust, remove, clear | `picture retouch …` | Covered | — |
+| Text | Add, edit, move, remove | `text …` | Covered | — |
+| Timeline and shots | Split, speed, freeze, delete, reset, detect and split shots | `timeline …`, `shots detect/split` | Covered | — |
+| Audio | Settings, presets, waveform, profile, Match Audio | `audio …` | Partial: `audio set/preset` have no `--dry-run` with `--scope` | Extend |
+| Recipes, copy and Enhance | Save and apply recipes, copy edits, Enhance, reset all edits | `recipe save`, `edit recipe/copy-from/enhance/reset` | Partial: the four `edit` commands record no history; `edit recipe` has no `--dry-run` | Extend |
+| History | Undo, redo, scoped undo, list | `history list/undo/redo` | Partial: compound, look, grade, Auto Style and Automation edits are not recorded | Extend |
+| Automation | List, inspect, export, validate, preview, apply, run | `automation …` | Partial: `automation apply` records no history; `run --dry-run` takes the lock | Extend |
+| Viewer and transport | Pages, layout, zoom, pan, playback | `view …`, `transport …`, `palette search`, `shortcuts …`, `tutorial …` | Covered; focus, hover scrub and clipboard actions are app-only | Exempt (app-only) |
+| Export | Presets, plan, run, batch, frame, preview, queue, Quick Export | `export …` | Partial: no `export quick`; `export batch --dry-run` takes the lock | Add `export quick`; extend |
+| Jobs | One view across export, generation, Automation, Unify, Photos and media | `export queue/wait/cancel/retry`, `generate jobs/status/wait` | Partial: no view across kinds | Add `jobs list/cancel` |
+| AI Generation | Models, plan, submit, jobs, download, budget | `generate …` | Covered | — |
+| Unify | Styles, plan, frame, run, recipe | `unify …` | Covered | — |
+| Record, Composite, Stream | Record core only so far | None | None | Add when landed; Stream on air exempt |
+| Apple Photos | Import from Photos, Save to Photos | None | None | Exempt (system picker and app permission) |
+
 ## On-device model inventory
 
 `models list` and `models verify` work without a workspace. List filters include `--status installed|available|bundled|system|all` and `--feature denoise|auto-frame|voice-isolation`. Each entry reports its delivery and runtime availability. The RNNoise entry also reports its pinned version, compressed size, SHA-256 and licence.

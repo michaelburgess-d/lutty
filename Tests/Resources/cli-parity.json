@@ -1,0 +1,5381 @@
+{
+  "version": 1,
+  "generated": "2026-12-05",
+  "source": "e3b423c",
+  "entries": [
+    {
+      "kind": "shortcutAction",
+      "id": "openFolder",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "media open"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "importMedia",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "media add"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "importStyles",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "look import"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "mediaTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "stylesTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "pictureTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "audioTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "textTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "exportTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "unifyTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "batchTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "settingsTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:104",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "previousMedia",
+      "where": "Sources/LuttyCore/Shortcuts.swift:105",
+      "cli": [
+        "media move"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nextMedia",
+      "where": "Sources/LuttyCore/Shortcuts.swift:105",
+      "cli": [
+        "media move"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "extendPreviousMedia",
+      "where": "Sources/LuttyCore/Shortcuts.swift:105",
+      "cli": [
+        "media move"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "extendNextMedia",
+      "where": "Sources/LuttyCore/Shortcuts.swift:105",
+      "cli": [
+        "media move"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "openInPicture",
+      "where": "Sources/LuttyCore/Shortcuts.swift:105",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "focusSearch",
+      "where": "Sources/LuttyCore/Shortcuts.swift:105",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Moves keyboard focus to the inspector or selector search field.",
+      "decision": "exempt",
+      "reason": "Proposal: purely visual UI focus state; CLI passes --search directly to media list/filter and look list."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "selectVisible",
+      "where": "Sources/LuttyCore/Shortcuts.swift:105",
+      "cli": [
+        "media select",
+        "media list"
+      ],
+      "status": "partial",
+      "history": "n/a",
+      "missing": "media select requires explicit path arguments; no --scope filtered|picked|all flag to select all shown items in one call.",
+      "decision": "extend",
+      "reason": "Proposal: extend media select with --scope filtered|picked|all to mirror Select Shown and batch selection."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "clearSelection",
+      "where": "Sources/LuttyCore/Shortcuts.swift:105",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "media select requires at least one path (1...5000); no flag clears the workspace selection.",
+      "decision": "extend",
+      "reason": "Proposal: extend media select with --clear to clear workspace selection state."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "markPick",
+      "where": "Sources/LuttyCore/Shortcuts.swift:106",
+      "cli": [
+        "media mark"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "No --dry-run on multi-item --scope; not recorded in WorkspaceHistory (matches app WorkflowStore, confirm with owner).",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to media mark for multi-item scopes; confirm with owner whether marks stay outside undo history."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "markReject",
+      "where": "Sources/LuttyCore/Shortcuts.swift:106",
+      "cli": [
+        "media mark"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "No --dry-run on multi-item --scope; not recorded in WorkspaceHistory (matches app WorkflowStore, confirm with owner).",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to media mark for multi-item scopes; confirm with owner whether marks stay outside undo history."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "clearMark",
+      "where": "Sources/LuttyCore/Shortcuts.swift:106",
+      "cli": [
+        "media mark"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "No --dry-run on multi-item --scope; not recorded in WorkspaceHistory (matches app WorkflowStore, confirm with owner).",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to media mark for multi-item scopes; confirm with owner whether marks stay outside undo history."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "playPause",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport play",
+        "transport pause"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "stop",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport pause"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "previousFrame",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport step"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nextFrame",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport step"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "slower",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport speed"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "faster",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport speed"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "shuttleReverse",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport speed",
+        "transport play"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "shuttleForward",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport speed",
+        "transport play"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "fastReverse",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport speed",
+        "transport play"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "fastForward",
+      "where": "Sources/LuttyCore/Shortcuts.swift:107",
+      "cli": [
+        "transport speed",
+        "transport play"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "zoomFit",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "view zoom"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "zoomActual",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "view zoom"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleZoom",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "view zoom"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compareCreative",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "look compare"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compareNormalized",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "look compare"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "split",
+      "where": "Sources/LuttyCore/Shortcuts.swift:109",
+      "cli": [
+        "timeline split"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "freezeFrame",
+      "where": "Sources/LuttyCore/Shortcuts.swift:109",
+      "cli": [
+        "timeline freeze"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "detectShots",
+      "where": "Sources/LuttyCore/Shortcuts.swift:109",
+      "cli": [
+        "shots detect"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "deleteSection",
+      "where": "Sources/LuttyCore/Shortcuts.swift:109",
+      "cli": [
+        "timeline delete"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "rippleDelete",
+      "where": "Sources/LuttyCore/Shortcuts.swift:109",
+      "cli": [
+        "timeline delete"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "resetCuts",
+      "where": "Sources/LuttyCore/Shortcuts.swift:109",
+      "cli": [
+        "timeline reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "crop",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture crop"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "commitCrop",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture crop"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "cancelCrop",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Discards an in-progress interactive crop draft.",
+      "decision": "exempt",
+      "reason": "Proposal: purely transient GUI draft state; CLI commits crops atomically via picture crop."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "cropLeft",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture nudge"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "cropRight",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture nudge"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "cropUp",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture nudge"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "cropDown",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture nudge"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nudgeLeft",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture nudge"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nudgeRight",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture nudge"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nudgeUp",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture nudge"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nudgeDown",
+      "where": "Sources/LuttyCore/Shortcuts.swift:110",
+      "cli": [
+        "picture nudge"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "retouch",
+      "where": "Sources/LuttyCore/Shortcuts.swift:111",
+      "cli": [
+        "picture retouch list",
+        "picture retouch add",
+        "picture retouch set",
+        "picture retouch remove",
+        "picture retouch clear"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nextRetouchSource",
+      "where": "Sources/LuttyCore/Shortcuts.swift:111",
+      "cli": [
+        "picture retouch set"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "CLI accepts explicit --source-x/--source-y but has no interactive cycling through ranked donor candidates.",
+      "decision": "exempt",
+      "reason": "Proposal: interactive cycling through candidate donor patches is a visual picker interaction; CLI sets exact donor coordinates via picture retouch set."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "smallerRetouchBrush",
+      "where": "Sources/LuttyCore/Shortcuts.swift:111",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "largerRetouchBrush",
+      "where": "Sources/LuttyCore/Shortcuts.swift:111",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "rotateLeft",
+      "where": "Sources/LuttyCore/Shortcuts.swift:112",
+      "cli": [
+        "picture rotate"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run when --scope targets multiple items.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture rotate for multi-item scopes."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "rotateRight",
+      "where": "Sources/LuttyCore/Shortcuts.swift:112",
+      "cli": [
+        "picture rotate"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run when --scope targets multiple items.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture rotate for multi-item scopes."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "flipHorizontal",
+      "where": "Sources/LuttyCore/Shortcuts.swift:112",
+      "cli": [
+        "picture flip"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run when --scope targets multiple items.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture flip for multi-item scopes."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "flipVertical",
+      "where": "Sources/LuttyCore/Shortcuts.swift:112",
+      "cli": [
+        "picture flip"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run when --scope targets multiple items.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture flip for multi-item scopes."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "resetGeometry",
+      "where": "Sources/LuttyCore/Shortcuts.swift:112",
+      "cli": [
+        "picture geometry"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run when picture geometry reset uses --scope.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture geometry reset for multi-item scopes."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "autoFrame",
+      "where": "Sources/LuttyCore/Shortcuts.swift:112",
+      "cli": [
+        "picture auto-frame"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "picture auto-frame --dry-run acquires WorkspaceLock instead of using a lock-free snapshot; no --scope flag.",
+      "decision": "extend",
+      "reason": "Proposal: make picture auto-frame --dry-run lock-free and consider adding --scope."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "resetPicture",
+      "where": "Sources/LuttyCore/Shortcuts.swift:113",
+      "cli": [
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "disableStyle",
+      "where": "Sources/LuttyCore/Shortcuts.swift:113",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleBrush",
+      "where": "Sources/LuttyCore/Shortcuts.swift:113",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "Interactive brush painting is GUI-only; CLI edits mask mode/strokes JSON via style layers set but has no image-file mask import.",
+      "decision": "add",
+      "reason": "Proposal: add style layers mask ID [--image PATH | --clear] [--invert] [--feather N] per plan 95."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "undoStroke",
+      "where": "Sources/LuttyCore/Shortcuts.swift:113",
+      "cli": [
+        "style layers set",
+        "history undo"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "moveStyleUp",
+      "where": "Sources/LuttyCore/Shortcuts.swift:113",
+      "cli": [
+        "style layers move"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "moveStyleDown",
+      "where": "Sources/LuttyCore/Shortcuts.swift:113",
+      "cli": [
+        "style layers move"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "addTitle",
+      "where": "Sources/LuttyCore/Shortcuts.swift:114",
+      "cli": [
+        "text add"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "addText",
+      "where": "Sources/LuttyCore/Shortcuts.swift:114",
+      "cli": [
+        "text add"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "addWatermark",
+      "where": "Sources/LuttyCore/Shortcuts.swift:114",
+      "cli": [
+        "text add"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "deleteOverlay",
+      "where": "Sources/LuttyCore/Shortcuts.swift:114",
+      "cli": [
+        "text remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "quickExport",
+      "where": "Sources/LuttyCore/Shortcuts.swift:115",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "No export quick command and no persisted lastExport configuration in CLI WorkspaceState.",
+      "decision": "add",
+      "reason": "Proposal: add export quick [--scope SCOPE] [--dry-run] [--enqueue] backed by persisted QuickExportConfiguration on WorkspaceState."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "exportBatch",
+      "where": "Sources/LuttyCore/Shortcuts.swift:115",
+      "cli": [
+        "export batch"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "grabFrame",
+      "where": "Sources/LuttyCore/Shortcuts.swift:115",
+      "cli": [
+        "export frame"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "copyFrame",
+      "where": "Sources/LuttyCore/Shortcuts.swift:115",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Copies full-resolution PNG to macOS NSPasteboard.",
+      "decision": "exempt",
+      "reason": "Proposal: system clipboard copy is GUI-only; CLI writes frames to disk via export frame."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "revealOutput",
+      "where": "Sources/LuttyCore/Shortcuts.swift:115",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Opens Finder highlighting the latest completed export.",
+      "decision": "exempt",
+      "reason": "Proposal: Finder reveal is GUI-only; CLI export commands return output paths in JSON."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "undo",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "history undo"
+      ],
+      "status": "partial",
+      "history": "n/a",
+      "missing": "WorkspaceHistory omits compound/multi-field CLI edits (edit reset/recipe/copy-from/enhance, look select/apply/remove, grade input/auto, auto bias update, style auto, automation apply) and Unify reel edits.",
+      "decision": "extend",
+      "reason": "Proposal: extend WorkspaceHistory to record all mutating edit commands as single transactions."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "redo",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "history redo"
+      ],
+      "status": "partial",
+      "history": "n/a",
+      "missing": "Same coverage gap as history undo; unjournaled mutating commands clear pending redo.",
+      "decision": "extend",
+      "reason": "Proposal: extend WorkspaceHistory to record all mutating edit commands as single transactions."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "showHistory",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "history list"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "resetEdits",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "edit reset"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit reset is not recorded in WorkspaceHistory and clears pending redo.",
+      "decision": "extend",
+      "reason": "Proposal: record edit reset in WorkspaceHistory as one transaction."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "copyEdits",
+      "where": "Sources/LuttyCore/Shortcuts.swift:117",
+      "cli": [
+        "edit copy-from"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit copy-from replaces interactive clipboard copy/paste but is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit copy-from in WorkspaceHistory as one transaction."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "pasteEdits",
+      "where": "Sources/LuttyCore/Shortcuts.swift:117",
+      "cli": [
+        "edit copy-from"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit copy-from is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit copy-from in WorkspaceHistory as one transaction."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "pasteEditsSpecial",
+      "where": "Sources/LuttyCore/Shortcuts.swift:117",
+      "cli": [
+        "edit copy-from"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit copy-from --groups is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit copy-from in WorkspaceHistory as one transaction."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "sameAsPrevious",
+      "where": "Sources/LuttyCore/Shortcuts.swift:117",
+      "cli": [
+        "edit copy-from"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "CLI requires explicit source path (no last-edited-item shortcut) and edit copy-from is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit copy-from in WorkspaceHistory; interactive last-edited tracking is optional in scripts."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "generationTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:127",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "automationTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:127",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "workflowsTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:127",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "focusGenerationPrompt",
+      "where": "Sources/LuttyCore/Shortcuts.swift:127",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Moves keyboard focus to the AI Generation prompt text field.",
+      "decision": "exempt",
+      "reason": "Proposal: purely visual UI focus state; CLI supplies prompts in generate plan/submit/cleanup."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "addGenerationReference",
+      "where": "Sources/LuttyCore/Shortcuts.swift:127",
+      "cli": [
+        "generate plan",
+        "generate submit",
+        "generate cleanup"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "reviewGeneration",
+      "where": "Sources/LuttyCore/Shortcuts.swift:127",
+      "cli": [
+        "generate plan",
+        "generate cleanup"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "commandPalette",
+      "where": "Sources/LuttyCore/Shortcuts.swift:128",
+      "cli": [
+        "palette search",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "enhance",
+      "where": "Sources/LuttyCore/Shortcuts.swift:128",
+      "cli": [
+        "edit enhance"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit enhance is not recorded in WorkspaceHistory (invalidates pending redo instead of creating an undo transaction).",
+      "decision": "extend",
+      "reason": "Proposal: record edit enhance in WorkspaceHistory as a single multi-field transaction."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "addMoment",
+      "where": "Sources/LuttyCore/Shortcuts.swift:129",
+      "cli": [
+        "media moments add"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "previousMoment",
+      "where": "Sources/LuttyCore/Shortcuts.swift:129",
+      "cli": [
+        "media moments list",
+        "transport seek"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nextMoment",
+      "where": "Sources/LuttyCore/Shortcuts.swift:129",
+      "cli": [
+        "media moments list",
+        "transport seek"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "dismissMoment",
+      "where": "Sources/LuttyCore/Shortcuts.swift:129",
+      "cli": [
+        "media moments set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "cycleMediaSelector",
+      "where": "Sources/LuttyCore/Shortcuts.swift:130",
+      "cli": [
+        "view selector"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleMediaSelector",
+      "where": "Sources/LuttyCore/Shortcuts.swift:130",
+      "cli": [
+        "view selector"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleInspector",
+      "where": "Sources/LuttyCore/Shortcuts.swift:131",
+      "cli": [
+        "view inspector"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleTimelineLanes",
+      "where": "Sources/LuttyCore/Shortcuts.swift:131",
+      "cli": [
+        "view lanes"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "resetUI",
+      "where": "Sources/LuttyCore/Shortcuts.swift:134",
+      "cli": [
+        "view layout-reset"
+      ],
+      "status": "partial",
+      "history": "n/a",
+      "missing": "Resets workspace layout defaults only; collapsed inspector disclosure sections are app-only.",
+      "decision": "exempt",
+      "reason": "Proposal: purely visual inspector disclosure state stays app-only; layout defaults are covered by view layout-reset."
+    },
+    {
+      "kind": "uiAction",
+      "id": "open-cleanup",
+      "where": "Sources/LuttyCLI/UIActions.swift:760",
+      "cli": [
+        "generate cleanup"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "preview-double-click",
+      "where": "Sources/LuttyCLI/UIActions.swift:761",
+      "cli": [
+        "view fullscreen"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "preview-single-click",
+      "where": "Sources/LuttyCLI/UIActions.swift:762",
+      "cli": [
+        "transport play",
+        "transport pause"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "toggle-media-grid",
+      "where": "Sources/LuttyCLI/UIActions.swift:763",
+      "cli": [
+        "view selector",
+        "view gallery"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "toggle-lanes",
+      "where": "Sources/LuttyCLI/UIActions.swift:764",
+      "cli": [
+        "view lanes"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "toggle-inspector",
+      "where": "Sources/LuttyCLI/UIActions.swift:765",
+      "cli": [
+        "view inspector"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "reset-ui",
+      "where": "Sources/LuttyCLI/UIActions.swift:766",
+      "cli": [
+        "view layout-reset"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "detect-shots",
+      "where": "Sources/LuttyCLI/UIActions.swift:767",
+      "cli": [
+        "shots detect"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "accept-shot-splits",
+      "where": "Sources/LuttyCLI/UIActions.swift:768",
+      "cli": [
+        "shots split"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "drop",
+      "where": "Sources/LuttyCLI/UIActions.swift:784",
+      "cli": [
+        "media drop"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "Dropping a style file in media drop sets decision.look without recording WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record style-drop look change in WorkspaceHistory when media drop mutates a decision."
+    },
+    {
+      "kind": "uiAction",
+      "id": "key",
+      "where": "Sources/LuttyCLI/UIActions.swift:790",
+      "cli": [
+        "shortcuts list",
+        "shortcuts validate",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "palette",
+      "where": "Sources/LuttyCLI/UIActions.swift:795",
+      "cli": [
+        "palette search",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "hover-look",
+      "where": "Sources/LuttyCLI/UIActions.swift:801",
+      "cli": [
+        "look preview"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "hover-scrub",
+      "where": "Sources/LuttyCLI/UIActions.swift:806",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Transient hover preview over the filmstrip/timeline without moving the playhead.",
+      "decision": "exempt",
+      "reason": "Proposal: purely visual hover preview state; CLI uses transport scrub or view render --time."
+    },
+    {
+      "kind": "uiAction",
+      "id": "scrub",
+      "where": "Sources/LuttyCLI/UIActions.swift:806",
+      "cli": [
+        "transport scrub",
+        "transport seek"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "drag-crop",
+      "where": "Sources/LuttyCLI/UIActions.swift:812",
+      "cli": [
+        "picture crop"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "click-style",
+      "where": "Sources/LuttyCLI/UIActions.swift:821",
+      "cli": [
+        "style layers add",
+        "style layers set",
+        "style layers remove",
+        "look select"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "style layers commands record history, but look select does not record WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record look select in WorkspaceHistory."
+    },
+    {
+      "kind": "uiAction",
+      "id": "reset-edits",
+      "where": "Sources/LuttyCLI/UIActions.swift:827",
+      "cli": [
+        "edit reset"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit reset is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit reset in WorkspaceHistory."
+    },
+    {
+      "kind": "uiAction",
+      "id": "delete-overlay",
+      "where": "Sources/LuttyCLI/UIActions.swift:828",
+      "cli": [
+        "text remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "cut-at",
+      "where": "Sources/LuttyCLI/UIActions.swift:833",
+      "cli": [
+        "timeline split"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "delete-section",
+      "where": "Sources/LuttyCLI/UIActions.swift:838",
+      "cli": [
+        "timeline delete"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "history",
+      "where": "Sources/LuttyCLI/UIActions.swift:844",
+      "cli": [
+        "history list",
+        "history undo",
+        "history redo"
+      ],
+      "status": "partial",
+      "history": "n/a",
+      "missing": "CLI WorkspaceHistory does not yet record compound edits (edit reset/recipe/copy-from/enhance, look apply/select, grade input/auto, style auto, auto bias update, automation apply).",
+      "decision": "extend",
+      "reason": "Proposal: extend WorkspaceHistory to cover all mutating CLI edit commands."
+    },
+    {
+      "kind": "uiAction",
+      "id": "unify",
+      "where": "Sources/LuttyCLI/UIActions.swift:851",
+      "cli": [
+        "unify styles",
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "fullscreen",
+      "where": "Sources/LuttyCLI/UIActions.swift:853",
+      "cli": [
+        "view fullscreen"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "set-selector",
+      "where": "Sources/LuttyCLI/UIActions.swift:864",
+      "cli": [
+        "view selector"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "set-arrangement",
+      "where": "Sources/LuttyCLI/UIActions.swift:869",
+      "cli": [
+        "view preview"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "multi-page",
+      "where": "Sources/LuttyCLI/UIActions.swift:874",
+      "cli": [
+        "view preview"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "sequence",
+      "where": "Sources/LuttyCLI/UIActions.swift:884",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.addStroke",
+      "where": "Sources/LuttyApp/Workspace.swift:487",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "CLI accepts stroke arrays in JSON via style layers set, but cannot import a greyscale mask image.",
+      "decision": "add",
+      "reason": "Proposal: add style layers mask ID [--image PATH | --clear] [--invert] [--feather N] per plan 95."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.activateStyleTile",
+      "where": "Sources/LuttyApp/Workspace.swift:574",
+      "cli": [
+        "look select",
+        "style layers add",
+        "style layers set",
+        "style layers remove"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "look select is not recorded in WorkspaceHistory (style layers commands are recorded).",
+      "decision": "extend",
+      "reason": "Proposal: record look select in WorkspaceHistory."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.scrollStyleStrength",
+      "where": "Sources/LuttyApp/Workspace.swift:635",
+      "cli": [
+        "look select",
+        "style layers set"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "look select --strength is not recorded in WorkspaceHistory (style layers set is recorded).",
+      "decision": "extend",
+      "reason": "Proposal: record look select in WorkspaceHistory."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.grade.didSet(picture)",
+      "where": "Sources/LuttyApp/Workspace.swift:870",
+      "cli": [
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.grade.didSet(input/rendering/technical)",
+      "where": "Sources/LuttyApp/Workspace.swift:870",
+      "cli": [
+        "grade input"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade input is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade input in WorkspaceHistory."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.grade.didSet(audio)",
+      "where": "Sources/LuttyApp/Workspace.swift:870",
+      "cli": [
+        "audio set",
+        "audio preset"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run on multi-item --scope for audio set and audio preset.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to audio set and audio preset for multi-item scopes."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.commitTextPreviewEdit",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:24",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.adjustTextOverlay",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:32",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.deleteTextOverlay",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:41",
+      "cli": [
+        "text remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.resetCurrentEdits",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:52",
+      "cli": [
+        "edit reset"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit reset is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit reset in WorkspaceHistory as one transaction."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.addTextOverlay",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:80",
+      "cli": [
+        "text add"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.applyStyle",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:226",
+      "cli": [
+        "look apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "look apply is not recorded in WorkspaceHistory and look apply --dry-run acquires WorkspaceLock instead of using a read-only snapshot.",
+      "decision": "extend",
+      "reason": "Proposal: record look apply in WorkspaceHistory and make look apply --dry-run lock-free."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.applySavedRecipe",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:252",
+      "cli": [
+        "edit recipe"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit recipe is not recorded in WorkspaceHistory and lacks --dry-run for multi-item --scope.",
+      "decision": "extend",
+      "reason": "Proposal: record edit recipe in WorkspaceHistory and add lock-free --dry-run."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.runAutomation",
+      "where": "Sources/LuttyApp/WorkspaceEditing.swift:281",
+      "cli": [
+        "automation preview",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "automation apply mutates decisions and moments without recording in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record automation apply in WorkspaceHistory as one transaction covering grade and moments."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setCropPreset",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:50",
+      "cli": [
+        "picture crop"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setCustomCropRatio",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:75",
+      "cli": [
+        "picture crop"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.finishCrop",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:95",
+      "cli": [
+        "picture crop",
+        "picture auto-frame"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "picture auto-frame --dry-run still acquires WorkspaceLock instead of a read-only snapshot.",
+      "decision": "extend",
+      "reason": "Proposal: make picture auto-frame --dry-run lock-free."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.saveCurrentCropVariant",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:155",
+      "cli": [
+        "picture variant"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "picture variant is missing from CLI.md (though implemented and recorded in WorkspaceHistory).",
+      "decision": "extend",
+      "reason": "Proposal: document picture variant in CLI.md."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.selectCropVariant",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:181",
+      "cli": [
+        "picture variant"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "picture variant is missing from CLI.md (though implemented and recorded in WorkspaceHistory).",
+      "decision": "extend",
+      "reason": "Proposal: document picture variant in CLI.md."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.turnPicture",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:194",
+      "cli": [
+        "picture rotate"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run on multi-item --scope.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture rotate."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.flipPicture",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:201",
+      "cli": [
+        "picture flip"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run on multi-item --scope.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture flip."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.swapCropOrientation",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:208",
+      "cli": [
+        "picture swap-orientation"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run on multi-item --scope.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture swap-orientation."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.resetGeometry",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:215",
+      "cli": [
+        "picture geometry"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run on multi-item --scope for picture geometry reset.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture geometry reset."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.geometryBoolBinding",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:252",
+      "cli": [
+        "picture lens"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run on multi-item --scope.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to picture lens."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setGeometryField",
+      "where": "Sources/LuttyApp/WorkspaceFraming.swift:263",
+      "cli": [
+        "picture straighten",
+        "picture perspective",
+        "picture stretch",
+        "picture distortion"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No --dry-run on multi-item --scope for straighten, perspective, stretch, and distortion.",
+      "decision": "extend",
+      "reason": "Proposal: add --dry-run to scoped geometry commands."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setDisplayedStyleLayers",
+      "where": "Sources/LuttyApp/WorkspaceStyles.swift:56",
+      "cli": [
+        "style layers set",
+        "style layers move",
+        "style layers remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.updateStyleLayer",
+      "where": "Sources/LuttyApp/WorkspaceStyles.swift:73",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.removeStyleLayer",
+      "where": "Sources/LuttyApp/WorkspaceStyles.swift:103",
+      "cli": [
+        "style layers remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.moveStyleLayer",
+      "where": "Sources/LuttyApp/WorkspaceStyles.swift:119",
+      "cli": [
+        "style layers move"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setStyleLayerMask",
+      "where": "Sources/LuttyApp/WorkspaceStyles.swift:138",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No image-file mask import command (style layers mask --image).",
+      "decision": "add",
+      "reason": "Proposal: add style layers mask ID [--image PATH | --clear] [--invert] [--feather N] per plan 95."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.brushInStyle",
+      "where": "Sources/LuttyApp/WorkspaceStyles.swift:166",
+      "cli": [
+        "style layers add",
+        "style layers set"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "No image-file mask import command for brush masks.",
+      "decision": "add",
+      "reason": "Proposal: add style layers mask ID [--image PATH | --clear] [--invert] [--feather N] per plan 95."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.runAutoStyleControls",
+      "where": "Sources/LuttyApp/WorkspaceStyles.swift:224",
+      "cli": [
+        "style auto"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "style auto mutates decision.picture but is omitted from WorkspaceHistory.Field(command:), and style auto --dry-run acquires WorkspaceLock.",
+      "decision": "extend",
+      "reason": "Proposal: add style auto to WorkspaceHistory (.picture) and make style auto --dry-run lock-free."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setSourceAutoMode",
+      "where": "Sources/LuttyApp/WorkspacePersonalAuto.swift:281",
+      "cli": [
+        "grade auto"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade auto is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade auto in WorkspaceHistory."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.savePersonalAuto",
+      "where": "Sources/LuttyApp/WorkspacePersonalAuto.swift:438",
+      "cli": [
+        "auto bias save-from",
+        "auto bias set"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "auto bias save-from is lock-free/read-only and does not offer an --apply-here option to carry the nudge out of Picture sliders into item autoBias as one undoable edit.",
+      "decision": "extend",
+      "reason": "Proposal: add optional --apply-here (with WorkspaceHistory recording) to auto bias save-from if parity with app 'Make This My Auto' is wanted."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.clearItemPersonalAuto",
+      "where": "Sources/LuttyApp/WorkspacePersonalAuto.swift:482",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "No CLI command clears an item's stored autoBias without altering global AutoBiasStore preferences.",
+      "decision": "add",
+      "reason": "Proposal: add auto bias clear [--file PATH | --scope SCOPE] [--dry-run] with WorkspaceHistory recording."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.updateItemPersonalAuto",
+      "where": "Sources/LuttyApp/WorkspacePersonalAuto.swift:492",
+      "cli": [
+        "auto bias update"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "auto bias update is not recorded in WorkspaceHistory and lacks --dry-run.",
+      "decision": "extend",
+      "reason": "Proposal: record auto bias update in WorkspaceHistory and add --dry-run."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.commitEnhanceEdit",
+      "where": "Sources/LuttyApp/WorkspaceEnhance.swift:437",
+      "cli": [
+        "edit enhance"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit enhance is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit enhance in WorkspaceHistory as one transaction."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.commitBatchEnhance",
+      "where": "Sources/LuttyApp/WorkspaceBatchEnhance.swift:156",
+      "cli": [
+        "edit enhance"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit enhance --scope is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit enhance in WorkspaceHistory as one transaction."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.commitFolderEnhance",
+      "where": "Sources/LuttyApp/WorkspaceFolderEnhance.swift:257",
+      "cli": [
+        "media open",
+        "workspace defaults",
+        "edit enhance"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "Enhance-on-open triggered by media open is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record enhance-on-open edits in WorkspaceHistory when media open mutates decisions."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.findRetouchSource",
+      "where": "Sources/LuttyApp/WorkspaceRetouch.swift:174",
+      "cli": [
+        "picture retouch add"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.deleteRetouchSpot",
+      "where": "Sources/LuttyApp/WorkspaceRetouch.swift:268",
+      "cli": [
+        "picture retouch remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.clearRetouchSpots",
+      "where": "Sources/LuttyApp/WorkspaceRetouch.swift:278",
+      "cli": [
+        "picture retouch clear"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.updateRetouchSpot",
+      "where": "Sources/LuttyApp/WorkspaceRetouch.swift:312",
+      "cli": [
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.splitTimeline",
+      "where": "Sources/LuttyApp/WorkspacePlayback.swift:177",
+      "cli": [
+        "timeline split"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.deleteTimelineSegment",
+      "where": "Sources/LuttyApp/WorkspacePlayback.swift:214",
+      "cli": [
+        "timeline delete"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.resetTimeline",
+      "where": "Sources/LuttyApp/WorkspacePlayback.swift:230",
+      "cli": [
+        "timeline reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setTimelineSpeed",
+      "where": "Sources/LuttyApp/WorkspaceTimelineRetime.swift:103",
+      "cli": [
+        "timeline speed"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.insertFreezeFrame",
+      "where": "Sources/LuttyApp/WorkspaceTimelineRetime.swift:136",
+      "cli": [
+        "timeline freeze"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.removeSelectedFreezeFrame",
+      "where": "Sources/LuttyApp/WorkspaceTimelineRetime.swift:191",
+      "cli": [
+        "timeline delete"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.acceptShotSuggestions",
+      "where": "Sources/LuttyApp/WorkspaceShotDetection.swift:251",
+      "cli": [
+        "shots split"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setShotPictureDelta",
+      "where": "Sources/LuttyApp/WorkspaceShotGrading.swift:490",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "ShotGradingCommands.swift implements shots grade list/show/set/reset and WorkspaceHistory already maps them, but they are dormant and not wired into Contract.swift, LuttyCLI.swift, or WorkspaceOperation.swift.",
+      "decision": "add",
+      "reason": "Proposal: wire dormant shots grade list/show/set/reset into Contract.swift, LuttyCLI.swift, and WorkspaceOperation.swift."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.resetShotPictureControl",
+      "where": "Sources/LuttyApp/WorkspaceShotGrading.swift:555",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Dormant ShotGradingCommands.swift (shots grade set with null control).",
+      "decision": "add",
+      "reason": "Proposal: wire dormant shots grade set into Contract.swift and WorkspaceOperation.swift."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.resetShotPicture",
+      "where": "Sources/LuttyApp/WorkspaceShotGrading.swift:570",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Dormant ShotGradingCommands.swift (shots grade reset ID).",
+      "decision": "add",
+      "reason": "Proposal: wire dormant shots grade reset into Contract.swift and WorkspaceOperation.swift."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.resetAllShotPictures",
+      "where": "Sources/LuttyApp/WorkspaceShotGrading.swift:582",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Dormant ShotGradingCommands.swift (shots grade reset --all).",
+      "decision": "add",
+      "reason": "Proposal: wire dormant shots grade reset --all into Contract.swift and WorkspaceOperation.swift."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.addMoment",
+      "where": "Sources/LuttyApp/WorkspaceMoments.swift:56",
+      "cli": [
+        "media moments add"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.setMomentBounds",
+      "where": "Sources/LuttyApp/WorkspaceMoments.swift:69",
+      "cli": [
+        "media moments set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.dismissMoment",
+      "where": "Sources/LuttyApp/WorkspaceMoments.swift:83",
+      "cli": [
+        "media moments set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.removeMoment",
+      "where": "Sources/LuttyApp/WorkspaceMoments.swift:97",
+      "cli": [
+        "media moments remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.commitBatchAudioMatch",
+      "where": "Sources/LuttyApp/WorkspaceAudioMatch.swift:641",
+      "cli": [
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "AudioPanel.clearRumbleFilter",
+      "where": "Sources/LuttyApp/AudioPanel.swift:287",
+      "cli": [
+        "audio set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.applyCopiedEdits",
+      "where": "Sources/LuttyApp/EditClipboard.swift:273",
+      "cli": [
+        "edit copy-from"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit copy-from is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit copy-from in WorkspaceHistory as one transaction."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "Workspace.dropFiles",
+      "where": "Sources/LuttyApp/WorkspaceLoading.swift:210",
+      "cli": [
+        "media drop"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "When media drop includes a style file, it sets decision.look without recording WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record look assignment in WorkspaceHistory when media drop applies a style."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "UnifyWorkspace.recordCommit",
+      "where": "Sources/LuttyApp/UnifyWorkspace.swift:331",
+      "cli": [
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "UnifyWorkspace.replay",
+      "where": "Sources/LuttyApp/UnifyWorkspace.swift:351",
+      "cli": [
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "picture",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:414",
+      "cli": [
+        "picture set",
+        "picture reset",
+        "edit recipe",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "retouch",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:415",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set",
+        "picture retouch remove",
+        "picture retouch clear",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "crop",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:416",
+      "cli": [
+        "picture crop",
+        "picture nudge",
+        "picture rotate",
+        "picture flip",
+        "picture straighten",
+        "picture perspective",
+        "picture stretch",
+        "picture distortion",
+        "picture lens",
+        "picture swap-orientation",
+        "picture variant",
+        "picture geometry",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "crop.autoFrame",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:579",
+      "cli": [
+        "picture auto-frame",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "picture auto-frame --dry-run takes WorkspaceLock; automation apply lacks WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: make picture auto-frame --dry-run lock-free and record automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "auto",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:417",
+      "cli": [
+        "grade auto",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade auto and automation apply are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade auto and automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "autoBias",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:418",
+      "cli": [
+        "auto bias update",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "auto bias update and automation apply are not recorded in WorkspaceHistory; no per-item auto bias clear command.",
+      "decision": "extend",
+      "reason": "Proposal: record auto bias update and automation apply in WorkspaceHistory and add per-item auto bias clear."
+    },
+    {
+      "kind": "automationStep",
+      "id": "input",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:419",
+      "cli": [
+        "grade input",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade input and automation apply are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade input and automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "rendering",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:420",
+      "cli": [
+        "grade input",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade input --rendering and automation apply are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade input and automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "technical",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:421",
+      "cli": [
+        "grade input",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade input --lut and automation apply are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade input and automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "look",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:422",
+      "cli": [
+        "look select",
+        "look apply",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "look select, look apply, and automation apply are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record look select, look apply, and automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "strength",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:423",
+      "cli": [
+        "look select",
+        "edit recipe",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "look select, edit recipe, and automation apply are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record look select, edit recipe, and automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "styles",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:424",
+      "cli": [
+        "style layers add",
+        "style layers set",
+        "style layers move",
+        "style layers remove",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "text",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:425",
+      "cli": [
+        "text add",
+        "text set",
+        "text remove",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "timeline",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:426",
+      "cli": [
+        "timeline split",
+        "timeline speed",
+        "timeline freeze",
+        "timeline delete",
+        "timeline reset",
+        "shots split",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "shotGrades",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:427",
+      "cli": [
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "Workflow replay can apply shotGrades via automation apply, but there is no direct CLI command to inspect or edit per-shot grades (ShotGradingCommands.swift is dormant) and automation apply is not recorded in WorkspaceHistory.",
+      "decision": "add",
+      "reason": "Proposal: wire dormant shots grade list/show/set/reset into Contract.swift and record automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "audio",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:428",
+      "cli": [
+        "audio set",
+        "audio preset",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "moments",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:429",
+      "cli": [
+        "media moments add",
+        "media moments set",
+        "media moments remove",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "styleAuto",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:431",
+      "cli": [
+        "style auto",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "style auto and automation apply are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record style auto and automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "enhance",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:433",
+      "cli": [
+        "edit enhance",
+        "automation apply"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "edit enhance and automation apply are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record edit enhance and automation apply in WorkspaceHistory."
+    },
+    {
+      "kind": "automationStep",
+      "id": "unify.style",
+      "where": "Sources/LuttyCore/AutomationUnify.swift:127",
+      "cli": [
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "unify.styleDefaults",
+      "where": "Sources/LuttyCore/AutomationUnify.swift:128",
+      "cli": [
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "unify.options",
+      "where": "Sources/LuttyCore/AutomationUnify.swift:129",
+      "cli": [
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "unify.sources",
+      "where": "Sources/LuttyCore/AutomationUnify.swift:130",
+      "cli": [
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "audioMatch",
+      "where": "Sources/LuttyCore/AutomationAudioMatch.swift:8",
+      "cli": [
+        "audio match",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.bookmark",
+      "where": "Sources/LuttyApp/LibraryStore.swift:15",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "macOS security-scoped URL bookmark stored in the app's SQLite library.",
+      "decision": "exempt",
+      "reason": "Proposal: app-sandbox storage detail; CLI workspaces reference local paths directly and relink via workspace relink."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.input",
+      "where": "Sources/LuttyApp/LibraryStore.swift:16",
+      "cli": [
+        "grade show",
+        "grade input"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade input is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade input in WorkspaceHistory."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.look",
+      "where": "Sources/LuttyApp/LibraryStore.swift:17",
+      "cli": [
+        "grade show",
+        "look select",
+        "look apply",
+        "edit recipe"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "look select, look apply, and edit recipe are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record look select, look apply, and edit recipe in WorkspaceHistory."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.technical",
+      "where": "Sources/LuttyApp/LibraryStore.swift:18",
+      "cli": [
+        "grade show",
+        "grade input"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade input --lut is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade input in WorkspaceHistory."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.strength",
+      "where": "Sources/LuttyApp/LibraryStore.swift:19",
+      "cli": [
+        "grade show",
+        "look select",
+        "edit recipe"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "look select --strength and edit recipe are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record look select and edit recipe in WorkspaceHistory."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.crop",
+      "where": "Sources/LuttyApp/LibraryStore.swift:20",
+      "cli": [
+        "grade show",
+        "picture crop",
+        "picture auto-frame"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.rectangle",
+      "where": "Sources/LuttyApp/LibraryStore.swift:21",
+      "cli": [
+        "grade show",
+        "picture crop",
+        "picture nudge",
+        "picture auto-frame"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.customCropRatio",
+      "where": "Sources/LuttyApp/LibraryStore.swift:22",
+      "cli": [
+        "grade show",
+        "picture crop"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.cropVariants",
+      "where": "Sources/LuttyApp/LibraryStore.swift:23",
+      "cli": [
+        "grade show",
+        "picture variant"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "picture variant is missing from CLI.md (though implemented and recorded in WorkspaceHistory).",
+      "decision": "extend",
+      "reason": "Proposal: document picture variant in CLI.md."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.geometry",
+      "where": "Sources/LuttyApp/LibraryStore.swift:24",
+      "cli": [
+        "picture geometry",
+        "picture rotate",
+        "picture flip",
+        "picture straighten",
+        "picture perspective",
+        "picture stretch",
+        "picture distortion",
+        "picture lens",
+        "picture swap-orientation",
+        "edit recipe"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.auto",
+      "where": "Sources/LuttyApp/LibraryStore.swift:25",
+      "cli": [
+        "grade show",
+        "grade auto",
+        "edit enhance"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade auto and edit enhance are not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade auto and edit enhance in WorkspaceHistory."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.autoBias",
+      "where": "Sources/LuttyApp/LibraryStore.swift:26",
+      "cli": [
+        "grade show",
+        "auto bias update",
+        "grade auto"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "auto bias update is not recorded in WorkspaceHistory and lacks --dry-run; no per-item auto bias clear command.",
+      "decision": "extend",
+      "reason": "Proposal: record auto bias update in WorkspaceHistory, add --dry-run, and add per-item auto bias clear."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.picture",
+      "where": "Sources/LuttyApp/LibraryStore.swift:27",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset",
+        "style auto",
+        "edit recipe"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.retouch",
+      "where": "Sources/LuttyApp/LibraryStore.swift:28",
+      "cli": [
+        "picture retouch list",
+        "picture retouch add",
+        "picture retouch set",
+        "picture retouch remove",
+        "picture retouch clear"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.styleLayers",
+      "where": "Sources/LuttyApp/LibraryStore.swift:29",
+      "cli": [
+        "style layers list",
+        "style layers add",
+        "style layers set",
+        "style layers move",
+        "style layers remove",
+        "edit recipe"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "Image-file mask authoring (style layers mask --image) is not implemented yet.",
+      "decision": "add",
+      "reason": "Proposal: add style layers mask ID [--image PATH | --clear] [--invert] [--feather N] per plan 95."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.textOverlays",
+      "where": "Sources/LuttyApp/LibraryStore.swift:30",
+      "cli": [
+        "text list",
+        "text add",
+        "text set",
+        "text remove",
+        "edit recipe"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.timeline",
+      "where": "Sources/LuttyApp/LibraryStore.swift:31",
+      "cli": [
+        "timeline list",
+        "timeline split",
+        "timeline speed",
+        "timeline freeze",
+        "timeline delete",
+        "timeline reset",
+        "shots split"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.shotGrades",
+      "where": "Sources/LuttyApp/LibraryStore.swift:32",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Per-shot Picture deltas have no registered CLI command (ShotGradingCommands.swift is dormant and unwired).",
+      "decision": "add",
+      "reason": "Proposal: wire dormant shots grade list/show/set/reset into Contract.swift, LuttyCLI.swift, and WorkspaceOperation.swift."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.moments",
+      "where": "Sources/LuttyApp/LibraryStore.swift:33",
+      "cli": [
+        "media moments list",
+        "media moments add",
+        "media moments set",
+        "media moments remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.audio",
+      "where": "Sources/LuttyApp/LibraryStore.swift:34",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio preset",
+        "audio match",
+        "edit recipe"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.rendering",
+      "where": "Sources/LuttyApp/LibraryStore.swift:35",
+      "cli": [
+        "grade show",
+        "grade input"
+      ],
+      "status": "partial",
+      "history": "not-recorded",
+      "missing": "grade input --rendering is not recorded in WorkspaceHistory.",
+      "decision": "extend",
+      "reason": "Proposal: record grade input in WorkspaceHistory."
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.exposure",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:5",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.contrast",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:6",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.brilliance",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:7",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.blackPoint",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:8",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.saturation",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:9",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.vibrance",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:10",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.highlights",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:11",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.shadows",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:12",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.warmth",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:13",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.tint",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:14",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.definition",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:15",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.noiseReduction",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:16",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.sharpness",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:17",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureAdjustments.vignette",
+      "where": "Sources/LuttyCore/PictureAdjustments.swift:18",
+      "cli": [
+        "picture show",
+        "picture set",
+        "picture reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.quarterTurns",
+      "where": "Sources/LuttyCore/Geometry.swift:23",
+      "cli": [
+        "picture rotate",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.flipHorizontal",
+      "where": "Sources/LuttyCore/Geometry.swift:24",
+      "cli": [
+        "picture flip",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.flipVertical",
+      "where": "Sources/LuttyCore/Geometry.swift:25",
+      "cli": [
+        "picture flip",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.stretch",
+      "where": "Sources/LuttyCore/Geometry.swift:27",
+      "cli": [
+        "picture stretch",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.vertical",
+      "where": "Sources/LuttyCore/Geometry.swift:29",
+      "cli": [
+        "picture perspective",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.horizontal",
+      "where": "Sources/LuttyCore/Geometry.swift:31",
+      "cli": [
+        "picture perspective",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.focalLength35",
+      "where": "Sources/LuttyCore/Geometry.swift:33",
+      "cli": [
+        "picture perspective",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.straighten",
+      "where": "Sources/LuttyCore/Geometry.swift:35",
+      "cli": [
+        "picture straighten",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.distortion",
+      "where": "Sources/LuttyCore/Geometry.swift:37",
+      "cli": [
+        "picture distortion",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.removeVignetting",
+      "where": "Sources/LuttyCore/Geometry.swift:39",
+      "cli": [
+        "picture lens",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.removeFringing",
+      "where": "Sources/LuttyCore/Geometry.swift:41",
+      "cli": [
+        "picture lens",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "PictureGeometry.rawLensCorrection",
+      "where": "Sources/LuttyCore/Geometry.swift:44",
+      "cli": [
+        "picture lens",
+        "picture geometry"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "RetouchSpot.mode",
+      "where": "Sources/LuttyCore/Retouch.swift:16",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "RetouchSpot.center",
+      "where": "Sources/LuttyCore/Retouch.swift:17",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "RetouchSpot.radius",
+      "where": "Sources/LuttyCore/Retouch.swift:18",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "RetouchSpot.feather",
+      "where": "Sources/LuttyCore/Retouch.swift:19",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "RetouchSpot.opacity",
+      "where": "Sources/LuttyCore/Retouch.swift:20",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "RetouchSpot.sourceOffset",
+      "where": "Sources/LuttyCore/Retouch.swift:21",
+      "cli": [
+        "picture retouch add",
+        "picture retouch set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "StyleLayerDecision.name",
+      "where": "Sources/LuttyCore/StyleLayers.swift:52",
+      "cli": [
+        "style layers add",
+        "style layers set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "StyleLayerDecision.styleKey",
+      "where": "Sources/LuttyCore/StyleLayers.swift:53",
+      "cli": [
+        "style layers add",
+        "style layers set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "StyleLayerDecision.strength",
+      "where": "Sources/LuttyCore/StyleLayers.swift:54",
+      "cli": [
+        "style layers add",
+        "style layers set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "StyleLayerDecision.enabled",
+      "where": "Sources/LuttyCore/StyleLayers.swift:55",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "StyleLayerDecision.mask",
+      "where": "Sources/LuttyCore/StyleLayers.swift:56",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "Sets whole/brush/inverseBrush mode via JSON, but lacks image-file mask import (style layers mask --image).",
+      "decision": "add",
+      "reason": "Proposal: add style layers mask ID [--image PATH | --clear] [--invert] [--feather N] per plan 95."
+    },
+    {
+      "kind": "editField",
+      "id": "StyleLayerDecision.strokes",
+      "where": "Sources/LuttyCore/StyleLayers.swift:57",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "StyleLayerDecision.texture",
+      "where": "Sources/LuttyCore/StyleLayers.swift:58",
+      "cli": [
+        "style layers set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.kind",
+      "where": "Sources/LuttyCore/TextOverlay.swift:46",
+      "cli": [
+        "text add",
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.content",
+      "where": "Sources/LuttyCore/TextOverlay.swift:47",
+      "cli": [
+        "text add",
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.enabled",
+      "where": "Sources/LuttyCore/TextOverlay.swift:48",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.fontName",
+      "where": "Sources/LuttyCore/TextOverlay.swift:49",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.fontScale",
+      "where": "Sources/LuttyCore/TextOverlay.swift:50",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.scaleX",
+      "where": "Sources/LuttyCore/TextOverlay.swift:51",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.scaleY",
+      "where": "Sources/LuttyCore/TextOverlay.swift:52",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.presetID",
+      "where": "Sources/LuttyCore/TextOverlay.swift:53",
+      "cli": [
+        "text add",
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.color",
+      "where": "Sources/LuttyCore/TextOverlay.swift:54",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.background",
+      "where": "Sources/LuttyCore/TextOverlay.swift:55",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.position",
+      "where": "Sources/LuttyCore/TextOverlay.swift:56",
+      "cli": [
+        "text add",
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.alignment",
+      "where": "Sources/LuttyCore/TextOverlay.swift:57",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.opacity",
+      "where": "Sources/LuttyCore/TextOverlay.swift:58",
+      "cli": [
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.start",
+      "where": "Sources/LuttyCore/TextOverlay.swift:59",
+      "cli": [
+        "text add",
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TextOverlay.end",
+      "where": "Sources/LuttyCore/TextOverlay.swift:60",
+      "cli": [
+        "text add",
+        "text set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TimelineEdits.Section.start",
+      "where": "Sources/LuttyCore/TimelineEdits.swift:119",
+      "cli": [
+        "timeline split",
+        "shots split"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TimelineEdits.Section.disposition",
+      "where": "Sources/LuttyCore/TimelineEdits.swift:122",
+      "cli": [
+        "timeline delete",
+        "timeline reset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TimelineEdits.Section.rate",
+      "where": "Sources/LuttyCore/TimelineEdits.swift:123",
+      "cli": [
+        "timeline speed"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TimelineEdits.Section.hold",
+      "where": "Sources/LuttyCore/TimelineEdits.swift:124",
+      "cli": [
+        "timeline freeze",
+        "timeline delete"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "TimelineEdits.rippleDelete",
+      "where": "Sources/LuttyCore/TimelineEdits.swift:107",
+      "cli": [
+        "timeline delete"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "ShotGrades.overrides",
+      "where": "Sources/LuttyCore/ShotGrading.swift:195",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "No registered CLI command reads or writes ShotGrades.overrides (ShotGradingCommands.swift is dormant).",
+      "decision": "add",
+      "reason": "Proposal: wire dormant shots grade list/show/set/reset into Contract.swift, LuttyCLI.swift, and WorkspaceOperation.swift."
+    },
+    {
+      "kind": "editField",
+      "id": "Moment.sourceTime",
+      "where": "Sources/LuttyCore/Moments/Moment.swift:19",
+      "cli": [
+        "media moments list",
+        "media moments add"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Moment.sourceRange",
+      "where": "Sources/LuttyCore/Moments/Moment.swift:20",
+      "cli": [
+        "media moments add",
+        "media moments set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Moment.state",
+      "where": "Sources/LuttyCore/Moments/Moment.swift:25",
+      "cli": [
+        "media moments list",
+        "media moments set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Moment.label",
+      "where": "Sources/LuttyCore/Moments/Moment.swift:26",
+      "cli": [
+        "media moments add"
+      ],
+      "status": "partial",
+      "history": "recorded",
+      "missing": "media moments add accepts --label, but media moments set does not accept --label to rename an existing moment.",
+      "decision": "extend",
+      "reason": "Proposal: add --label TEXT to media moments set ID."
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.muted",
+      "where": "Sources/LuttyCore/AudioEdits.swift:78",
+      "cli": [
+        "audio show",
+        "audio set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.removed",
+      "where": "Sources/LuttyCore/AudioEdits.swift:79",
+      "cli": [
+        "audio show",
+        "audio set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.leftMuted",
+      "where": "Sources/LuttyCore/AudioEdits.swift:80",
+      "cli": [
+        "audio show",
+        "audio set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.rightMuted",
+      "where": "Sources/LuttyCore/AudioEdits.swift:81",
+      "cli": [
+        "audio show",
+        "audio set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.normalizeLoudness",
+      "where": "Sources/LuttyCore/AudioEdits.swift:82",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.gainDB",
+      "where": "Sources/LuttyCore/AudioEdits.swift:83",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.bassDB",
+      "where": "Sources/LuttyCore/AudioEdits.swift:84",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio preset",
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.midDB",
+      "where": "Sources/LuttyCore/AudioEdits.swift:85",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio preset",
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.trebleDB",
+      "where": "Sources/LuttyCore/AudioEdits.swift:86",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio preset",
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.noiseReduction",
+      "where": "Sources/LuttyCore/AudioEdits.swift:87",
+      "cli": [
+        "audio show",
+        "audio set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.voiceMode",
+      "where": "Sources/LuttyCore/AudioEdits.swift:88",
+      "cli": [
+        "audio show",
+        "audio set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.lowMidDB",
+      "where": "Sources/LuttyCore/AudioEdits.swift:89",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio preset",
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.highMidDB",
+      "where": "Sources/LuttyCore/AudioEdits.swift:90",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio preset",
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.leftEQ",
+      "where": "Sources/LuttyCore/AudioEdits.swift:91",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio preset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.rightEQ",
+      "where": "Sources/LuttyCore/AudioEdits.swift:92",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio preset"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.highPassHz",
+      "where": "Sources/LuttyCore/AudioEdits.swift:94",
+      "cli": [
+        "audio show",
+        "audio set",
+        "audio match"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "AudioEdits.loudnessTarget",
+      "where": "Sources/LuttyCore/AudioEdits.swift:97",
+      "cli": [
+        "audio show",
+        "audio set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "project",
+      "id": "unify",
+      "where": "Sources/LuttyCore/Unify/UnifyCommit.swift:8",
+      "cli": [
+        "unify styles",
+        "unify plan",
+        "unify frame",
+        "unify run",
+        "unify recipe",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "project",
+      "id": "unify.drafts",
+      "where": "Sources/LuttyCore/UnifyDraftStore.swift:16",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Per-instance preview draft movie store for the Unify tab.",
+      "decision": "exempt",
+      "reason": "Proposal: transient app preview draft cache; CLI renders directly with unify frame/run (and --options '{\"draft\":true}')."
+    },
+    {
+      "kind": "project",
+      "id": "record",
+      "where": "Sources/LuttyCore/Record/RecordSession.swift:701",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Plan 82 stage 1 core (RecordSession, RecordLiveCaptureCoordinator, device/writer adapters) landed in LuttyCore, but no CLI record commands (e.g. record devices/inspect/run) exist yet.",
+      "decision": "add",
+      "reason": "Proposal: add offline record inspect/devices commands when Plan 82 CLI slice lands; live capture permissions remain caller-owned per Plan 82/95."
+    },
+    {
+      "kind": "project",
+      "id": "composite",
+      "where": "Plans/80-composite-NEXT.md:1",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Composite project model (Plans 80 and 81) has not landed in Sources/ yet.",
+      "decision": "add",
+      "reason": "Proposal: add composite CLI commands alongside Plan 80/81 when Composite lands; parity test will enforce coverage."
+    },
+    {
+      "kind": "project",
+      "id": "stream",
+      "where": "Plans/83-stream-NEXT.md:1",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Stream virtual-display output (Plan 83) has not landed in Sources/ yet.",
+      "decision": "exempt",
+      "reason": "Proposal: going on air is a live GUI/virtual-display action reached via ui action per Plan 95 Exemptions expected."
+    },
+    {
+      "kind": "project",
+      "id": "backgroundJobs",
+      "where": "Sources/LuttyApp/BackgroundJobs.swift:49",
+      "cli": [
+        "export queue",
+        "export wait",
+        "export cancel",
+        "export retry",
+        "generate jobs",
+        "generate status",
+        "generate wait"
+      ],
+      "status": "partial",
+      "history": "n/a",
+      "missing": "CLI has separate export queue/cancel and generate jobs commands, but no unified jobs list [--kind KIND] or jobs cancel ID across job kinds.",
+      "decision": "add",
+      "reason": "Proposal: add jobs list [--kind KIND] and jobs cancel ID per plan 95."
+    },
+    {
+      "kind": "project",
+      "id": "photosLibrary",
+      "where": "Sources/LuttyApp/PhotosWorkspace.swift:21",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Import from Apple Photos and Save to Apple Photos.",
+      "decision": "exempt",
+      "reason": "Proposal: Apple Photos import/save relies on the macOS PhotosPicker and app-bound Photos permission per Plan 95 Exemptions expected."
+    }
+  ],
+  "commands": [
+    {
+      "id": "workspace init",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "workspace status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "workspace defaults",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "workspace recent",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "workspace relink",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media open",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media drop",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media filter",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media mark",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media select",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media move",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media info",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media versions",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media places",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media moments list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media moments add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media moments set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media moments remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media poster",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look import",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look inspect",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look select",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look preview",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look compare",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look thumbnails",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "look apply",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "grade show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "grade input",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "grade auto",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "grade analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "auto bias list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "auto bias set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "auto bias remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "auto bias save-from",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "auto bias update",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style auto",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style methods",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style layers list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style layers add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style layers set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style layers move",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style layers remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "edit recipe",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "edit copy-from",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "edit enhance",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "edit reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "history list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "history undo",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "history redo",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "recipe save",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation inspect",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation validate",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation preview",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation apply",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation run",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "text presets",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "text list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "text add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "text set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "text remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "shortcuts list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "shortcuts validate",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "shortcuts export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "palette search",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "models list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "models verify",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "analysis status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "analysis clear",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "shots detect",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "shots split",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate models",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate plan",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate cleanup",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate submit",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate jobs",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate wait",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate download",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate budget",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "generate key-status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline split",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline speed",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline freeze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline delete",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio presets",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio preset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio waveform",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio profile",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "audio match",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch add",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture retouch clear",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture crop",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture nudge",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture rotate",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture flip",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture auto-frame",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture straighten",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture perspective",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture stretch",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture distortion",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture lens",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture swap-orientation",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture variant",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "picture geometry",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view page",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view fullscreen",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view gallery",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view selector",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view lanes",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view inspector",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view preview",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view overlay",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view layout-reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view layout",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view zoom",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view pan",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "view render",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transport status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transport seek",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transport scrub",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transport step",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transport speed",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transport play",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "transport pause",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "tutorial list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "tutorial show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "tutorial verify",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "unify styles",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "unify plan",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "unify frame",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "unify run",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "unify recipe",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export formats",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export presets",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export preset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export plan",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export run",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export batch",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export frame",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export preview",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export queue",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export wait",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export cancel",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export retry",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "cache stats",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "cache clear",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "cache benchmark",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "debug info",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "ui screenshot",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "ui action",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    }
+  ]
+}
