@@ -274,7 +274,7 @@ extension Workspace {
         return settings.look != nil || settings.shotMatch != nil ||
             settings.styleLayers.contains(where: { $0.enabled && $0.hasActiveContent }) ||
             settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
-            !settings.cropVariants.isEmpty || !settings.geometry.isIdentity ||
+            !settings.cropVariants.isEmpty || !settings.geometry.isIdentity || settings.stabilisation.enabled ||
             settings.picture != PictureAdjustments() || !settings.shotGrades.isEmpty ||
             !settings.retouch.isEmpty ||
             !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
@@ -576,7 +576,10 @@ extension Workspace {
         styleFileObservation = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { _ = self?.reloadChangedStyleFiles() }
+            MainActor.assumeIsolated {
+                _ = self?.reloadChangedStyleFiles()
+                self?.checkStabilisationSourceStaleness()
+            }
         }
     }
 
@@ -724,6 +727,7 @@ extension Workspace {
         loadedAutoKey = nil
         if let selection { decisions[selection] = gradeWithoutSmartMattes() }
         smartMaskSelectionChanged()
+        stabilisationSelectionChanged()
         loadTask?.cancel()
         loadTask = nil
         resetAudioPreview()

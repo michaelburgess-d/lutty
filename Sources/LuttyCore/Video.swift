@@ -221,7 +221,7 @@ public extension GradeEngine {
                   CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
                   let buffer else { throw LuttyError.message("Could not allocate an export frame.") }
             let image = geometry.present(pixels, using: self, input: grade.input)
-            let result = render(image, with: grade, at: time.seconds)
+            let result = render(image, with: grade, at: time.seconds, sourceTime: pts)
             // Same Lanczos minification and 8-bit dither as the production video path.
             let scaled = ProductionExport.resample(result, to: CGSize(width: width, height: height))
             let quantized = ExportDither.apply8Bit(scaled, in: Self.rec709, seed: frameIndex)

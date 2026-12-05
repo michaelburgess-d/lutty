@@ -116,10 +116,12 @@ enum LuttySectionRegistry {
 
     private static let picture: [LuttySectionEntry] = [
         .section("picture.crop", .page(.picture)),
+        .section("picture.stabilisation", .page(.picture)),
         // Opening enters Retouch (`Workspace.beginRetouch`), which can settle a crop draft; closing leaves it.
         .section("picture.retouch", .page(.picture), .tool),
         .section("picture.geometry", .page(.picture)),
         .section("picture.viewer", .page(.picture)),
+        .group("picture.stabilisation.advanced", .page(.picture)),
         .group("picture.perspective", .page(.picture)),
     ]
 

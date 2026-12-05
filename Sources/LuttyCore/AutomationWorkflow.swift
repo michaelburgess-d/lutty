@@ -20,7 +20,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 11 adds smart masks on style layers and Shot Match steps (clip-level and per-shot).
     /// Version 12 adds adjustment brush layers, tonal-range RGB controls, and Composite steps.
     /// Version 13 adds automatic Moments actions (`findMoments` and `keepOnlyMoments`).
-    public static let currentVersion = 13
+    /// Version 14 adds video stabilisation settings.
+    public static let currentVersion = 14
 
     public enum MomentsAction: Codable, Equatable, Sendable {
         case findMoments(force: Bool = false)
@@ -72,6 +73,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: \.changesStabilisation) { return 14 }
         if steps.contains(where: { $0.momentsAction != nil }) { return 13 }
         if !composite.isEmpty || steps.contains(where: { $0.usesAdjustmentLayers || $0.usesTonalRGB }) { return 12 }
         if steps.contains(where: { $0.usesSmartMasks || $0.changesShotMatch }) { return 11 }
@@ -103,6 +105,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledTonalRGB: Bool
     private let mislabelledCompositeSteps: Bool
     private let mislabelledMomentsActionSteps: Bool
+    private let mislabelledStabilisation: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -132,6 +135,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledTonalRGB = false
         self.mislabelledCompositeSteps = false
         self.mislabelledMomentsActionSteps = false
+        self.mislabelledStabilisation = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -168,6 +172,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledTonalRGB = false
             mislabelledCompositeSteps = false
             mislabelledMomentsActionSteps = false
+            mislabelledStabilisation = false
             return
         }
         if declaredVersion >= 6 {
@@ -205,6 +210,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledTonalRGB = declaredVersion < 12 && steps.contains(where: \.usesTonalRGB)
         mislabelledCompositeSteps = declaredVersion < 12 && !composite.isEmpty
         mislabelledMomentsActionSteps = declaredVersion < 13 && steps.contains(where: { $0.momentsAction != nil })
+        mislabelledStabilisation = declaredVersion < 14 && steps.contains(where: \.changesStabilisation)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -303,6 +309,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledMomentsActionSteps else {
             throw LuttyError.message("Automatic Moments steps need a version 13 workflow.")
+        }
+        guard !mislabelledStabilisation else {
+            throw LuttyError.message("Video stabilisation steps need a version 14 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -686,6 +695,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let picture: [String: Double]?
     private let retouch: RetouchChange?
     private let crop: CropChange?
+    private let stabilisation: StabilisationSettings?
     private let auto: AutoMode?
     private let autoBias: AutoBiasChange?
     private let input: String?
@@ -713,7 +723,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate let lutDependencies: [String: [String: String]]?
 
     fileprivate enum CodingKeys: String, CodingKey {
-        case id, title, picture, crop, auto, autoBias, input, rendering, technical, look, strength
+        case id, title, picture, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
         case styles, text, timeline, shotGrades, shotMatch, audio, moments, momentsAction, styleAuto, enhance, retouch, dependencyNames, lutDependencies
     }
 
@@ -737,6 +747,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         picture = try fields.decodeIfPresent([String: Double].self, forKey: .picture)
         retouch = fields.contains(.retouch) ? try fields.decode(RetouchChange.self, forKey: .retouch) : nil
         crop = try fields.decodeIfPresent(CropChange.self, forKey: .crop)
+        stabilisation = try fields.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
         auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
         autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
         input = try fields.decodeIfPresent(String.self, forKey: .input)
@@ -781,6 +792,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public var usesClickSmartMasks: Bool {
         styles?.upserts.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .click }) == true
     }
+    fileprivate var changesStabilisation: Bool { stabilisation != nil }
     fileprivate var changesShotMatch: Bool { shotMatch != nil || shotGrades?.changesShotMatch == true }
     fileprivate var shotGradesForReplay: ShotGrades.AutomationChange? { shotGrades }
 
@@ -894,7 +906,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     public var requiresVideo: Bool {
-        timeline != nil || shotGrades != nil || audio != nil || moments != nil ||
+        timeline != nil || shotGrades != nil || audio != nil || stabilisation != nil || moments != nil ||
             input.flatMap(InputProfile.init(rawValue:))?.requiresVideo == true ||
             text?.upserts.contains { $0.start != nil || $0.end != nil } == true
     }
@@ -1000,6 +1012,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                              geometry: reframed ? after.geometry.normalized : nil, autoFrameMode: nil)
         }
         auto = before.autoMode == after.autoMode ? nil : after.autoMode
+        stabilisation = before.stabilisation == after.stabilisation ? nil : after.stabilisation
         autoBias = before.autoBias == after.autoBias ? nil : AutoBiasChange(value: after.autoBias)
         input = before.input == after.input ? nil : after.input.rawValue
         rendering = before.rendering == after.rendering ? nil : after.rendering
@@ -1075,7 +1088,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     fileprivate var hasGradeOperations: Bool {
-        picture != nil || crop != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
+        picture != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
             timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || styleAuto != nil || enhance != nil || changesRetouch
     }
@@ -1148,6 +1161,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 throw LuttyError.message("The workflow contains invalid audio adjustments.")
             }
         }
+        if let stabilisation, !stabilisation.isValid {
+            throw LuttyError.message("The workflow contains invalid stabilisation settings.")
+        }
         try retouch?.validate()
         try timeline?.validate()
         try shotGrades?.validate()
@@ -1208,6 +1224,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 if let geometry = crop.geometry { grade.geometry = geometry }
             }
             if let variants = crop.variants { grade.cropVariants = variants }
+            grade.stabilisationSolution = nil
+        }
+        if let stabilisation {
+            grade.stabilisation = stabilisation
+            grade.stabilisationSolution = nil
         }
         if let picture {
             for field in Self.pictureFields {
@@ -1230,6 +1251,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             } else {
                 TimelineEdits.syncShotGrades(&grade.shotGrades, from: previousTimeline, to: grade.timeline)
             }
+            grade.stabilisationSolution = nil
         }
         if let shotGrades {
             try shotGrades.apply(to: &grade.shotGrades, timeline: grade.timeline, sourceDuration: sourceDuration)

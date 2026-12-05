@@ -116,6 +116,7 @@ extension Workspace {
         )
         let stack = FrameTransformStack(
             sourceExtent: sourceExtent,
+            stabilisation: currentStabilisationWarp(for: sourceExtent, bypassForCropOrCompare: true),
             pictureTransform: currentFraming,
             cropBounds: cropBounds,
             viewportFit: fit

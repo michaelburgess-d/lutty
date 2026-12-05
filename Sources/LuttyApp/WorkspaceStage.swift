@@ -69,6 +69,9 @@ struct WorkspaceStage: View {
                     StyleBrushCanvas(pictureFrame: workspace.fittedCanvasFrame(in: proxy.size,
                                                                                displayScale: displayScale),
                                      framing: workspace.currentFraming,
+                                     transformStack: { workspace.currentBrushTransformStack },
+                                     stabilisationSession: workspace.stabilisationSession,
+                                     redrawPublisher: workspace.viewerRedraw.eraseToAnyPublisher(),
                                      brush: workspace.styleBrush, mask: mask, onStroke: workspace.addStroke)
                 }
             }

@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CoreMedia
 import CoreVideo
 import Darwin
 import Foundation
@@ -15,6 +16,7 @@ struct Render {
     struct Frame {
         let image: CIImage
         let time: Double?
+        var sourceTime: CMTime? = nil
         var isGap = false
         /// Owning timeline `Section.id` for per-shot Picture overrides, or nil for stills/gaps/unowned frames.
         var pictureOwner: UUID?
@@ -29,21 +31,24 @@ struct Render {
         }
         guard MediaFiles.isMedia(source) else { throw CLIError.failed("E_MEDIA", "Unsupported source file.") }
         if GradeEngine.isVideo(source) {
-            if grade.timeline.changesPlayback || !grade.shotGrades.isEmpty {
-                let frame = try await engine.editedVideoFrameWithOwner(from: source, at: time ?? 0, with: grade)
-                return Frame(image: frame.image, time: frame.time, isGap: frame.isGap, pictureOwner: frame.pictureOwner)
+            if grade.timeline.changesPlayback || !grade.shotGrades.isEmpty || grade.stabilisation.enabled {
+                let frame = try await engine.editedVideoFrameWithSourceTime(from: source, at: time ?? 0, with: grade)
+                return Frame(image: frame.image, time: frame.time, sourceTime: frame.sourceTime,
+                             isGap: frame.isGap, pictureOwner: frame.pictureOwner)
             }
             if let time {
                 if scrub {
                     let result = try await VideoScrubber(source: source, input: grade.input).frame(at: time, precision: .exact)
-                    return Frame(image: result.image, time: result.time)
+                    return Frame(image: result.image, time: result.time,
+                                 sourceTime: CMTime(seconds: result.time, preferredTimescale: TimelineEdits.timeScale))
                 }
                 let timeline = try await VideoFrameTimeline.load(from: source)
-                let result = try await timeline.frame(at: time, input: grade.input)
-                return Frame(image: result.image, time: result.time)
+                let result = try await timeline.frameWithTimestamp(at: time, input: grade.input)
+                return Frame(image: result.image, time: result.time.seconds, sourceTime: result.time)
             }
             let first = try await engine.videoFrame(from: source, at: 0, input: grade.input)
-            return Frame(image: first.image, time: first.time)
+            return Frame(image: first.image, time: first.time,
+                         sourceTime: CMTime(seconds: first.time, preferredTimescale: TimelineEdits.timeScale))
         }
         if time != nil { throw CLIError.usage("A frame time requires a video.") }
         let input = grade.input.supported(for: source)
@@ -60,12 +65,15 @@ struct Render {
             result.cropRectangle = grade.cropRectangle
             result.customCropRatio = grade.customCropRatio
             result.geometry = grade.geometry
+            result.stabilisation.enabled = false
+            result.stabilisationSolution = nil
             result.textOverlays = grade.textOverlays
             result.textTokenContext = grade.textTokenContext
         }
         return engine.render(frame.image, with: result, at: frame.time,
                              includeText: includeText,
-                             pictureOwner: frame.isGap ? nil : frame.pictureOwner)
+                             pictureOwner: frame.isGap ? nil : frame.pictureOwner,
+                             sourceTime: frame.isGap ? .invalid : frame.sourceTime)
     }
 
     @discardableResult

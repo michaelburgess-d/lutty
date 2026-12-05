@@ -159,6 +159,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case toggleSafeZoneGuide
     /// Smart Masks (plan 10): toggle preview mask overlay and invert the selected layer's mask.
     case toggleMaskOverlay, invertMask
+    /// Video stabilisation (plan 41): toggle on-device stabilisation on the current video.
+    case toggleStabilisation
 
     public var id: Self { self }
 
@@ -198,7 +200,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
              .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture,
-             .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush:
+             .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .toggleStabilisation:
             .picture
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .matchToReference,
              .toggleMatchReference, .toggleMaskOverlay, .invertMask:
@@ -359,6 +361,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleSafeZoneGuide: "Cycle Safe-Zone Guide"
         case .toggleMaskOverlay: "Toggle Mask Overlay"
         case .invertMask: "Invert Mask"
+        case .toggleStabilisation: "Toggle Video Stabilisation"
         }
     }
 
@@ -376,7 +379,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
-             .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments:
+             .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments, .toggleStabilisation:
             .video
         case .deleteSection: .timelineSelection
         case .keepMoment, .dismissMoment: .momentSelection

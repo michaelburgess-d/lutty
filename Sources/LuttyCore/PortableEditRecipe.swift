@@ -27,8 +27,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     /// Version 2 adds the creative slot and preset LUT dependencies. Version 3 adds text and the copy-and-paste
     /// behavior for Crop and Auto. Version 4 adds a saved Personal Auto offset. Version 5 adds smart masks on
     /// style layers and Shot Match. Version 6 adds adjustment brush layers and tonal-range RGB controls.
+    /// Version 7 adds optional video stabilisation settings under Picture.
     /// New recipes use the oldest format that can represent their edits.
-    public static let currentVersion = 6
+    public static let currentVersion = 7
     package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto, .match]
 
     public let id: UUID
@@ -37,6 +38,8 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
 
     private var styleLayers: [StyleLayerDecision]?
     private var picture: PictureAdjustments?
+    /// Video stabilisation settings (version 7, Picture group). Raw motion tracks are never persisted.
+    private var stabilisation: StabilisationSettings?
     private var crop: Crop?
     private var auto: AutoMode?
     private var autoBias: AutoBiasChange?
@@ -57,7 +60,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var lutDependencies: [String: [String: String]]?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, version, styleLayers, picture, crop, auto, autoBias, audio, text, shotMatch
+        case id, name, version, styleLayers, picture, stabilisation, crop, auto, autoBias, audio, text, shotMatch
         case copiedEdits, references, look, lutDependencies
     }
 
@@ -68,6 +71,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         version = try fields.decode(Int.self, forKey: .version)
         styleLayers = try fields.decodeIfPresent([StyleLayerDecision].self, forKey: .styleLayers)
         picture = try fields.decodeIfPresent(PictureAdjustments.self, forKey: .picture)
+        stabilisation = try fields.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
         crop = try fields.decodeIfPresent(Crop.self, forKey: .crop)
         auto = try fields.decodeIfPresent(AutoMode.self, forKey: .auto)
         autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
@@ -85,7 +89,19 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
         // A newer envelope without its newer features can still be written in an older format.
-        if version == 6 && !usesAdjustmentLayers && !usesTonalRGB {
+        if version == 7 && stabilisation == nil {
+            if usesAdjustmentLayers || usesTonalRGB {
+                version = 6
+            } else if usesSmartMasks || shotMatch != nil {
+                version = 5
+            } else if autoBias != nil {
+                version = 4
+            } else if text != nil || copiedEdits != nil {
+                version = 3
+            } else {
+                version = look == nil && lutDependencies == nil ? 1 : 2
+            }
+        } else if version == 6 && !usesAdjustmentLayers && !usesTonalRGB {
             if usesSmartMasks || shotMatch != nil {
                 version = 5
             } else if autoBias != nil {
@@ -156,7 +172,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     public var groups: Set<RecipeGroup> {
         var groups: Set<RecipeGroup> = []
         if styleLayers != nil || look != nil { groups.insert(.styles) }
-        if picture != nil { groups.insert(.picture) }
+        if picture != nil || stabilisation != nil { groups.insert(.picture) }
         if crop != nil { groups.insert(.crop) }
         if auto != nil { groups.insert(.auto) }
         if audio != nil { groups.insert(.audio) }
@@ -194,6 +210,13 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             }
             picture = grade.picture
             if !grade.picture.rgb.isIdentity { version = max(version, 6) }
+            if !grade.stabilisation.isDefault {
+                guard grade.stabilisation.isValid else {
+                    throw LuttyError.message("The recipe's stabilisation settings are out of range.")
+                }
+                stabilisation = grade.stabilisation
+                version = max(version, 7)
+            }
         }
         if groups.contains(.crop) {
             crop = Crop(aspect: grade.crop.rawValue,
@@ -318,6 +341,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         guard version >= 6 || !usesTonalRGB else {
             throw LuttyError.message("Tonal RGB adjustments need a version 6 recipe.")
         }
+        guard version >= 7 || stabilisation == nil else {
+            throw LuttyError.message("Video stabilisation settings need a version 7 recipe.")
+        }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
         var layers: [StyleLayerDecision]?
@@ -402,6 +428,12 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 throw LuttyError.message("The recipe's picture adjustments are out of range.")
             }
         }
+        let resolvedStabilisation = groups.contains(.picture) ? stabilisation : nil
+        if let resolvedStabilisation {
+            guard resolvedStabilisation.isValid else {
+                throw LuttyError.message("The recipe's stabilisation settings are out of range.")
+            }
+        }
         let sound = groups.contains(.audio) ? audio : nil
         guard sound?.isValid ?? true else { throw LuttyError.message("The recipe's audio adjustments are out of range.") }
         let overlays = groups.contains(.text) ? text : nil
@@ -409,6 +441,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         let resolvedMatch = groups.contains(.match) ? shotMatch : nil
         return Prepared(layers: layers, creative: creative, styles: resolvedStyles,
                         picture: groups.contains(.picture) ? picture : nil,
+                        stabilisation: resolvedStabilisation,
                         framing: framing, auto: groups.contains(.auto) ? auto : nil,
                         autoBias: groups.contains(.auto) ? autoBias : nil, audio: sound,
                         text: overlays, shotMatch: resolvedMatch, resetsAutoAdjustment: copiedEdits == true)
@@ -438,6 +471,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         fileprivate let creative: Creative?
         fileprivate let styles: [String: Cube]
         fileprivate let picture: PictureAdjustments?
+        fileprivate let stabilisation: StabilisationSettings?
         fileprivate let framing: Framing?
         fileprivate let auto: AutoMode?
         fileprivate let autoBias: AutoBiasChange?
@@ -452,7 +486,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         package func applicableGroups(isVideo: Bool) -> Set<RecipeGroup> {
             var groups: Set<RecipeGroup> = []
             if layers != nil { groups.insert(.styles) }
-            if picture != nil { groups.insert(.picture) }
+            if picture != nil || (stabilisation != nil && isVideo) { groups.insert(.picture) }
             if framing != nil { groups.insert(.crop) }
             if auto != nil { groups.insert(.auto) }
             if audio != nil && isVideo { groups.insert(.audio) }
@@ -476,6 +510,10 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 grade.layerStyles.merge(styles) { _, resolved in resolved }
             }
             if let picture { grade.picture = picture }
+            if let stabilisation, isVideo {
+                grade.stabilisation = stabilisation
+                grade.stabilisationSolution = nil
+            }
             if let audio, isVideo { grade.audio = audio }
             if let text { grade.textOverlays = text }
             if let shotMatch { grade.shotMatch = shotMatch }
@@ -493,6 +531,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                         grade.cropVariants = framing.variants
                     }
                 }
+                grade.stabilisationSolution = nil
             }
             if let auto, resetsAutoAdjustment || auto != grade.autoMode {
                 grade.autoMode = auto

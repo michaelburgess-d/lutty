@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import Darwin
 import Foundation
 import ImageIO
@@ -36,13 +37,15 @@ extension ProductionExport {
     package static func renderQuantizedStill(_ image: CIImage, plan: Plan, grade: Grade,
                                              engine: GradeEngine, time: Double? = nil,
                                              pictureUnavailable: Bool = false,
-                                             pictureOwner: UUID? = nil) throws -> CGImage {
+                                             pictureOwner: UUID? = nil,
+                                             sourceTime: CMTime? = nil) throws -> CGImage {
         guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
             throw LuttyError.message("This still format is unavailable.")
         }
         let rendered = render(image, plan: plan, grade: grade, engine: engine,
                               opaque: !plan.preservesAlpha, time: time,
-                              pictureUnavailable: pictureUnavailable, pictureOwner: pictureOwner)
+                              pictureUnavailable: pictureUnavailable, pictureOwner: pictureOwner,
+                              sourceTime: sourceTime)
         let space = plan.stillColorSpace
         // Viewing transform, then gamut mapping into the output space, then dither for 8-bit output.
         let mapped = StillGamutMapping.apply(plan.viewingTransform.apply(to: rendered), to: space)
@@ -115,13 +118,13 @@ extension ProductionExport {
     static func writeStill(_ image: CIImage, from source: URL, to destination: URL, plan: Plan,
                            grade: Grade, engine: GradeEngine, includeLocation: Bool,
                            time: Double? = nil, pictureUnavailable: Bool = false,
-                           pictureOwner: UUID? = nil) throws {
+                           pictureOwner: UUID? = nil, sourceTime: CMTime? = nil) throws {
         guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
             throw LuttyError.message("This still format is unavailable.")
         }
         let picture = try renderQuantizedStill(image, plan: plan, grade: grade, engine: engine,
                                                time: time, pictureUnavailable: pictureUnavailable,
-                                               pictureOwner: pictureOwner)
+                                               pictureOwner: pictureOwner, sourceTime: sourceTime)
         try encodeStillImage(picture, from: source, to: destination, width: plan.width, height: plan.height,
                              format: format, colorSpace: plan.stillColorSpace, jpegQuality: plan.jpegQuality,
                              grade: grade, includeLocation: includeLocation)

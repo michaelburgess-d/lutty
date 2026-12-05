@@ -34,6 +34,7 @@ struct LibrarySnapshot: Codable, Sendable {
         var moments: ClipMoments? = nil
         var audio: AudioEdits? = nil
         var rendering: String? = nil
+        var stabilisation: StabilisationSettings? = nil
     }
 
     struct MomentRecord: Codable, Sendable {

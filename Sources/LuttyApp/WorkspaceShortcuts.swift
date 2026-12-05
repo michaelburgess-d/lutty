@@ -400,6 +400,8 @@ extension Workspace {
             toggleSmartMaskOverlay()
         case .invertMask:
             toggleSmartMaskInvert()
+        case .toggleStabilisation:
+            toggleStabilisation()
         }
     }
 
@@ -537,7 +539,10 @@ extension Workspace {
             delta: CGSize(width: x / canvas.width, height: y / canvas.height),
             minimum: CGSize(width: 1 / canvas.width, height: 1 / canvas.height))
         let moved = framing.constrain(from: start, to: proposed)
-        if moved != start { cropRegion.rect = moved }
+        if moved != start {
+            cropRegion.rect = moved
+            updateStabilisationCropPreview()
+        }
         cropRegion.noteEdit(blocked: moved == start, holding: false)
     }
 

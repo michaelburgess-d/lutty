@@ -1,9 +1,13 @@
+import Combine
 import LuttyCore
 import SwiftUI
 
 struct StyleBrushCanvas: View {
     let pictureFrame: CGRect
     let framing: PictureFraming?
+    let transformStack: () -> FrameTransformStack?
+    @ObservedObject private var stabilisationSession: StabilisationSession
+    let redrawPublisher: AnyPublisher<Void, Never>
     let brush: StyleBrushSettings
     let mask: StyleMaskMode
     /// Every run of one drag, delivered together on mouse-up so the gesture is one edit.
@@ -11,18 +15,28 @@ struct StyleBrushCanvas: View {
 
     @StateObject private var interaction = Interaction()
 
-    init(pictureFrame: CGRect, framing: PictureFraming? = nil, brush: StyleBrushSettings, mask: StyleMaskMode,
+    init(pictureFrame: CGRect, framing: PictureFraming? = nil,
+         transformStack: @escaping () -> FrameTransformStack? = { nil },
+         stabilisationSession: StabilisationSession,
+         redrawPublisher: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher(),
+         brush: StyleBrushSettings, mask: StyleMaskMode,
          onStroke: @escaping ([StyleBrushStroke]) -> Void) {
         self.pictureFrame = pictureFrame
         self.framing = framing
+        self.transformStack = transformStack
+        _stabilisationSession = ObservedObject(wrappedValue: stabilisationSession)
+        self.redrawPublisher = redrawPublisher
         self.brush = brush
         self.mask = mask
         self.onStroke = onStroke
     }
 
     var body: some View {
+        let _ = stabilisationSession.solutionRevision
+        let _ = interaction.redrawTick
         if brush.enabled, pictureFrame.width > 0, pictureFrame.height > 0 {
             Canvas { canvas, size in
+                let liveStack = transformStack()
                 let settings = interaction.activeBrush ?? brush
                 let color: Color = removesStyle(settings) ? .orange : .cyan
                 let points = interaction.points.map {
@@ -33,29 +47,42 @@ struct StyleBrushCanvas: View {
                     // and size, which perspective and stretch vary along the stroke.
                     var trail = canvas
                     trail.opacity = 0.28
-                    if let outline = pictureOutline(in: size) { trail.clip(to: outline) }
+                    if let stage2 = framingOutline(in: size) {
+                        trail.clip(to: stage2)
+                    }
+                    if let stage1 = stabilisedSourceOutline(in: size, stack: liveStack) {
+                        trail.clip(to: stage1)
+                    }
                     trail.drawLayer { layer in
-                        for dab in trailFootprints(points, settings: settings, in: size) {
+                        for dab in trailFootprints(points, settings: settings, in: size, stack: liveStack) {
                             layer.fill(dab, with: .color(color))
                         }
                     }
                 }
                 if let cursor = interaction.cursor {
                     if settings.feather > 0 {
-                        let outer = footprint(at: cursor, scale: 1 + settings.feather, settings: settings, in: size).path
+                        let outer = footprint(at: cursor, scale: 1 + settings.feather, settings: settings,
+                                              in: size, stack: liveStack).path
                         canvas.stroke(outer, with: .color(color.opacity(0.8)),
                                       style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     }
-                    let border = footprint(at: cursor, scale: 1, settings: settings, in: size).path
+                    let border = footprint(at: cursor, scale: 1, settings: settings,
+                                           in: size, stack: liveStack).path
                     canvas.stroke(border, with: .color(.black.opacity(0.8)), lineWidth: 3)
                     canvas.stroke(border, with: .color(color), lineWidth: 1.5)
                 }
             }
             .contentShape(Rectangle())
+            .onReceive(redrawPublisher) { _ in
+                interaction.redrawTick &+= 1
+            }
             .onContinuousHover { phase in
                 switch phase {
-                case .active(let location): interaction.cursor = location
-                case .ended: interaction.cursor = nil
+                case .active(let location):
+                    interaction.cursor = location
+                    interaction.redrawTick &+= 1
+                case .ended:
+                    interaction.cursor = nil
                 }
             }
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
@@ -76,8 +103,13 @@ struct StyleBrushCanvas: View {
                     guard !canvasPoints.isEmpty else { return }
                     // Clamping a point over the empty canvas onto the source would paint along the picture's
                     // edge, so a drag is cut where it leaves the picture and dabs beside it are dropped.
+                    let liveStack = transformStack()
                     let strokes: [[StyleMaskPoint]]
-                    if let framing {
+                    if let stack = liveStack, !stack.stabilisation.isIdentity {
+                        strokes = Self.sourceStrokes(forCanvas: canvasPoints.map { CGPoint(x: $0.x, y: $0.y) },
+                                                     using: stack)
+                            .map { run in run.map { StyleMaskPoint(x: $0.x, y: $0.y) } }
+                    } else if let framing {
                         strokes = framing.sourceStrokes(forCanvas: canvasPoints.map { CGPoint(x: $0.x, y: $0.y) })
                             .map { run in run.map { StyleMaskPoint(x: $0.x, y: $0.y) } }
                     } else {
@@ -108,7 +140,35 @@ struct StyleBrushCanvas: View {
     /// Rotation, stretch, perspective and lens correction reshape that circle on the way to the screen, so the
     /// outline is the circle carried through the same geometry: what the cursor shows is what gets painted.
     private func footprint(at point: CGPoint, scale: Double, settings: StyleBrushSettings,
-                           in size: CGSize) -> (path: Path, radius: CGFloat) {
+                           in size: CGSize, stack: FrameTransformStack?) -> (path: Path, radius: CGFloat) {
+        if let stack, !stack.stabilisation.isIdentity,
+           stack.sourceExtent.width > 0, stack.sourceExtent.height > 0,
+           stack.cropBounds.width > 0, stack.cropBounds.height > 0,
+           size.width > 0, size.height > 0 {
+            let source = stack.sourceExtent, crop = stack.cropBounds
+            let canvasPt = CGPoint(x: crop.minX + point.x / size.width * crop.width,
+                                   y: crop.minY + (1 - point.y / size.height) * crop.height)
+            let stabilised = stack.pictureTransform.sourcePoint(canvasPt)
+            let middle = stack.stabilisedToSource(stabilised)
+            let reach = min(0.5, settings.radius) * scale * min(source.width, source.height)
+            var outline: [CGPoint] = []
+            var total = 0.0
+            for step in 0..<48 {
+                let angle = Double(step) / 48 * 2 * .pi
+                let out = stack.sourceToOutput(CGPoint(x: middle.x + cos(angle) * reach,
+                                                       y: middle.y + sin(angle) * reach))
+                let onScreen = CGPoint(x: out.x / crop.width * size.width,
+                                       y: (1 - out.y / crop.height) * size.height)
+                guard onScreen.x.isFinite, onScreen.y.isFinite else { continue }
+                outline.append(onScreen)
+                total += hypot(onScreen.x - point.x, onScreen.y - point.y)
+            }
+            guard outline.count > 2 else { return (Path(), 0) }
+            var path = Path()
+            path.addLines(outline)
+            path.closeSubpath()
+            return (path, total / Double(outline.count))
+        }
         guard let framing, framing.source.width > 0, framing.source.height > 0, framing.canvas.width > 0,
               framing.canvas.height > 0, size.width > 0, size.height > 0 else {
             let radius = settings.radius * scale * min(size.width, size.height)
@@ -136,8 +196,38 @@ struct StyleBrushCanvas: View {
         return (path, total / Double(outline.count))
     }
 
-    /// The picture's outline on screen. Lens correction bends its sides, so each side is sampled along its length.
-    private func pictureOutline(in size: CGSize) -> Path? {
+    /// Stage 1 warped source outline on screen when stabilisation is active.
+    private func stabilisedSourceOutline(in size: CGSize, stack: FrameTransformStack?) -> Path? {
+        guard let stack, !stack.stabilisation.isIdentity,
+              stack.cropBounds.width > 0, stack.cropBounds.height > 0,
+              size.width > 0, size.height > 0 else { return nil }
+        let source = stack.sourceExtent, crop = stack.cropBounds
+        var outline: [CGPoint] = []
+        let sides: [(CGPoint, CGPoint)] = [
+            (CGPoint(x: source.minX, y: source.minY), CGPoint(x: source.maxX, y: source.minY)),
+            (CGPoint(x: source.maxX, y: source.minY), CGPoint(x: source.maxX, y: source.maxY)),
+            (CGPoint(x: source.maxX, y: source.maxY), CGPoint(x: source.minX, y: source.maxY)),
+            (CGPoint(x: source.minX, y: source.maxY), CGPoint(x: source.minX, y: source.minY)),
+        ]
+        for (start, end) in sides {
+            for step in 0..<16 {
+                let along = Double(step) / 16
+                let out = stack.sourceToOutput(CGPoint(x: start.x + (end.x - start.x) * along,
+                                                       y: start.y + (end.y - start.y) * along))
+                let onScreen = CGPoint(x: out.x / crop.width * size.width,
+                                       y: (1 - out.y / crop.height) * size.height)
+                guard onScreen.x.isFinite, onScreen.y.isFinite else { return nil }
+                outline.append(onScreen)
+            }
+        }
+        var path = Path()
+        path.addLines(outline)
+        path.closeSubpath()
+        return path
+    }
+
+    /// Stage 2 picture framing outline on screen (lens correction and geometry quad).
+    private func framingOutline(in size: CGSize) -> Path? {
         guard let framing, framing.canvas.width > 0, framing.canvas.height > 0, size.width > 0, size.height > 0 else { return nil }
         let source = framing.source, canvas = framing.canvas
         var outline: [CGPoint] = []
@@ -163,11 +253,52 @@ struct StyleBrushCanvas: View {
         return path
     }
 
+    /// Splits a normalized canvas drag into oriented clean-aperture source strokes through `FrameTransformStack`
+    /// (inverting Stage 2 geometry and Stage 1 stabilisation), cutting cleanly at the valid warped source boundary.
+    private static func sourceStrokes(forCanvas points: [CGPoint], using stack: FrameTransformStack) -> [[CGPoint]] {
+        var strokes: [[CGPoint]] = []
+        var current: [CGPoint] = []
+        var previous: (canvas: CGPoint, source: CGPoint?)?
+        func edge(from inside: CGPoint, toward outside: CGPoint) -> CGPoint? {
+            var low = 0.0, high = 1.0
+            for _ in 0..<20 {
+                let middle = (low + high) / 2
+                let pt = CGPoint(x: inside.x + (outside.x - inside.x) * middle,
+                                 y: inside.y + (outside.y - inside.y) * middle)
+                if stack.normalizedOutputToSource(pt) != nil { low = middle } else { high = middle }
+            }
+            return stack.normalizedOutputToSource(CGPoint(x: inside.x + (outside.x - inside.x) * low,
+                                                          y: inside.y + (outside.y - inside.y) * low))
+        }
+        for point in points {
+            let mapped = stack.normalizedOutputToSource(point)
+            switch (previous?.source, mapped) {
+            case (.some, .some(let here)):
+                current.append(here)
+            case (.some, .none):
+                if let previous, let crossing = edge(from: previous.canvas, toward: point) { current.append(crossing) }
+                if !current.isEmpty { strokes.append(current) }
+                current = []
+            case (.none, .some(let here)):
+                if let previous, let crossing = edge(from: point, toward: previous.canvas), crossing != here {
+                    current.append(crossing)
+                }
+                current.append(here)
+            case (.none, .none):
+                break
+            }
+            previous = (point, mapped)
+        }
+        if !current.isEmpty { strokes.append(current) }
+        return strokes
+    }
+
     /// Dab outlines along the live trail, close enough that they overlap into a solid stroke. Each dab is the
     /// footprint at its own position, so the trail widens and narrows the way the stored stroke will.
-    private func trailFootprints(_ points: [CGPoint], settings: StyleBrushSettings, in size: CGSize) -> [Path] {
+    private func trailFootprints(_ points: [CGPoint], settings: StyleBrushSettings,
+                                 in size: CGSize, stack: FrameTransformStack?) -> [Path] {
         guard let first = points.first else { return [] }
-        var last = footprint(at: first, scale: 1, settings: settings, in: size)
+        var last = footprint(at: first, scale: 1, settings: settings, in: size, stack: stack)
         var centre = first
         var dabs = [last.path]
         for (offset, point) in points.dropFirst().enumerated() {
@@ -179,7 +310,7 @@ struct StyleBrushCanvas: View {
             for step in 1...steps {
                 let along = Double(step) / Double(steps)
                 last = footprint(at: CGPoint(x: centre.x + (point.x - centre.x) * along, y: centre.y + (point.y - centre.y) * along),
-                                 scale: 1, settings: settings, in: size)
+                                 scale: 1, settings: settings, in: size, stack: stack)
                 dabs.append(last.path)
             }
             centre = point
@@ -203,6 +334,7 @@ struct StyleBrushCanvas: View {
     private final class Interaction: ObservableObject {
         @Published var points: [StyleMaskPoint] = []
         @Published var cursor: CGPoint?
+        @Published var redrawTick: UInt64 = 0
         var activeBrush: StyleBrushSettings?
 
         func clearStroke() {

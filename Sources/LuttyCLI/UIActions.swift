@@ -123,13 +123,15 @@ enum WorkspaceInteraction {
     case openMatchPicker
     /// The viewer's Shot Match reference comparison (`⌥V`): on when the current file has a Match Layer, or off.
     case toggleMatchReference
+    /// Video stabilisation update on the current clip (`ui action stabilize`).
+    case stabilize(StabilisationSettings)
     case history(History)
     case unify(UnifyEdit)
     case sequence([WorkspaceInteraction])
 
     var needsVideo: Bool {
         switch self {
-        case .scrub, .timelineCut, .timelineDelete, .detectShots, .acceptShotSplits: true
+        case .scrub, .timelineCut, .timelineDelete, .detectShots, .acceptShotSplits, .stabilize: true
         case .sequence(let steps): steps.contains(where: \.needsVideo)
         default: false
         }
@@ -186,6 +188,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let cropEdited: Bool
     /// The geometry an Auto Frame suggestion would apply, while it waits in the crop draft.
     let cropGeometry: PictureGeometry?
+    /// Current video stabilisation settings for the active item.
+    let stabilisation: StabilisationSettings?
     let playhead: Double
     let playing: Bool
     let shortcutAction: String?
@@ -273,6 +277,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let original = state.current.map(state.decision)
         let moments = source.map { edits.moments(for: $0, in: state).moments } ?? []
         let grade = source.flatMap(edits.editedGrade)
+        let stabilisation = grade?.stabilisation ?? original?.stabilisation
         let layers = grade?.styleLayers ?? original?.styleLayers ?? []
         let legacy = grade.map { $0.look != nil ? original?.look : nil } ?? original?.look
         let committedLook = layers.last(where: { $0.enabled && $0.styleKey != nil })?.styleKey ?? legacy
@@ -309,6 +314,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             lookCommitted: committedStyle, compare: nav.compare,
             crop: nav.cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: nav.cropDraft != nil,
             cropGeometry: nav.geometryDraft,
+            stabilisation: stabilisation,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             paletteDestination: paletteDestination?.entryID,
             styleLayers: layers, maskOverlay: maskOverlay, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
@@ -524,6 +530,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try await applyNavigation(.openMatchPicker)
         case .toggleMatchReference:
             try await applyNavigation(.toggleMatchReference(currentHasShotMatch: currentHasShotMatch))
+        case .stabilize(let settings):
+            try edits.stabilize(settings, in: state)
         case .history(let request):
             let scope = request.scope.flatMap(EditScope.init(rawValue:))
             try edits.apply(request.direction == "undo" ? .undo : .redo, scope: scope, through: request.through, in: state)
@@ -747,6 +755,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.view.page == "record" { state.view.recordSection = "composite" }
         case .recordStreamTab:
             if state.view.page == "record" { state.view.recordSection = "stream" }
+        case .toggleStabilisation:
+            try edits.toggleStabilisation(in: state)
         default: break
         }
     }
@@ -1257,6 +1267,12 @@ extension AdditionalCommands {
         case "open-cleanup": return .openCleanup
         case "open-match-picker": return .openMatchPicker
         case "toggle-match-reference": return .toggleMatchReference
+        case "stabilize":
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CLIError.usage("Stabilize needs a JSON object.")
+            }
+            let settings = try EditRecipe.updatingStabilisation(StabilisationSettings(), with: object)
+            return .stabilize(settings)
         case "sequence":
             guard let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], (1...64).contains(steps.count) else {
                 throw CLIError.usage("Provide an array of one to 64 UI actions.")

@@ -26,6 +26,7 @@ extension Workspace {
         autoFrameResult = nil
         if playing { togglePlayback() }
         cropEditing = true
+        updateStabilisationCropPreview()
     }
 
     /// Whether the draft differs from the saved framing in a way Apply would record.
@@ -65,6 +66,7 @@ extension Workspace {
                 centered.geometry = cropRegion.geometry
                 cropRegion.rect = centered.normalizedCrop(for: sourceSize)
             }
+            updateStabilisationCropPreview()
         } else {
             grade.crop = preset
             if preset == .custom, grade.customCropRatio == nil { grade.customCropRatio = 1.6 }
@@ -83,6 +85,7 @@ extension Workspace {
             centered.customCropRatio = ratio
             centered.geometry = cropRegion.geometry
             cropRegion.rect = centered.normalizedCrop(for: sourceSize)
+            updateStabilisationCropPreview()
         } else {
             var settings = grade
             settings.crop = .custom
@@ -122,6 +125,7 @@ extension Workspace {
         cropRegion.endInteraction()
         geometryDragging = false
         cropEditing = false
+        updateStabilisationCropPreview()
         // A draft-only RAW lens change is discarded with the draft, so show the saved setting again.
         refreshRawLensPreview()
     }
@@ -189,6 +193,7 @@ extension Workspace {
             cropRegion.customRatio = ratio
         }
         cropRegion.rect = activeFraming.fit(rect)
+        updateStabilisationCropPreview()
     }
 
     func turnPicture(clockwise: Bool) {
@@ -240,6 +245,7 @@ extension Workspace {
         let reference = scaleReference
         cropRegion.rect = activeFraming.place(size: CGSize(width: reference.width / scale, height: reference.height / scale),
                                               near: CGPoint(x: rect.midX, y: rect.midY))
+        updateStabilisationCropPreview()
     }
 
     func geometryBinding(_ keyPath: WritableKeyPath<PictureGeometry, Double>) -> Binding<Double> {
@@ -280,6 +286,7 @@ extension Workspace {
             objectWillChange.send()
             cropRegion.geometry = settings.geometry
             if let rect = settings.cropRectangle { cropRegion.rect = rect }
+            updateStabilisationCropPreview()
         } else {
             grade = settings
         }
@@ -341,6 +348,7 @@ extension Workspace {
             autoFrameUndo = settings
             cropRegion.geometry = suggestion.geometry
             cropRegion.rect = activeFraming.fit(suggestion.rectangle)
+            updateStabilisationCropPreview()
             autoFrameResult = (mode, currentDraftGrade())
             reportCrop("\(suggestion.reason). Apply to keep it, or Undo to go back.")
         }
@@ -369,6 +377,7 @@ extension Workspace {
         cropRegion.geometry = before.geometry
         cropRegion.variants = before.cropVariants
         cropRegion.rect = activeFraming.fit(before.cropRectangle ?? before.normalizedCrop(for: sourceSize))
+        updateStabilisationCropPreview()
         refreshRawLensPreview()
         reportCrop("Restored the crop from before Auto Frame.")
         return true
@@ -398,6 +407,7 @@ extension Workspace {
             cropRegion.geometry = settings.geometry
             cropRegion.variants = settings.cropVariants
             cropRegion.rect = settings.normalizedCrop(for: sourceSize)
+            updateStabilisationCropPreview()
             refreshRawLensPreview()
             return
         }

@@ -1769,7 +1769,7 @@
     {
       "kind": "shortcutAction",
       "id": "toggleMaskOverlay",
-      "where": "Sources/LuttyCore/Shortcuts.swift:149",
+      "where": "Sources/LuttyCore/Shortcuts.swift:161",
       "cli": [
         "ui action"
       ],
@@ -1782,10 +1782,24 @@
     {
       "kind": "shortcutAction",
       "id": "invertMask",
-      "where": "Sources/LuttyCore/Shortcuts.swift:149",
+      "where": "Sources/LuttyCore/Shortcuts.swift:161",
       "cli": [
         "mask set",
         "mask click",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleStabilisation",
+      "where": "Sources/LuttyCore/Shortcuts.swift:163",
+      "cli": [
+        "picture stabilize",
         "ui action"
       ],
       "status": "covered",
@@ -3494,6 +3508,21 @@
       ],
       "status": "covered",
       "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "stabilisation",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:726",
+      "cli": [
+        "picture stabilize",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
       "missing": "",
       "decision": "none",
       "reason": ""
@@ -5867,6 +5896,11 @@
     },
     {
       "id": "picture geometry",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "picture stabilize",
       "inCapabilities": true,
       "inCLIdoc": true
     },

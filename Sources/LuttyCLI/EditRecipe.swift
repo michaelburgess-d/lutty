@@ -20,7 +20,7 @@ struct EditRecipe {
             self.fields = [:]
         } else {
             guard groups == nil else { throw CLIError.usage("--groups requires a portable edit recipe.") }
-            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "styleLayers", "textOverlays", "audio", "shotMatch"])
+            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "stabilisation", "styleLayers", "textOverlays", "audio", "shotMatch"])
             self.fields = fields
             portable = nil
         }
@@ -96,7 +96,10 @@ struct EditRecipe {
                 }
             }
             if groups.contains(.auto) { decision.auto = edited.auto }
-            if groups.contains(.picture) { decision.picture = edited.picture }
+            if groups.contains(.picture) {
+                decision.picture = edited.picture
+                if isVideo { decision.stabilisation = edited.stabilisation }
+            }
             if groups.contains(.audio) { decision.audio = edited.audio }
             if groups.contains(.text) { decision.textOverlays = edited.textOverlays }
             if groups.contains(.match) { decision.shotMatch = edited.shotMatch }
@@ -127,6 +130,16 @@ struct EditRecipe {
                                                            "removeVignetting", "removeFringing", "rawLensCorrection"])
                 guard updated.isValid else { throw CLIError.usage("Geometry values are out of range.") }
                 result.geometry = updated.isIdentity ? nil : updated.normalized
+            }
+        }
+        if let stabilisation = fields["stabilisation"] {
+            if stabilisation is NSNull {
+                if isVideo { result.stabilisation = nil }
+            } else {
+                let updated = try Self.updatingStabilisation(input.stabilisation ?? StabilisationSettings(), with: stabilisation)
+                if isVideo {
+                    result.stabilisation = updated.isDefault ? nil : updated
+                }
             }
         }
         if let audio = fields["audio"] {
@@ -175,6 +188,19 @@ struct EditRecipe {
             }
         }
         return result
+    }
+
+    static func updatingStabilisation(_ defaults: StabilisationSettings, with object: Any) throws -> StabilisationSettings {
+        if object is NSNull { return StabilisationSettings() }
+        let updated = try updating(
+            defaults,
+            with: object,
+            optional: ["enabled", "mode", "strength", "maxZoom", "framing", "rollingShutter", "tripodReferenceSourceTime"]
+        )
+        guard updated.isValid else {
+            throw CLIError.usage("Stabilisation values are out of range (strength 0...1; maxZoom 1.05...1.50; tripodReferenceSourceTime >= 0).")
+        }
+        return updated
     }
 
     static func updatingPicture(_ settings: PictureAdjustments, with object: Any) throws -> PictureAdjustments {

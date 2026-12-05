@@ -84,7 +84,13 @@ final class CropDraft {
 
 struct CropOverlay: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var stabilisationSession: StabilisationSession
     @Environment(\.displayScale) private var displayScale
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _stabilisationSession = ObservedObject(wrappedValue: workspace.stabilisationSession)
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -95,6 +101,15 @@ struct CropOverlay: View {
                 let screen = screenRect(for: crop, in: frame)
                 // Read here so the canvas redraws: its renderer runs outside observation tracking.
                 let flash = workspace.cropRegion.flashEdgeRect
+                let _ = stabilisationSession.solutionRevision
+                let stabilisationSafeArea: CGRect? = if workspace.cropEditing, workspace.isVideo,
+                    workspace.grade.stabilisation.enabled,
+                    let rect = workspace.activeStabilisationSolution?.safeAreaNormalizedRect,
+                    rect.width > 0, rect.height > 0 {
+                    rect
+                } else {
+                    nil
+                }
                 let pixels = pixelSize(of: crop, framing: framing)
                 ZStack(alignment: .topLeading) {
                     Canvas { context, _ in
@@ -112,6 +127,11 @@ struct CropOverlay: View {
                                 context.stroke(quadPath, with: .color(.white.opacity(0.32)),
                                                style: StrokeStyle(lineWidth: 0.8, dash: [4, 4]))
                             }
+                        }
+                        if let safeArea = stabilisationSafeArea {
+                            let safeScreen = screenRect(for: safeArea, in: frame)
+                            context.stroke(Path(safeScreen), with: .color(Color.cyan.opacity(0.65)),
+                                           style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                         }
                         context.stroke(Path(screen), with: .color(.white), lineWidth: 1)
                         drawGuides(in: screen, guide: workspace.cropGuide, context: &context)
@@ -257,7 +277,10 @@ struct CropOverlay: View {
         let proposed = CropGeometry.adjust(start, edges: edges, delta: CGSize(width: x * 0.01, height: y * 0.01),
                                            minimum: minimumSize(in: frame), lockAspect: workspace.cropAspectLocked)
         let result = framing.constrain(from: start, to: proposed)
-        if result != start { workspace.cropRegion.rect = result }
+        if result != start {
+            workspace.cropRegion.rect = result
+            workspace.updateStabilisationCropPreview()
+        }
         workspace.cropRegion.noteEdit(blocked: result == start, holding: false)
         if result == start {
             AccessibilityNotification.Announcement("The crop cannot go further.").post()
@@ -348,7 +371,10 @@ struct CropOverlay: View {
                 let pushed = relevant != .zero && relevant != (draft.lastDragDelta ?? .zero)
                 let blocked = pushed && result == draft.rect && (result != proposed || touchesCanvasEdge(result))
                 draft.lastDragDelta = relevant
-                if result != draft.rect { draft.rect = result }
+                if result != draft.rect {
+                    draft.rect = result
+                    workspace.updateStabilisationCropPreview()
+                }
                 // A plain click should not flash the readout; wait until the pointer has moved.
                 if relevant != .zero || draft.showsSize { draft.noteEdit(blocked: blocked, holding: true) }
             }
@@ -378,7 +404,10 @@ struct CropOverlay: View {
                                       width: width, height: height)
                 let result = framing.constrain(from: start, to: proposed)
                 let blocked = result == draft.rect && (factor != 1 / scale || result != proposed)
-                if result != draft.rect { draft.rect = result }
+                if result != draft.rect {
+                    draft.rect = result
+                    workspace.updateStabilisationCropPreview()
+                }
                 draft.noteEdit(blocked: blocked, holding: true)
             }
             .onEnded { _ in

@@ -12,6 +12,7 @@ struct Decision: Codable, Equatable {
     var customCropRatio: Double?
     var cropVariants: [String: [Double]]?
     var geometry: PictureGeometry?
+    var stabilisation: StabilisationSettings?
     var auto = "default"
     var autoBias: AutoBias?
     var autoBiasBaseline: PictureAdjustments?
@@ -75,6 +76,7 @@ struct Decision: Codable, Equatable {
             }
         }
         grade.geometry = geometry ?? PictureGeometry()
+        grade.stabilisation = stabilisation ?? StabilisationSettings()
         grade.picture = picture ?? PictureAdjustments()
         grade.styleLayers = styleLayers ?? []
         for key in Set(grade.styleLayers.compactMap(\.styleKey))

@@ -1,4 +1,5 @@
 import CoreImage
+import CoreMedia
 import CoreVideo
 import Foundation
 import ImageIO
@@ -216,6 +217,9 @@ public struct Grade: Sendable {
     public var customCropRatio: Double?
     public var cropVariants: [String: CGRect] = [:]
     public var geometry = PictureGeometry()
+    public var stabilisation = StabilisationSettings()
+    /// Runtime-only solved stabilisation warps; never persisted, not in undo history, never recorded by Automation.
+    public var stabilisationSolution: StabilisationSolution? = nil
     public var picture = PictureAdjustments()
     public var retouch: [RetouchSpot] = [] {
         didSet {
@@ -304,6 +308,24 @@ public struct Grade: Sendable {
     /// The scene level the rendering takes to display white before any gain.
     var sceneWhite: Float { input == .cameraRaw ? SceneRendering.rawWhite : SceneRendering.defaultWhite }
 
+    /// Resolves the active per-frame stabilisation warp at `sourceTime` in `sourceExtent` coordinates.
+    public func stabilisationWarp(
+        atSourceTime sourceTime: CMTime?,
+        sourceExtent: CGRect? = nil
+    ) -> StabilisationFrameWarp {
+        guard stabilisation.enabled,
+              let solution = stabilisationSolution,
+              let sourceTime,
+              sourceTime.isNumeric else {
+            return .identity
+        }
+        let warp = solution.warp(atSourceTime: sourceTime)
+        if let sourceExtent, !warp.isIdentity {
+            return warp.scaled(from: solution.sourceExtent, to: sourceExtent)
+        }
+        return warp
+    }
+
     public init() {}
 }
 
@@ -377,10 +399,11 @@ public struct GradeEngine: Sendable {
     /// copy, so lens corrections judge detail in source pixels and the result matches the shrunk export.
     public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
-                       pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil) -> CIImage {
+                       pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
+                       sourceTime: CMTime? = nil) -> CIImage {
         let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
                                      sourceScale: sourceScale, pictureOwner: pictureOwner,
-                                     maskOverlay: maskOverlay)
+                                     maskOverlay: maskOverlay, sourceTime: sourceTime)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
@@ -445,7 +468,8 @@ public struct GradeEngine: Sendable {
     /// the picture's coordinates, so an export can place it like the picture and add it at output resolution.
     func renderPicture(_ sourceImage: CIImage, with sourceGrade: Grade, at time: Double? = nil,
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
-                       pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil) -> RenderedPicture {
+                       pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
+                       sourceTime: CMTime? = nil) -> RenderedPicture {
         let image = retouched(sourceImage, spots: sourceGrade.retouch)
         var grade = sourceGrade
         var result: CIImage
@@ -526,6 +550,34 @@ public struct GradeEngine: Sendable {
                let placedPreview = StyleMaskCache.place(previewMatte, in: result.extent) {
                 result = SmartMaskOverlayRenderer.apply(.outline, mask: placedPreview, to: result)
             }
+        }
+        let resolvedSourceTime: CMTime?
+        if let sourceTime {
+            // An explicit `.invalid` sourceTime (e.g. timeline gap) means unstabilised; never fall back to `time`.
+            resolvedSourceTime = sourceTime.isNumeric ? sourceTime : nil
+        } else if let time, time.isFinite {
+            resolvedSourceTime = CMTime(seconds: time, preferredTimescale: TimelineEdits.timeScale)
+        } else {
+            resolvedSourceTime = nil
+        }
+        let stabilisationWarp = grade.stabilisationWarp(
+            atSourceTime: resolvedSourceTime,
+            sourceExtent: result.extent
+        )
+        if !stabilisationWarp.isIdentity {
+            let stack = FrameTransformStack(
+                sourceExtent: result.extent,
+                stabilisation: stabilisationWarp,
+                pictureTransform: framing,
+                cropBounds: crop
+            )
+            result = stack.warpSourceImage(result, cropToOutput: true)
+            grain = grain.map { stack.warpSourceImage($0, cropToOutput: true) }
+            // Vignette applies after geometry and crop so it is centred on the delivered frame.
+            result = applyVignette(result, amount: grade.picture.vignette)
+            let textFrame = showFullCanvas && grade.cropRectangle != nil
+                ? delivered.offsetBy(dx: -crop.minX, dy: -crop.minY).intersection(result.extent) : nil
+            return RenderedPicture(picture: result, grain: grain, textFrame: textFrame)
         }
         if !grade.geometry.isSpatialIdentity {
             result = framing.apply(to: result)

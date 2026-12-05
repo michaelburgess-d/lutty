@@ -522,10 +522,12 @@ extension Workspace {
         return smartMaskSession.overlay
     }
 
-    /// Returns a copy of `grade` with runtime `smartMattes` cleared so `decisions` does not retain CGImages per file.
+    /// Returns a copy of `grade` with runtime `smartMattes` and `stabilisationSolution` cleared so `decisions`
+    /// does not retain per-file runtime caches or stale solutions across clip switches.
     func gradeWithoutSmartMattes() -> Grade {
         var copy = grade
         copy.smartMattes.removeAll()
+        copy.stabilisationSolution = nil
         return copy
     }
 
