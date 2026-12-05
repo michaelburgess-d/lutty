@@ -167,19 +167,23 @@ public extension ViewerSurface {
     /// Converts a single working-space picture into the common colour space for a composite
     /// whose destination uses `compositeOutput` (`compositeIsHDR == true` when either half shows HDR on an EDR layer).
     ///
-    /// - When `compositeIsHDR` is false, returns the viewing-transformed working image (Core Image matches to the layer).
-    /// - When `compositeIsHDR` is true, returns extended linear Rec.709 light (1.0 = SDR white) so both an HDR half
-    ///   (inverse shoulder + headroom clamp) and an SDR half (viewing transform + [0, 1] clamp + `rec709 → extendedLinearSRGB`)
+    /// - When `extendedDynamicRange && compositeIsHDR` is false, returns the viewing-transformed working image (Core Image matches to the layer).
+    /// - When `extendedDynamicRange && compositeIsHDR` is true, returns extended linear Rec.709 light (1.0 = SDR white) so both an HDR half
+    ///   (inverse shoulder + headroom clamp) and an SDR half (viewing transform + unpremultiplied [0, 1] clamp + `rec709 → extendedLinearSRGB`)
     ///   can be composited and rendered with `destination.colorSpace = GradeEngine.rec709, isClamped = false`.
     func preparedForComposite(_ working: CIImage, sourceIsHDR: Bool, headroom: CGFloat,
                               viewing: ViewingTransform, exportPlan: ProductionExport.Plan? = nil,
                               compositeIsHDR: Bool) -> CIImage {
-        if compositeIsHDR {
+        let useEDR = extendedDynamicRange && compositeIsHDR
+        if useEDR {
             if showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan) {
                 let light = HDRTransform.extendedLinear(working, sourceIsHDR: true)
                 return ViewerHeadroom.clamp(light, to: headroom)
             }
             let viewed = ViewingTransform.forViewer(viewing, exportPlan: exportPlan).apply(to: working)
+            // `CIColorClamp` natively unpremultiplies before clamping to [0, 1] and re-premultiplies,
+            // so translucent over-range pixels clamp cleanly in unpremultiplied space without an explicit
+            // `unpremultiplyingAlpha()`/`premultiplyingAlpha()` wrapper (which would double-divide alpha).
             let clamped = viewed.applyingFilter("CIColorClamp", parameters: [
                 "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
                 "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
@@ -191,7 +195,8 @@ public extension ViewerSurface {
 
     /// Wraps an already-prepared composite image (built from `preparedForComposite` halves) into a `ViewerOutput`.
     func compositeOutput(_ composite: CIImage, compositeIsHDR: Bool) -> ViewerOutput {
-        if compositeIsHDR {
+        let useEDR = extendedDynamicRange && compositeIsHDR
+        if useEDR {
             return ViewerOutput(image: composite, colorSpace: GradeEngine.rec709,
                                 isClamped: false, isDithered: false, isHighDynamicRange: true)
         }
@@ -385,8 +390,9 @@ public struct ViewerRenderFrame: Sendable {
                   fit.scaleX < 1 || fit.scaleY < 1 else {
                 return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan, anchor: pictureAnchor)
             }
+            let rasterBounds = CGRect(origin: .zero, size: fit.viewSize)
             let positioned = Self.placeDownscaled(graded, fit: fit)
-            return positioned.composited(over: CIImage(color: .black).cropped(to: bounds)).cropped(to: bounds)
+            return positioned.composited(over: CIImage(color: .black).cropped(to: rasterBounds)).cropped(to: rasterBounds)
         }
         guard let frame = exportFrame else { return CIImage(color: .black).cropped(to: bounds) }
         let workspaceFill = CIImage(color: CIColor(red: 0.11, green: 0.11, blue: 0.12)).cropped(to: bounds)
@@ -397,7 +403,8 @@ public struct ViewerRenderFrame: Sendable {
                                                      engine: engine, time: time, size: frame.size,
                                                      sourceScale: sourceScale, pictureOwner: pictureOwner)
         var backing = outline.composited(over: workspaceFill)
-        if exportPlan.preservesAlpha, let pattern = Self.transparencyPattern(backingScale: backingScale) {
+        if exportPlan.preservesAlpha,
+           let pattern = Self.transparencyPattern(origin: frame.origin, backingScale: backingScale) {
             backing = pattern.cropped(to: frame).composited(over: backing)
         }
         return preview.transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
@@ -412,9 +419,9 @@ public struct ViewerRenderFrame: Sendable {
         return scaled.transformed(by: CGAffineTransform(translationX: fit.frame.minX, y: fit.frame.minY))
     }
 
-    private static func transparencyPattern(backingScale: CGFloat) -> CIImage? {
+    private static func transparencyPattern(origin: CGPoint, backingScale: CGFloat) -> CIImage? {
         CIFilter(name: "CICheckerboardGenerator", parameters: [
-            "inputCenter": CIVector(x: 0, y: 0),
+            "inputCenter": CIVector(x: origin.x, y: origin.y),
             "inputColor0": CIColor(red: 0.19, green: 0.19, blue: 0.20),
             "inputColor1": CIColor(red: 0.27, green: 0.27, blue: 0.29),
             "inputWidth": checkerboardPitchPixels(backingScale: backingScale),

@@ -14,22 +14,40 @@ private final class PlaybackPosition {
 
 @Observable @MainActor
 final class ViewerMetrics {
+    @ObservationIgnored private(set) var owner: ObjectIdentifier?
     var pointSize = CGSize.zero
     var drawableSize = CGSize.zero
     var backingScale: CGFloat = 1
 
+    func update(owner: ObjectIdentifier, pointSize: CGSize, drawableSize: CGSize, backingScale: CGFloat) {
+        if self.owner != owner { self.owner = owner }
+        if self.pointSize != pointSize { self.pointSize = pointSize }
+        if self.drawableSize != drawableSize { self.drawableSize = drawableSize }
+        if self.backingScale != backingScale { self.backingScale = backingScale }
+    }
+
+    func clear(owner: ObjectIdentifier) {
+        guard self.owner == owner else { return }
+        self.owner = nil
+        if pointSize != .zero { pointSize = .zero }
+        if drawableSize != .zero { drawableSize = .zero }
+        if backingScale != 1 { backingScale = 1 }
+    }
+
     /// Resolves the exact drawable pixel size for a SwiftUI overlay of `pointSize` and `displayScale`.
-    /// Uses `MTKView`'s actual `drawableSize` when its bounds match `pointSize`, falling back
-    /// synchronously to `round(pointSize * displayScale)` before the first AppKit layout pass.
+    /// Uses `MTKView`'s actual `drawableSize` when its bounds and backing scale match `pointSize` and
+    /// `displayScale`, falling back synchronously to `round(pointSize * displayScale)` before the first
+    /// AppKit layout pass or across display scale changes.
     func resolvedDrawableSize(for pointSize: CGSize, displayScale: CGFloat) -> CGSize {
         guard pointSize.width.isFinite, pointSize.height.isFinite,
               pointSize.width > 0, pointSize.height > 0 else { return .zero }
+        let scale = displayScale.isFinite && displayScale > 0 ? displayScale : 1
         if drawableSize.width >= 1, drawableSize.height >= 1,
+           abs(self.backingScale - scale) < 0.01,
            abs(self.pointSize.width - pointSize.width) < 0.5,
            abs(self.pointSize.height - pointSize.height) < 0.5 {
             return drawableSize
         }
-        let scale = displayScale.isFinite && displayScale > 0 ? displayScale : 1
         return CGSize(width: max(1, (pointSize.width * scale).rounded()),
                       height: max(1, (pointSize.height * scale).rounded()))
     }

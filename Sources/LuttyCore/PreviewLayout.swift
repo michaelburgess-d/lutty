@@ -515,7 +515,9 @@ public struct PictureFit: Equatable, Sendable {
         guard raster.width >= 1, raster.height >= 1 else { return nil }
         let widthScale = raster.width / extent.width
         let heightScale = raster.height / extent.height
+        guard widthScale.isFinite, heightScale.isFinite else { return nil }
         let fit = min(widthScale, heightScale) * zoom
+        guard fit.isFinite, fit > 0 else { return nil }
         let fitted: CGSize
         if zoom == 1 {
             if widthScale <= heightScale {
@@ -529,6 +531,7 @@ public struct PictureFit: Equatable, Sendable {
             fitted = CGSize(width: max(1, (extent.width * fit).rounded()),
                             height: max(1, (extent.height * fit).rounded()))
         }
+        guard fitted.width.isFinite, fitted.height.isFinite else { return nil }
         let safePanX = pan.width.isFinite ? pan.width : 0
         let safePanY = pan.height.isFinite ? pan.height : 0
         let x: CGFloat
@@ -545,12 +548,15 @@ public struct PictureFit: Equatable, Sendable {
             let rawY = (raster.height - fitted.height) / 2 + safePanY
             y = min(0, max(raster.height - fitted.height, rawY.rounded()))
         }
+        guard x.isFinite, y.isFinite else { return nil }
         let frame = CGRect(x: x, y: y, width: fitted.width, height: fitted.height)
         let scaleX = frame.width / extent.width
         let scaleY = frame.height / extent.height
+        guard scaleX.isFinite, scaleY.isFinite, scaleX > 0, scaleY > 0 else { return nil }
         let transform = CGAffineTransform(a: scaleX, b: 0, c: 0, d: scaleY,
                                           tx: frame.minX - extent.minX * scaleX,
                                           ty: frame.minY - extent.minY * scaleY)
+        guard transform.tx.isFinite, transform.ty.isFinite else { return nil }
         self.extent = extent
         viewSize = raster
         scale = fit

@@ -462,14 +462,15 @@ public struct GradeEngine: Sendable {
     public func viewport(_ graded: CIImage, size: CGSize, zoom: Double, pan: CGSize, anchor: PictureAnchor,
                          background: CIColor = .black) -> CIImage {
         let bounds = CGRect(origin: .zero, size: size)
-        let background = CIImage(color: background).cropped(to: bounds)
         guard let fit = PictureFit(extent: graded.extent, in: size, zoom: zoom, pan: pan, anchor: anchor) else {
-            return background
+            return CIImage(color: background).cropped(to: bounds)
         }
+        let rasterBounds = CGRect(origin: .zero, size: fit.viewSize)
+        let backgroundImage = CIImage(color: background).cropped(to: rasterBounds)
         let placed = graded.clampedToExtent()
             .transformed(by: fit.transform)
             .cropped(to: fit.frame)
-        return placed.composited(over: background).cropped(to: bounds)
+        return placed.composited(over: backgroundImage).cropped(to: rasterBounds)
     }
 
     /// Picture pixels to view units (y up) for the viewer: the shared fit (`PictureFit`). A picture narrower than the

@@ -413,7 +413,7 @@ struct ViewerParityTests {
         }
         for y in [CGFloat(10), 54] { #expect(matches(sampleRow(viewer2x, y), fill), "2x fill y=\(y)") }
 
-        // Transparency checkerboard pitch scales from 12 px (1×) to 24 px (2×).
+        // Transparency checkerboard pitch scales from 12 px (1×) to 24 px (2×) and aligns to `frame.origin` on both axes.
         let clearSource = CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 36))
         let alphaPlan = ProductionExport.Plan(
             width: 32, height: 18, crop: CGRect(x: 0, y: 0, width: 32, height: 18),
@@ -428,13 +428,45 @@ struct ViewerParityTests {
         let alpha2x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
                                         pan: .zero, usesLanczos: true, exportPlan: alphaPlan, pictureAnchor: .center,
                                         backingScale: 2).image(using: engine)
-        func sampleX(_ image: CIImage, _ x: CGFloat) -> SIMD4<Float> {
-            Self.pixels(image, in: CGRect(x: x, y: 15, width: 1, height: 1), engine: engine)[0]
+        func sampleAt(_ image: CIImage, _ x: CGFloat, _ y: CGFloat) -> SIMD4<Float> {
+            Self.pixels(image, in: CGRect(x: x, y: y, width: 1, height: 1), engine: engine)[0]
         }
-        #expect(matches(sampleX(alpha1x, 0), sampleX(alpha1x, 6)), "1x same checker square")
-        #expect(!matches(sampleX(alpha1x, 0), sampleX(alpha1x, 12)), "1x checker flips at 12 px")
-        #expect(matches(sampleX(alpha2x, 0), sampleX(alpha2x, 18)), "2x same checker square up to 24 px")
-        #expect(!matches(sampleX(alpha2x, 0), sampleX(alpha2x, 24)), "2x checker flips at 24 px")
+        // Letterboxed `.center` has `frame.origin == (0, 15)` (not a multiple of 12 or 24 on Y).
+        #expect(matches(sampleAt(alpha1x, 0, 15), sampleAt(alpha1x, 11, 15)), "1x same checker cell along X")
+        #expect(!matches(sampleAt(alpha1x, 0, 15), sampleAt(alpha1x, 12, 15)), "1x checker flips at 12 px along X")
+        #expect(matches(sampleAt(alpha1x, 0, 15), sampleAt(alpha1x, 0, 26)), "1x same checker cell along Y from minY=15")
+        #expect(!matches(sampleAt(alpha1x, 0, 15), sampleAt(alpha1x, 0, 27)), "1x checker flips at minY+12 along Y")
+        #expect(matches(sampleAt(alpha2x, 0, 15), sampleAt(alpha2x, 23, 15)), "2x same checker cell along X")
+        #expect(!matches(sampleAt(alpha2x, 0, 15), sampleAt(alpha2x, 24, 15)), "2x checker flips at 24 px along X")
+        #expect(matches(sampleAt(alpha2x, 0, 15), sampleAt(alpha2x, 0, 38)), "2x same checker cell along Y from minY=15")
+        #expect(!matches(sampleAt(alpha2x, 0, 15), sampleAt(alpha2x, 0, 39)), "2x checker flips at minY+24 along Y")
+
+        // Pillarboxed Export Preview has `frame.minX == 22 > 0` (not a multiple of 12 or 24 on X).
+        let pillarBounds = CGRect(x: 0, y: 0, width: 90, height: 60)
+        let pillarPlan = ProductionExport.Plan(
+            width: 30, height: 40, crop: CGRect(x: 0, y: 0, width: 30, height: 40),
+            normalizedCrop: CropGeometry.full, codec: "png", container: "png", backend: "coreimage",
+            preservesAlpha: true, jpegBackground: nil, framesPerSecond: nil, frameRate: nil,
+            regridsFrameRate: false, duration: nil, videoBitrate: nil, audioBitrate: nil, audioMode: .none,
+            jpegQuality: nil, estimatedBytes: nil, targetBytes: nil, compressionRatio: nil, qualityLoss: nil, warnings: []
+        )
+        let pillarFrame1x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: pillarBounds,
+                                              zoom: 1, pan: .zero, usesLanczos: true, exportPlan: pillarPlan,
+                                              pictureAnchor: .center, backingScale: 1)
+        let pillarExport = try #require(pillarFrame1x.exportFrame)
+        #expect(pillarExport == CGRect(x: 22, y: 0, width: 45, height: 60))
+        let pillar1x = pillarFrame1x.image(using: engine)
+        let pillar2x = ViewerRenderFrame(source: clearSource, grade: Grade(), time: nil, bounds: pillarBounds,
+                                         zoom: 1, pan: .zero, usesLanczos: true, exportPlan: pillarPlan,
+                                         pictureAnchor: .center, backingScale: 2).image(using: engine)
+        #expect(matches(sampleAt(pillar1x, 22, 0), sampleAt(pillar1x, 33, 0)), "1x pillar same cell along X from minX=22")
+        #expect(!matches(sampleAt(pillar1x, 22, 0), sampleAt(pillar1x, 34, 0)), "1x pillar flips at minX+12")
+        #expect(matches(sampleAt(pillar1x, 22, 0), sampleAt(pillar1x, 22, 11)), "1x pillar same cell along Y")
+        #expect(!matches(sampleAt(pillar1x, 22, 0), sampleAt(pillar1x, 22, 12)), "1x pillar flips at minY+12")
+        #expect(matches(sampleAt(pillar2x, 22, 0), sampleAt(pillar2x, 45, 0)), "2x pillar same cell along X from minX=22")
+        #expect(!matches(sampleAt(pillar2x, 22, 0), sampleAt(pillar2x, 46, 0)), "2x pillar flips at minX+24")
+        #expect(matches(sampleAt(pillar2x, 22, 0), sampleAt(pillar2x, 22, 23)), "2x pillar same cell along Y")
+        #expect(!matches(sampleAt(pillar2x, 22, 0), sampleAt(pillar2x, 22, 24)), "2x pillar flips at minY+24")
     }
 
     // MARK: Video geometry
@@ -702,7 +734,7 @@ struct ViewerParityTests {
         #expect(abs(sdrWhitePixel.max() - 1.0) <= 0.003, "SDR white stayed at 1.0: \(sdrWhitePixel)")
         #expect(abs(hdrClampedPixel.max() - 2.0) < 0.01, "HDR clamped to headroom 2.0: \(hdrClampedPixel)")
 
-        // Non-EDR composite keeps SDR colour-matching destination contract.
+        // Non-EDR composite keeps SDR colour-matching destination contract, including when `compositeIsHDR` is true.
         let sdrSurface = ViewerSurface(depth: .float16, extendedDynamicRange: false)
         let sdrPrepared = sdrSurface.preparedForComposite(sdrPatch, sourceIsHDR: false, headroom: 1,
                                                           viewing: .bt1886, compositeIsHDR: false)
@@ -711,6 +743,72 @@ struct ViewerParityTests {
         #expect(sdrOutput.colorSpace === sdrSurface.layerColorSpace)
         let expectedSolo = sdrSurface.output(sdrPatch, sourceIsHDR: false, exportPlan: nil, headroom: 1, viewing: .bt1886)
         #expect(Self.maximumDifference(sdrOutput.image, expectedSolo.image, in: leftRect, engine: engine) <= 0.001)
+
+        for surface in [sdrSurface, ViewerSurface.legacy] {
+            for sourceIsHDR in [false, true] {
+                let guardedPrepared = surface.preparedForComposite(sdrPatch, sourceIsHDR: sourceIsHDR, headroom: 16,
+                                                                   viewing: .bt1886, compositeIsHDR: true)
+                let guardedOutput = surface.compositeOutput(guardedPrepared, compositeIsHDR: true)
+                #expect(!guardedOutput.isHighDynamicRange && guardedOutput.isClamped)
+                #expect(guardedOutput.isDithered == surface.isDithered)
+                #expect(guardedOutput.colorSpace === surface.layerColorSpace)
+                let solo = surface.output(sdrPatch, sourceIsHDR: sourceIsHDR, exportPlan: nil, headroom: 16,
+                                          viewing: .bt1886)
+                let guardedPixel = sample(guardedOutput.image, x: 1, colorSpace: guardedOutput.colorSpace)
+                let soloPixel = sample(solo.image, x: 1, colorSpace: solo.colorSpace)
+                #expect(simd_reduce_max(simd_abs(guardedPixel - soloPixel)) <= 0.003,
+                        "\(surface.depth) sourceIsHDR=\(sourceIsHDR): guarded \(guardedPixel) vs solo \(soloPixel)")
+            }
+        }
+
+        // Over-range opaque and translucent SDR halves on an EDR surface clamp in unpremultiplied space before
+        // converting to extended linear sRGB, preventing EDR brightness bleed > 1.0 (or > alpha when premultiplied).
+        func floatSwatch(_ rgba: SIMD4<Float>, in rect: CGRect) -> CIImage {
+            let w = Int(rect.width), h = Int(rect.height)
+            let pixels = [SIMD4<Float>](repeating: rgba, count: w * h)
+            let data = pixels.withUnsafeBytes { Data($0) }
+            let base = CIImage(bitmapData: data, bytesPerRow: w * MemoryLayout<SIMD4<Float>>.stride,
+                               size: rect.size, format: .RGBAf, colorSpace: GradeEngine.rec709)
+            return base.transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
+        }
+        func sampleRGBA(_ image: CIImage, x: CGFloat, colorSpace: CGColorSpace) -> SIMD4<Float> {
+            var pixel = SIMD4<Float>.zero
+            withUnsafeMutableBytes(of: &pixel) { buffer in
+                engine.context.render(image, toBitmap: buffer.baseAddress!, rowBytes: 16,
+                                      bounds: CGRect(x: x, y: 1, width: 1, height: 1), format: .RGBAf,
+                                      colorSpace: colorSpace)
+            }
+            return pixel
+        }
+
+        let opaqueOver = floatSwatch(SIMD4<Float>(1.6, 0.5, 0.2, 1.0), in: leftRect)
+        // Unpremultiplied (1.6, 0.5, 0.2) at alpha = 0.5 -> premultiplied (0.8, 0.25, 0.1, 0.5).
+        let translucentOver = floatSwatch(SIMD4<Float>(0.8, 0.25, 0.1, 0.5), in: rightRect)
+        let opaquePre = sampleRGBA(opaqueOver, x: 1, colorSpace: GradeEngine.rec709)
+        let translucentPre = sampleRGBA(translucentOver, x: 5, colorSpace: GradeEngine.rec709)
+        #expect(opaquePre.x > 1.55 && abs(opaquePre.w - 1.0) < 0.005, "opaque input precondition: \(opaquePre)")
+        #expect(abs(translucentPre.x - 0.8) < 0.005 && abs(translucentPre.w - 0.5) < 0.005,
+                "translucent premultiplied input precondition: \(translucentPre)")
+
+        for viewing in [ViewingTransform.standard, .bt1886] {
+            let opaquePrepared = edr.preparedForComposite(opaqueOver, sourceIsHDR: false, headroom: 16,
+                                                          viewing: viewing, compositeIsHDR: true)
+            let translucentPrepared = edr.preparedForComposite(translucentOver, sourceIsHDR: false, headroom: 16,
+                                                               viewing: viewing, compositeIsHDR: true)
+            let opaqueOut = edr.compositeOutput(opaquePrepared, compositeIsHDR: true)
+            let translucentOut = edr.compositeOutput(translucentPrepared, compositeIsHDR: true)
+
+            let opaqueLinear = sampleRGBA(opaqueOut.image, x: 1, colorSpace: opaqueOut.colorSpace)
+            let translucentLinear = sampleRGBA(translucentOut.image, x: 5, colorSpace: translucentOut.colorSpace)
+            #expect(opaqueLinear.x <= 1.0 && opaqueLinear.x >= 0.99,
+                    "\(viewing): opaque over-range SDR leaked past 1.0: \(opaqueLinear)")
+            #expect(translucentLinear.x <= 0.505 && translucentLinear.x >= 0.49,
+                    "\(viewing): translucent over-range SDR leaked past premultiplied 0.5: \(translucentLinear)")
+            #expect(abs(translucentLinear.y - opaqueLinear.y * 0.5) <= 0.005,
+                    "\(viewing): translucent in-range green distorted: \(translucentLinear) vs opaque \(opaqueLinear)")
+            #expect(abs(translucentLinear.w - 0.5) <= 0.005,
+                    "\(viewing): translucent alpha drifted: \(translucentLinear)")
+        }
     }
 
     @Test(.fastTest) func sdrDeliveriesAndStillsPreviewAsSDROnAnEDRSurface() throws {

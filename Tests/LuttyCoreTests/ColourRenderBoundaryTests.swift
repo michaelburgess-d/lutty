@@ -491,6 +491,15 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
     #expect(PictureFit(extent: extent, in: view, zoom: -1, pan: .zero, anchor: .bottom) == nil)
     #expect(PictureFit(extent: extent, in: view, zoom: .nan, pan: .zero, anchor: .center) == nil)
     #expect(PictureFit(extent: extent, in: view, zoom: .infinity, pan: .zero, anchor: .center) == nil)
+    // Extreme finite inputs that would overflow scale or transform return nil cleanly.
+    #expect(PictureFit(extent: extent, in: CGSize(width: 1000, height: 1000), zoom: 1e308, pan: .zero,
+                       anchor: .center) == nil)
+    #expect(PictureFit(extent: CGRect(x: 0, y: 0, width: 1e-307, height: 10), in: CGSize(width: 1000, height: 1000),
+                       zoom: 1, pan: .zero, anchor: .center) == nil)
+    #expect(PictureFit(extent: CGRect(x: 0, y: 0, width: 1e-307, height: 1e-307), in: CGSize(width: 1000, height: 1000),
+                       zoom: 1, pan: .zero, anchor: .center) == nil)
+    #expect(PictureFit(extent: CGRect(x: 1e308, y: 0, width: 10, height: 10), in: CGSize(width: 1000, height: 1000),
+                       zoom: 1, pan: .zero, anchor: .center) == nil)
     #expect(GradeEngine.viewportTransform(for: extent, in: .zero, zoom: 1, pan: .zero, anchor: .center) == nil)
     #expect(GradeEngine.viewportTransform(for: .infinite, in: view, zoom: 1, pan: .zero, anchor: .bottom) == nil)
     #expect(PictureFit.deliveryFrame(width: -1, height: 18, in: view, anchor: .center) == nil)
@@ -539,6 +548,30 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
     #expect(partialCenter.frame == CGRect(x: 0, y: 8, width: 146, height: 82))
     #expect(partialCenter.flippedFrame == CGRect(x: 0, y: 9, width: 146, height: 82))
     #expect(closeRect(translated.applying(partialCenter.transform), partialCenter.frame))
+
+    // Zoomed out (`zoom < 1`): 64×36 in 100×100 at zoom 0.5 centres horizontally and obeys anchor vertically.
+    let zoomedOutExtent = CGRect(x: 0, y: 0, width: 64, height: 36)
+    let zoomedOutView = CGSize(width: 100, height: 100)
+    let zoomedOutBottom = try #require(PictureFit(extent: zoomedOutExtent, in: zoomedOutView, zoom: 0.5, pan: .zero,
+                                                  anchor: .bottom))
+    #expect(zoomedOutBottom.frame == CGRect(x: 25, y: 0, width: 50, height: 28))
+    #expect(zoomedOutBottom.flippedFrame == CGRect(x: 25, y: 72, width: 50, height: 28))
+    let zoomedOutCenter = try #require(PictureFit(extent: zoomedOutExtent, in: zoomedOutView, zoom: 0.5, pan: .zero,
+                                                  anchor: .center))
+    #expect(zoomedOutCenter.frame == CGRect(x: 25, y: 36, width: 50, height: 28))
+    #expect(zoomedOutCenter.flippedFrame == CGRect(x: 25, y: 36, width: 50, height: 28))
+
+    // Non-integer `size` floors to whole raster pixels (`viewSize`), matching `GradeEngine.viewport` cropping.
+    let fractionalFit = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                                                in: CGSize(width: 977.8, height: 801.6), zoom: 1, pan: .zero,
+                                                anchor: .center))
+    #expect(fractionalFit.viewSize == CGSize(width: 977, height: 801))
+    #expect(fractionalFit.frame == CGRect(x: 0, y: 125, width: 977, height: 550))
+    let engine = GradeEngine()
+    let fractionalPicture = flat(SIMD4(0.9, 0.1, 0.1, 1), CGRect(x: 0, y: 0, width: 64, height: 36))
+    let fractionalViewport = engine.viewport(fractionalPicture, size: CGSize(width: 32.7, height: 36.8), zoom: 1,
+                                             pan: .zero, anchor: .center)
+    #expect(fractionalViewport.extent == CGRect(x: 0, y: 0, width: 32, height: 36))
 
     // Extreme aspect ratio (10000×1 in 100×100, zoom = 1, .center) stays invertible with height 1.
     let extreme = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 10_000, height: 1),

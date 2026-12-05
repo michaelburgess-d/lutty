@@ -49,6 +49,7 @@ struct Viewer: NSViewRepresentable {
         view.cancelPreviewClick()
         view.closeTextAdjustments()
         coordinator.invalidateDisplayLink()
+        coordinator.clearMetrics()
     }
 }
 
@@ -519,13 +520,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         pendingMetricsUpdate = nil
     }
 
+    func clearMetrics() {
+        pendingMetricsUpdate?.cancel()
+        pendingMetricsUpdate = nil
+        let owner = ObjectIdentifier(self)
+        Task { @MainActor [weak workspace] in
+            workspace?.viewerMetrics.clear(owner: owner)
+        }
+    }
+
     fileprivate func scheduleMetricsUpdate(for view: MTKView) {
+        let owner = ObjectIdentifier(self)
         let pointSize = view.bounds.size
         let drawableSize = view.drawableSize
         let backingScale = Self.backingScale(for: view)
         let metrics = workspace.viewerMetrics
-        guard metrics.pointSize != pointSize || metrics.drawableSize != drawableSize ||
-              metrics.backingScale != backingScale else { return }
+        guard metrics.owner != owner || metrics.pointSize != pointSize ||
+              metrics.drawableSize != drawableSize || metrics.backingScale != backingScale else { return }
         pendingMetricsUpdate?.cancel()
         pendingMetricsUpdate = Task { @MainActor [weak self, weak view] in
             guard !Task.isCancelled, let self, let view else { return }
@@ -533,10 +544,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             let currentPoints = view.bounds.size
             let currentDrawable = view.drawableSize
             let currentScale = Self.backingScale(for: view)
-            let metrics = self.workspace.viewerMetrics
-            if metrics.pointSize != currentPoints { metrics.pointSize = currentPoints }
-            if metrics.drawableSize != currentDrawable { metrics.drawableSize = currentDrawable }
-            if metrics.backingScale != currentScale { metrics.backingScale = currentScale }
+            self.workspace.viewerMetrics.update(owner: ObjectIdentifier(self), pointSize: currentPoints,
+                                                drawableSize: currentDrawable, backingScale: currentScale)
         }
     }
 
