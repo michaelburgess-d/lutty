@@ -139,6 +139,10 @@ struct BatchCarouselExportControls: View {
                 }
             }
             Toggle("Number prefix (01_, 02_, …)", isOn: $workspace.batchCarouselOptions.numberPrefix)
+            if workspace.hasCustomProfileGridOrder {
+                Toggle("Use Profile Grid order", isOn: $workspace.batchCarouselUseGridOrder)
+                    .optionTooltip("Use Profile Grid Order", detail: "Export carousel slides in your custom Profile Grid drag order instead of library sort order.")
+            }
             if !plan.skipped.isEmpty {
                 Label(
                     plan.slides.isEmpty
@@ -284,10 +288,60 @@ struct CarouselQueueGroupRow: View {
                 }
                 if !shareable.isEmpty {
                     ShareButton(urls: shareable)
+                    if shareable.contains(where: PhotosWorkspace.canSave) {
+                        photosBatchButton(shareable)
+                    }
                 }
+            }
+            if case let .failed(message) = workspace.photos.saves[groupID] {
+                Text(message)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .help(directory?.path ?? allOutputs.first?.path ?? "")
+        .contextMenu {
+            if let directory {
+                Button("Reveal Folder in Finder", systemImage: "folder") {
+                    workspace.revealExportFolder(directory)
+                }
+            }
+            if !shareable.isEmpty {
+                Button("Share All…", systemImage: "square.and.arrow.up") {
+                    ShareButton.present(urls: shareable)
+                }
+            }
+            if let firstSource = jobs.first?.source,
+               !workspace.postNotes(for: firstSource).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button("Copy Caption", systemImage: "text.quote") {
+                    _ = workspace.copyCaptionToPasteboard(for: firstSource)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func photosBatchButton(_ urls: [URL]) -> some View {
+        switch workspace.photos.saves[groupID] {
+        case .saving:
+            Label("Saving to Photos…", systemImage: "photo.badge.arrow.down")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.secondary)
+        case .saved:
+            Label("Added to Photos", systemImage: "checkmark")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.secondary)
+        case .failed, nil:
+            LuttyIconButton(title: "Save All to Photos", systemImage: "photo.badge.arrow.down", showsTitle: true) {
+                workspace.photos.saveBatch(
+                    urls,
+                    groupID: groupID,
+                    albumName: LuttySettings.shared.photosDestinationAlbum,
+                    jobs: workspace.jobs
+                )
+            }
+        }
     }
 
     private func summaryText(

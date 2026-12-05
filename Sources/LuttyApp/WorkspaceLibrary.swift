@@ -197,6 +197,7 @@ extension Workspace {
         if GradeEngine.isVideo(file), let stabilisation = edit.stabilisation {
             restored.stabilisation = stabilisation.clamped
         }
+        restored.reelCover = edit.reelCover
         return restored
     }
 
@@ -305,6 +306,22 @@ extension Workspace {
         }
     }
 
+    /// Stable fingerprint of a clip's visual grade excluding `reelCover`, for caching Reel Cover thumbnail decodes.
+    func nonReelCoverGradeFingerprint(for source: URL, grade: Grade) -> Data {
+        var stripped = grade
+        stripped.reelCover = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        var data = (try? encoder.encode(libraryEdit(stripped, bookmark: nil))) ?? Data()
+        if let auto = grade.autoAdjustment, let autoData = try? encoder.encode(auto) {
+            data += autoData
+        }
+        if let tokenContext = grade.textTokenContext, let tokenData = try? encoder.encode(tokenContext) {
+            data += tokenData
+        }
+        return data
+    }
+
     private func libraryEdit(_ decision: Grade, bookmark: Data?) -> LibrarySnapshot.Edit {
         .init(bookmark: bookmark, input: decision.input.rawValue,
             look: styleToken(decision.look) ?? decision.unresolvedCreativeStyle,
@@ -320,7 +337,8 @@ extension Workspace {
             shotGrades: decision.shotGrades.isEmpty ? nil : decision.shotGrades,
             audio: decision.audio.isNeutral ? nil : decision.audio,
             rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue,
-            stabilisation: decision.stabilisation.isDefault ? nil : decision.stabilisation.clamped)
+            stabilisation: decision.stabilisation.isDefault ? nil : decision.stabilisation.clamped,
+            reelCover: decision.reelCover)
     }
 
     func updateSavedDecision() {
@@ -487,6 +505,9 @@ extension Workspace {
               snapshot.enhanceByFile?.keys.contains(where: {
                   URL(fileURLWithPath: $0).standardizedFileURL == replacement
               }) != true,
+              snapshot.postNotes?.keys.contains(where: {
+                  URL(fileURLWithPath: $0).standardizedFileURL == replacement
+              }) != true,
               !decisions.keys.contains(where: { $0.standardizedFileURL == replacement }),
               !editHistory.entries.contains(where: { $0.media.contains(replacement) }),
               workflow.mark(for: replacement) == .unmarked,
@@ -529,5 +550,7 @@ extension Workspace {
         resetTextTokenMetadata(for: missing)
         resetTextTokenMetadata(for: replacement)
         relinkMark(from: missing, to: replacement)
+        relinkPostNotes(from: missing, to: replacement)
+        relinkProfileGridOrder(from: missing, to: replacement)
     }
 }

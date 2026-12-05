@@ -922,6 +922,12 @@ final class Workspace: ObservableObject {
     @Published var batchCustomExport = CustomExportSettings()
     @Published var batchExportMode = BatchExportMode.files
     @Published var batchCarouselOptions = CarouselBatchOptions()
+    @Published var batchCarouselUseGridOrder = false
+    @Published var exportReelCover = false
+    @Published var exportWriteCaptionSidecar = false
+    @Published var profileGridOrderRevision = 0
+    @Published var postNotesRevision = 0
+    @Published var lastCompletedExportOutputs: [URL] = []
     @Published var carouselSplitSlides = 0 {
         didSet {
             if oldValue != carouselSplitSlides {
@@ -949,6 +955,7 @@ final class Workspace: ObservableObject {
     @Published var exportPreparation: (id: UUID, task: Task<Void, Never>)?
     var pausedExportVolumes: Set<String> = []
     var activeExportStorage: [UUID: ExportFailure.Storage] = [:]
+    var activeCoverExportDestinations: Set<URL> = []
     var exportSpaceRetries: [UUID: Set<String>] = [:]
     @Published var duration = 0.0
     var sourceDurationTime = CMTime.zero
@@ -1098,7 +1105,8 @@ final class Workspace: ObservableObject {
                 oldValue.picture != grade.picture || oldValue.shotGrades != grade.shotGrades ||
                 oldValue.retouch != grade.retouch ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
-                oldValue.timeline != grade.timeline || oldValue.audio != grade.audio {
+                oldValue.timeline != grade.timeline || oldValue.audio != grade.audio ||
+                oldValue.reelCover != grade.reelCover {
                 if !switchingMedia, !applyingEditHistory, let selection {
                     let intent = editIntent.map { (label: $0.label, scope: $0.scope) } ?? labelEdit(from: oldValue)
                     let merge = editIntent == nil ? continuousEditKey(from: oldValue) : nil
@@ -1459,6 +1467,15 @@ final class Workspace: ObservableObject {
 
     private func labelEdit(from original: Grade) -> (label: String, scope: EditScope) {
         if original.timeline != grade.timeline { return ("Edit Timeline", .timeline) }
+        if original.reelCover != grade.reelCover {
+            if let before = original.reelCover, let after = grade.reelCover,
+               before.timeSeconds == after.timeSeconds,
+               before.sourceTimeSeconds == after.sourceTimeSeconds,
+               before.gridOffset != after.gridOffset {
+                return ("Adjust Reel Cover", .timeline)
+            }
+            return grade.reelCover == nil ? ("Clear Reel Cover", .timeline) : ("Set Reel Cover", .timeline)
+        }
         if original.audio != grade.audio { return ("Adjust Audio", .audio) }
         if original.textOverlays != grade.textOverlays { return ("Edit Text Overlays", .text) }
         if original.geometry.normalized != grade.geometry.normalized {
@@ -1515,6 +1532,18 @@ final class Workspace: ObservableObject {
     }
 
     private func continuousEditKey(from original: Grade) -> String? {
+        if let before = original.reelCover, let after = grade.reelCover,
+           before.gridOffset != after.gridOffset,
+           before.timeSeconds == after.timeSeconds,
+           before.sourceTimeSeconds == after.sourceTimeSeconds {
+            var probe = original
+            probe.reelCover = after
+            if probe.shotMatch == grade.shotMatch,
+               probe.shotGrades == grade.shotGrades,
+               probe.matchesCommittedFieldsExceptShotMatchAndShotGrades(grade) {
+                return "reelCover.gridOffset"
+            }
+        }
         if let key = grade.shotMatchContinuousEditKey(from: original) { return key }
         if original.shotGrades != grade.shotGrades {
             return grade.shotPictureContinuousEditKey(from: original)

@@ -196,6 +196,8 @@ struct VideoFrameActions: View {
                      detail: "Save or copy the current video frame at full resolution.") {
             Button("Save Frame…", systemImage: "square.and.arrow.down", action: workspace.saveCurrentFrame)
             Button("Copy Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
+            Divider()
+            Button("Set as Reel Cover", systemImage: "pin", action: workspace.setReelCoverToPlayhead)
         }
         .disabled(workspace.duration <= 0)
     }

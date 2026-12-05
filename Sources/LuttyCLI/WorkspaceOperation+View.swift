@@ -100,10 +100,20 @@ extension WorkspaceOperation {
             let choices = LayoutPreferences.multiPerPageChoices.map(String.init)
             let perPage = try command["per-page"].map { Int(try command.choice($0, from: choices, label: "cells per page"))! }
             let page = try command["page"].map { try command.integer($0, in: 1...10_000, label: "page") }
+            let style: MultiPreviewStyle? = try command["style"].map { raw in
+                let chosen = try command.choice(raw, from: ["compare", "profile-grid"], label: "preview style")
+                return chosen == "profile-grid" ? .profileGrid : .compare
+            }
+            let gridAspect: ProfileGridAspect? = try command["grid-aspect"].map { raw in
+                let chosen = try command.choice(raw, from: ProfileGridAspect.allCases.map(\.rawValue), label: "grid aspect")
+                return ProfileGridAspect(rawValue: chosen) ?? .threeByFour
+            }
             let previous = state.view.layoutPreferences.multiPerPage
             state.view.updateLayout { preferences in
                 preferences.setArrangement(PreviewArrangement(rawValue: mode) ?? .single)
                 if let perPage { preferences.setMultiPerPage(perPage) }
+                if let style { preferences.setMultiStyle(style) }
+                if let gridAspect { preferences.setProfileGridAspect(gridAspect) }
             }
             if let page {
                 state.view.multiPage = page
@@ -206,6 +216,8 @@ extension WorkspaceOperation {
         layout["lanes"] = preferences.lanes
         layout["previewArrangement"] = preferences.arrangement.rawValue
         layout["multiPerPage"] = preferences.multiPerPage
+        layout["multiStyle"] = preferences.multiStyle.rawValue
+        layout["profileGridAspect"] = preferences.profileGridAspect.rawValue
         layout["overlays"] = Dictionary(uniqueKeysWithValues: PreviewOverlay.allCases.map { overlay in
             let placement = preferences.placement(for: overlay)
             return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden] as [String: Any])
@@ -269,6 +281,14 @@ extension WorkspaceOperation {
             layout["multiPage"] = multi.page + 1
             layout["multiPages"] = multi.pageCount
             layout["multiFiles"] = files
+        }
+        if let profileGrid = state.profileGridPreview(in: CGSize(width: width, height: preview.canvasHeight)) {
+            let (grid, files) = profileGrid
+            layout["profileGridColumns"] = grid.columns
+            layout["profileGridRows"] = grid.rows
+            layout["profileGridCells"] = grid.cells.map { [$0.minX, $0.minY, $0.width, $0.height] }
+            layout["profileGridFiles"] = files
+            layout["profileGridContentHeight"] = Double(grid.contentHeight)
         }
         if preview.showsStyleCarousel { layout["styleCarouselTop"] = preview.styleCarouselTop }
         if preview.showsTransport { layout["transportTop"] = preview.transportTop }

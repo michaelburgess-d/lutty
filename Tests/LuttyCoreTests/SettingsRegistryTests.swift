@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 35)
+        #expect(all.count == 39)
 
         var seenKeys: Set<String> = []
         for descriptor in all {
@@ -152,7 +152,7 @@ struct SettingsRegistryTests {
         // Privacy descriptors list all network/permission settings.
         let privacy = SettingsRegistry.privacyDescriptors
         let privacyKeys = Set(privacy.map(\.key))
-        #expect(privacyKeys == ["media.placeNames.enabled", "ai.openRouter.credentialSource"])
+        #expect(privacyKeys == ["media.placeNames.enabled", "ai.openRouter.credentialSource", "export.photosAlbum"])
         let privacySearch = SettingsRegistry.search("", section: .privacy)
         #expect(Set(privacySearch.map(\.key)) == privacyKeys)
     }
@@ -441,6 +441,9 @@ struct SettingsRegistryTests {
             case .choice:
                 #expect(value == .string("disconnected") || value == .string("off"),
                         "Privacy choice setting \(descriptor.key) must default to disconnected/off, got \(String(describing: value))")
+            case .optionalString:
+                #expect(value == .null,
+                        "Privacy optional string setting \(descriptor.key) must default to null, got \(String(describing: value))")
             default:
                 Issue.record("Unexpected privacy setting kind for \(descriptor.key)")
             }
@@ -727,6 +730,34 @@ struct SettingsRegistryTests {
         )
         #expect(mirrorDefaults.bool(forKey: "LuttyEnhanceFramingOptIn"))
         #expect(mirrorDefaults.string(forKey: "LuttyEnhanceStepsStill") == "colour,frame")
+    }
+
+    @Test func migrationPreservesInstagramExportAndProfileGridPreferences() throws {
+        let dir = try makeTempDirectory("migration-instagram-prefs")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (defaults, suiteName) = makeSuiteDefaults("migration-instagram-prefs")
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var customLayout = LayoutPreferences()
+        customLayout.setArrangement(.multi)
+        customLayout.setMultiStyle(.profileGrid)
+        customLayout.setProfileGridAspect(.fourByFive)
+        let layoutJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(customLayout))
+
+        let v1JSON: [String: Any] = [
+            "photosDestinationAlbum": "  Lutty Exports  ",
+            "copyCaptionAfterExport": true,
+            "layout": layoutJSON,
+        ]
+        defaults.set(try JSONSerialization.data(withJSONObject: v1JSON), forKey: SettingsMigration.preferencesV1Key)
+
+        let store = SettingsStore(directory: dir)
+        let report = try SettingsMigration.migrateIfNeeded(from: defaults, into: store)
+        #expect(report.didMigrate)
+        #expect(store.optionalString(for: "export.photosAlbum") == "Lutty Exports")
+        #expect(store.bool(for: "export.copyCaptionAfterExport") == true)
+        #expect(store.string(for: "appearance.layout.multiStyle") == MultiPreviewStyle.profileGrid.rawValue)
+        #expect(store.string(for: "appearance.layout.profileGridAspect") == ProfileGridAspect.fourByFive.rawValue)
     }
 
     @Test func reloadPrivacySectionResetImportResetToDefaultAndBatchAtomicity() throws {

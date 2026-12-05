@@ -32,6 +32,8 @@ final class PhotosWorkspace: ObservableObject {
     private var importTask: Task<Void, Never>?
     private var importJob: UUID?
     private var pendingTransfer: TransferRequest?
+    /// Serializes Photos album saves so concurrent calls never race to create duplicate named albums.
+    private var saveQueueTail: Task<Void, Never>?
 
     private struct TransferRequest {
         let id: UUID
@@ -139,35 +141,141 @@ final class PhotosWorkspace: ObservableObject {
 
     static func canSave(_ url: URL) -> Bool { resource(for: url) != nil }
 
-    func save(_ url: URL, exportID: UUID, jobs: BackgroundJobs) {
+    private func enqueueSave(_ work: @escaping @MainActor () async -> Void) {
+        let previous = saveQueueTail
+        saveQueueTail = Task { @MainActor in
+            await previous?.value
+            await work()
+        }
+    }
+
+    func save(_ url: URL, exportID: UUID, albumName: String? = nil, jobs: BackgroundJobs) {
         guard let resource = Self.resource(for: url), FileManager.default.isReadableFile(atPath: url.path) else { return }
         switch saves[exportID] {
         case .saving, .saved: return
         case .failed, nil: break
         }
         saves[exportID] = .saving
+        let normalizedAlbum = Self.normalizedAlbumName(albumName)
         let job = jobs.start("Save to Photos", kind: .photos, detail: url.lastPathComponent)
-        Task {
+        enqueueSave { [weak self] in
+            guard let self else { return }
             do {
-                var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-                if permission == .notDetermined {
-                    permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-                }
-                guard permission == .authorized || permission == .limited else {
-                    throw LuttyError.message("Allow Lutty to add photos in System Settings, then try again.")
-                }
-                try await PHPhotoLibrary.shared().performChanges {
-                    let asset = PHAssetCreationRequest.forAsset()
-                    let options = PHAssetResourceCreationOptions()
-                    options.originalFilename = url.lastPathComponent
-                    options.shouldMoveFile = false
-                    asset.addResource(with: resource, fileURL: url, options: options)
-                }
-                saves[exportID] = .saved
-                jobs.finish(job, detail: "Added \(url.lastPathComponent) to Photos.")
+                let message = try await Self.performSave(urls: [(url, resource)], albumName: normalizedAlbum)
+                self.saves[exportID] = .saved
+                jobs.finish(job, detail: message)
             } catch {
-                saves[exportID] = .failed(error.localizedDescription)
+                self.saves[exportID] = .failed(error.localizedDescription)
                 jobs.finish(job, state: .failed, detail: error.localizedDescription)
+            }
+        }
+    }
+
+    func saveBatch(_ urls: [URL], groupID: UUID, albumName: String? = nil, jobs: BackgroundJobs) {
+        let items = urls.compactMap { url -> (URL, PHAssetResourceType)? in
+            guard let resource = Self.resource(for: url),
+                  FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+            return (url, resource)
+        }
+        guard !items.isEmpty else { return }
+        switch saves[groupID] {
+        case .saving, .saved: return
+        case .failed, nil: break
+        }
+        saves[groupID] = .saving
+        let normalizedAlbum = Self.normalizedAlbumName(albumName)
+        let job = jobs.start("Save All to Photos", kind: .photos,
+                             detail: "\(items.count) \(items.count == 1 ? "item" : "items")")
+        enqueueSave { [weak self] in
+            guard let self else { return }
+            do {
+                let message = try await Self.performSave(urls: items, albumName: normalizedAlbum)
+                self.saves[groupID] = .saved
+                jobs.finish(job, detail: message)
+            } catch {
+                self.saves[groupID] = .failed(error.localizedDescription)
+                jobs.finish(job, state: .failed, detail: error.localizedDescription)
+            }
+        }
+    }
+
+    private static func normalizedAlbumName(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func performSave(urls: [(URL, PHAssetResourceType)], albumName: String?) async throws -> String {
+        let label = urls.count == 1 ? urls[0].0.lastPathComponent : "\(urls.count) items"
+        if let albumName {
+            var rwStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            if rwStatus == .notDetermined {
+                rwStatus = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            }
+            if rwStatus == .authorized || rwStatus == .limited {
+                let fetchOptions = PHFetchOptions()
+                fetchOptions.predicate = NSPredicate(format: "title = %@", albumName)
+                let existingAlbum = PHAssetCollection.fetchAssetCollections(
+                    with: .album,
+                    subtype: .albumRegular,
+                    options: fetchOptions
+                ).firstObject
+                try await PHPhotoLibrary.shared().performChanges {
+                    var placeholders: [PHObjectPlaceholder] = []
+                    placeholders.reserveCapacity(urls.count)
+                    for (url, resource) in urls {
+                        let asset = PHAssetCreationRequest.forAsset()
+                        let options = PHAssetResourceCreationOptions()
+                        options.originalFilename = url.lastPathComponent
+                        options.shouldMoveFile = false
+                        asset.addResource(with: resource, fileURL: url, options: options)
+                        if let placeholder = asset.placeholderForCreatedAsset {
+                            placeholders.append(placeholder)
+                        }
+                    }
+                    if let existingAlbum,
+                       let albumChange = PHAssetCollectionChangeRequest(for: existingAlbum) {
+                        albumChange.addAssets(placeholders as NSArray)
+                    } else {
+                        let created = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: albumName)
+                        created.addAssets(placeholders as NSArray)
+                    }
+                }
+                return "Added \(label) to Photos album “\(albumName)”."
+            }
+            // Fall back cleanly to .addOnly Recents if full library access for named albums was declined.
+            var addStatus = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+            if addStatus == .notDetermined {
+                addStatus = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            }
+            guard addStatus == .authorized || addStatus == .limited else {
+                throw LuttyError.message("Allow Lutty to add photos in System Settings, then try again.")
+            }
+            try await addAssetsOnly(urls)
+            return "Saved \(label) to Recents (Photos library access for album “\(albumName)” was declined)."
+        }
+
+        // Default Recents path: strictly .addOnly authorization (zero read access to user's Photos library).
+        var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if permission == .notDetermined {
+            permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        }
+        guard permission == .authorized || permission == .limited else {
+            throw LuttyError.message("Allow Lutty to add photos in System Settings, then try again.")
+        }
+        try await addAssetsOnly(urls)
+        return "Added \(label) to Photos."
+    }
+
+    private static func addAssetsOnly(_ urls: [(URL, PHAssetResourceType)]) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            for (url, resource) in urls {
+                let asset = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                options.originalFilename = url.lastPathComponent
+                options.shouldMoveFile = false
+                asset.addResource(with: resource, fileURL: url, options: options)
             }
         }
     }
@@ -283,5 +391,7 @@ struct PhotosExportActions<Leading: View>: View {
         }
     }
 
-    private func save() { photos.save(url, exportID: exportID, jobs: jobs) }
+    private func save() {
+        photos.save(url, exportID: exportID, albumName: LuttySettings.shared.photosDestinationAlbum, jobs: jobs)
+    }
 }

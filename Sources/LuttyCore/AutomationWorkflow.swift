@@ -19,7 +19,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 9 adds optional exact per-shot Picture deltas. Version 10 adds set-level Match Audio steps.
     /// Version 11 adds smart masks on style layers and Shot Match steps (clip-level and per-shot).
     /// Version 12 adds adjustment brush layers, tonal-range RGB controls, and Composite steps.
-    /// Version 13 adds automatic Moments actions (`findMoments` and `keepOnlyMoments`).
+    /// Version 13 adds automatic Moments actions (`findMoments` and `keepOnlyMoments`) and per-clip Reel Cover changes.
     /// Version 14 adds video stabilisation settings.
     /// Version 15 adds speed ramps, audio pitch modes, slow-motion methods, and high-FPS conform.
     public static let currentVersion = 15
@@ -76,7 +76,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public var version: Int {
         if steps.contains(where: \.usesSpeedRampOrConform) { return 15 }
         if steps.contains(where: \.changesStabilisation) { return 14 }
-        if steps.contains(where: { $0.momentsAction != nil }) { return 13 }
+        if steps.contains(where: { $0.momentsAction != nil || $0.changesReelCover }) { return 13 }
         if !composite.isEmpty || steps.contains(where: { $0.usesAdjustmentLayers || $0.usesTonalRGB }) { return 12 }
         if steps.contains(where: { $0.usesSmartMasks || $0.changesShotMatch }) { return 11 }
         if !audioMatch.isEmpty { return 10 }
@@ -107,6 +107,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledTonalRGB: Bool
     private let mislabelledCompositeSteps: Bool
     private let mislabelledMomentsActionSteps: Bool
+    private let mislabelledReelCoverChanges: Bool
     private let mislabelledStabilisation: Bool
     private let mislabelledSpeedRampConformSteps: Bool
     public var name: String
@@ -138,6 +139,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledTonalRGB = false
         self.mislabelledCompositeSteps = false
         self.mislabelledMomentsActionSteps = false
+        self.mislabelledReelCoverChanges = false
         self.mislabelledStabilisation = false
         self.mislabelledSpeedRampConformSteps = false
         self.name = name
@@ -176,6 +178,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledTonalRGB = false
             mislabelledCompositeSteps = false
             mislabelledMomentsActionSteps = false
+            mislabelledReelCoverChanges = false
             mislabelledStabilisation = false
             mislabelledSpeedRampConformSteps = false
             return
@@ -215,6 +218,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledTonalRGB = declaredVersion < 12 && steps.contains(where: \.usesTonalRGB)
         mislabelledCompositeSteps = declaredVersion < 12 && !composite.isEmpty
         mislabelledMomentsActionSteps = declaredVersion < 13 && steps.contains(where: { $0.momentsAction != nil })
+        mislabelledReelCoverChanges = declaredVersion < 13 && steps.contains(where: \.changesReelCover)
         mislabelledStabilisation = declaredVersion < 14 && steps.contains(where: \.changesStabilisation)
         mislabelledSpeedRampConformSteps = declaredVersion < 15 && steps.contains(where: \.usesSpeedRampOrConform)
     }
@@ -315,6 +319,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledMomentsActionSteps else {
             throw LuttyError.message("Automatic Moments steps need a version 13 workflow.")
+        }
+        guard !mislabelledReelCoverChanges else {
+            throw LuttyError.message("Reel cover steps need a version 13 workflow.")
         }
         guard !mislabelledStabilisation else {
             throw LuttyError.message("Video stabilisation steps need a version 14 workflow.")
@@ -716,6 +723,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     /// Recorded Shot Match layer apply, update, or removal (version 11).
     public let shotMatch: ShotMatchAutomation?
     private let audio: AudioEdits.Change?
+    private let reelCover: ReelCoverChange?
     fileprivate let moments: MomentAutomation?
     /// Automatic Moments action (`findMoments` or `keepOnlyMoments`, version 13).
     public let momentsAction: AutomationWorkflow.MomentsAction?
@@ -730,7 +738,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, title, picture, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
-        case styles, text, timeline, shotGrades, shotMatch, audio, moments, momentsAction, styleAuto, enhance, retouch, dependencyNames, lutDependencies
+        case styles, text, timeline, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, dependencyNames, lutDependencies
     }
 
     public init(from decoder: Decoder) throws {
@@ -767,6 +775,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         shotGrades = fields.contains(.shotGrades) ? try fields.decode(ShotGrades.AutomationChange.self, forKey: .shotGrades) : nil
         shotMatch = fields.contains(.shotMatch) ? try fields.decode(ShotMatchAutomation.self, forKey: .shotMatch) : nil
         audio = try fields.decodeIfPresent(AudioEdits.Change.self, forKey: .audio)
+        reelCover = fields.contains(.reelCover) ? try fields.decode(ReelCoverChange.self, forKey: .reelCover) : nil
         moments = fields.contains(.moments) ? try fields.decode(MomentAutomation.self, forKey: .moments) : nil
         momentsAction = fields.contains(.momentsAction)
             ? try fields.decode(AutomationWorkflow.MomentsAction.self, forKey: .momentsAction) : nil
@@ -801,7 +810,113 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
     fileprivate var changesStabilisation: Bool { stabilisation != nil }
     fileprivate var changesShotMatch: Bool { shotMatch != nil || shotGrades?.changesShotMatch == true }
+    public var changesReelCover: Bool { reelCover != nil }
     fileprivate var shotGradesForReplay: ShotGrades.AutomationChange? { shotGrades }
+
+    private struct ReelCoverChange: Codable, Sendable {
+        let before: ReelCover?
+        let after: ReelCover?
+
+        private enum CodingKeys: String, CodingKey {
+            case before, after
+        }
+
+        private enum CoverCodingKeys: String, CodingKey {
+            case timeSeconds, sourceTimeSeconds, gridOffset
+        }
+
+        init(before: ReelCover?, after: ReelCover?) {
+            self.before = before
+            self.after = after
+        }
+
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.container(keyedBy: AutomationCodingKey.self)
+            if let unknown = raw.allKeys.first(where: { CodingKeys(rawValue: $0.stringValue) == nil }) {
+                throw DecodingError.dataCorrupted(.init(
+                    codingPath: raw.codingPath + [unknown],
+                    debugDescription: "Unknown reel cover step field \(unknown.stringValue)."
+                ))
+            }
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            before = try Self.decodeStrictCover(from: fields, forKey: .before)
+            after = try Self.decodeStrictCover(from: fields, forKey: .after)
+        }
+
+        private static func decodeStrictCover(
+            from container: KeyedDecodingContainer<CodingKeys>,
+            forKey key: CodingKeys
+        ) throws -> ReelCover? {
+            guard container.contains(key) else { return nil }
+            if try container.decodeNil(forKey: key) { return nil }
+            let raw = try container.nestedContainer(keyedBy: AutomationCodingKey.self, forKey: key)
+            if let unknown = raw.allKeys.first(where: { CoverCodingKeys(rawValue: $0.stringValue) == nil }) {
+                throw DecodingError.dataCorrupted(.init(
+                    codingPath: raw.codingPath + [unknown],
+                    debugDescription: "Unknown reel cover field \(unknown.stringValue)."
+                ))
+            }
+            let fields = try container.nestedContainer(keyedBy: CoverCodingKeys.self, forKey: key)
+            let rawTime = try fields.decode(Double.self, forKey: .timeSeconds)
+            guard rawTime.isFinite, rawTime >= 0 else {
+                throw DecodingError.dataCorrupted(.init(
+                    codingPath: fields.codingPath + [CoverCodingKeys.timeSeconds],
+                    debugDescription: "Reel cover timeSeconds must be finite and >= 0."
+                ))
+            }
+            let rawSource = try fields.decodeIfPresent(Double.self, forKey: .sourceTimeSeconds)
+            if let rawSource {
+                guard rawSource.isFinite, rawSource >= 0 else {
+                    throw DecodingError.dataCorrupted(.init(
+                        codingPath: fields.codingPath + [CoverCodingKeys.sourceTimeSeconds],
+                        debugDescription: "Reel cover sourceTimeSeconds must be finite and >= 0."
+                    ))
+                }
+            }
+            let rawOffset: Double = fields.contains(.gridOffset)
+                ? try fields.decode(Double.self, forKey: .gridOffset)
+                : 0
+            guard rawOffset.isFinite, (-1.0...1.0).contains(rawOffset) else {
+                throw DecodingError.dataCorrupted(.init(
+                    codingPath: fields.codingPath + [CoverCodingKeys.gridOffset],
+                    debugDescription: "Reel cover gridOffset must be within -1...1."
+                ))
+            }
+            return ReelCover(timeSeconds: rawTime, sourceTimeSeconds: rawSource, gridOffset: rawOffset)
+        }
+
+        func validate() throws {
+            guard before != after else {
+                throw LuttyError.message("A reel cover step needs a change.")
+            }
+            for cover in [before, after].compactMap({ $0 }) {
+                guard cover.timeSeconds.isFinite, cover.timeSeconds >= 0,
+                      cover.sourceTimeSeconds.map({ $0.isFinite && $0 >= 0 }) ?? true,
+                      cover.gridOffset.isFinite, (-1.0...1.0).contains(cover.gridOffset) else {
+                    throw LuttyError.message("The workflow contains an invalid reel cover.")
+                }
+            }
+        }
+
+        func apply(to grade: inout Grade, isVideo: Bool, sourceDuration: Double?) {
+            guard isVideo else { return }
+            guard let after else {
+                grade.reelCover = nil
+                return
+            }
+            if let sourceDuration, sourceDuration.isFinite, sourceDuration > 0 {
+                let resolved = after.resolvedTime(in: grade.timeline, sourceDuration: sourceDuration)
+                let src = grade.timeline.sourceTime(at: resolved.editedSeconds, sourceDuration: sourceDuration)
+                grade.reelCover = ReelCover(
+                    timeSeconds: resolved.editedSeconds,
+                    sourceTimeSeconds: src,
+                    gridOffset: after.gridOffset
+                )
+            } else {
+                grade.reelCover = after
+            }
+        }
+    }
 
     private struct RetouchChange: Codable, Sendable {
         let before: [RetouchSpot]
@@ -919,7 +1034,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     public var requiresSourceDuration: Bool {
-        timeline?.requiresSourceDuration == true || shotGrades?.requiresSourceDuration == true || requiresExactSourceDuration
+        timeline?.requiresSourceDuration == true || shotGrades?.requiresSourceDuration == true ||
+            reelCover?.after != nil || requiresExactSourceDuration
     }
     public var requiresExactSourceDuration: Bool {
         moments?.requiresSourceDuration == true || {
@@ -1036,6 +1152,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             shotMatch = before.shotMatch == after.shotMatch ? nil : ShotMatchAutomation(layer: after.shotMatch)
         }
         audio = .init(before: before.audio, after: after.audio)
+        reelCover = before.reelCover == after.reelCover ? nil : ReelCoverChange(before: before.reelCover, after: after.reelCover)
 
         let library = availableStyles.merging(after.layerStyles) { _, current in current }
         var keys: [String: String] = [:]
@@ -1097,7 +1214,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var hasGradeOperations: Bool {
         picture != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
-            timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || styleAuto != nil || enhance != nil || changesRetouch
+            timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || reelCover != nil || styleAuto != nil || enhance != nil || changesRetouch
     }
 
     private var isEmpty: Bool { !hasGradeOperations && moments == nil && momentsAction == nil }
@@ -1175,6 +1292,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         try timeline?.validate()
         try shotGrades?.validate()
         try shotMatch?.validate()
+        try reelCover?.validate()
     }
 
     fileprivate func apply(to grade: inout Grade, styles resolved: [String: ResolvedAutomationStyle],
@@ -1265,6 +1383,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
         shotMatch?.applyRecorded(to: &grade)
         audio?.apply(to: &grade.audio)
+        reelCover?.apply(to: &grade, isVideo: isVideo, sourceDuration: sourceDuration)
     }
 
     private func resolve(_ change: StyleChange, styles: [String: ResolvedAutomationStyle], into grade: inout Grade) throws -> Cube? {

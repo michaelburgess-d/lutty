@@ -167,7 +167,8 @@ extension Workspace {
             groupKind: .carousel,
             groupTitle: "\(stem) · \(slideCount)-Slide Split",
             groupDirectory: folder,
-            carouselSplitOutputs: outputs
+            carouselSplitOutputs: outputs,
+            writeCaptionSidecar: exportWriteCaptionSidecar
         )
         exportJobs.append(job)
         trackQueuedExports([job])
@@ -241,7 +242,8 @@ extension Workspace {
                 groupID: groupID,
                 groupKind: .carousel,
                 groupTitle: groupTitle,
-                groupDirectory: folder
+                groupDirectory: folder,
+                writeCaptionSidecar: exportWriteCaptionSidecar
             ))
         }
 

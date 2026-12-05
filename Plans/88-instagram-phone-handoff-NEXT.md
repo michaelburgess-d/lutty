@@ -4,6 +4,13 @@ Make getting finished edits from Lutty on macOS onto an iPhone for posting to In
 
 Completes the **Share** item from [NEXT-FEATURES.md](../NEXT-FEATURES.md#next-workflow-additions) and extends [PhotosWorkspace.swift](../Sources/LuttyApp/PhotosWorkspace.swift), [ExportPanel.swift](../Sources/LuttyApp/ExportPanel.swift) and [LibraryStore.swift](../Sources/LuttyApp/LibraryStore.swift).
 
+## Status
+
+Milestone 3 implemented and verified headlessly on `ws2/g-instagram-workflow` (live GUI checks open in [OPEN_ISSUES.md](../OPEN_ISSUES.md)):
+- **Core:** `PostNotes.swift` (`InstagramCaptionMetrics`, `PostNotes`, log-redacted descriptions, `carouselSidecarText`, collision-safe atomic `.txt` sidecar writer), `EditHistoryNoteChange` (preserving notes across `Reset Edits`), `Shortcuts` (`.copyCaption`, `.shareLastExport`), and `SettingsRegistry` (`export.photosAlbum` `.addOnly`/`.readWrite`, `export.copyCaptionAfterExport`).
+- **App:** Reuses existing `ShareButton.swift` (`NSSharingServicePicker`, single & multi-URL, Quick Export, `.shareLastExport`), `PostNotesSection.swift` (`export.notes` in `LuttySectionRegistry`), Settings › Editing › `Export & Photos` (`settings.editing.export`), `PhotosWorkspace` optional album + `saveBatch`, Carousel **Save All to Photos** + **Copy Caption**, and automatic `.txt` sidecar / auto-copy caption on completion.
+- **CLI:** Lock-free `notes get`, undoable `notes set` and `notes clear` (surviving `edit reset`), `--write-caption` on `export run|split|carousel|batch`, and `settings` keys.
+
 ## Why
 
 Because Meta's official API blocks personal accounts, cannot save Instagram Drafts and cannot attach native Instagram audio or Story stickers, the dominant real-world workflow on Apple hardware is:

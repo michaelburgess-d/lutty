@@ -70,6 +70,7 @@ extension Workspace {
         selectedTimelineSegment = nil
         styleBrush.enabled = false
         edit("Reset Edits", scope: .media, grade: reset, resetCuts: true)
+        exportReelCover = false
         syncMatchReferenceSession()
         if wasEditedTimeline, isVideo { reloadTimeline(source, at: originalTime) }
         if wasCropping { beginCrop() }
@@ -149,7 +150,8 @@ extension Workspace {
         guard let application = history.perform(direction, scope: scope, through: target,
                                                 current: { resolvedGrade(for: $0) },
                                                 currentMoments: { clipMoments(for: $0) },
-                                                currentMark: { workflow.mark(for: $0) }) else { return }
+                                                currentMark: { workflow.mark(for: $0) },
+                                                currentNotes: { postNotes(for: $0) }) else { return }
         editHistory = history
         if let target = automation.recordingAsset {
             let updatedGrade = application.grades[target]
@@ -172,7 +174,11 @@ extension Workspace {
             let decision = recorded.refreshingStyles(styles)
             decisions[url] = decision
             if url == currentSelection {
+                let previousCover = grade.reelCover
                 grade = decision
+                if previousCover != decision.reelCover {
+                    exportReelCover = decision.reelCover != nil
+                }
                 repairEditSelection()
             } else {
                 saveDecision(decision, for: url)
@@ -185,7 +191,13 @@ extension Workspace {
         if !application.marks.isEmpty {
             applyHistoryMarks(application.marks)
         }
-        let affected = Set(application.grades.keys).union(application.moments.keys).union(application.marks.keys)
+        if !application.notes.isEmpty {
+            applyHistoryNotes(application.notes)
+        }
+        let affected = Set(application.grades.keys)
+            .union(application.moments.keys)
+            .union(application.marks.keys)
+            .union(application.notes.keys)
         if let currentSelection, application.grades[currentSelection] != nil,
            isVideo, grade.timeline != originalTimeline {
             let time = originalTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }
@@ -225,7 +237,11 @@ extension Workspace {
             let decision = prepared.refreshingStyles(styles)
             decisions[url] = decision
             if url == selection {
+                let previousCover = grade.reelCover
                 grade = decision
+                if previousCover != decision.reelCover {
+                    exportReelCover = decision.reelCover != nil
+                }
                 repairEditSelection()
             } else {
                 saveDecision(decision, for: url)

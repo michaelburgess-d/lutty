@@ -144,6 +144,7 @@ enum LuttySectionRegistry {
         .section("export.presets", .page(.export)),
         .section("export.sets", .page(.export)),
         .section("export.settings", .page(.export)),
+        .section("export.notes", .page(.export)),
         .section("export.deliver", .page(.export)),
         .section("export.queue", .page(.export)),
     ]
@@ -241,6 +242,7 @@ enum LuttySectionRegistry {
             .section("settings.editing.styles", .settings(.editing)),
             .section("settings.editing.myAuto", .settings(.editing)),
             .section("settings.editing.places", .settings(.editing)),
+            .section("settings.editing.export", .settings(.editing)),
             .section("settings.editing.mediaTools", .settings(.editing)),
             .section("settings.models.storage", .settings(.models)),
             .section("settings.models.downloaded", .settings(.models)),

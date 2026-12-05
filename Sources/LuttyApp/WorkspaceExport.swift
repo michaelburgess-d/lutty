@@ -169,7 +169,10 @@ extension Workspace {
             }
         }
         if !guided && batchExportMode == .carousel {
-            _ = enqueueBatchCarousel(sources)
+            let ordered = (batchCarouselUseGridOrder && hasCustomProfileGridOrder)
+                ? ProfileGridLayout.ordered(sources, customOrder: snapshot.profileGridOrder?[profileGridOrderKey])
+                : sources
+            _ = enqueueBatchCarousel(ordered)
             return
         }
         if !guided && batchExportMode == .exportSet {
@@ -182,9 +185,20 @@ extension Workspace {
     }
 
     var reservedExportDestinations: [URL] {
-        exportJobs.filter { [.waiting, .rendering].contains($0.status) }.flatMap { job in
-            job.carouselSplitOutputs.isEmpty ? [job.destination] : job.carouselSplitOutputs
+        reservedExportDestinations(excludingJobID: nil)
+    }
+
+    func reservedExportDestinations(excludingJobID: UUID?) -> [URL] {
+        let activeJobOutputs = exportJobs.filter {
+            [.waiting, .rendering].contains($0.status) && $0.id != excludingJobID
+        }.flatMap { job -> [URL] in
+            var urls = job.carouselSplitOutputs.isEmpty ? [job.destination] : job.carouselSplitOutputs
+            if job.exportCover && job.preset == .instagramReel && GradeEngine.isVideo(job.source) {
+                urls.append(ReelCover.coverDestination(for: job.destination))
+            }
+            return urls
         }
+        return activeJobOutputs + Array(activeCoverExportDestinations)
     }
 
     @discardableResult
@@ -235,13 +249,15 @@ extension Workspace {
                 if decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
                     decision.textTokenContext = textTokenContext(for: source)
                 }
+                let includeCover = !batch && preset == .instagramReel && GradeEngine.isVideo(source) && exportReelCover
                 for ext in formats {
                     let stem = source.deletingPathExtension().lastPathComponent + "__" + preset.rawValue
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     let batchConform = (batch && GradeEngine.isVideo(source)) ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(source: source, destination: destination, grade: decision, preset: preset,
                                                 aspect: aspect, location: location, settings: settings,
-                                                conformHighFPS: batchConform))
+                                                conformHighFPS: batchConform,
+                                                exportCover: includeCover, writeCaptionSidecar: exportWriteCaptionSidecar))
                 }
             } catch {
                 skipped.append("\(source.lastPathComponent) · \(error.localizedDescription)")
@@ -374,6 +390,7 @@ extension Workspace {
                 // when a cancellation was pending; only a clean cancellation is reported as cancelled.
                 // Set only when this attempt returned, so a failed or cancelled attempt has none to publish.
                 var warnings: [String] = []
+                var coverOutput: URL?
                 let outcome = await ExportJobOutcome.run(destination: job.destination, scratch: storage.scratchParent) {
                     if !job.carouselSplitOutputs.isEmpty {
                         let result = try await ProductionExport.runCarouselSplitVerified(
@@ -421,11 +438,41 @@ extension Workspace {
                                 await self?.reportExportProgress(progress, id: job.id)
                             }
                         warnings = result.warnings
+                        if job.exportCover && job.preset == .instagramReel && GradeEngine.isVideo(job.source) {
+                            let coverDest: URL? = await MainActor.run { [weak self] in
+                                guard let self else { return nil }
+                                let dest = ReelCover.coverDestination(
+                                    for: job.destination,
+                                    reserving: self.reservedExportDestinations(excludingJobID: job.id)
+                                )
+                                self.activeCoverExportDestinations.insert(dest)
+                                return dest
+                            }
+                            if let coverDest {
+                                defer {
+                                    Task { @MainActor [weak self] in
+                                        self?.activeCoverExportDestinations.remove(coverDest)
+                                    }
+                                }
+                                do {
+                                    let cover = try await ReelCover.exportCover(
+                                        from: job.source, grade: exportGrade, to: coverDest,
+                                        preset: job.preset.rawValue, aspect: job.aspect.rawValue,
+                                        includeLocation: job.location, settings: job.settings
+                                    )
+                                    coverOutput = cover.destination
+                                    warnings.append(contentsOf: cover.warnings)
+                                } catch {
+                                    warnings.append("Cover export failed: \(error.localizedDescription)")
+                                }
+                            }
+                        }
                     }
                 }
                 profile?.record("export.end", trace: trace, since: trace, outcome: String(describing: outcome.state))
                 let published = outcome.state == .done ? warnings : []
-                await self?.finishExport(job.id, outcome, warnings: published)
+                let publishedCover = outcome.state == .done ? coverOutput : nil
+                await self?.finishExport(job.id, outcome, warnings: published, coverOutput: publishedCover)
             }
         }
         exporting = !exportTasks.isEmpty
@@ -562,7 +609,7 @@ extension Workspace {
         pausedExportVolumes.remove(scratch)
     }
 
-    private func finishExport(_ id: UUID, _ outcome: ExportJobOutcome, warnings reported: [String] = []) {
+    private func finishExport(_ id: UUID, _ outcome: ExportJobOutcome, warnings reported: [String] = [], coverOutput: URL? = nil) {
         exportTasks[id] = nil
         exportJobProgress[id] = nil
         let storage = activeExportStorage.removeValue(forKey: id)
@@ -587,6 +634,7 @@ extension Workspace {
             exportJobs[index].error = outcome.detail
             exportJobs[index].remaining = outcome.remaining
             exportJobs[index].warnings = warnings
+            exportJobs[index].coverOutput = result == .done ? coverOutput : nil
             if result == .done {
                 if !exportJobs[index].carouselSplitOutputs.isEmpty {
                     let totalBytes = exportJobs[index].carouselSplitOutputs.reduce(Int64(0)) { sum, url in
@@ -597,6 +645,7 @@ extension Workspace {
                 } else if let bytes = try? exportJobs[index].destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                     exportJobs[index].actualBytes = Int64(bytes)
                 }
+                handleCompletedExportHandoff(at: index)
             }
             // A finished export keeps a receipt: name, size, location and any leftover file, not its grade.
             if result == .done {
@@ -620,6 +669,92 @@ extension Workspace {
         }
         trimExportHistory()
         scheduleExports()
+    }
+
+    private func handleCompletedExportHandoff(at index: Int) {
+        let job = exportJobs[index]
+        if let groupID = job.groupID, job.isExportSetGroup {
+            let groupJobs = exportJobs.filter { $0.groupID == groupID }
+            let finishedOutputs = groupJobs.filter { $0.status == .done }.map(\.destination)
+            if !finishedOutputs.isEmpty { lastCompletedExportOutputs = finishedOutputs }
+            if groupJobs.allSatisfy({ $0.status != .waiting && $0.status != .rendering }),
+               LuttySettings.shared.copyCaptionAfterExport,
+               let first = groupJobs.first(where: { $0.status == .done }) {
+                let caption = postNotes(for: first.source).caption.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !caption.isEmpty {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(caption, forType: .string)
+                }
+            }
+            return
+        }
+        if let groupID = job.groupID, job.carouselSplitOutputs.isEmpty {
+            let groupJobs = exportJobs.filter { $0.groupID == groupID }
+            guard !groupJobs.isEmpty, groupJobs.allSatisfy({ $0.status == .done }) else { return }
+            lastCompletedExportOutputs = groupJobs.map(\.destination)
+            if groupJobs.contains(where: \.writeCaptionSidecar),
+               let first = groupJobs.first {
+                let firstCaption = postNotes(for: first.source).caption
+                let slideAlts = groupJobs.enumerated().map { (offset, item) in
+                    (index: offset + 1, altText: postNotes(for: item.source).altText)
+                }
+                if let text = PostNotes.carouselSidecarText(caption: firstCaption, slideAltTexts: slideAlts) {
+                    let dir = job.groupDirectory ?? job.destination.deletingLastPathComponent()
+                    let target = dir.appending(path: "caption.txt")
+                    if let written = try? PostNotes.writeSidecar(text: text, beside: target) {
+                        exportJobs[index].captionSidecarOutput = written
+                    }
+                }
+            }
+            if LuttySettings.shared.copyCaptionAfterExport, let first = groupJobs.first {
+                let caption = postNotes(for: first.source).caption.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !caption.isEmpty {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(caption, forType: .string)
+                }
+            }
+            return
+        }
+
+        if !job.carouselSplitOutputs.isEmpty {
+            lastCompletedExportOutputs = job.carouselSplitOutputs
+            if job.writeCaptionSidecar {
+                let dir = job.groupDirectory ?? job.destination.deletingLastPathComponent()
+                let target = dir.appending(path: "caption.txt")
+                if let written = try? PostNotes.writeSidecar(postNotes(for: job.source), beside: target) {
+                    exportJobs[index].captionSidecarOutput = written
+                }
+            }
+        } else {
+            var outputs = [job.destination]
+            if let cover = job.coverOutput { outputs.append(cover) }
+            lastCompletedExportOutputs = outputs
+            if job.writeCaptionSidecar {
+                let sourceKey = job.source.standardizedFileURL
+                let dir = job.destination.deletingLastPathComponent().standardizedFileURL
+                let stem = job.destination.deletingPathExtension().lastPathComponent
+                let alreadyWroteSidecar = exportJobs.contains { other in
+                    other.id != job.id
+                        && other.status == .done
+                        && other.captionSidecarOutput != nil
+                        && other.source.standardizedFileURL == sourceKey
+                        && other.destination.deletingLastPathComponent().standardizedFileURL == dir
+                        && other.destination.deletingPathExtension().lastPathComponent == stem
+                }
+                if !alreadyWroteSidecar,
+                   let written = try? PostNotes.writeSidecar(postNotes(for: job.source), beside: job.destination) {
+                    exportJobs[index].captionSidecarOutput = written
+                }
+            }
+        }
+
+        if LuttySettings.shared.copyCaptionAfterExport {
+            let caption = postNotes(for: job.source).caption.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !caption.isEmpty {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(caption, forType: .string)
+            }
+        }
     }
 
     /// Keep the export queue bounded. Waiting and rendering rows always stay; so do the most recent failures that

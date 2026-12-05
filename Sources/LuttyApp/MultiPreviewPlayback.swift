@@ -58,6 +58,8 @@ final class MultiPreviewCellModel: ObservableObject {
     /// Edited timeline time shown, for the scrub bar.
     @Published fileprivate(set) var time = 0.0
     @Published fileprivate(set) var duration = 0.0
+    fileprivate var sourceDuration = 0.0
+    fileprivate var appliedReelCover: ReelCover?
     @Published fileprivate(set) var waveform: StereoWaveform?
     /// The cell's audio is routed to the speakers (whichever player plays it).
     @Published fileprivate(set) var audible = false
@@ -148,6 +150,8 @@ final class MultiPreviewCellModel: ObservableObject {
         retimedCarrier = nil
         timeline = nil
         segments = []
+        sourceDuration = 0
+        appliedReelCover = nil
         lastPixels = nil
         frameTime = nil
         frameCMTime = nil
@@ -204,6 +208,9 @@ final class MultiPreviewModel: ObservableObject {
     private var appearances = 0
     /// Set while reading grades, whose bookkeeping can republish the workspace, so that does not read them again.
     private var readingGrades = false
+    /// Last applied Multi presentation style and Profile Grid aspect for round-trip resync.
+    private var lastMultiStyle: MultiPreviewStyle = .compare
+    private var lastProfileGridAspect: ProfileGridAspect = .threeByFour
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -233,6 +240,9 @@ final class MultiPreviewModel: ObservableObject {
                 cell.renderSize = size
                 renderLatest(cell)
             }
+        }
+        if !activating {
+            layoutStyleChanged()
         }
         refreshGrades()
         applyAudio()
@@ -271,6 +281,8 @@ final class MultiPreviewModel: ObservableObject {
 
     private func activate() {
         isActive = true
+        lastMultiStyle = workspace.layout.multiStyle
+        lastProfileGridAspect = workspace.layout.profileGridAspect
         // The hidden Viewer no longer reports its frame time; stepping and overlays fall back to the playhead.
         workspace.lastFrameTime = nil
         // Any edit, undo, Batch apply or style reload republishes the workspace. Fingerprints decide what changed.
@@ -334,7 +346,11 @@ final class MultiPreviewModel: ObservableObject {
         windowVisible = visible
         guard isActive else { return }
         if visible {
-            transportChanged()
+            if workspace.layout.multiStyle == .profileGrid {
+                syncProfileGridCovers()
+            } else {
+                transportChanged()
+            }
         } else {
             // Nothing on screen: stop decoding. The transport's own player keeps playing, so cells re-sync when
             // the window shows again.
@@ -443,6 +459,11 @@ final class MultiPreviewModel: ObservableObject {
             if cell.player == nil && cell.loadTask == nil || cell.timeline != grade.timeline {
                 loadVideo(cell)
             } else {
+                if workspace.layout.multiStyle == .profileGrid, cell.appliedReelCover != grade.reelCover {
+                    cell.appliedReelCover = grade.reelCover
+                    let target = resolvedProfileGridTime(for: cell, grade: grade)
+                    seek(cell, to: target, precise: true)
+                }
                 renderLatest(cell)
             }
             applyAudio()
@@ -555,6 +576,7 @@ final class MultiPreviewModel: ObservableObject {
                 cell.retimedCarrier = carrier
                 cell.geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
                 cell.duration = resolvedDuration
+                cell.sourceDuration = sourceDuration
                 cell.segments = snappedSegments
                 cell.player = player
                 cell.output = output
@@ -568,11 +590,18 @@ final class MultiPreviewModel: ObservableObject {
                         self.cellStopped(cell)
                     }
                 }
-                // The transport may have played on while the clip loaded: start from where it is now.
-                let start = self.liveTransportTime
-                self.seek(cell, to: start, precise: true)
-                self.applyAudio()
-                if wasPlaying || self.transportPlaying { self.applyTransport(to: cell, startingAt: start) }
+                if self.workspace.layout.multiStyle == .profileGrid {
+                    cell.appliedReelCover = cell.grade?.reelCover
+                    let coverTime = self.resolvedProfileGridTime(for: cell, grade: cell.grade ?? grade)
+                    self.seek(cell, to: coverTime, precise: true)
+                    self.applyAudio()
+                } else {
+                    // The transport may have played on while the clip loaded: start from where it is now.
+                    let start = self.liveTransportTime
+                    self.seek(cell, to: start, precise: true)
+                    self.applyAudio()
+                    if wasPlaying || self.transportPlaying { self.applyTransport(to: cell, startingAt: start) }
+                }
                 self.loadWaveform(cell, timeline: timeline)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let cell else { return }
@@ -739,7 +768,7 @@ final class MultiPreviewModel: ObservableObject {
             if !moving, !cell.awaitingFrame {
                 cell.time = cell.frameTime ?? seconds
                 // The current file's cell shows its paused frame, which the transport steps and captures from.
-                if url == workspace.selection, !workspace.playing {
+                if url == workspace.selection, !workspace.playing, workspace.layout.multiStyle != .profileGrid {
                     workspace.recordMultiDisplayedFrame(
                         for: url,
                         time: cell.inGap ? nil : cell.frameCMTime,
@@ -764,6 +793,9 @@ final class MultiPreviewModel: ObservableObject {
         guard isActive, let grade = cell.grade, let fingerprint = cell.fingerprint,
               cell.renderSize.width >= 1, cell.renderSize.height >= 1 else { return }
         let viewing = ViewingTransform.viewerSetting()
+        let isProfileGrid = workspace.layout.multiStyle == .profileGrid
+        let gridAspect: ProfileGridAspect? = isProfileGrid ? workspace.layout.profileGridAspect : nil
+        let gridOffset: Double = (isProfileGrid && cell.isVideo) ? (grade.reelCover?.gridOffset ?? 0) : 0
         let request: MultiPreviewCell.Request
         var pictureOwner: UUID?
         if cell.isVideo {
@@ -772,7 +804,8 @@ final class MultiPreviewModel: ObservableObject {
             if cell.inGap {
                 request = .init(source: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: geometry.bounds.size)),
                                 grade: grade, time: cell.frameTime, size: cell.renderSize, isGap: true,
-                                highQuality: highQuality, viewing: viewing)
+                                highQuality: highQuality, viewing: viewing,
+                                profileGridAspect: gridAspect, profileGridOffset: gridOffset)
             } else {
                 guard let pixels = cell.lastPixels else { return }
                 if let frameCMTime = cell.frameCMTime {
@@ -783,7 +816,8 @@ final class MultiPreviewModel: ObservableObject {
                 let cellGrade = grade.resolvingShotPicture(for: pictureOwner)
                 // Clean aperture and natural size, placed exactly as export places them.
                 request = .init(source: geometry.present(pixels, using: engine, input: grade.input), grade: cellGrade,
-                                time: cell.frameTime, size: cell.renderSize, highQuality: highQuality, viewing: viewing)
+                                time: cell.frameTime, size: cell.renderSize, highQuality: highQuality, viewing: viewing,
+                                profileGridAspect: gridAspect, profileGridOffset: gridOffset)
             }
         } else {
             guard let still = cell.still else { return }
@@ -792,12 +826,16 @@ final class MultiPreviewModel: ObservableObject {
             stillGrade.input = still.input
             stillGrade.technicalLook = nil
             request = .init(source: still.image, grade: stillGrade, time: nil, size: cell.renderSize,
-                            sourceScale: still.scale, viewing: viewing)
+                            sourceScale: still.scale, viewing: viewing,
+                            profileGridAspect: gridAspect, profileGridOffset: 0)
         }
         var key: MultiPreviewFrameKey?
         if request.highQuality {
             var stamp = fingerprint
             stamp += Data(viewing.rawValue.utf8)
+            if let gridAspect {
+                stamp += Data("|grid:\(gridAspect.rawValue):\(Int((gridOffset * 1000).rounded()))".utf8)
+            }
             if !grade.shotGrades.isEmpty {
                 stamp += Data("|owner:\(pictureOwner?.uuidString ?? "none")".utf8)
             }
@@ -860,6 +898,59 @@ final class MultiPreviewModel: ObservableObject {
         }
     }
 
+    /// Re-syncs cells when switching between Compare and Profile Grid or changing the Profile Grid aspect ratio.
+    func layoutStyleChanged() {
+        guard isActive else { return }
+        let style = workspace.layout.multiStyle
+        let aspect = workspace.layout.profileGridAspect
+        let styleChanged = style != lastMultiStyle
+        let aspectChanged = aspect != lastProfileGridAspect
+        lastMultiStyle = style
+        lastProfileGridAspect = aspect
+        guard styleChanged || aspectChanged else { return }
+        if style == .profileGrid {
+            if styleChanged {
+                syncProfileGridCovers()
+            } else {
+                for cell in cells.values {
+                    renderLatest(cell)
+                }
+            }
+        } else if styleChanged {
+            for cell in cells.values {
+                cell.appliedReelCover = nil
+                renderLatest(cell)
+            }
+            transportChanged()
+        }
+    }
+
+    /// Pauses video cells and seeks each loaded video cell to its resolved Reel Cover frame (or 0 s)
+    /// when switching into Profile Grid presentation mode.
+    func syncProfileGridCovers() {
+        guard isActive else { return }
+        for cell in cells.values {
+            if cell.isVideo {
+                if cell.isMoving { cell.player?.pause() }
+                cell.playing = false
+                cell.ownPlayback = false
+                cell.following = false
+                if let grade = cell.grade, cell.player != nil {
+                    cell.appliedReelCover = grade.reelCover
+                    let target = resolvedProfileGridTime(for: cell, grade: grade)
+                    seek(cell, to: target, precise: true)
+                }
+            }
+            renderLatest(cell)
+        }
+    }
+
+    private func resolvedProfileGridTime(for cell: MultiPreviewCellModel, grade: Grade) -> Double {
+        guard let cover = grade.reelCover else { return 0 }
+        let sourceDur = cell.sourceDuration > 0 ? cell.sourceDuration : cell.duration
+        return cover.resolvedTime(in: grade.timeline, sourceDuration: sourceDur).editedSeconds
+    }
+
     // MARK: Transport (driven from WorkspacePlayback.swift's Multi preview hooks)
 
     /// True while the tray's transport plays the current clip.
@@ -879,7 +970,7 @@ final class MultiPreviewModel: ObservableObject {
 
     /// Play, pause, rate or scrub changed: every video cell follows the transport.
     func transportChanged() {
-        guard isActive else { return }
+        guard isActive, workspace.layout.multiStyle != .profileGrid else { return }
         if workspace.isVideo {
             let current = workspace.player.currentTime().seconds
             transportTime = workspace.playing || !current.isFinite ? workspace.playhead : current
@@ -894,7 +985,7 @@ final class MultiPreviewModel: ObservableObject {
 
     /// The transport moved to `seconds` of the edited timeline: every cell shows the same time from its start.
     func transportSeeked(to seconds: Double, precise: Bool) {
-        guard isActive, seconds.isFinite else { return }
+        guard isActive, workspace.layout.multiStyle != .profileGrid, seconds.isFinite else { return }
         transportTime = seconds
         for url in files {
             guard let cell = cells[url], cell.isVideo else { continue }

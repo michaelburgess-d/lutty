@@ -38,6 +38,7 @@ struct LibrarySnapshot: Codable, Sendable {
         var audio: AudioEdits? = nil
         var rendering: String? = nil
         var stabilisation: StabilisationSettings? = nil
+        var reelCover: ReelCover? = nil
     }
 
     struct MomentRecord: Codable, Sendable {
@@ -71,6 +72,10 @@ struct LibrarySnapshot: Codable, Sendable {
     var customStyles: [CustomAdjustmentStyle]? = nil
     /// Saved Record › Composite projects (plan 80). Nil when empty so older libraries decode unchanged.
     var compositeProjects: [CompositeProject]? = nil
+    /// Optional custom Profile Grid tile order keyed by folder path (plan 86).
+    var profileGridOrder: [String: [String]]? = nil
+    /// Per-item Instagram caption and alt text notes keyed by standardized path (plan 88), separate from visual edits.
+    var postNotes: [String: PostNotes]? = nil
 }
 
 actor LibraryStore {

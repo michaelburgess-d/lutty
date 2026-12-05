@@ -161,6 +161,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case toggleMaskOverlay, invertMask
     /// Video stabilisation (plan 41): toggle on-device stabilisation on the current video.
     case toggleStabilisation
+    /// Instagram Reel Cover & Profile Grid (plan 86) and Phone Handoff & Post Notes (plan 88).
+    case setReelCover, toggleProfileGrid, copyCaption, shareLastExport
 
     public var id: Self { self }
 
@@ -191,7 +193,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized,
-             .toggleSafeZoneGuide:
+             .toggleSafeZoneGuide, .toggleProfileGrid:
             .viewer
         case .split, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .deleteSection, .rippleDelete, .resetCuts,
              .addMoment, .findMoments, .previousMoment, .nextMoment, .keepMoment, .dismissMoment, .keepOnlyMoments,
@@ -207,7 +209,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .styles
         case .addTitle, .addText, .addWatermark, .deleteOverlay:
             .text
-        case .quickExport, .exportBatch, .grabFrame, .copyFrame, .revealOutput:
+        case .quickExport, .exportBatch, .grabFrame, .copyFrame, .revealOutput,
+             .setReelCover, .copyCaption, .shareLastExport:
             .delivery
         case .undo, .redo, .showHistory, .resetEdits, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious:
             .history
@@ -364,6 +367,10 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleMaskOverlay: "Toggle Mask Overlay"
         case .invertMask: "Invert Mask"
         case .toggleStabilisation: "Toggle Video Stabilisation"
+        case .setReelCover: "Set as Reel Cover"
+        case .toggleProfileGrid: "Toggle Profile Grid"
+        case .copyCaption: "Copy Caption"
+        case .shareLastExport: "Share Last Export"
         }
     }
 
@@ -377,11 +384,11 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .browser
         case .markPick, .markReject, .clearMark, .zoomFit, .zoomActual, .toggleZoom, .compareCreative,
              .compareNormalized, .quickExport, .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .enhance,
-             .matchToReference, .toggleMatchReference, .quickLookOriginal:
+             .matchToReference, .toggleMatchReference, .quickLookOriginal, .copyCaption:
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
-             .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments, .toggleStabilisation:
+             .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments, .toggleStabilisation, .setReelCover:
             .video
         case .deleteSection, .openSegmentSpeed, .resetSegmentSpeed: .timelineSelection
         case .keepMoment, .dismissMoment: .momentSelection
@@ -404,7 +411,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
-             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .toggleSafeZoneGuide:
+             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .toggleSafeZoneGuide,
+             .toggleProfileGrid, .shareLastExport:
             .global
         }
     }

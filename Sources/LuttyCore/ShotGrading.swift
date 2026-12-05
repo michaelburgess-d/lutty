@@ -605,7 +605,8 @@ public extension Grade {
             styleLayers == other.styleLayers &&
             textOverlays == other.textOverlays &&
             timeline == other.timeline &&
-            audio == other.audio
+            audio == other.audio &&
+            reelCover == other.reelCover
     }
 
     private func matchesCommittedFieldsExceptPictureAndShotGrades(_ other: Grade) -> Bool {
@@ -628,7 +629,8 @@ public extension Grade {
             styleLayers == other.styleLayers &&
             textOverlays == other.textOverlays &&
             timeline == other.timeline &&
-            audio == other.audio
+            audio == other.audio &&
+            reelCover == other.reelCover
     }
 
     /// True when only clip-level `picture` changed relative to `before`, with no other committed field edits.

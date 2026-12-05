@@ -243,6 +243,12 @@ extension WorkspaceOperation {
         guard !planning || command["enqueue"] == nil else {
             throw CLIError.usage("Choose either --dry-run or --enqueue.")
         }
+        if command["export-cover"] != nil && command["enqueue"] != nil {
+            throw CLIError.usage("--export-cover cannot be combined with --enqueue.")
+        }
+        if command["write-caption"] != nil && command["enqueue"] != nil {
+            throw CLIError.usage("--write-caption cannot be combined with --enqueue.")
+        }
         let requestedSet = command["set"]
         let requestedPresets = command.values("preset")
         guard requestedSet == nil || requestedPresets.isEmpty else {
@@ -256,7 +262,6 @@ extension WorkspaceOperation {
             let settings: [String: String]
             let member: ExportSetMember
         }
-
         let quickConfiguration: QuickExportConfiguration?
         let resolvedMembers: [ResolvedMember]
         let isSetExport: Bool
@@ -345,6 +350,9 @@ extension WorkspaceOperation {
             guard command["carousel-slides"] == nil && command["carousel-align"] == nil else {
                 throw CLIError.usage("Carousel split is not supported with export sets or multiple presets.")
             }
+            guard command["export-cover"] == nil else {
+                throw CLIError.usage("--export-cover is not supported with export sets or multiple presets.")
+            }
             quickConfiguration = nil
             do {
                 try ExportSetStore.shared.checkReadable()
@@ -399,6 +407,9 @@ extension WorkspaceOperation {
         } else if requestedPresets.count > 1 {
             guard command["carousel-slides"] == nil && command["carousel-align"] == nil else {
                 throw CLIError.usage("Carousel split is not supported with export sets or multiple presets.")
+            }
+            guard command["export-cover"] == nil else {
+                throw CLIError.usage("--export-cover is not supported with export sets or multiple presets.")
             }
             quickConfiguration = nil
             let effectiveAspect = try command.choice(command["aspect"] ?? "set", from: ["keep", "set"], label: "aspect")
@@ -632,6 +643,14 @@ extension WorkspaceOperation {
                 outputs: compatibleOutputs,
                 decision: preparedDecision
             ))
+        }
+        if command["export-cover"] != nil {
+            if preset.id == "prototype" || preset.id == "poster-frame" {
+                throw CLIError.usage("--export-cover requires a production video preset (such as instagram-reel).")
+            }
+            guard !preparedItems.isEmpty, preparedItems.allSatisfy({ GradeEngine.isVideo($0.input) }) else {
+                throw CLIError.failed("E_EXPORT", "--export-cover requires video media.")
+            }
         }
         var audioMatchSummary: [String: Any]?
         if let automation, automation.workflow.hasAudioMatchSteps, !preparedItems.isEmpty || files.isEmpty {
@@ -885,6 +904,9 @@ extension WorkspaceOperation {
         guard !planning || command["enqueue"] == nil else {
             throw CLIError.usage("Choose either --dry-run or --enqueue.")
         }
+        if command["write-caption"] != nil && command["enqueue"] != nil {
+            throw CLIError.usage("--write-caption cannot be combined with --enqueue.")
+        }
         let preset = try Preset.named(command["preset"] ?? "instagram-feed")
         guard ["instagram-feed", "instagram-portrait"].contains(preset.id) else {
             throw CLIError.usage("Carousel split requires preset instagram-feed or instagram-portrait.")
@@ -999,6 +1021,9 @@ extension WorkspaceOperation {
         let planning = command["dry-run"] != nil
         guard !planning || command["enqueue"] == nil else {
             throw CLIError.usage("Choose either --dry-run or --enqueue.")
+        }
+        if command["write-caption"] != nil && command["enqueue"] != nil {
+            throw CLIError.usage("--write-caption cannot be combined with --enqueue.")
         }
         let frameArg = command["frame"] ?? command["carousel-frame"]
         let presetArg = command["preset"]

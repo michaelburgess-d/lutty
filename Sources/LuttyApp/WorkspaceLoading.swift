@@ -281,7 +281,8 @@ extension Workspace {
             !settings.cropVariants.isEmpty || !settings.geometry.isIdentity || settings.stabilisation.enabled ||
             settings.picture != PictureAdjustments() || !settings.shotGrades.isEmpty ||
             !settings.retouch.isEmpty ||
-            !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
+            !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral ||
+            settings.reelCover != nil
     }
 
     // Each tile runs this in a SwiftUI task, which cancels when the tile disappears.
@@ -787,8 +788,13 @@ extension Workspace {
         grade = Grade()
         matroskaOpenFailed = false
         previewLoadFailed = false
-        guard let url else { leavePreviewFullscreen(); return }
+        guard let url else {
+            exportReelCover = false
+            leavePreviewFullscreen()
+            return
+        }
         grade = resolvedGrade(for: url, includingSelection: false)
+        exportReelCover = grade.reelCover != nil
         ensureTextTokenMetadata(for: url)
         // A missing style file keeps its loaded tables; say so rather than replacing the warning with the file name.
         status = styleWarning ?? missingStyleWarning(for: grade) ?? url.lastPathComponent

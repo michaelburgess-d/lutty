@@ -31,6 +31,8 @@ public struct ShortcutContext: Equatable, Sendable {
     public var viewerReferenceCompareAllowed: Bool
     public var shotMatchRunning: Bool
     public var canEditActiveShotMatch: Bool
+    public var hasCaption: Bool
+    public var hasLastShareableExport: Bool
 
     public init(
         page: String = "media",
@@ -60,7 +62,9 @@ public struct ShortcutContext: Equatable, Sendable {
         isComparingMatchReference: Bool = false,
         viewerReferenceCompareAllowed: Bool = false,
         shotMatchRunning: Bool = false,
-        canEditActiveShotMatch: Bool = false
+        canEditActiveShotMatch: Bool = false,
+        hasCaption: Bool = false,
+        hasLastShareableExport: Bool = false
     ) {
         self.page = page
         self.hasSelection = hasSelection
@@ -90,6 +94,8 @@ public struct ShortcutContext: Equatable, Sendable {
         self.viewerReferenceCompareAllowed = viewerReferenceCompareAllowed
         self.shotMatchRunning = shotMatchRunning
         self.canEditActiveShotMatch = canEditActiveShotMatch
+        self.hasCaption = hasCaption
+        self.hasLastShareableExport = hasLastShareableExport
     }
 
     /// Canonical tab shortcut-to-page mapping shared by the app, CLI, and command palette.
@@ -254,6 +260,7 @@ public struct ShortcutContext: Equatable, Sendable {
         }
         if action == .matchToReference { return hasSelection }
         if action == .toggleMatchReference { return isComparingMatchReference || hasShotMatch }
+        if action == .setReelCover { return isVideo && hasSelection }
         return true
     }
 
@@ -277,9 +284,11 @@ public struct ShortcutContext: Equatable, Sendable {
                 case .markPick, .markReject, .clearMark: return markUnavailableReason
                 case .matchToReference: return "Select media first"
                 case .toggleMatchReference: return "Apply a Shot Match first"
+                case .copyCaption: return "Add a caption first"
                 default: return "Available in the app"
                 }
             }
+            if action == .setReelCover { return "Select a video first" }
             return action.scope == .video
                 ? "Select a video in an editing tab"
                 : "Open the relevant tab or select its target"
@@ -306,8 +315,13 @@ public struct ShortcutContext: Equatable, Sendable {
             return hasSelection ? nil : "Select media first"
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop,
              .undo, .redo, .showHistory, .addMoment, .dismissMoment, .toggleStabilisation,
-             .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes, .resetUI:
+             .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes, .resetUI,
+             .toggleProfileGrid:
             return nil
+        case .setReelCover:
+            return (isVideo && hasSelection) ? nil : "Select a video first"
+        case .copyCaption:
+            return (hasSelection && hasCaption) ? nil : "Add a caption first"
         case .matchToReference:
             return hasSelection ? nil : "Select media first"
         case .toggleMatchReference:
@@ -358,6 +372,12 @@ public struct ShortcutContext: Equatable, Sendable {
             hasSelection && canEditActiveShotMatch && !shotMatchRunning
         case .toggleMatchReference:
             isComparingMatchReference || (viewerReferenceCompareAllowed && !shotMatchRunning && hasShotMatch)
+        case .setReelCover:
+            isVideo && hasSelection
+        case .copyCaption:
+            hasSelection && hasCaption
+        case .shareLastExport:
+            hasLastShareableExport
         case .focusSearch, .deleteSection, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment,
              .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown,
              .toggleMaskOverlay, .invertMask,
@@ -386,7 +406,7 @@ public struct ShortcutContext: Equatable, Sendable {
              .quickExport, .exportBatch, .grabFrame, .copyFrame,
              .showHistory, .focusGenerationPrompt, .commandPalette,
              .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes, .resetUI,
-             .toggleSafeZoneGuide:
+             .toggleSafeZoneGuide, .toggleProfileGrid:
             true
         }
     }

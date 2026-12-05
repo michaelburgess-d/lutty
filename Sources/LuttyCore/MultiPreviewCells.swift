@@ -117,9 +117,14 @@ public enum MultiPreviewCell {
         /// Playing frames grade a reduced source (`playbackSource`).
         public var highQuality: Bool
         public var viewing: ViewingTransform
+        /// When set (Profile Grid mode), crops and fills the cell to this aspect instead of letterboxing.
+        public var profileGridAspect: ProfileGridAspect?
+        /// Profile Grid crop offset (`-1...1`, `0` = centred) applied when `profileGridAspect` is set.
+        public var profileGridOffset: Double
 
         public init(source: CIImage, grade: Grade, time: Double?, size: CGSize, sourceScale: CGFloat = 1,
-                    isGap: Bool = false, highQuality: Bool = true, viewing: ViewingTransform = .standard) {
+                    isGap: Bool = false, highQuality: Bool = true, viewing: ViewingTransform = .standard,
+                    profileGridAspect: ProfileGridAspect? = nil, profileGridOffset: Double = 0) {
             self.source = source
             self.grade = grade
             self.time = time
@@ -128,6 +133,8 @@ public enum MultiPreviewCell {
             self.isGap = isGap
             self.highQuality = highQuality
             self.viewing = viewing
+            self.profileGridAspect = profileGridAspect
+            self.profileGridOffset = profileGridOffset
         }
     }
 
@@ -141,10 +148,47 @@ public enum MultiPreviewCell {
         if !request.highQuality, !request.isGap {
             (source, sourceScale) = playbackSource(source, renderSize: request.size, sourceScale: sourceScale)
         }
-        let frame = ViewerRenderFrame(source: source, grade: grade, time: request.time,
-                                      bounds: CGRect(origin: .zero, size: request.size), zoom: 1, pan: .zero,
-                                      usesLanczos: request.highQuality, exportPlan: nil, sourceScale: sourceScale)
-        let display = frame.image(using: engine)
+        let display: CIImage
+        if let gridAspect = request.profileGridAspect {
+            let graded = engine.render(source, with: grade, at: request.time, sourceScale: sourceScale)
+            let extent = graded.extent
+            let bounds = CGRect(origin: .zero, size: request.size)
+            if !extent.isInfinite, extent.width > 0, extent.height > 0,
+               bounds.width >= 1, bounds.height >= 1 {
+                let norm = ReelCover.gridCropRect(in: extent.size, aspect: gridAspect, offset: request.profileGridOffset)
+                let cropRect = CGRect(
+                    x: extent.minX + norm.minX * extent.width,
+                    y: extent.minY + norm.minY * extent.height,
+                    width: max(1, norm.width * extent.width),
+                    height: max(1, norm.height * extent.height)
+                )
+                let cropped = graded.cropped(to: cropRect)
+                    .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+                let scaleX = bounds.width / cropped.extent.width
+                let scaleY = bounds.height / cropped.extent.height
+                let scale = max(scaleX, scaleY)
+                let tx = (bounds.width - cropped.extent.width * scale) / 2
+                let ty = (bounds.height - cropped.extent.height * scale) / 2
+                let clamped = cropped.clampedToExtent()
+                let scaled: CIImage
+                if scale < 1 && request.highQuality {
+                    scaled = clamped.applyingFilter("CILanczosScaleTransform", parameters: [
+                        "inputScale": Double(scale),
+                        "inputAspectRatio": 1.0,
+                    ]).transformed(by: CGAffineTransform(translationX: tx, y: ty))
+                } else {
+                    scaled = clamped.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty))
+                }
+                display = scaled.cropped(to: bounds)
+            } else {
+                display = CIImage(color: .black).cropped(to: bounds)
+            }
+        } else {
+            let frame = ViewerRenderFrame(source: source, grade: grade, time: request.time,
+                                          bounds: CGRect(origin: .zero, size: request.size), zoom: 1, pan: .zero,
+                                          usesLanczos: request.highQuality, exportPlan: nil, sourceScale: sourceScale)
+            display = frame.image(using: engine)
+        }
         return ViewerSurface.legacy.output(display, sourceIsHDR: false, exportPlan: nil, headroom: 1,
                                            viewing: request.viewing).image
     }

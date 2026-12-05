@@ -153,10 +153,13 @@ struct PreviewControls: View {
     var body: some View {
         let regions = workspace.columnRegions
         HStack(spacing: 2) {
-            if showsPaging, workspace.multiPreviewEffective {
+            if showsPaging, workspace.multiPreviewEffective, workspace.layout.multiStyle == .compare {
                 MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: true)
             }
             arrangementControl
+            if workspace.multiPreviewEffective {
+                profileGridStyleToggle
+            }
             if Workspace.enhanceTabs.contains(workspace.page) {
                 EnhanceControl(model: workspace.enhancePresentation(
                     stillSteps: EnhancePreferences.encode(Set(settings.enhanceStillSteps)),
@@ -210,6 +213,24 @@ struct PreviewControls: View {
         .accessibilityIdentifier("lutty.stage.arrangement")
     }
 
+    /// Compact Compare | Profile Grid toggle shown beside Single | Multi when Multi preview is effective.
+    private var profileGridStyleToggle: some View {
+        let isGrid = workspace.layout.multiStyle == .profileGrid
+        return TrayIconButton(
+            title: isGrid ? "Compare Grid" : "Profile Grid",
+            systemImage: isGrid ? "square.grid.3x3.fill" : "square.grid.3x3",
+            detail: isGrid
+                ? "Showing 3-column Instagram Profile Grid. Click to switch back to Compare preview."
+                : "Preview selected files as a 3-column Instagram Profile Grid.",
+            shortcut: .toggleProfileGrid,
+            active: isGrid
+        ) {
+            workspace.toggleProfileGrid()
+        }
+        .accessibilityValue(isGrid ? "Profile Grid" : "Compare")
+        .accessibilityIdentifier("lutty.stage.profileGridToggle")
+    }
+
     /// Expand Preview hides the inspector so the preview takes its width, and shows it again
     /// (`LayoutPreferences.inspector`), as View ▸ Hide Inspector and its shortcut do. The rail stays.
     private func expandButton(showsInspector: Bool) -> some View {
@@ -236,7 +257,9 @@ struct PreviewControlsRow: View {
     var body: some View {
         HStack(spacing: 8) {
             if workspace.multiPreviewEffective {
-                MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: false)
+                if workspace.layout.multiStyle == .compare {
+                    MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: false)
+                }
             } else if workspace.layout.arrangement == .multi {
                 Text(workspace.multiPreviewSingleReason)
                     .font(LuttyTheme.secondaryFont)

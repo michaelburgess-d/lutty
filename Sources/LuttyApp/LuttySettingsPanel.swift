@@ -81,6 +81,8 @@ struct LuttySettingsPanel: View {
         /// Groups collapsed during the current shortcut search. A search opens every matching group; this keeps a
         /// group the person closes closed until the search text changes.
         @Published var searchCollapsed: Set<ShortcutAction.Group> = []
+        @Published var customPhotosAlbumMode = false
+        @Published var customPhotosAlbumDraft = ""
         var profileImport: Task<ShortcutProfile, Error>?
         var profileImportRevision = 0
     }
@@ -810,6 +812,9 @@ struct LuttySettingsPanel: View {
             LuttyDisclosure("Place Names", id: "settings.editing.places", systemImage: "mappin.and.ellipse") {
                 placeNamesSettings
             }
+            LuttyDisclosure("Export & Photos", id: "settings.editing.export", systemImage: "square.and.arrow.up") {
+                exportAndPhotosSettings
+            }
             LuttyDisclosure("Media Tools", id: "settings.editing.mediaTools", systemImage: "wrench.and.screwdriver") {
                 VStack(alignment: .leading, spacing: 10) {
                     FFmpegControls(settings: settings)
@@ -848,6 +853,93 @@ struct LuttySettingsPanel: View {
             .disabled(placeNames.savedCount == 0)
             .accessibilityIdentifier("lutty.settings.places.clear")
         }
+    }
+
+    private enum PhotosAlbumPreset: String, CaseIterable, Identifiable {
+        case none, luttyExports, custom
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .none: "None (Recents)"
+            case .luttyExports: "Lutty Exports"
+            case .custom: "Custom…"
+            }
+        }
+    }
+
+    private var photosAlbumSelection: Binding<PhotosAlbumPreset> {
+        Binding(
+            get: {
+                if model.customPhotosAlbumMode { return .custom }
+                guard let name = settings.photosDestinationAlbum, !name.isEmpty else { return .none }
+                return name == "Lutty Exports" ? .luttyExports : .custom
+            },
+            set: { next in
+                switch next {
+                case .none:
+                    model.customPhotosAlbumMode = false
+                    settings.photosDestinationAlbum = nil
+                case .luttyExports:
+                    model.customPhotosAlbumMode = false
+                    settings.photosDestinationAlbum = "Lutty Exports"
+                case .custom:
+                    model.customPhotosAlbumMode = true
+                    if model.customPhotosAlbumDraft.isEmpty {
+                        model.customPhotosAlbumDraft = settings.photosDestinationAlbum ?? ""
+                    }
+                }
+            }
+        )
+    }
+
+    /// Export handoff & Photos destination album settings (plan 88).
+    private var exportAndPhotosSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LuttyPicker("Photos album", selection: photosAlbumSelection,
+                        choices: PhotosAlbumPreset.allCases.map { .init($0, $0.title) })
+                .accessibilityIdentifier("lutty.settings.export.photosAlbum")
+            if photosAlbumSelection.wrappedValue == .custom {
+                TextField("Album name", text: Binding(
+                    get: {
+                        model.customPhotosAlbumMode
+                            ? model.customPhotosAlbumDraft
+                            : (settings.photosDestinationAlbum ?? "")
+                    },
+                    set: { value in
+                        let limited = Self.truncateUTF8(value, maxBytes: 120)
+                        model.customPhotosAlbumDraft = limited
+                        let trimmed = limited.trimmingCharacters(in: .whitespacesAndNewlines)
+                        settings.photosDestinationAlbum = trimmed.isEmpty ? nil : trimmed
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Custom Photos album name")
+                .accessibilityIdentifier("lutty.settings.export.photosAlbum.custom")
+            }
+            Text("Adding to a named album requires Photos library access to find or create the album. None (Recents) uses add-only access.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Copy caption automatically after export", isOn: $settings.copyCaptionAfterExport)
+                .optionTooltip("Copy Caption After Export",
+                               detail: "Copies the item's post caption to the clipboard when an export finishes.")
+                .accessibilityIdentifier("lutty.settings.export.copyCaptionAfterExport")
+        }
+    }
+
+    private static func truncateUTF8(_ value: String, maxBytes: Int) -> String {
+        guard value.utf8.count > maxBytes else { return value }
+        var result = ""
+        var byteCount = 0
+        for ch in value {
+            let size = ch.utf8.count
+            if byteCount + size > maxBytes { break }
+            result.append(ch)
+            byteCount += size
+        }
+        return result
     }
 
     private static func savedPlaceNamesText(_ count: Int) -> String {

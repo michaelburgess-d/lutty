@@ -129,6 +129,10 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public var arrangement: PreviewArrangement
     /// Cells per Multi page: 2, 4, 6 or 9.
     public var multiPerPage: Int
+    /// Presentation mode when Multi preview is active: Compare or 3-column Profile Grid (plan 86).
+    public var multiStyle: MultiPreviewStyle
+    /// Tile crop aspect ratio in Profile Grid mode (plan 86).
+    public var profileGridAspect: ProfileGridAspect
     /// Placement for each preview overlay. Encoded as an object keyed by the overlay's name.
     public var overlays: [PreviewOverlay: PreviewOverlayPlacement]
     /// Active view-only safe-zone framing guide (plan 84).
@@ -139,6 +143,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public init(selector: SelectorSize = .strip, gridFraction: Double = Self.defaultGridFraction,
                 lanes: Bool = true, inspector: Bool = true, arrangement: PreviewArrangement = .single,
                 multiPerPage: Int = Self.defaultMultiPerPage,
+                multiStyle: MultiPreviewStyle = .compare,
+                profileGridAspect: ProfileGridAspect = .threeByFour,
                 overlays: [PreviewOverlay: PreviewOverlayPlacement] = Self.defaultOverlays,
                 safeZoneGuide: SafeZoneGuide = .off,
                 showReelGridCrop: Bool = true) {
@@ -148,6 +154,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         self.inspector = inspector
         self.arrangement = arrangement
         self.multiPerPage = multiPerPage
+        self.multiStyle = multiStyle
+        self.profileGridAspect = profileGridAspect
         self.overlays = overlays
         self.safeZoneGuide = safeZoneGuide
         self.showReelGridCrop = showReelGridCrop
@@ -187,7 +195,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case selector, gridFraction, lanes, inspector, arrangement, multiPerPage, overlays
+        case selector, gridFraction, lanes, inspector, arrangement, multiPerPage, multiStyle, profileGridAspect, overlays
         case safeZoneGuide, showReelGridCrop
     }
 
@@ -215,6 +223,12 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         if let value = try? container.decodeIfPresent(Int.self, forKey: .multiPerPage),
            Self.multiPerPageChoices.contains(value) {
             multiPerPage = value
+        }
+        if let value = try? container.decodeIfPresent(MultiPreviewStyle.self, forKey: .multiStyle) {
+            multiStyle = value
+        }
+        if let value = try? container.decodeIfPresent(ProfileGridAspect.self, forKey: .profileGridAspect) {
+            profileGridAspect = value
         }
         if let entries = try? container.nestedContainer(keyedBy: NameKey.self, forKey: .overlays) {
             for overlay in PreviewOverlay.allCases {
@@ -245,6 +259,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         try container.encode(value.inspector, forKey: .inspector)
         try container.encode(value.arrangement, forKey: .arrangement)
         try container.encode(value.multiPerPage, forKey: .multiPerPage)
+        try container.encode(value.multiStyle, forKey: .multiStyle)
+        try container.encode(value.profileGridAspect, forKey: .profileGridAspect)
         var entries = container.nestedContainer(keyedBy: NameKey.self, forKey: .overlays)
         for overlay in PreviewOverlay.allCases {
             try entries.encode(value.placement(for: overlay), forKey: NameKey(stringValue: overlay.rawValue))
@@ -340,6 +356,18 @@ extension LayoutPreferences {
 
     public mutating func setMultiPerPage(_ value: Int) {
         multiPerPage = Self.allowedMultiPerPage(value)
+    }
+
+    public mutating func setMultiStyle(_ style: MultiPreviewStyle) {
+        multiStyle = style
+    }
+
+    public mutating func toggleProfileGrid() {
+        multiStyle = multiStyle == .profileGrid ? .compare : .profileGrid
+    }
+
+    public mutating func setProfileGridAspect(_ aspect: ProfileGridAspect) {
+        profileGridAspect = aspect
     }
 
     public mutating func moveOverlay(_ overlay: PreviewOverlay, to anchor: OverlayAnchor) {

@@ -145,6 +145,9 @@ struct TimelineEditor: View {
                     Divider()
                     MomentActionMenuItems(workspace: workspace, moments: workspace.moments)
                     Divider()
+                    Button("Set as Reel Cover") { workspace.setReelCoverToPlayhead() }
+                        .disabled(!workspace.isVideo || workspace.duration <= 0)
+                    Divider()
                     Button("Reset All Cuts", action: workspace.resetTimeline)
                         .disabled(!workspace.grade.timeline.hasEdits)
                 }

@@ -61,6 +61,10 @@ struct WorkspaceOperation {
         if id == "grade match show" || (id.hasPrefix("grade match ") && command["dry-run"] != nil) {
             return try await shotMatch()
         }
+        if id == "notes get" {
+            var operation = self
+            return try operation.editNotes()
+        }
         var operation = self
         // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
         // a decision, and again for media the command added. A read-only command saves only the tags.
@@ -215,6 +219,10 @@ struct WorkspaceOperation {
                 transportChanged = true
             }
             return (try json(decisionChanged ? reset : original), decisionChanged || transportChanged ? state : nil)
+        case "edit reel-cover":
+            return try await editReelCover()
+        case "notes get", "notes set", "notes clear":
+            return try editNotes()
         case "recipe save":
             let file = try state.item()
             let groups = try EditRecipe.groups(command["groups"], fallback: [.styles, .picture])

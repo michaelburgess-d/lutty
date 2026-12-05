@@ -226,7 +226,8 @@ package extension ShortcutAction {
         case .toggleZoom: ["magnify", "switch zoom", "zoom fit actual"]
         case .compareCreative: ["before after", "original grade", "hold compare"]
         case .compareNormalized: ["log raw", "bypass input", "source compare"]
-        case .toggleSafeZoneGuide: ["safe zone", "instagram", "reel", "story"]
+        case .toggleSafeZoneGuide: ["safe zone", "instagram", "reel", "story", "overlay", "guide", "grid crop"]
+        case .toggleProfileGrid: ["profile grid", "instagram grid", "3:4", "multi preview"]
 
         // Timeline & Moments
         case .split: ["cut", "slice", "razor"]
@@ -294,6 +295,9 @@ package extension ShortcutAction {
         case .grabFrame: ["still", "snapshot", "save frame"]
         case .copyFrame: ["clipboard frame", "copy still", "screenshot"]
         case .revealOutput: ["Finder", "output folder", "show export"]
+        case .setReelCover: ["reel cover", "thumbnail", "poster", "instagram", "grid offset"]
+        case .copyCaption: ["caption", "alt text", "post notes", "instagram", "clipboard"]
+        case .shareLastExport: ["airdrop", "share", "export", "iphone", "handoff", "photos album"]
 
         // History & Clipboard
         case .undo: ["revert", "step back", "cancel last"]
