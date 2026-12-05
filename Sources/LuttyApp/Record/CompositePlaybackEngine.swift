@@ -93,7 +93,7 @@ final class CompositePlaybackEngine: ObservableObject {
     }
 
     private struct LayoutThumbnailCacheKey: Hashable {
-        let layoutID: String
+        let layout: CompositeLayout
         let width: Int
         let height: Int
         let focusSourceID: String?
@@ -149,6 +149,9 @@ final class CompositePlaybackEngine: ObservableObject {
     private var slots: [String: PlayerSlot] = [:]
     private var stillImages: [String: CIImage] = [:]
     private var preloadedCardImages: [String: CIImage] = [:]
+    private var preloadedBorderImages: [String: CIImage] = [:]
+    private var preloadedPartImages: [String: CIImage] = [:]
+    private var loadedLayoutAssetPaths: Set<String> = []
     private var loadedKeys: [String: SourceKey] = [:]
     private var layoutThumbnailCache: [LayoutThumbnailCacheKey: NSImage] = [:]
     private var lastThumbnailCacheRevision: UInt64 = 0
@@ -284,6 +287,16 @@ final class CompositePlaybackEngine: ObservableObject {
             preloadedCardImages.removeValue(forKey: existingPath)
         }
 
+        // Preload layout studio visual borders, custom overlay images, and custom fonts via Route A parity helper.
+        let allLayouts = plan.scenes.map(\.layout) + plan.project.customLayouts
+        let desiredLayoutAssetPaths = Self.referencedLayoutAssetPaths(in: allLayouts, baseDirectory: effectiveBase)
+        let layoutAssetsNeedLoad = desiredLayoutAssetPaths != loadedLayoutAssetPaths
+        if desiredLayoutAssetPaths.isEmpty {
+            preloadedBorderImages.removeAll()
+            preloadedPartImages.removeAll()
+            loadedLayoutAssetPaths.removeAll()
+        }
+
         // Always advance generation and cancel any in-flight load before deciding whether a new load is needed.
         loadGeneration &+= 1
         let generation = loadGeneration
@@ -291,7 +304,7 @@ final class CompositePlaybackEngine: ObservableObject {
         loadTask = nil
         isLoading = false
 
-        if sourcesNeedingLoad.isEmpty && cardImagesNeedingLoad.isEmpty {
+        if sourcesNeedingLoad.isEmpty && cardImagesNeedingLoad.isEmpty && !layoutAssetsNeedLoad {
             if !isPlaying {
                 syncPlayersForScrub(at: currentTime)
             }
@@ -306,11 +319,13 @@ final class CompositePlaybackEngine: ObservableObject {
         let engineRef = engine
         let editsSnapshot = sourceEdits
         let voicesSnapshot = voicesByID
+        let layoutsToPreload = layoutAssetsNeedLoad ? allLayouts : []
 
         loadTask = Task { [weak self] in
             var loadedStills: [(String, SourceKey, CIImage)] = []
             var loadedSlots: [(String, SourceKey, PlayerSlot)] = []
             var loadedCardImages: [(String, String, CIImage)] = []
+            var preloadedLayoutAssets: (borderImages: [String: CIImage], partImages: [String: CIImage])?
             var firstError: String?
 
             func tearDownLoadedSlots() {
@@ -373,6 +388,24 @@ final class CompositePlaybackEngine: ObservableObject {
                 }
             }
 
+            if !layoutsToPreload.isEmpty {
+                if Task.isCancelled {
+                    tearDownLoadedSlots()
+                    return
+                }
+                let preloadWork = Task.detached(priority: .userInitiated) {
+                    CompositeRender.preloadLayoutAssets(
+                        for: layoutsToPreload,
+                        baseDirectory: effectiveBase,
+                        engine: GradeEngine()
+                    )
+                }
+                preloadedLayoutAssets = await withTaskCancellationHandler(
+                    operation: { await preloadWork.value },
+                    onCancel: { preloadWork.cancel() }
+                )
+            }
+
             guard !Task.isCancelled, let self, self.loadGeneration == generation else {
                 tearDownLoadedSlots()
                 return
@@ -390,6 +423,11 @@ final class CompositePlaybackEngine: ObservableObject {
             for (rawPath, resolvedPath, image) in loadedCardImages {
                 self.preloadedCardImages[rawPath] = image
                 self.preloadedCardImages[resolvedPath] = image
+            }
+            if let preloadedLayoutAssets {
+                self.preloadedBorderImages = preloadedLayoutAssets.borderImages
+                self.preloadedPartImages = preloadedLayoutAssets.partImages
+                self.loadedLayoutAssetPaths = desiredLayoutAssetPaths
             }
 
             self.isLoading = false
@@ -487,7 +525,7 @@ final class CompositePlaybackEngine: ObservableObject {
         }
 
         let cacheKey = LayoutThumbnailCacheKey(
-            layoutID: layout.id,
+            layout: layout,
             width: Int(size.width.rounded()),
             height: Int(size.height.rounded()),
             focusSourceID: focusSourceID,
@@ -534,6 +572,8 @@ final class CompositePlaybackEngine: ObservableObject {
             tokenContext: tokenContext,
             blurredBackgroundSources: blurredSources,
             preloadedCardImages: preloadedCardImages,
+            preloadedBorderImages: preloadedBorderImages,
+            preloadedPartImages: preloadedPartImages,
             baseDirectory: baseDirectory,
             drawShadows: false,
             engine: engine
@@ -643,6 +683,8 @@ final class CompositePlaybackEngine: ObservableObject {
             tokenContext: tokenContext,
             blurredBackgroundSources: blurredSources,
             preloadedCardImages: preloadedCardImages,
+            preloadedBorderImages: preloadedBorderImages,
+            preloadedPartImages: preloadedPartImages,
             baseDirectory: baseDirectory ?? plan.project.sourceSessionDirectory.map {
                 URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL
             },
@@ -867,9 +909,55 @@ final class CompositePlaybackEngine: ObservableObject {
         slots = [:]
         stillImages = [:]
         preloadedCardImages = [:]
+        preloadedBorderImages = [:]
+        preloadedPartImages = [:]
+        loadedLayoutAssetPaths = []
         loadedKeys = [:]
         layoutThumbnailCache.removeAll()
         bumpThumbnailRevision()
+    }
+
+    private static func referencedLayoutAssetPaths(
+        in layouts: [CompositeLayout],
+        baseDirectory: URL?
+    ) -> Set<String> {
+        var paths: Set<String> = []
+        func resolvedPath(_ raw: String) -> String {
+            RecordLayoutAssetStore.resolveAssetURL(raw, relativeTo: baseDirectory).path
+        }
+        for layout in layouts {
+            for slot in layout.slots {
+                if let p = slot.visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+                    paths.insert("border:\(resolvedPath(p))")
+                }
+            }
+            if let variants = layout.aspectVariants {
+                for variantSlots in variants.values {
+                    for slot in variantSlots {
+                        if let p = slot.visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+                            paths.insert("border:\(resolvedPath(p))")
+                        }
+                    }
+                }
+            }
+            if let parts = layout.customParts {
+                for part in parts {
+                    if let p = part.visualBorder?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+                        paths.insert("border:\(resolvedPath(p))")
+                    }
+                    switch part.content {
+                    case let .image(p, _):
+                        let trimmed = p.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { paths.insert("part:\(resolvedPath(trimmed))") }
+                    case let .text(spec):
+                        if let fp = spec.fontAssetPath?.trimmingCharacters(in: .whitespacesAndNewlines), !fp.isEmpty {
+                            paths.insert("font:\(resolvedPath(fp))")
+                        }
+                    }
+                }
+            }
+        }
+        return paths
     }
 
     func requestRedraw() {

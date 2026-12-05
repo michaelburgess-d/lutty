@@ -84,13 +84,25 @@ struct RecordSubtabBar: View {
     }
 }
 
-/// Setting up: the chosen layout drawn as its slots, the live camera in the camera slot, and the countdown.
+/// Setting up: the compact Studio toolbar, interactive layout preview with live camera & screen feeds,
+/// occlusion/pause status banner, and the countdown.
 private struct RecordSetupStage: View {
     @ObservedObject var record: RecordWorkspace
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
+            if record.phase == .idle {
+                RecordLayoutStudioToolbar(
+                    studio: record.captureStudioAdapter(),
+                    previewPaused: record.previewPaused,
+                    onTogglePreviewPaused: record.togglePreviewPaused
+                )
+            }
             RecordLayoutPreview(record: record)
+                .overlay(alignment: .top) {
+                    statusBanner
+                        .padding(.top, 10)
+                }
                 .overlay {
                     if case .countdown(let count) = record.phase {
                         countdown(count)
@@ -102,7 +114,52 @@ private struct RecordSetupStage: View {
                 }
             hint
         }
-        .padding(22)
+        .padding(18)
+    }
+
+    @ViewBuilder private var statusBanner: some View {
+        if record.phase == .idle {
+            if record.previewPaused {
+                HStack(spacing: 8) {
+                    Image(systemName: "pause.circle.fill").foregroundStyle(.yellow)
+                    Text("Live preview paused")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                    Button("Resume") { record.setPreviewPaused(false) }
+                        .font(.system(size: 11, weight: .semibold))
+                        .buttonStyle(LuttyButtonStyle(prominent: true))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(LuttyTheme.inspector.opacity(0.92), in: Capsule())
+                .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
+            } else if record.previewSuspendedByOcclusion {
+                HStack(spacing: 6) {
+                    Image(systemName: "eye.slash").foregroundStyle(.yellow)
+                    Text("Window covered — live preview paused until visible")
+                        .font(LuttyTheme.secondaryFont)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(LuttyTheme.inspector.opacity(0.92), in: Capsule())
+                .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
+                .allowsHitTesting(false)
+            } else if record.screenPermissionRequested && record.permission(.screen) != .authorized {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield").foregroundStyle(.yellow)
+                    Text("Screen Recording permission requires relaunching Lutty")
+                        .font(LuttyTheme.secondaryFont)
+                    if record.canRelaunchAppBundle {
+                        Button("Restart Lutty") { record.relaunchAppForPermissions() }
+                            .font(.system(size: 11, weight: .semibold))
+                            .buttonStyle(LuttyButtonStyle(prominent: true))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(LuttyTheme.inspector.opacity(0.94), in: Capsule())
+                .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
+            }
+        }
     }
 
     private func countdown(_ count: Int) -> some View {
@@ -133,15 +190,17 @@ private struct RecordSetupStage: View {
     }
 }
 
-/// The chosen layout's slots on a 16:9 canvas, labelled with their sources. The live composite comes with Composite
-/// (plan 80); here the camera slot shows the live camera and the others show what will fill them.
+/// The chosen layout's slots and custom overlay parts on a 16:9 canvas with live camera + live `SCStream`
+/// screen previews, alpha-cutout visual borders, and the interactive `RecordLayoutEditorCanvas` overlay.
 struct RecordLayoutPreview: View {
     @ObservedObject var record: RecordWorkspace
-    @ObservedObject private var preview: RecordCameraPreview
+    @ObservedObject private var cameraPreview: RecordCameraPreview
+    @ObservedObject private var screenPreview: RecordScreenPreview
 
     init(record: RecordWorkspace) {
         self.record = record
-        _preview = ObservedObject(wrappedValue: record.cameraPreview)
+        _cameraPreview = ObservedObject(wrappedValue: record.cameraPreview)
+        _screenPreview = ObservedObject(wrappedValue: record.screenPreview)
     }
 
     var body: some View {
@@ -149,10 +208,25 @@ struct RecordLayoutPreview: View {
             let size = Self.fit(geometry.size)
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(Color.black)
-                ForEach(record.layoutSlots(in: size)) { slot in
-                    slotView(slot)
-                        .frame(width: max(1, slot.rect.width), height: max(1, slot.rect.height))
-                        .offset(x: slot.rect.minX, y: slot.rect.minY)
+
+                ForEach(record.stageLayers(in: size)) { item in
+                    switch item {
+                    case let .slot(slot):
+                        slotView(slot, canvasSize: size)
+                            .frame(width: max(1, slot.rect.width), height: max(1, slot.rect.height))
+                            .offset(x: slot.rect.minX, y: slot.rect.minY)
+                    case let .part(part, rect):
+                        overlayPartView(part, rect: rect, canvasSize: size)
+                            .frame(width: max(1, rect.width), height: max(1, rect.height))
+                            .offset(x: rect.minX, y: rect.minY)
+                    }
+                }
+
+                if record.phase == .idle {
+                    RecordLayoutEditorCanvas(
+                        studio: record.captureStudioAdapter(),
+                        canvasSize: size
+                    )
                 }
             }
             .frame(width: size.width, height: size.height)
@@ -160,11 +234,11 @@ struct RecordLayoutPreview: View {
             .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(LuttyTheme.divider) }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Layout preview")
         .accessibilityValue("\(record.layoutName): " + record.layoutSlots(in: CGSize(width: 16, height: 9))
             .map { $0.filled ? $0.title : "\($0.title), empty" }.joined(separator: ", ")
-            + (preview.failure.map { ". \($0)" } ?? ""))
+            + (cameraPreview.failure.map { ". \($0)" } ?? ""))
     }
 
     private static func fit(_ size: CGSize) -> CGSize {
@@ -172,46 +246,301 @@ struct RecordLayoutPreview: View {
         return CGSize(width: max(1, width), height: max(1, width * 9 / 16))
     }
 
-    @ViewBuilder private func slotView(_ slot: RecordLayoutSlot) -> some View {
-        let showsCamera = slot.isCamera && preview.deviceID != nil
+    @ViewBuilder
+    private func slotView(_ slot: RecordLayoutSlot, canvasSize: CGSize) -> some View {
+        let minCanvasDim = min(canvasSize.width, canvasSize.height)
+        let resolvedShadow: CompositeSlotShadow? = slot.shadow ?? (
+            slot.hasShadow ? CompositeSlotShadow(opacity: 0.35, blurFraction: 0.015, offsetYFraction: 0.008) : nil
+        )
+        let slotSize = CGSize(width: max(1, slot.rect.width), height: max(1, slot.rect.height))
+
         ZStack {
-            if showsCamera, let failure = preview.failure {
-                Rectangle().fill(LuttyTheme.inspector)
-                VStack(spacing: 4) {
-                    Image(systemName: "video.slash").font(.system(size: 18))
-                    Text(failure).font(LuttyTheme.secondaryFont).multilineTextAlignment(.center).lineLimit(3)
-                }
-                .foregroundStyle(.yellow)
-                .padding(6)
-                .accessibilityElement(children: .combine)
-            } else if showsCamera {
-                RecordCameraPreviewView(session: preview.session)
-            } else {
-                Rectangle().fill(slot.filled ? LuttyTheme.raised : LuttyTheme.inspector)
-                VStack(spacing: 4) {
-                    Image(systemName: slot.symbol).font(.system(size: 18))
-                    Text(slot.title).font(LuttyTheme.secondaryFont).lineLimit(1).truncationMode(.middle)
-                }
-                .foregroundStyle(slot.filled ? LuttyTheme.primary : LuttyTheme.secondary)
-                .padding(4)
+            // Clipped slot content + optional backdrop
+            ZStack {
+                backdropLayer(slot.backdropStyle)
+                slotInnerContent(slot)
+            }
+            .frame(width: slotSize.width, height: slotSize.height)
+            .clipShape(RecordSlotShape(shape: slot.shape))
+            .opacity(slot.opacity)
+            .shadow(
+                color: Color.black.opacity(resolvedShadow?.opacity ?? 0),
+                radius: CGFloat(resolvedShadow?.blurFraction ?? 0) * minCanvasDim,
+                x: 0,
+                y: CGFloat(resolvedShadow?.offsetYFraction ?? 0) * canvasSize.height
+            )
+
+            // Solid border stroke (or subtle guide stroke when no border/visualBorder)
+            if let border = slot.border, border.widthFraction > 0 {
+                RecordSlotShape(shape: slot.shape)
+                    .strokeBorder(
+                        RecordStudioAssetCache.color(fromHex: border.colorHex),
+                        lineWidth: max(1, CGFloat(border.widthFraction) * minCanvasDim)
+                    )
+                    .opacity(slot.opacity)
+            } else if slot.visualBorder == nil {
+                RecordSlotShape(shape: slot.shape)
+                    .strokeBorder(LuttyTheme.divider.opacity(0.65), lineWidth: 1)
+            }
+
+            // Alpha-cutout visual border composited strictly ABOVE clipped slot content
+            if let visualBorder = slot.visualBorder, !visualBorder.isEmpty {
+                visualBorderOverlay(visualBorder, in: slotSize, slotOpacity: slot.opacity)
             }
         }
-        .clipShape(RecordSlotShape(shape: slot.shape))
-        .overlay { RecordSlotShape(shape: slot.shape).stroke(LuttyTheme.divider, lineWidth: 1) }
+    }
+
+    @ViewBuilder
+    private func slotInnerContent(_ slot: RecordLayoutSlot) -> some View {
+        let showsCamera = slot.isCamera && record.cameraID != nil
+        let showsScreen = slot.isScreen && record.screen != .none
+
+        if showsCamera {
+            if record.previewPaused {
+                stateBadge(symbol: "pause.circle", title: "Camera Paused", color: .yellow)
+            } else if record.previewSuspendedByOcclusion {
+                stateBadge(symbol: "eye.slash", title: "Window Occluded", color: .yellow)
+            } else if record.permission(.camera) != .authorized {
+                stateBadge(symbol: "video.slash", title: "Camera Permission Needed", color: .yellow)
+            } else if let failure = cameraPreview.failure {
+                stateBadge(symbol: "video.slash", title: failure, color: .yellow)
+            } else if cameraPreview.deviceID != nil {
+                RecordCameraPreviewView(session: cameraPreview.session, fit: slot.fit)
+                    .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+            } else {
+                stateBadge(symbol: "video", title: "Starting Camera…", color: LuttyTheme.secondary)
+            }
+        } else if showsScreen {
+            screenSlotContent(slot)
+        } else if let mediaURL = slot.mediaURL,
+                  MediaFormats.isStill(mediaURL),
+                  let image = RecordStudioAssetCache.overlayImage(path: mediaURL.path) {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: slot.fit == .fill ? .fill : .fit)
+                .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+        } else {
+            Rectangle().fill(slot.filled ? LuttyTheme.raised : LuttyTheme.inspector)
+            VStack(spacing: 4) {
+                Image(systemName: slot.symbol).font(.system(size: 18))
+                Text(slot.title).font(LuttyTheme.secondaryFont).lineLimit(1).truncationMode(.middle)
+            }
+            .foregroundStyle(slot.filled ? LuttyTheme.primary : LuttyTheme.secondary)
+            .padding(4)
+        }
+    }
+
+    @ViewBuilder
+    private func screenSlotContent(_ slot: RecordLayoutSlot) -> some View {
+        let needsScreenPermission = record.screen != .picker && record.permission(.screen) != .authorized
+        let missingPickerFilter = record.screen == .picker && record.pickerScreenFilter == nil
+
+        ZStack {
+            if screenPreview.state == .running || screenPreview.state == .starting {
+                RecordScreenPreviewView(preview: screenPreview, fit: slot.fit)
+                    .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+            } else {
+                Rectangle().fill(LuttyTheme.inspector)
+            }
+
+            if needsScreenPermission {
+                stateBadge(
+                    symbol: "lock.shield",
+                    title: record.screenPermissionRequested
+                        ? "Relaunch Lutty to Apply Screen Permission"
+                        : "Screen Recording Permission Needed",
+                    color: .yellow
+                )
+            } else if missingPickerFilter {
+                stateBadge(symbol: "display", title: "Choose Screen…", color: LuttyTheme.secondary)
+            } else {
+                switch screenPreview.state {
+                case .running:
+                    EmptyView()
+                case .starting:
+                    VStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Connecting screen preview…")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.primary)
+                    }
+                    .padding(10)
+                    .background(LuttyTheme.inspector.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                case .paused:
+                    stateBadge(symbol: "pause.circle", title: "Screen Preview Paused", color: .yellow)
+                case .occluded:
+                    stateBadge(symbol: "eye.slash", title: "Window Occluded", color: .yellow)
+                case let .failed(message):
+                    stateBadge(symbol: "display.trianglebadge.exclamationmark", title: message, color: .yellow)
+                case .idle, .stopped:
+                    stateBadge(symbol: "display", title: slot.title, color: LuttyTheme.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func overlayPartView(_ part: CompositeOverlayPart, rect: CGRect, canvasSize: CGSize) -> some View {
+        let minCanvasDim = min(canvasSize.width, canvasSize.height)
+        let partSize = CGSize(width: max(1, rect.width), height: max(1, rect.height))
+        let effectiveOpacity = part.opacity.isFinite ? min(1, max(0, part.opacity)) : 1.0
+
+        ZStack {
+            ZStack {
+                backdropLayer(part.backdropStyle)
+                switch part.content {
+                case let .image(path, fit):
+                    if let img = RecordStudioAssetCache.overlayImage(path: path) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .aspectRatio(contentMode: fit == .fill ? .fill : .fit)
+                            .scaleEffect(x: part.isMirrored ? -1 : 1, y: 1)
+                    } else {
+                        stateBadge(symbol: "photo", title: part.name, color: LuttyTheme.secondary)
+                    }
+                case let .text(spec):
+                    textOverlayContent(spec, in: partSize)
+                        .scaleEffect(x: part.isMirrored ? -1 : 1, y: 1)
+                }
+            }
+            .frame(width: partSize.width, height: partSize.height)
+            .clipShape(RecordSlotShape(shape: part.shape))
+            .opacity(effectiveOpacity)
+            .shadow(
+                color: Color.black.opacity(part.shadow?.opacity ?? 0),
+                radius: CGFloat(part.shadow?.blurFraction ?? 0) * minCanvasDim,
+                x: 0,
+                y: CGFloat(part.shadow?.offsetYFraction ?? 0) * canvasSize.height
+            )
+
+            if let border = part.border, border.widthFraction > 0 {
+                RecordSlotShape(shape: part.shape)
+                    .strokeBorder(
+                        RecordStudioAssetCache.color(fromHex: border.colorHex),
+                        lineWidth: max(1, CGFloat(border.widthFraction) * minCanvasDim)
+                    )
+                    .opacity(effectiveOpacity)
+            }
+
+            if let visualBorder = part.visualBorder, !visualBorder.isEmpty {
+                visualBorderOverlay(visualBorder, in: partSize, slotOpacity: effectiveOpacity)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func textOverlayContent(_ spec: CompositeOverlayTextSpec, in size: CGSize) -> some View {
+        let tokenContext = TextTokenContext(
+            fileName: record.name,
+            captureDate: Date(),
+            camera: record.selectedCamera?.name,
+            title: record.name
+        )
+        let pixelSize = CGSize(width: max(2, size.width * 2), height: max(2, size.height * 2))
+        if let cgImage = RecordStudioAssetCache.textOverlayImage(
+            spec: spec,
+            pixelSize: pixelSize,
+            tokenContext: tokenContext
+        ) {
+            Image(decorative: cgImage, scale: 2.0)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size.width, height: size.height)
+        } else {
+            Color.clear
+                .frame(width: size.width, height: size.height)
+        }
+    }
+
+    @ViewBuilder
+    private func backdropLayer(_ style: CompositeBackdropStyle) -> some View {
+        switch style {
+        case .none:
+            Color.clear
+        case .frostedGlass:
+            ZStack {
+                Rectangle().fill(Color(red: 0.14, green: 0.16, blue: 0.22).opacity(0.42))
+                Rectangle().fill(Color(red: 0.92, green: 0.95, blue: 1.0).opacity(0.18))
+            }
+        case .darkCard:
+            Rectangle().fill(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.84))
+        }
+    }
+
+    @ViewBuilder
+    private func visualBorderOverlay(_ spec: VisualBorderSpec, in slotSize: CGSize, slotOpacity: Double) -> some View {
+        let localRect = CGRect(origin: .zero, size: slotSize)
+        let borderRect = CompositeRenderer.visualBorderRect(for: localRect, spec: spec)
+        if borderRect.width > 1, borderRect.height > 1,
+           let nsImage = RecordStudioAssetCache.visualBorderImage(
+               for: spec,
+               pixelSize: CGSize(width: borderRect.width * 2, height: borderRect.height * 2)
+           ) {
+            Image(nsImage: nsImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: borderRect.width, height: borderRect.height)
+                .position(x: borderRect.midX, y: borderRect.midY)
+                .opacity(spec.opacity * slotOpacity)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func stateBadge(symbol: String, title: String, color: Color) -> some View {
+        ZStack {
+            Rectangle().fill(LuttyTheme.inspector)
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 18))
+                Text(title)
+                    .font(LuttyTheme.secondaryFont)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+            }
+            .foregroundStyle(color)
+            .padding(8)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
-/// A layout slot's outline: rectangle, rounded rectangle (corner as a fraction of the shorter side) or circle.
-struct RecordSlotShape: Shape {
-    let shape: RecordLayoutSlot.Shape
+/// A layout slot's outline backed directly by `CompositeRenderer.shapePath(for:in:)` for exact parity
+/// across all 6 `CompositeSlotShape` variants (rectangle, rounded, circle, squircle, ellipse, pill),
+/// conforming to `InsettableShape` so `.strokeBorder(...)` draws strictly inset identically to `CompositeRenderer.makeBorder`.
+struct RecordSlotShape: InsettableShape {
+    let shape: CompositeSlotShape
+    var insetAmount: CGFloat = 0
+
+    func inset(by amount: CGFloat) -> Self {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
 
     func path(in rect: CGRect) -> Path {
-        switch shape {
-        case .rectangle: Path(rect)
-        case .rounded(let fraction):
-            Path(roundedRect: rect, cornerRadius: max(0, fraction) * min(rect.width, rect.height))
-        case .circle: Path(ellipseIn: rect)
+        let insetRect = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        guard insetRect.width > 0, insetRect.height > 0 else { return Path() }
+        let adjustedShape: CompositeSlotShape
+        if insetAmount != 0 {
+            switch shape {
+            case let .rounded(fraction):
+                let outerMin = min(rect.width, rect.height)
+                let innerMin = min(insetRect.width, insetRect.height)
+                let outerR = CGFloat(fraction) * outerMin
+                let nextFrac = innerMin > 0 ? max(0, Double((outerR - insetAmount) / innerMin)) : 0
+                adjustedShape = .rounded(cornerFraction: nextFrac)
+            case let .squircle(fraction):
+                let outerMin = min(rect.width, rect.height)
+                let innerMin = min(insetRect.width, insetRect.height)
+                let outerR = CGFloat(fraction) * outerMin
+                let nextFrac = innerMin > 0 ? max(0, Double((outerR - insetAmount) / innerMin)) : 0
+                adjustedShape = .squircle(cornerFraction: nextFrac)
+            default:
+                adjustedShape = shape
+            }
+        } else {
+            adjustedShape = shape
         }
+        return Path(CompositeRenderer.shapePath(for: adjustedShape, in: insetRect))
     }
 }
 

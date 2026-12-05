@@ -73,6 +73,8 @@ public enum HistoryDocument: String, Codable, CaseIterable, Sendable {
     case reel
     /// Record › Composite: scenes, layouts, sources, titles, audio and output settings.
     case composite
+    /// Record › Capture Layout Studio: slot/part moves, resizes, styles, and template switches.
+    case recordCapture
 }
 
 /// What the shared tray's transport slot controls.

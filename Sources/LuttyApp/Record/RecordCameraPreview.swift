@@ -115,15 +115,16 @@ final class RecordCameraPreview: ObservableObject {
     }
 }
 
-/// Shows a camera preview session, filling its frame.
+/// Shows a camera preview session using the slot's framing mode (`.fill` or `.fit`).
 struct RecordCameraPreviewView: NSViewRepresentable {
     let session: AVCaptureSession
+    var fit: CompositeSlotFit = .fill
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         view.wantsLayer = true
         let layer = AVCaptureVideoPreviewLayer(session: session)
-        layer.videoGravity = .resizeAspectFill
+        layer.videoGravity = fit == .fill ? .resizeAspectFill : .resizeAspect
         layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         view.layer = CALayer()
         view.layer?.addSublayer(layer)
@@ -134,6 +135,10 @@ struct RecordCameraPreviewView: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         guard let layer = view.layer?.sublayers?.first as? AVCaptureVideoPreviewLayer else { return }
         if layer.session !== session { layer.session = session }
+        let desiredGravity: AVLayerVideoGravity = fit == .fill ? .resizeAspectFill : .resizeAspect
+        if layer.videoGravity != desiredGravity {
+            layer.videoGravity = desiredGravity
+        }
         layer.frame = view.bounds
     }
 }

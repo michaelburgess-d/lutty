@@ -292,4 +292,238 @@ struct AutomationCompositeTests {
         let decodedLegacy = try JSONDecoder().decode(AutomationWorkflow.self, from: legacyData)
         #expect(decodedLegacy.composite == [nonShiftingStep])
     }
+
+    @Test func layoutStudioAndPartStyleRoundTripPreserveVersion12() throws {
+        var studioLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
+        studioLayout = studioLayout.updatingSlot(id: "camera") { slot in
+            slot.shape = .squircle(cornerFraction: 0.16)
+            slot.zOrder = 25
+            slot.opacity = 0.92
+            slot.backdropStyle = .frostedGlass
+            slot.visualBorder = VisualBorderSpec(
+                assetID: RecordBuiltInBorders.broadcastAccentRingID,
+                insetFraction: -0.04,
+                scale: 1.05,
+                opacity: 0.95,
+                tintHex: "#38BDF8"
+            )
+            slot.isMirrored = true
+        }
+        studioLayout = studioLayout.updatingSlot(id: "focus") { slot in
+            slot.shape = .ellipse
+            slot.isLocked = true
+        }
+        let textPart = CompositeOverlayPart(
+            id: "speaker-badge",
+            name: "Speaker Badge",
+            content: .text(CompositeOverlayTextSpec(
+                text: "Live {date}",
+                fontName: "HelveticaNeue-Bold",
+                fontScale: 0.34,
+                textColorHex: "#FFFFFF",
+                alignment: .center,
+                backgroundHex: "#10141CE0"
+            )),
+            frame: CompositeRect(x: 0.05, y: 0.82, width: 0.30, height: 0.10),
+            shape: .pill,
+            zOrder: 30,
+            backdropStyle: .darkCard
+        )
+        let imagePart = CompositeOverlayPart(
+            id: "corner-bug",
+            name: "Corner Bug",
+            content: .image(path: "/tmp/logo.png", fit: .fit),
+            frame: CompositeRect(x: 0.82, y: 0.05, width: 0.12, height: 0.12),
+            shape: .rounded(cornerFraction: 0.08),
+            zOrder: 31
+        )
+        studioLayout = studioLayout
+            .addingCustomPart(textPart)
+            .addingCustomPart(imagePart)
+
+        let builtInStyle = try #require(RecordPartStyle.builtIn(id: "gradient-glow-ring"))
+        let userStyle = RecordPartStyle(
+            id: "custom-pill-look",
+            name: "Custom Pill Look",
+            isBuiltIn: false,
+            shape: .pill,
+            opacity: 0.95,
+            border: CompositeSlotBorder(widthFraction: 0.004, colorHex: "#F59E0B"),
+            shadow: CompositeSlotShadow(opacity: 0.30, blurFraction: 0.015, offsetYFraction: 0.008),
+            backdropStyle: .darkCard
+        )
+
+        let steps: [AutomationCompositeStep] = [
+            AutomationCompositeStep(title: "Customize Studio Layout", change: .layoutStudio(studioLayout)),
+            AutomationCompositeStep(title: "Apply Glow Ring to Camera", change: .partStyle(targetID: "camera", style: builtInStyle)),
+            AutomationCompositeStep(title: "Apply Custom Pill to Badge", change: .partStyle(targetID: "speaker-badge", style: userStyle)),
+        ]
+        let workflow = AutomationWorkflow(name: "Layout Studio Routine", composite: steps)
+        #expect(AutomationWorkflow.currentVersion >= 12)
+        #expect(workflow.version == 12)
+        try workflow.validate()
+
+        let encoded = try Self.sortedJSON(workflow)
+        let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
+        try decoded.validate()
+        #expect(decoded.version == 12)
+        #expect(decoded.composite == steps)
+    }
+
+    @Test func validationRejectsInvalidLayoutStudioAndPartStyleSteps() throws {
+        var emptyIDLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
+        emptyIDLayout.id = "   "
+
+        var negativeWidthLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
+        negativeWidthLayout.slots[0].frame.width = -0.2
+
+        var badOpacityLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
+        badOpacityLayout.slots[0].opacity = 1.5
+
+        var badVisualBorderLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
+        badVisualBorderLayout.slots[0].visualBorder = VisualBorderSpec(
+            assetID: RecordBuiltInBorders.broadcastAccentRingID,
+            insetFraction: 0.45
+        )
+
+        let validStyle = try #require(RecordPartStyle.builtIn(id: "minimal-dark-hairline"))
+        let emptyStyleID = RecordPartStyle(id: "  ", name: "Bad Style")
+        let emptyStyleName = RecordPartStyle(id: "bad-style", name: "")
+        let badStyleOpacity = RecordPartStyle(id: "bad-opacity", name: "Bad Opacity", opacity: -0.1)
+
+        let invalidSteps: [AutomationCompositeStep] = [
+            AutomationCompositeStep(title: "Empty Layout ID", change: .layoutStudio(emptyIDLayout)),
+            AutomationCompositeStep(title: "Negative Width", change: .layoutStudio(negativeWidthLayout)),
+            AutomationCompositeStep(title: "Out of Range Opacity", change: .layoutStudio(badOpacityLayout)),
+            AutomationCompositeStep(title: "Invalid Visual Border", change: .layoutStudio(badVisualBorderLayout)),
+            AutomationCompositeStep(title: "Empty Target ID", change: .partStyle(targetID: " ", style: validStyle)),
+            AutomationCompositeStep(title: "Empty Style ID", change: .partStyle(targetID: "camera", style: emptyStyleID)),
+            AutomationCompositeStep(title: "Empty Style Name", change: .partStyle(targetID: "camera", style: emptyStyleName)),
+            AutomationCompositeStep(title: "Bad Style Opacity", change: .partStyle(targetID: "camera", style: badStyleOpacity)),
+        ]
+
+        for step in invalidSteps {
+            let wf = AutomationWorkflow(name: "Invalid Studio Workflow", composite: [step])
+            #expect(throws: LuttyError.self) {
+                try wf.validate()
+            }
+        }
+    }
+
+    @Test func replayLayoutStudioAndPartStyleDeterministicallyOntoCompositeProject() throws {
+        let base = Self.sampleProject()
+        var customLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
+        customLayout.id = "studio-custom-1"
+        customLayout.name = "Studio Custom"
+        customLayout = customLayout
+            .bringingToFront(id: "focus")
+            .addingCustomPart(CompositeOverlayPart(
+                id: "badge-1",
+                name: "Badge",
+                content: .text(CompositeOverlayTextSpec(text: "Speaker")),
+                frame: CompositeRect(x: 0.05, y: 0.80, width: 0.25, height: 0.10),
+                shape: .rectangle,
+                zOrder: 15
+            ))
+
+        let ringStyle = try #require(RecordPartStyle.builtIn(id: "broadcast-accent-ring"))
+        let pillStyle = try #require(RecordPartStyle.builtIn(id: "pill-callout"))
+
+        let steps: [AutomationCompositeStep] = [
+            AutomationCompositeStep(title: "Apply Studio Layout", change: .layoutStudio(customLayout)),
+            AutomationCompositeStep(title: "Style Camera Ring", change: .partStyle(targetID: "camera", style: ringStyle)),
+            AutomationCompositeStep(title: "Style Badge Pill", change: .partStyle(targetID: "badge-1", style: pillStyle)),
+        ]
+        let workflow = AutomationWorkflow(name: "Studio Replay", composite: steps)
+
+        let first = try workflow.applyingComposite(to: base)
+        let second = try workflow.applyingComposite(to: base)
+        #expect(first == second)
+        try first.validate()
+
+        #expect(first.scenes.first?.layoutID == "studio-custom-1")
+        let appliedLayout = try #require(first.scenes.first?.customLayout)
+        #expect(appliedLayout.slot(id: "camera")?.styleID == "broadcast-accent-ring")
+        #expect(appliedLayout.slot(id: "camera")?.shape == .circle)
+        #expect(appliedLayout.slot(id: "camera")?.visualBorder?.assetID == RecordBuiltInBorders.broadcastAccentRingID)
+        #expect(appliedLayout.customPart(id: "badge-1")?.styleID == "pill-callout")
+        #expect(appliedLayout.customPart(id: "badge-1")?.shape == .pill)
+        #expect(appliedLayout.customPart(id: "badge-1")?.backdropStyle == .darkCard)
+
+        // Also replays cleanly onto a project that starts with empty scenes
+        var emptyScenesProject = base
+        emptyScenesProject.scenes = []
+        let replayedEmpty = try workflow.applyingComposite(to: emptyScenesProject)
+        try replayedEmpty.validate()
+        #expect(replayedEmpty.scenes.count == 1)
+        #expect(replayedEmpty.scenes[0].customLayout?.slot(id: "camera")?.styleID == "broadcast-accent-ring")
+    }
+
+    @Test func layoutStudioAndPartStyleTargetSpecificScenePreventBuiltInShadowingAndRespectPortraitAspect() throws {
+        // R9: sceneID targeting, no built-in layout shadowing in customLayouts, portrait aspectClass,
+        // and backward-compatible JSON decode when sceneID is omitted.
+        var multiScene = Self.sampleProject()
+        multiScene.output = CompositeOutputSettings(width: 1080, height: 1920) // portrait 9:16
+        multiScene.scenes = [
+            CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter", focusSourceID: "screen"),
+            CompositeScene(id: "scene-2", startSeconds: 4, layoutID: "side-by-side", focusSourceID: "screen"),
+        ]
+
+        // 1. Editing a built-in layout ID ("presenter") on scene-2 must NOT shadow "presenter" in customLayouts
+        var modifiedBuiltIn = try #require(CompositeLayout.builtIn(id: "presenter"))
+        modifiedBuiltIn = modifiedBuiltIn.updatingSlot(id: "camera") { $0.shape = .squircle(cornerFraction: 0.20) }
+
+        let ringStyle = try #require(RecordPartStyle.builtIn(id: "broadcast-accent-ring"))
+        let steps: [AutomationCompositeStep] = [
+            AutomationCompositeStep(title: "Customize Scene 2", change: .layoutStudio(modifiedBuiltIn, sceneID: "scene-2")),
+            AutomationCompositeStep(title: "Style Scene 2 Camera", change: .partStyle(targetID: "camera", style: ringStyle, sceneID: "scene-2")),
+        ]
+        let workflow = AutomationWorkflow(name: "Multi-Scene Studio", composite: steps)
+        try workflow.validate()
+
+        // Codable round-trip preserves sceneID
+        let data = try Self.sortedJSON(workflow)
+        let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
+        #expect(decoded.composite == steps)
+
+        let replayed = try decoded.applyingComposite(to: multiScene)
+        try replayed.validate()
+
+        // Scene 1 must remain completely untouched
+        #expect(replayed.scenes[0].layoutID == "presenter")
+        #expect(replayed.scenes[0].customLayout == nil)
+
+        // Scene 2 receives the customized layout and partStyle (in its portrait aspect variant!)
+        #expect(replayed.scenes[1].layoutID == "presenter")
+        #expect(replayed.scenes[1].customLayout?.slot(id: "camera", aspectClass: .portrait)?.styleID == "broadcast-accent-ring")
+        #expect(replayed.scenes[1].customLayout?.slot(id: "camera", aspectClass: .portrait)?.shape == .circle)
+
+        // Built-in ID "presenter" must NOT be added to project.customLayouts (no shadowing!)
+        #expect(!replayed.customLayouts.contains(where: { $0.id == "presenter" }))
+
+        // 2. PartStyle on a portrait 9:16 project targets the `.portrait` aspect variant (not `.landscape` slots)
+        let portraitStyleOnly = AutomationWorkflow(
+            name: "Portrait Part Style",
+            composite: [AutomationCompositeStep(title: "Ring Scene 1", change: .partStyle(targetID: "camera", style: ringStyle, sceneID: "scene-1"))]
+        )
+        let portraitReplayed = try portraitStyleOnly.applyingComposite(to: multiScene)
+        let portraitLayout = try #require(portraitReplayed.scenes[0].customLayout)
+        #expect(portraitLayout.slot(id: "camera", aspectClass: .portrait)?.styleID == "broadcast-accent-ring")
+        #expect(portraitLayout.slot(id: "camera", aspectClass: .landscape)?.styleID == nil)
+
+        // 3. Whitespace-only sceneID is rejected by validate()
+        let badSceneIDWorkflow = AutomationWorkflow(
+            name: "Bad Scene ID",
+            composite: [AutomationCompositeStep(title: "Blank Scene", change: .layoutStudio(modifiedBuiltIn, sceneID: "   "))]
+        )
+        #expect(throws: LuttyError.self) {
+            try badSceneIDWorkflow.validate()
+        }
+
+        // 4. Backward-compatible JSON omitting sceneID decodes cleanly as sceneID == nil
+        let legacyStep = AutomationCompositeStep(title: "Legacy", change: .layoutStudio(modifiedBuiltIn))
+        let legacyData = try Self.sortedJSON(AutomationWorkflow(name: "Legacy", composite: [legacyStep]))
+        let legacyDecoded = try JSONDecoder().decode(AutomationWorkflow.self, from: legacyData)
+        #expect(legacyDecoded.composite == [legacyStep])
+    }
 }

@@ -369,10 +369,14 @@ import Testing
     #expect(migrated.bindings(for: .compositeNextFocus).isEmpty)
     #expect(migrated.bindings(for: .compositeCutScene) == [ShortcutChord("b")])
 
-    // HistoryDocument.composite Codable round-trip.
+    // HistoryDocument.composite & HistoryDocument.recordCapture Codable round-trip.
     let encodedDoc = try JSONEncoder().encode(HistoryDocument.composite)
     let decodedDoc = try JSONDecoder().decode(HistoryDocument.self, from: encodedDoc)
     #expect(decodedDoc == .composite)
+
+    let encodedCaptureDoc = try JSONEncoder().encode(HistoryDocument.recordCapture)
+    let decodedCaptureDoc = try JSONDecoder().decode(HistoryDocument.self, from: encodedCaptureDoc)
+    #expect(decodedCaptureDoc == .recordCapture)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func autoMomentsShortcutsHaveNoConflictsAndRespectMigrationGuard() throws {

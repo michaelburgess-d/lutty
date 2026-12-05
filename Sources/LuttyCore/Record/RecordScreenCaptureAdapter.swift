@@ -1162,6 +1162,220 @@ private final class ScreenStreamDelegateBridge: NSObject, SCStreamOutput, SCStre
     }
 }
 
+// MARK: - Shared Live Screen Preview Filter & Stream Config Helpers
+
+/// Shared ScreenCaptureKit filter and low-overhead preview stream configuration helpers
+/// used by live Record preview (`RecordScreenPreview`) alongside recording (`RecordScreenCaptureAdapter`).
+public enum RecordScreenPreviewSupport {
+    public static let maxPreviewWidth = 1920
+    public static let maxPreviewHeight = 1080
+    public static let defaultPreviewFrameRate: Double = 30
+    public static let defaultPreviewQueueDepth: Int = 3
+
+    /// Resolves an `SCContentFilter` and `RecordDeviceMetadata` for `target` within `content`,
+    /// matching recording behavior identically (including excluding Lutty's own windows on display shares).
+    public static func resolveContentFilter(
+        for target: RecordScreenCaptureTarget,
+        in content: SCShareableContent
+    ) throws -> (filter: SCContentFilter, metadata: RecordDeviceMetadata) {
+        let resolved = try RecordScreenCaptureHelpers.resolveContentFilter(for: target, in: content)
+        return (filter: resolved.0, metadata: resolved.1)
+    }
+
+    /// Computes even, aspect-preserving preview pixel dimensions capped within `maxWidth × maxHeight`
+    /// (default `≤ 1920×1080`), never upscaling smaller sources.
+    public static func cappedPreviewPixelSize(
+        widthPoints: Double,
+        heightPoints: Double,
+        pointPixelScale: Double = 1.0,
+        maxWidth: Int = maxPreviewWidth,
+        maxHeight: Int = maxPreviewHeight
+    ) -> RecordScreenPixelSize {
+        let capW = max(2, maxWidth - (maxWidth % 2))
+        let capH = max(2, maxHeight - (maxHeight % 2))
+        guard widthPoints.isFinite, widthPoints > 0,
+              heightPoints.isFinite, heightPoints > 0,
+              pointPixelScale.isFinite, pointPixelScale > 0 else {
+            return RecordScreenPixelSize(width: min(1280, capW), height: min(720, capH))
+        }
+        let rawW = widthPoints * pointPixelScale
+        let rawH = heightPoints * pointPixelScale
+        guard rawW.isFinite, rawH.isFinite, rawW > 0, rawH > 0 else {
+            return RecordScreenPixelSize(width: min(1280, capW), height: min(720, capH))
+        }
+        let scale = min(1.0, Double(capW) / rawW, Double(capH) / rawH)
+        let scaledW = rawW * scale
+        let scaledH = rawH * scale
+        let evenW = min(capW, max(2, Int((scaledW / 2.0).rounded()) * 2))
+        let evenH = min(capH, max(2, Int((scaledH / 2.0).rounded()) * 2))
+        return RecordScreenPixelSize(width: evenW, height: evenH)
+    }
+
+    /// Caps an existing pixel size to even, aspect-preserving preview dimensions (`≤ 1920×1080`).
+    public static func cappedPreviewPixelSize(
+        for pixelSize: RecordScreenPixelSize,
+        maxWidth: Int = maxPreviewWidth,
+        maxHeight: Int = maxPreviewHeight
+    ) -> RecordScreenPixelSize {
+        cappedPreviewPixelSize(
+            widthPoints: Double(pixelSize.width),
+            heightPoints: Double(pixelSize.height),
+            pointPixelScale: 1.0,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight
+        )
+    }
+
+    /// Builds a live preview `SCContentFilter` and resolved geometry/metadata from a `RecordScreenChoice`
+    /// or a picker-provided `RecordPrebuiltScreenFilter`.
+    public static func buildPreviewFilter(
+        choice: RecordScreenChoice?,
+        prebuiltFilter: RecordPrebuiltScreenFilter? = nil,
+        operationTimeout: Duration = .seconds(10),
+        authorizer: any RecordCapturePermissionAuthorizer = SystemRecordCapturePermissionAuthorizer()
+    ) async throws -> (
+        filter: SCContentFilter,
+        contentRect: CGRect,
+        pointPixelScale: Double,
+        pixelSize: RecordScreenPixelSize,
+        metadata: RecordDeviceMetadata
+    ) {
+        if let prebuilt = prebuiltFilter {
+            let contentRect = prebuilt.contentRect
+            let pointPixelScale = (prebuilt.pointPixelScale.isFinite && prebuilt.pointPixelScale > 0)
+                ? prebuilt.pointPixelScale
+                : 1.0
+            let pixelSize = cappedPreviewPixelSize(
+                widthPoints: Double(contentRect.width),
+                heightPoints: Double(contentRect.height),
+                pointPixelScale: pointPixelScale
+            )
+            return (
+                filter: prebuilt.filter,
+                contentRect: contentRect,
+                pointPixelScale: pointPixelScale,
+                pixelSize: pixelSize,
+                metadata: prebuilt.deviceMetadata
+            )
+        }
+        guard let choice else {
+            throw RecordCaptureAdapterError.invalidConfiguration(
+                "No screen choice or prebuilt filter provided for live screen preview."
+            )
+        }
+        return try await buildPreviewFilter(
+            target: choice.captureTarget,
+            prebuiltFilter: nil,
+            operationTimeout: operationTimeout,
+            authorizer: authorizer
+        )
+    }
+
+    /// Builds a live preview `SCContentFilter` and resolved geometry/metadata from a `RecordScreenCaptureTarget`
+    /// or a picker-provided `RecordPrebuiltScreenFilter`.
+    public static func buildPreviewFilter(
+        target: RecordScreenCaptureTarget,
+        prebuiltFilter: RecordPrebuiltScreenFilter? = nil,
+        operationTimeout: Duration = .seconds(10),
+        authorizer: any RecordCapturePermissionAuthorizer = SystemRecordCapturePermissionAuthorizer()
+    ) async throws -> (
+        filter: SCContentFilter,
+        contentRect: CGRect,
+        pointPixelScale: Double,
+        pixelSize: RecordScreenPixelSize,
+        metadata: RecordDeviceMetadata
+    ) {
+        if let prebuilt = prebuiltFilter {
+            let contentRect = prebuilt.contentRect
+            let pointPixelScale = (prebuilt.pointPixelScale.isFinite && prebuilt.pointPixelScale > 0)
+                ? prebuilt.pointPixelScale
+                : 1.0
+            let pixelSize = cappedPreviewPixelSize(
+                widthPoints: Double(contentRect.width),
+                heightPoints: Double(contentRect.height),
+                pointPixelScale: pointPixelScale
+            )
+            return (
+                filter: prebuilt.filter,
+                contentRect: contentRect,
+                pointPixelScale: pointPixelScale,
+                pixelSize: pixelSize,
+                metadata: prebuilt.deviceMetadata
+            )
+        }
+
+        let status = authorizer.authorizationStatus(for: .screen)
+        guard status == .authorized else {
+            throw RecordCaptureAdapterError.permissionDenied(stream: .screen, status: status)
+        }
+        guard operationTimeout > .zero else {
+            throw RecordCaptureAdapterError.invalidConfiguration("Screen preview filter timeout must be positive.")
+        }
+
+        let contentBox = try await RecordBoundedOperation.runBoundedOperation(
+            operationTimeout,
+            operationName: "fetchPreviewShareableContent",
+            stream: .screen
+        ) {
+            try await RecordScreenCaptureHelpers.fetchShareableContent(
+                excludingDesktopWindows: true,
+                onScreenWindowsOnly: false
+            )
+        }
+
+        let resolved = try resolveContentFilter(for: target, in: contentBox.value)
+        let contentRect = resolved.filter.contentRect
+        let rawScale = Double(resolved.filter.pointPixelScale)
+        let pointPixelScale = (rawScale.isFinite && rawScale > 0) ? rawScale : 1.0
+        let pixelSize = cappedPreviewPixelSize(
+            widthPoints: Double(contentRect.width),
+            heightPoints: Double(contentRect.height),
+            pointPixelScale: pointPixelScale
+        )
+        return (
+            filter: resolved.filter,
+            contentRect: contentRect,
+            pointPixelScale: pointPixelScale,
+            pixelSize: pixelSize,
+            metadata: resolved.metadata
+        )
+    }
+
+    /// Creates a lightweight `SCStreamConfiguration` tailored for live preview:
+    /// `32BGRA`, `capturesAudio = false`, capped to `maxWidth × maxHeight` (default `≤ 1920×1080`,
+    /// allowing up to `3840×2160` when explicitly requested) even dimensions preserving aspect,
+    /// `30 fps` default, `queueDepth = 3`, `scalesToFit = true`, and `preservesAspectRatio = true`.
+    public static func makePreviewStreamConfiguration(
+        pixelSize: RecordScreenPixelSize,
+        showsCursor: Bool = true,
+        frameRate: Double = defaultPreviewFrameRate,
+        maxWidth: Int = maxPreviewWidth,
+        maxHeight: Int = maxPreviewHeight
+    ) -> SCStreamConfiguration {
+        let clampedMaxW = max(2, min(3840, maxWidth))
+        let clampedMaxH = max(2, min(2160, maxHeight))
+        let capped = cappedPreviewPixelSize(for: pixelSize, maxWidth: clampedMaxW, maxHeight: clampedMaxH)
+        let scConfig = SCStreamConfiguration()
+        scConfig.width = capped.width
+        scConfig.height = capped.height
+        scConfig.scalesToFit = true
+        scConfig.preservesAspectRatio = true
+        scConfig.pixelFormat = kCVPixelFormatType_32BGRA
+        scConfig.showsCursor = showsCursor
+        scConfig.capturesAudio = false
+        scConfig.queueDepth = defaultPreviewQueueDepth
+        let safeFPS = (frameRate.isFinite && frameRate > 0) ? min(60.0, frameRate) : defaultPreviewFrameRate
+        let ticks = max(1, Int64((120_000.0 / safeFPS).rounded()))
+        scConfig.minimumFrameInterval = CMTime(value: ticks, timescale: 120_000)
+        if #available(macOS 15.0, *) {
+            scConfig.colorSpaceName = CGColorSpace.sRGB
+        } else {
+            scConfig.colorSpaceName = CGColorSpace.itur_709
+        }
+        return scConfig
+    }
+}
+
 // MARK: - Testable Sample Extraction, Config, & Error Mapping Helpers
 
 internal enum RecordScreenCaptureHelpers {

@@ -10,6 +10,8 @@ struct HistoryStatusItem: View {
     var reel: UnifyWorkspace? = nil
     /// The Composite project when Record › Composite's Undo and Redo are active.
     var composite: CompositeWorkspace? = nil
+    /// The Capture Layout Studio when Record › Capture's Undo and Redo are active.
+    var recordCapture: RecordWorkspace? = nil
     @Binding var showHistory: Bool
     let apply: (EditDirection, EditScope?, UUID?) -> Void
 
@@ -28,6 +30,8 @@ struct HistoryStatusItem: View {
                 ReelHistoryTrigger(unify: reel, showHistory: showHistory, toggle: toggle)
             } else if let composite {
                 CompositeHistoryTrigger(composite: composite, showHistory: showHistory, toggle: toggle)
+            } else if let recordCapture {
+                RecordCaptureHistoryTrigger(record: recordCapture, showHistory: showHistory, toggle: toggle)
             } else {
                 StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                            active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
@@ -86,6 +90,8 @@ struct HistoryStatusItem: View {
                     ReelHistoryQuickButtons(unify: reel) { apply($0, nil, nil) }
                 } else if let composite {
                     CompositeHistoryQuickButtons(composite: composite) { apply($0, nil, nil) }
+                } else if let recordCapture {
+                    RecordCaptureHistoryQuickButtons(record: recordCapture) { apply($0, nil, nil) }
                 } else {
                     quickButton(.undo, icon: "arrow.uturn.backward")
                     quickButton(.redo, icon: "arrow.uturn.forward")
@@ -267,6 +273,52 @@ private struct CompositeHistoryQuickButtons: View {
         let detail = canApply
             ? "\(title ?? "\(direction.title) Composite Change")."
             : "No Composite change to \(direction.title.lowercased())."
+        return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
+                               shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+        .disabled(!canApply)
+    }
+}
+
+/// Observes `RecordWorkspace` when Record › Capture (while idle) uses Capture Layout Studio history so
+/// the status bar's History tooltip stays live.
+private struct RecordCaptureHistoryTrigger: View {
+    @ObservedObject var record: RecordWorkspace
+    @ObservedObject private var settings = LuttySettings.shared
+    let showHistory: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
+                   active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
+                   tooltip: "Edit History", detail: detail, shortcut: .showHistory, action: toggle)
+    }
+
+    private var detail: String {
+        let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
+        let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
+        let undo = record.canUndoLayout ? "\(record.undoLayoutTitle ?? "Undo Layout Change")\(undoKey)" : "Undo\(undoKey)"
+        let redo = record.canRedoLayout ? "\(record.redoLayoutTitle ?? "Redo Layout Change")\(redoKey)" : "Redo\(redoKey)"
+        return "\(undo) · \(redo). Click to browse media edit history."
+    }
+}
+
+/// Quick Undo/Redo buttons inside the History popover in Record › Capture (while idle), following the Capture
+/// Layout Studio's own history.
+private struct RecordCaptureHistoryQuickButtons: View {
+    @ObservedObject var record: RecordWorkspace
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        button(.undo, icon: "arrow.uturn.backward", canApply: record.canUndoLayout, title: record.undoLayoutTitle)
+        button(.redo, icon: "arrow.uturn.forward", canApply: record.canRedoLayout, title: record.redoLayoutTitle)
+    }
+
+    private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let detail = canApply
+            ? "\(title ?? "\(direction.title) Layout Change")."
+            : "No Layout change to \(direction.title.lowercased())."
         return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
                                shortcut: direction == .undo ? .undo : .redo) {
             apply(direction)

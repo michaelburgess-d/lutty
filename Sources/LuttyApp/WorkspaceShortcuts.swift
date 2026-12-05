@@ -183,17 +183,20 @@ extension Workspace {
         case .addMoment: canAddMoment
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask:
             grade.styleLayers.contains { $0.id == selectedStyleLayer }
-        // On Unify, Undo and Redo apply to the reel; in Record › Composite they apply to the Composite project.
+        // On Unify, Undo and Redo apply to the reel; in Record › Composite they apply to the Composite project;
+        // in Record › Capture (while idle) they apply to the Capture Layout Studio.
         case .undo:
             switch historyDocument {
             case .reel: unify.canUndo
             case .composite: record.composite.canUndo
+            case .recordCapture: record.canUndoLayout
             case .edits: editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
             }
         case .redo:
             switch historyDocument {
             case .reel: unify.canRedo
             case .composite: record.composite.canRedo
+            case .recordCapture: record.canRedoLayout
             case .edits: editHistory.availability(.redo).canApply
             }
         case .revealOutput: exportJobs.contains { $0.status == .done }

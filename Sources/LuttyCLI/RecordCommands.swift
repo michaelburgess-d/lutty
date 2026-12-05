@@ -1,8 +1,14 @@
 import AVFoundation
+import CoreGraphics
+@preconcurrency import CoreImage
 import CoreMedia
+import CoreVideo
 import Darwin
 import Foundation
+import ImageIO
 import LuttyCore
+import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 enum RecordCommands {
     static func run(_ command: Invocation) async throws -> Any {
@@ -13,6 +19,8 @@ enum RecordCommands {
             return try await plan(command)
         case "record run":
             return try await recordRun(command)
+        case "record screen-preview":
+            return try await screenPreview(command)
         case "record session show":
             return try sessionShow(command)
         case "record session recover":
@@ -404,6 +412,434 @@ enum RecordCommands {
             let interruption = RecordInterruption(reason: lastInterruption.reason, detail: detail)
             _ = try? await coordinator.stop(interruption: interruption)
             throw CLIError.failed("E_RECORD", detail)
+        }
+    }
+
+    // MARK: - record screen-preview
+
+    private final class ScreenPreviewProbeBridge: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private let targetFrames: Int
+        private var capturedCount = 0
+        private var lastPixelBuffer: CVPixelBuffer?
+        private var streamError: Error?
+        private var completed = false
+        private var onFinish: (@Sendable () -> Void)?
+
+        init(targetFrames: Int, onFinish: @escaping @Sendable () -> Void) {
+            self.targetFrames = max(1, targetFrames)
+            self.onFinish = onFinish
+        }
+
+        func snapshot() -> (frames: Int, pixelBuffer: CVPixelBuffer?, error: Error?) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (capturedCount, lastPixelBuffer, streamError)
+        }
+
+        func deactivate() {
+            lock.lock()
+            completed = true
+            onFinish = nil
+            lock.unlock()
+        }
+
+        func stream(
+            _ stream: SCStream,
+            didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
+            of type: SCStreamOutputType
+        ) {
+            guard type == .screen,
+                  let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                return
+            }
+            let callback: (@Sendable () -> Void)? = lock.withLock {
+                guard !completed else { return nil }
+                capturedCount += 1
+                lastPixelBuffer = pixelBuffer
+                if capturedCount >= targetFrames {
+                    completed = true
+                    let cb = onFinish
+                    onFinish = nil
+                    return cb
+                }
+                return nil
+            }
+            callback?()
+        }
+
+        func stream(_ stream: SCStream, didStopWithError error: any Error) {
+            let callback: (@Sendable () -> Void)? = lock.withLock {
+                guard !completed else { return nil }
+                streamError = error
+                completed = true
+                let cb = onFinish
+                onFinish = nil
+                return cb
+            }
+            callback?()
+        }
+    }
+
+    private static func screenPreview(_ command: Invocation) async throws -> [String: Any] {
+        let displayArg = command["display"]
+        let windowArg = command["window"]
+        let appArg = command["app"]
+        if windowArg != nil && (displayArg != nil || appArg != nil) {
+            throw CLIError.usage("Do not combine --window with --display or --app.")
+        }
+
+        let parsedDisplayID: UInt32?
+        if let displayArg {
+            guard let id = UInt32(displayArg) else {
+                throw CLIError.usage("--display must be an unsigned integer display ID.")
+            }
+            parsedDisplayID = id
+        } else {
+            parsedDisplayID = nil
+        }
+
+        let target: RecordScreenCaptureTarget
+        let targetSource: String
+        var targetInfo: [String: Any]
+        if let appArg {
+            let trimmed = appArg.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw CLIError.usage("--app requires a non-empty bundle identifier.")
+            }
+            target = .application(bundleIdentifier: trimmed, processID: nil, displayID: parsedDisplayID)
+            targetSource = "explicit-application"
+            targetInfo = ["kind": "application", "bundleIdentifier": trimmed]
+            if let parsedDisplayID { targetInfo["displayID"] = parsedDisplayID }
+        } else if let windowArg {
+            guard let id = UInt32(windowArg) else {
+                throw CLIError.usage("--window must be an unsigned integer window ID.")
+            }
+            target = .window(windowID: id)
+            targetSource = "explicit-window"
+            targetInfo = ["kind": "window", "windowID": id]
+        } else if let parsedDisplayID {
+            target = .display(displayID: parsedDisplayID, excludeCurrentProcess: true)
+            targetSource = "explicit-display"
+            targetInfo = ["kind": "display", "displayID": parsedDisplayID]
+        } else {
+            let mainID = CGMainDisplayID()
+            target = .display(displayID: mainID, excludeCurrentProcess: true)
+            targetSource = "default-main-display"
+            targetInfo = ["kind": "display", "displayID": mainID]
+        }
+
+        let duration = try command["duration"].map { try command.number($0, in: 0.1...60.0, label: "duration") } ?? 1.0
+        let targetFrames = try command["frames"].map { try command.integer($0, in: 1...300, label: "frames") } ?? 1
+        let fps = try command["fps"].map { try command.number($0, in: 1.0...60.0, label: "fps") } ?? RecordScreenPreviewSupport.defaultPreviewFrameRate
+        let maxWidth = try command["max-width"].map { raw -> Int in
+            let v = try command.integer(raw, in: 2...3840, label: "max-width")
+            guard v.isMultiple(of: 2) else { throw CLIError.usage("--max-width must be an even integer.") }
+            return v
+        } ?? RecordScreenPreviewSupport.maxPreviewWidth
+        let maxHeight = try command["max-height"].map { raw -> Int in
+            let v = try command.integer(raw, in: 2...2160, label: "max-height")
+            guard v.isMultiple(of: 2) else { throw CLIError.usage("--max-height must be an even integer.") }
+            return v
+        } ?? RecordScreenPreviewSupport.maxPreviewHeight
+        let showsCursor = command["hide-cursor"] == nil
+        let checkOnly = command["check"] != nil
+        let force = command["force"] != nil
+
+        let outputURL: URL?
+        if let rawOut = command["out"] {
+            let url = URL(fileURLWithPath: WorkspaceState.path(rawOut))
+            guard url.pathExtension.lowercased() == "png" else {
+                throw CLIError.usage("Screen preview --out file must use .png.")
+            }
+            if !force && !checkOnly {
+                try Render.requireNewFile(url)
+            }
+            outputURL = url
+        } else {
+            outputURL = nil
+        }
+
+        let authorizer = SystemRecordCapturePermissionAuthorizer()
+        let cameraAuth = authorizer.authorizationStatus(for: .camera)
+        let micAuth = authorizer.authorizationStatus(for: .microphone)
+        let screenAuth = authorizer.authorizationStatus(for: .screen)
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.michaelburgess-d.lutty"
+        let permissionsPayload: [String: String] = [
+            "camera": cameraAuth.rawValue,
+            "microphone": micAuth.rawValue,
+            "screen": screenAuth.rawValue,
+        ]
+        let tccGuidance: [String: Any] = [
+            "bundleIdentifier": bundleID,
+            "resetCommand": "tccutil reset ScreenCapture \(bundleID)",
+            "systemSettingsURL": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            "relaunchRequiredAfterGrant": true,
+            "adHocSigningNote": "Ad-hoc signed builds change cdhash on each rebuild, which can invalidate macOS Screen Recording TCC grants; use LUTTY_CODESIGN_IDENTITY for stable persistence or run Scripts/record-tcc-check.sh.",
+        ]
+        let previewPolicy: [String: Any] = [
+            "appActiveDoesNotSuspend": true,
+            "pausesWhenWindowOccluded": true,
+            "maxPreviewWidth": maxWidth,
+            "maxPreviewHeight": maxHeight,
+            "fps": fps,
+            "pixelFormat": "32BGRA",
+            "showsCursor": showsCursor,
+        ]
+
+        if checkOnly {
+            var targetResolved = false
+            var filterError: String?
+            if screenAuth == .authorized {
+                do {
+                    let built = try await RecordScreenPreviewSupport.buildPreviewFilter(
+                        target: target,
+                        prebuiltFilter: nil,
+                        operationTimeout: .seconds(3),
+                        authorizer: authorizer
+                    )
+                    let capped = RecordScreenPreviewSupport.cappedPreviewPixelSize(
+                        widthPoints: Double(built.contentRect.width),
+                        heightPoints: Double(built.contentRect.height),
+                        pointPixelScale: built.pointPixelScale,
+                        maxWidth: maxWidth,
+                        maxHeight: maxHeight
+                    )
+                    targetResolved = true
+                    targetInfo["displayName"] = built.metadata.displayName
+                    targetInfo["deviceID"] = built.metadata.deviceID
+                    targetInfo["previewPixelSize"] = ["width": capped.width, "height": capped.height]
+                } catch {
+                    filterError = error.localizedDescription
+                }
+            }
+            var response: [String: Any] = [
+                "mode": "check",
+                "ready": screenAuth == .authorized && targetResolved,
+                "screenAuthorized": screenAuth == .authorized,
+                "permissions": permissionsPayload,
+                "targetSource": targetSource,
+                "target": targetInfo,
+                "previewPolicy": previewPolicy,
+                "tccGuidance": tccGuidance,
+            ]
+            if let filterError {
+                response["diagnostic"] = filterError
+            } else if screenAuth != .authorized {
+                response["diagnostic"] = "Screen Recording permission is '\(screenAuth.rawValue)'. Grant Screen Recording in System Settings > Privacy & Security > Screen & System Audio Recording and relaunch Lutty (or run `tccutil reset ScreenCapture \(bundleID)` if stale)."
+            }
+            return response
+        }
+
+        guard screenAuth == .authorized else {
+            let message =
+                "Screen Recording permission is '\(screenAuth.rawValue)'. "
+                + "Live screen preview cannot start in this process without macOS Screen Recording approval. "
+                + "Enable access in System Settings > Privacy & Security > Screen & System Audio Recording and relaunch "
+                + "(if stale after an ad-hoc rebuild, run `tccutil reset ScreenCapture \(bundleID)` or `Scripts/record-tcc-check.sh`). "
+                + "Use `lutty-cli record screen-preview --check` for non-blocking diagnostics."
+            throw CLIError.failed("E_PERMISSION", message)
+        }
+
+        let built: (
+            filter: SCContentFilter,
+            contentRect: CGRect,
+            pointPixelScale: Double,
+            pixelSize: RecordScreenPixelSize,
+            metadata: RecordDeviceMetadata
+        )
+        do {
+            built = try await RecordScreenPreviewSupport.buildPreviewFilter(
+                target: target,
+                prebuiltFilter: nil,
+                operationTimeout: .seconds(5),
+                authorizer: authorizer
+            )
+        } catch let error as RecordCaptureAdapterError {
+            throw mapCaptureError(error)
+        } catch {
+            throw CLIError.failed("E_RECORD", error.localizedDescription)
+        }
+
+        let pixelSize = RecordScreenPreviewSupport.cappedPreviewPixelSize(
+            widthPoints: Double(built.contentRect.width),
+            heightPoints: Double(built.contentRect.height),
+            pointPixelScale: built.pointPixelScale,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight
+        )
+        let scConfig = RecordScreenPreviewSupport.makePreviewStreamConfiguration(
+            pixelSize: pixelSize,
+            showsCursor: showsCursor,
+            frameRate: fps,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight
+        )
+
+        let (doneStream, doneContinuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let bridge = ScreenPreviewProbeBridge(targetFrames: targetFrames) {
+            doneContinuation.yield(())
+            doneContinuation.finish()
+        }
+        let sampleQueue = DispatchQueue(label: "lutty.cli.record.screen-preview", qos: .userInitiated)
+        let stream = SCStream(filter: built.filter, configuration: scConfig, delegate: bridge)
+        let streamBox = CLIScreenStreamBox(stream)
+        do {
+            try stream.addStreamOutput(bridge, type: .screen, sampleHandlerQueue: sampleQueue)
+            try await withBoundedTimeout(seconds: 5, operationName: "start screen preview stream") {
+                try await streamBox.value.startCapture()
+            }
+        } catch let cliError as CLIError {
+            bridge.deactivate()
+            try? stream.removeStreamOutput(bridge, type: .screen)
+            throw cliError
+        } catch {
+            bridge.deactivate()
+            try? stream.removeStreamOutput(bridge, type: .screen)
+            throw CLIError.failed("E_RECORD", "Failed to start screen preview stream: \(error.localizedDescription)")
+        }
+
+        let timeoutTask = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(duration))
+            doneContinuation.yield(())
+            doneContinuation.finish()
+        }
+        var doneIterator = doneStream.makeAsyncIterator()
+        _ = await doneIterator.next()
+        timeoutTask.cancel()
+
+        bridge.deactivate()
+        await stopScreenStreamBounded(streamBox, seconds: 3)
+        try? stream.removeStreamOutput(bridge, type: .screen)
+
+        let captured = bridge.snapshot()
+        if let streamError = captured.error, captured.frames == 0 {
+            throw CLIError.failed("E_RECORD", "Screen preview stream stopped with error: \(streamError.localizedDescription)")
+        }
+
+        if let outputURL {
+            guard let pixelBuffer = captured.pixelBuffer else {
+                throw CLIError.failed("E_TIMEOUT", "No screen preview frames arrived within \(String(format: "%.2f", duration))s.")
+            }
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            let engine = GradeEngine()
+            guard let cgImage = engine.context.createCGImage(
+                ciImage,
+                from: ciImage.extent,
+                format: .RGBA8,
+                colorSpace: GradeEngine.sRGB
+            ) else {
+                throw CLIError.failed("E_RECORD", "Could not rasterize screen preview frame to PNG.")
+            }
+            try writeScreenPreviewPNG(cgImage, to: outputURL, force: force)
+        }
+
+        targetInfo["displayName"] = built.metadata.displayName
+        targetInfo["deviceID"] = built.metadata.deviceID
+        var response: [String: Any] = [
+            "mode": "capture",
+            "ready": true,
+            "screenAuthorized": true,
+            "permissions": permissionsPayload,
+            "targetSource": targetSource,
+            "target": targetInfo,
+            "framesCaptured": captured.frames,
+            "pixelSize": ["width": scConfig.width, "height": scConfig.height],
+            "previewPolicy": previewPolicy,
+        ]
+        if let outputURL {
+            response["output"] = outputURL.path
+        }
+        return response
+    }
+
+    private struct CLIScreenStreamBox: @unchecked Sendable {
+        let value: SCStream
+        init(_ value: SCStream) { self.value = value }
+    }
+
+    private static func withBoundedTimeout(
+        seconds: Double,
+        operationName: String,
+        operation: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await operation()
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw CLIError.failed("E_TIMEOUT", "Timed out waiting to \(operationName) after \(Int(seconds))s.")
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+
+    private static func stopScreenStreamBounded(_ streamBox: CLIScreenStreamBox, seconds: Double) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try? await streamBox.value.stopCapture()
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(seconds))
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private static func writeScreenPreviewPNG(_ cgImage: CGImage, to destination: URL, force: Bool) throws {
+        let parent = destination.deletingLastPathComponent()
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDir), isDir.boolValue else {
+            throw CLIError.usage("The output folder does not exist: \(parent.path).")
+        }
+        var destIsDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: destination.path, isDirectory: &destIsDir), destIsDir.boolValue {
+            throw CLIError.failed("E_IO", "Cannot overwrite directory at '\(destination.path)'.")
+        }
+
+        func encodePNG(to url: URL) throws {
+            guard let dest = CGImageDestinationCreateWithURL(
+                url as CFURL,
+                UTType.png.identifier as CFString,
+                1,
+                nil
+            ) else {
+                throw CLIError.failed("E_IO", "Could not create PNG destination at '\(destination.path)'.")
+            }
+            CGImageDestinationAddImage(dest, cgImage, nil)
+            guard CGImageDestinationFinalize(dest) else {
+                throw CLIError.failed("E_IO", "Could not finalize PNG at '\(destination.path)'.")
+            }
+        }
+
+        if force {
+            let tempURL = parent.appendingPathComponent(".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+            var published = false
+            defer {
+                if !published {
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
+            }
+            try encodePNG(to: tempURL)
+            if Darwin.rename(tempURL.path, destination.path) != 0 {
+                let code = errno
+                throw CLIError.failed("E_IO", "Could not write PNG to '\(destination.path)': \(String(cString: strerror(code))).")
+            }
+            published = true
+            return
+        }
+
+        let staging = try ExportStaging(beside: destination)
+        defer { staging.finish() }
+        let stagedFile = staging.url.appending(path: "preview.png")
+        try staging.requireUnused(stagedFile)
+        try encodePNG(to: stagedFile)
+        try staging.recordWritten(stagedFile)
+        try Render.withNewOutput(destination) {
+            try staging.publish(stagedFile, to: destination)
         }
     }
 

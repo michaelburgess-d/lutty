@@ -4,6 +4,8 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Live Screen Share Preview & ⌘Tab Continuity** — Stream displays, windows, and apps live into Record › Capture slots while keeping previews alive across app switches.
+- **Interactive Layout Studio, Visual Borders & Part Styles** — Click, drag, and resize slots or custom image/text overlays directly on the canvas with magnetic guides, alpha-cutout visual frames, reusable part styles, and saved custom layouts.
 - **Manual Composite** — Combine screen, camera, microphone, audio, and title cards in Record › Composite with synced live preview and export.
 - **Global Recording Cues & Pointer Log** — Trigger layout and mark cues across apps with ⌃⌥ shortcuts and optionally log cursor coordinates alongside takes.
 - **Release Changelog** — Browse concise per-release summaries in Help | Updates or inspect them from `lutty-cli updates`.

@@ -29,6 +29,14 @@ struct RecordPanel: View {
                 }
                 LuttyDisclosure("Layout", id: "record.layout", systemImage: "rectangle.3.group",
                                 detail: record.layoutName) { layout }
+                LuttyDisclosure("Layout Parts", id: "record.layoutParts", systemImage: "square.3.layers.3d",
+                                detail: "\(record.activeLayout.unifiedLayerOrder().count)") {
+                    RecordLayoutPartsContent(studio: record.captureStudioAdapter())
+                }
+                LuttyDisclosure("Styles", id: "record.styles", systemImage: "paintbrush",
+                                detail: selectedStyleDetail) {
+                    RecordStylesContent(studio: record.captureStudioAdapter())
+                }
                 LuttyDisclosure("Save To", id: "record.save", systemImage: "folder") { saveTo }
                 LuttyDisclosure("Formats", id: "record.formats", systemImage: "slider.horizontal.3") { formats }
                 LuttyDisclosure("Permissions", id: "record.permissions", systemImage: "lock.shield",
@@ -351,11 +359,30 @@ struct RecordPanel: View {
 
     // MARK: Layout
 
+    private var selectedStyleDetail: String? {
+        let studio = record.captureStudioAdapter()
+        guard let targetID = studio.effectiveInspectorTargetID else { return nil }
+        return studio.partName(for: targetID)
+    }
+
     private var layout: some View {
         VStack(alignment: .leading, spacing: 10) {
             LuttyPicker("Layout", selection: $record.layoutID,
                         choices: RecordWorkspace.layoutOptions.map { LuttyChoice($0.id, "\($0.number). \($0.name)") })
-            note("The preview shows this layout with your sources in place. The layout is saved with the take.")
+            if record.hasCustomizedActiveLayout {
+                HStack(spacing: 8) {
+                    Text("Customized in Layout Studio")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.accent)
+                    Spacer(minLength: 0)
+                    Button("Reset Template") { record.resetLayoutToTemplate() }
+                        .font(.system(size: 11))
+                        .buttonStyle(LuttyButtonStyle())
+                        .disabled(record.phase != .idle)
+                }
+            }
+            note("Drag, resize, or right-click any part on the preview stage to customize geometry, borders, and styles. "
+                 + "Customizations carry into Composite.")
         }
     }
 
@@ -474,10 +501,53 @@ struct RecordPanel: View {
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(RecordStreamKind.allCases, id: \.self) { stream in permissionRow(stream) }
+
             if record.screenPermissionRequested && record.permission(.screen) != .authorized {
-                note("After allowing Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, "
-                     + "quit and reopen Lutty.")
+                VStack(alignment: .leading, spacing: 6) {
+                    warning(
+                        "After enabling Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, "
+                        + "restart Lutty so macOS applies Screen Recording access.",
+                        symbol: "arrow.clockwise.circle",
+                        color: .yellow
+                    )
+                    if record.canRelaunchAppBundle {
+                        LuttyIconButton(
+                            title: "Restart Lutty to Apply",
+                            systemImage: "arrow.clockwise",
+                            detail: "Quit and reopen Lutty so macOS picks up updated Screen Recording permissions.",
+                            prominent: true,
+                            showsTitle: true,
+                            action: record.relaunchAppForPermissions
+                        )
+                    }
+                }
             }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                LuttyIconButton(
+                    title: record.previewPaused ? "Resume Live Preview" : "Pause Live Preview",
+                    systemImage: record.previewPaused ? "play.circle" : "pause.circle",
+                    detail: "Pause or resume live camera, microphone meter, and screen preview monitors.",
+                    showsTitle: true,
+                    action: record.togglePreviewPaused
+                )
+                .disabled(record.phase != .idle)
+
+                LuttyIconButton(
+                    title: "Refresh",
+                    systemImage: "arrow.clockwise",
+                    detail: "Re-check macOS Camera, Microphone, and Screen Recording permission status."
+                ) {
+                    record.refreshPermissions()
+                    record.refreshDevices()
+                    record.refreshScreenTargets()
+                }
+            }
+
+            note("Switching apps with ⌘Tab keeps your live camera, mic meter, and screen preview running as long as "
+                 + "Lutty’s window stays visible. Preview pauses automatically when minimized or covered.")
             note("“Choose Screen…” in Sources shares a display, window or app for the session without persistent "
                  + "Screen Recording access. Allow Screen above only for the persistent Displays, Windows and Apps list.")
             note("Nothing you record leaves your Mac. The system’s camera, microphone and screen indicators stay on "
@@ -490,22 +560,51 @@ struct RecordPanel: View {
         let name = RecordWorkspace.streamName(stream)
         let statusText: String = switch status {
         case .authorized: "Allowed"
-        case .notDetermined: stream == .screen ? "Not allowed yet" : "Not asked yet"
-        case .denied: "Not allowed"
+        case .notDetermined: stream == .screen ? "Not allowed" : "Not asked"
+        case .denied: "Denied"
         case .restricted: "Restricted"
         }
+        let chipColor: Color = switch status {
+        case .authorized: .green
+        case .notDetermined: .yellow
+        case .denied, .restricted: .red
+        }
+        let chipSymbol: String = switch status {
+        case .authorized: "checkmark.circle.fill"
+        case .notDetermined: "questionmark.circle"
+        case .denied, .restricted: "xmark.circle.fill"
+        }
+
         return LuttyFormRow(name) {
-            HStack(spacing: 8) {
-                Text(statusText)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(status == .authorized ? LuttyTheme.secondary : .yellow)
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: chipSymbol)
+                        .font(.system(size: 10))
+                    Text(statusText)
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(chipColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(chipColor.opacity(0.14), in: Capsule())
+
+                Spacer(minLength: 0)
+
+                if status == .notDetermined {
+                    LuttyIconButton(
+                        title: "Allow…",
+                        systemImage: "checkmark.shield",
+                        detail: "Ask macOS for \(name.lowercased()) access.",
+                        showsTitle: true
+                    ) { record.requestPermission(stream) }
+                }
                 if status != .authorized {
-                    LuttyIconButton(title: status == .notDetermined ? "Allow…" : "Open Settings",
-                                    systemImage: status == .notDetermined ? "checkmark.shield" : "gear",
-                                    detail: status == .notDetermined
-                                        ? "Ask macOS for \(name.lowercased()) access."
-                                        : "Open System Settings › Privacy & Security › \(name), then allow Lutty.",
-                                    showsTitle: true) { record.requestPermission(stream) }
+                    LuttyIconButton(
+                        title: "Open Settings",
+                        systemImage: "gear",
+                        detail: "Open System Settings › Privacy & Security › \(name), then allow Lutty.",
+                        showsTitle: status != .notDetermined
+                    ) { record.openPrivacySettings(stream) }
                 }
             }
         }

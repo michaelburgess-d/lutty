@@ -2,14 +2,16 @@ import Foundation
 
 /// One recorded Composite project change stored in a version 12 `AutomationWorkflow`.
 ///
-/// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, or `titleCard`)
-/// so the App and CLI replay identical deterministic project states.
+/// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, `titleCard`,
+/// `layoutStudio`, or `partStyle`) so the App and CLI replay identical deterministic project states.
 public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendable {
     public enum Change: Codable, Equatable, Sendable {
         case layout(layoutID: String, atSeconds: Double?)
         case output(CompositeOutputSettings)
         case audio(CompositeAudioSettings)
         case titleCard(CompositeTitleCard, atSeconds: Double, durationSeconds: Double, shiftTimeline: Bool = false)
+        case layoutStudio(CompositeLayout, sceneID: String? = nil)
+        case partStyle(targetID: String, style: RecordPartStyle, sceneID: String? = nil)
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -20,6 +22,10 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case titleCard
             case durationSeconds
             case shiftTimeline
+            case layout
+            case targetID
+            case style
+            case sceneID
         }
 
         private enum Kind: String, Codable {
@@ -27,6 +33,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case output
             case audio
             case titleCard
+            case layoutStudio
+            case partStyle
         }
 
         public init(from decoder: Decoder) throws {
@@ -54,6 +62,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                     durationSeconds: durationSeconds,
                     shiftTimeline: shiftTimeline
                 )
+            case .layoutStudio:
+                let layout = try container.decode(CompositeLayout.self, forKey: .layout)
+                let sceneID = try container.decodeIfPresent(String.self, forKey: .sceneID)
+                self = .layoutStudio(layout, sceneID: sceneID)
+            case .partStyle:
+                let targetID = try container.decode(String.self, forKey: .targetID)
+                let style = try container.decode(RecordPartStyle.self, forKey: .style)
+                let sceneID = try container.decodeIfPresent(String.self, forKey: .sceneID)
+                self = .partStyle(targetID: targetID, style: style, sceneID: sceneID)
             }
         }
 
@@ -76,6 +93,15 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(atSeconds, forKey: .atSeconds)
                 try container.encode(durationSeconds, forKey: .durationSeconds)
                 try container.encode(shiftTimeline, forKey: .shiftTimeline)
+            case let .layoutStudio(layout, sceneID):
+                try container.encode(Kind.layoutStudio, forKey: .kind)
+                try container.encode(layout, forKey: .layout)
+                try container.encodeIfPresent(sceneID, forKey: .sceneID)
+            case let .partStyle(targetID, style, sceneID):
+                try container.encode(Kind.partStyle, forKey: .kind)
+                try container.encode(targetID, forKey: .targetID)
+                try container.encode(style, forKey: .style)
+                try container.encodeIfPresent(sceneID, forKey: .sceneID)
             }
         }
     }
@@ -148,6 +174,23 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             guard durationSeconds.isFinite, durationSeconds > 0 else {
                 throw LuttyError.message("Composite title card duration must be finite and positive.")
             }
+        case let .layoutStudio(layout, sceneID):
+            if let sceneID, sceneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw LuttyError.message("Composite layout studio step sceneID must not be empty when specified.")
+            }
+            do {
+                try layout.validate()
+            } catch {
+                throw LuttyError.message("Composite layout studio step is invalid: \(error.localizedDescription)")
+            }
+        case let .partStyle(targetID, style, sceneID):
+            if let sceneID, sceneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw LuttyError.message("Composite part style step sceneID must not be empty when specified.")
+            }
+            guard !targetID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw LuttyError.message("Composite part style step requires a non-empty target identifier.")
+            }
+            try style.validate()
         }
     }
 
@@ -212,6 +255,72 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 transitionIn: .cut,
                 shiftTimeline: shiftTimeline
             )
+
+        case let .layoutStudio(layout, sceneID):
+            var updated = project
+            if let existingIdx = updated.customLayouts.firstIndex(where: { $0.id == layout.id }) {
+                updated.customLayouts[existingIdx] = layout
+            } else if CompositeLayout.builtIn(id: layout.id) == nil {
+                updated.customLayouts.append(layout)
+            }
+            if updated.scenes.isEmpty {
+                let defaultFocus = updated.defaultFocusSourceID()
+                let defaultSecondary = updated.defaultSecondarySourceID(excluding: defaultFocus)
+                updated.scenes.append(CompositeScene(
+                    id: sceneID ?? "scene-1",
+                    startSeconds: 0,
+                    layoutID: layout.id,
+                    focusSourceID: defaultFocus,
+                    secondarySourceID: defaultSecondary,
+                    customLayout: layout,
+                    titleCard: (layout.id == "title-card" || layout.slots.contains { $0.role == .card })
+                        ? CompositeTitleCard(title: updated.name)
+                        : nil,
+                    transitionIn: .cut
+                ))
+            } else {
+                let targetIdx = sceneID.flatMap { id in updated.scenes.firstIndex(where: { $0.id == id }) } ?? 0
+                updated.scenes[targetIdx].layoutID = layout.id
+                updated.scenes[targetIdx].customLayout = layout
+                if layout.id == "title-card" || layout.slots.contains(where: { $0.role == .card }) {
+                    if updated.scenes[targetIdx].titleCard == nil {
+                        updated.scenes[targetIdx].titleCard = CompositeTitleCard(title: updated.name)
+                    }
+                } else {
+                    updated.scenes[targetIdx].titleCard = nil
+                }
+            }
+            return updated
+
+        case let .partStyle(targetID, style, sceneID):
+            var updated = project
+            if updated.scenes.isEmpty {
+                let defaultFocus = updated.defaultFocusSourceID()
+                let defaultSecondary = updated.defaultSecondarySourceID(excluding: defaultFocus)
+                updated.scenes.append(CompositeScene(
+                    id: sceneID ?? "scene-1",
+                    startSeconds: 0,
+                    layoutID: "presenter",
+                    focusSourceID: defaultFocus,
+                    secondarySourceID: defaultSecondary,
+                    transitionIn: .cut
+                ))
+            }
+            let targetIdx = sceneID.flatMap { id in updated.scenes.firstIndex(where: { $0.id == id }) } ?? 0
+            let aspectClass = CompositeAspectClass.classify(
+                width: Double(updated.output.width),
+                height: Double(updated.output.height)
+            )
+            let baseLayout = updated.scenes[targetIdx].customLayout
+                ?? updated.layout(forID: updated.scenes[targetIdx].layoutID)
+                ?? CompositeLayout.builtIn.first
+            guard let baseLayout else { return updated }
+            let styledLayout = baseLayout.applyingStyle(style, to: targetID, aspectClass: aspectClass)
+            updated.scenes[targetIdx].customLayout = styledLayout
+            if let existingIdx = updated.customLayouts.firstIndex(where: { $0.id == styledLayout.id }) {
+                updated.customLayouts[existingIdx] = styledLayout
+            }
+            return updated
         }
     }
 }

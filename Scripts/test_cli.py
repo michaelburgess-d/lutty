@@ -7513,12 +7513,381 @@ def stabilization(cli, root):
     assert verified["completedSteps"] == verified["totalSteps"]
 
 
+def record_layout_studio_cli(cli, root):
+    import zlib
+
+    def make_png_bytes(width, height, rgba_rows):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + row for row in rgba_rows)
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+    def write_solid_rgba_png(path, width, height, rgba):
+        row = bytes(rgba) * width
+        path.write_bytes(make_png_bytes(width, height, [row] * height))
+
+    def write_alpha_cutout_ring_png(path, size=128, inner_frac=0.76, outer_frac=0.98):
+        center = size * 0.5
+        half = size * 0.5
+        inner_r = half * inner_frac
+        outer_r = half * outer_frac
+        rows = []
+        for y in range(size):
+            row = bytearray(size * 4)
+            dy = (y + 0.5) - center
+            for x in range(size):
+                dx = (x + 0.5) - center
+                dist = (dx * dx + dy * dy) ** 0.5
+                if inner_r <= dist <= outer_r:
+                    i = x * 4
+                    row[i:i + 4] = bytes((255, 0, 0, 255))
+            rows.append(bytes(row))
+        path.write_bytes(make_png_bytes(size, size, rows))
+
+    def decode_png_rgba(path):
+        data = path.read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n", f"Not a PNG: {path}"
+        pos = 8
+        width = height = bit_depth = color_type = None
+        idat = bytearray()
+        while pos < len(data):
+            length = struct.unpack(">I", data[pos:pos + 4])[0]
+            kind = data[pos + 4:pos + 8]
+            chunk_data = data[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if kind == b"IHDR":
+                width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk_data[:10])
+            elif kind == b"IDAT":
+                idat.extend(chunk_data)
+            elif kind == b"IEND":
+                break
+        assert bit_depth == 8 and color_type in (2, 6), (width, height, bit_depth, color_type)
+        bpp = 4 if color_type == 6 else 3
+        stride = width * bpp
+        raw = zlib.decompress(bytes(idat))
+        out = bytearray(height * stride)
+        in_pos = 0
+        for y in range(height):
+            flt = raw[in_pos]
+            in_pos += 1
+            row = bytearray(raw[in_pos:in_pos + stride])
+            in_pos += stride
+            prev_offset = (y - 1) * stride
+            out_offset = y * stride
+            for i in range(stride):
+                a = out[out_offset + i - bpp] if i >= bpp else 0
+                b = out[prev_offset + i] if y > 0 else 0
+                c = out[prev_offset + i - bpp] if (y > 0 and i >= bpp) else 0
+                val = row[i]
+                if flt == 1:
+                    val = (val + a) & 0xFF
+                elif flt == 2:
+                    val = (val + b) & 0xFF
+                elif flt == 3:
+                    val = (val + ((a + b) >> 1)) & 0xFF
+                elif flt == 4:
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    val = (val + pr) & 0xFF
+                out[out_offset + i] = val
+        return width, height, bpp, bytes(out)
+
+    # 1. Prepare tiny synthetic PNG assets (no ffmpeg or bundled samples needed)
+    cam_png = root / "camera-green.png"
+    screen_png = root / "screen-blue.png"
+    bg_png = root / "bg-dark.png"
+    ring_png = root / "red-ring.png"
+    badge_png = root / "yellow-badge.png"
+    write_solid_rgba_png(cam_png, 128, 128, (0, 240, 0, 255))
+    write_solid_rgba_png(screen_png, 128, 128, (20, 90, 220, 255))
+    write_solid_rgba_png(bg_png, 128, 128, (18, 22, 28, 255))
+    write_alpha_cutout_ring_png(ring_png, size=128, inner_frac=0.72, outer_frac=0.96)
+    write_solid_rgba_png(badge_png, 32, 32, (240, 210, 20, 255))
+
+    # 2. Create project and inspect initial layout
+    proj_path = root / "studio.composite.json"
+    cli.call(
+        "composite", "new", proj_path,
+        "--camera", cam_png,
+        "--screen", screen_png,
+        "--background", bg_png,
+        "--layout", "presenter",
+        "--width", "128",
+        "--height", "128",
+        "--fps", "24",
+        "--name", "Layout Studio Test",
+        without_workspace=True,
+    )
+    inspected = cli.call("composite", "layout", "inspect", proj_path, without_workspace=True)
+    assert inspected["layoutID"] == "presenter", inspected
+    assert inspected["unifiedLayerOrder"] == ["background", "focus", "camera"], inspected
+
+    # Standalone LAYOUT.json file support
+    standalone_path = root / "standalone-layout.json"
+    standalone_path.write_text(json.dumps(inspected["layout"], indent=2))
+    standalone_inspected = cli.call("composite", "layout", "inspect", standalone_path, without_workspace=True)
+    assert standalone_inspected["targetKind"] == "layout-file", standalone_inspected
+
+    # 3. composite layout slot set across all 6 shapes + properties + workflow emission
+    for shape_name, extra in [
+        ("rectangle", []),
+        ("rounded", ["--corner-fraction", "0.08"]),
+        ("circle", []),
+        ("squircle", ["--corner-fraction", "0.18"]),
+        ("ellipse", []),
+        ("pill", []),
+    ]:
+        res = cli.call(
+            "composite", "layout", "slot", "set", standalone_path, "focus",
+            "--shape", shape_name, *extra,
+            without_workspace=True,
+        )
+        assert res["slot"]["shape"]["kind"] == shape_name, res["slot"]
+
+    workflow_path = root / "studio-workflow.json"
+    styled_slot = cli.call(
+        "composite", "layout", "slot", "set", proj_path, "focus",
+        "--rect", "0.10,0.10,0.80,0.80",
+        "--shape", "squircle",
+        "--corner-fraction", "0.14",
+        "--opacity", "0.95",
+        "--backdrop", "frosted-glass",
+        "--border-width", "0.005",
+        "--border-color", "#FFFFFF40",
+        "--shadow", "medium",
+        "--fit", "fill",
+        "--mirror", "true",
+        "--z-index", "5",
+        "--lock", "true",
+        "--hide", "false",
+        "--emit-workflow", workflow_path,
+        without_workspace=True,
+    )
+    slot_data = styled_slot["slot"]
+    assert slot_data["shape"]["kind"] == "squircle" and abs(slot_data["shape"]["cornerFraction"] - 0.14) < 1e-6, slot_data
+    assert slot_data["backdropStyle"] == "frostedGlass" and slot_data["isLocked"] is True, slot_data
+    assert slot_data["isMirrored"] is True and slot_data["zOrder"] == 5, slot_data
+    assert workflow_path.is_file()
+
+    # 4. composite layout order (front, forward, backward, back)
+    reordered = cli.call("composite", "layout", "order", proj_path, "camera", "front", without_workspace=True)
+    assert reordered["unifiedLayerOrder"][-1] == "camera", reordered["unifiedLayerOrder"]
+    reordered_back = cli.call("composite", "layout", "order", proj_path, "camera", "backward", without_workspace=True)
+    assert reordered_back["unifiedLayerOrder"][-1] == "focus", reordered_back["unifiedLayerOrder"]
+    cli.call("composite", "layout", "order", proj_path, "camera", "front", without_workspace=True)
+
+    # 5. composite layout part add (text with tokens + image) & part remove
+    added_text = cli.call(
+        "composite", "layout", "part", "add", proj_path,
+        "--kind", "text",
+        "--id", "badge-text",
+        "--name", "Live Badge",
+        "--text", "Live {date}",
+        "--font", "HelveticaNeue-Bold",
+        "--rect", "0.04,0.80,0.40,0.14",
+        "--shape", "pill",
+        "--backdrop", "dark-card",
+        "--z-index", "30",
+        without_workspace=True,
+    )
+    assert added_text["partID"] == "badge-text", added_text
+    assert "badge-text" in added_text["unifiedLayerOrder"], added_text
+
+    added_img = cli.call(
+        "composite", "layout", "part", "add", proj_path,
+        "--kind", "image",
+        "--id", "corner-logo",
+        "--path", badge_png,
+        "--rect", "0.74,0.04,0.20,0.20",
+        "--shape", "rounded",
+        "--corner-fraction", "0.10",
+        "--z-index", "31",
+        without_workspace=True,
+    )
+    assert added_img["partID"] == "corner-logo", added_img
+
+    removed_img = cli.call("composite", "layout", "part", "remove", proj_path, "corner-logo", without_workspace=True)
+    assert removed_img["removedPartID"] == "corner-logo", removed_img
+    assert "corner-logo" not in removed_img["unifiedLayerOrder"], removed_img
+
+    # 6. composite layout style list & apply (built-in + custom user styles + workflow emission)
+    user_styles_path = root / "user-styles.json"
+    user_styles_path.write_text(json.dumps([
+        {
+            "id": "amber-pill",
+            "name": "Amber Pill",
+            "isBuiltIn": False,
+            "shape": {"kind": "pill"},
+            "opacity": 0.96,
+            "border": {"widthFraction": 0.005, "colorHex": "#F59E0B"},
+            "backdropStyle": "darkCard",
+        }
+    ], indent=2))
+    style_list = cli.call("composite", "layout", "style", "list", "--styles-file", user_styles_path, without_workspace=True)
+    built_in_ids = {s["id"] for s in style_list["builtIn"]}
+    assert {
+        "minimal-dark-hairline", "soft-studio-elevation", "broadcast-accent-ring",
+        "gradient-glow-ring", "rounded-frosted-card", "pill-callout",
+    } <= built_in_ids, style_list
+    assert any(s["id"] == "amber-pill" for s in style_list["user"]), style_list
+    assert len(style_list["builtInBorders"]) == 4, style_list
+
+    applied_builtin = cli.call(
+        "composite", "layout", "style", "apply", proj_path, "camera", "broadcast-accent-ring",
+        "--emit-workflow", workflow_path,
+        without_workspace=True,
+    )
+    assert applied_builtin["style"]["id"] == "broadcast-accent-ring", applied_builtin
+
+    # R16.1: Manual style override via `slot set` must clear stale styleID
+    overridden = cli.call(
+        "composite", "layout", "slot", "set", proj_path, "camera",
+        "--shape", "squircle",
+        without_workspace=True,
+    )
+    assert overridden["slot"].get("styleID") is None, overridden["slot"]
+
+    # R16.3: Invalid hex colors fail cleanly with E_USAGE
+    cli.call(
+        "composite", "layout", "slot", "set", proj_path, "camera",
+        "--border-color", "not-a-hex",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "layout", "part", "add", proj_path,
+        "--kind", "text",
+        "--id", "bad-color-part",
+        "--text", "Hi",
+        "--text-color", "#ZZZZZZ",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    applied_user = cli.call(
+        "composite", "layout", "style", "apply", proj_path, "badge-text", "amber-pill",
+        "--styles-file", user_styles_path,
+        "--emit-workflow", workflow_path,
+        without_workspace=True,
+    )
+    assert applied_user["style"]["id"] == "amber-pill", applied_user
+
+    # Validate & replay emitted v12 workflow (.layoutStudio + .partStyle with sceneID) via automation validate & composite plan
+    wf_desc = cli.call("automation", "validate", workflow_path, without_workspace=True)
+    assert wf_desc["version"] == 12 and len(wf_desc["compositeSteps"]) == 3, wf_desc
+    wf_raw = json.loads(workflow_path.read_text())
+    assert all(step["change"].get("sceneID") for step in wf_raw["composite"]), wf_raw["composite"]
+    wf_plan = cli.call("composite", "plan", proj_path, "--workflow", workflow_path, without_workspace=True)
+    assert wf_plan["workflow"]["version"] == 12, wf_plan
+
+    # 7. Render frame with alpha-cutout PNG AND SVG visual borders & verify transparent centre doesn't occlude green camera
+    alpha_proj = root / "alpha-ring.composite.json"
+    cli.call(
+        "composite", "new", alpha_proj,
+        "--camera", cam_png,
+        "--background", bg_png,
+        "--layout", "camera",
+        "--width", "128",
+        "--height", "128",
+        "--fps", "24",
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "layout", "slot", "set", alpha_proj, "camera",
+        "--rect", "0,0,1,1",
+        "--shape", "circle",
+        "--border-image", ring_png,
+        "--border-inset", "0",
+        "--border-scale", "1",
+        "--border-opacity", "1",
+        without_workspace=True,
+    )
+    frame_png = root / "alpha-ring-frame.png"
+    frame_res = cli.call("composite", "frame", frame_png, alpha_proj, "--time", "0", without_workspace=True)
+    assert frame_png.is_file() and frame_png.stat().st_size > 0, frame_res
+    w, h, bpp, pixels = decode_png_rgba(frame_png)
+    assert (w, h) == (128, 128), (w, h)
+
+    def px(x, y):
+        off = (y * w + x) * bpp
+        return pixels[off], pixels[off + 1], pixels[off + 2]
+
+    center_rgb = px(64, 64)
+    ring_rgb = px(64, 8)
+    assert center_rgb[1] > 180 and center_rgb[0] < 60 and center_rgb[2] < 60, f"Center occluded: {center_rgb}"
+    assert ring_rgb[0] > 180 and ring_rgb[1] < 60, f"Red ring missing at top rim: {ring_rgb}"
+
+    # R5: SVG border image direct render via CLI
+    ring_svg = root / "red-ring.svg"
+    ring_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
+        '<circle cx="64" cy="64" r="56" fill="none" stroke="#FF0000" stroke-width="14"/></svg>'
+    )
+    cli.call(
+        "composite", "layout", "slot", "set", alpha_proj, "camera",
+        "--border-image", ring_svg,
+        without_workspace=True,
+    )
+    svg_frame_png = root / "svg-ring-frame.png"
+    cli.call("composite", "frame", svg_frame_png, alpha_proj, "--time", "0", without_workspace=True)
+    w, h, bpp, pixels = decode_png_rgba(svg_frame_png)
+    assert px(64, 64)[1] > 180 and px(64, 64)[0] < 60, f"SVG center occluded: {px(64, 64)}"
+    assert px(64, 8)[0] > 180 and px(64, 8)[1] < 80, f"SVG red ring missing at top rim: {px(64, 8)}"
+
+    # 8. UI actions for Record Layout Studio (Z-order, pause-preview, apply-style, R16.4 unknown layout error)
+    cli.call("workspace", "init")
+    cli.call(
+        "ui", "action", "record.select-part",
+        "--value", json.dumps({"partID": "camera", "project": str(proj_path), "layout": "nonexistent-layout-id"}),
+        expected=("E_USAGE", 2),
+    )
+    front_ui = cli.call("ui", "action", "record.bring-to-front")
+    assert front_ui["state"]["recordStudio"]["layerOrder"] == ["background", "camera", "focus"], front_ui["state"]["recordStudio"]
+
+    seq_ui = cli.call(
+        "ui", "action", "sequence", "--value", json.dumps([
+            {"action": "record.select-part", "value": {"partID": "camera", "layout": "presenter"}},
+            {"action": "record.send-backward", "value": {}},
+            {"action": "record.send-to-back", "value": {}},
+            {"action": "record.bring-forward", "value": {}},
+            {"action": "record.pause-preview", "value": "on"},
+            {"action": "record.apply-style", "value": {"partID": "camera", "styleID": "broadcast-accent-ring"}},
+        ])
+    )
+    studio_state = seq_ui["state"]["recordStudio"]
+    assert studio_state["layerOrder"] == ["background", "camera", "focus"], studio_state
+    assert studio_state["previewPaused"] is True, studio_state
+    assert studio_state["suspensionReason"] == "pausedByUser", studio_state
+    cam_slot = next(s for s in studio_state["layout"]["slots"] if s["id"] == "camera")
+    assert cam_slot["styleID"] == "broadcast-accent-ring", cam_slot
+
+    # 9. record screen-preview contract, validation & safe non-hanging headless diagnostics
+    help_run = subprocess.run([str(cli.binary), "record", "screen-preview", "--help"], capture_output=True, text=True, timeout=10)
+    assert help_run.returncode == 0 and "screen-preview" in help_run.stdout, help_run
+
+    cli.call("record", "screen-preview", "--window", "1", "--display", "2", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("record", "screen-preview", "--duration", "0", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("record", "screen-preview", "--out", root / "bad.jpg", expected=("E_USAGE", 2), without_workspace=True)
+
+    check_res = cli.call("record", "screen-preview", "--check", "--display", "1", without_workspace=True)
+    assert check_res["mode"] == "check", check_res
+    assert {"camera", "microphone", "screen"} <= set(check_res["permissions"].keys()), check_res
+    assert check_res["previewPolicy"]["appActiveDoesNotSuspend"] is True, check_res
+    assert "tccutil reset ScreenCapture" in check_res["tccGuidance"]["resetCommand"], check_res
+
+    if not check_res["screenAuthorized"]:
+        # Must fail fast with E_PERMISSION and actionable TCC guidance rather than hanging
+        cli.call("record", "screen-preview", "--display", "1", "--duration", "0.2", expected=("E_PERMISSION", 1), without_workspace=True)
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
-             cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
+             cull, record_cli, composite_cli, record_layout_studio_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
              instagram_carousel, adjustment_brushes, updates_cli, media_missing, stabilization]
 
 
@@ -7554,8 +7923,8 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open"}
-    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli"}
+    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)

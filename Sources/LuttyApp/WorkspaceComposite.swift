@@ -30,8 +30,8 @@ extension Workspace {
             self.saveMoments(merged, for: standardized)
             self.scheduleLibraryWrite()
         }
-        recordSectionObserver = recordWorkspace.$section
-            .removeDuplicates()
+        recordSectionObserver = Publishers.CombineLatest(recordWorkspace.$section, recordWorkspace.$phase)
+            .removeDuplicates { lhs, rhs in lhs.0 == rhs.0 && lhs.1 == rhs.1 }
             .dropFirst()
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
@@ -144,14 +144,16 @@ extension Workspace {
     }
 }
 
-/// Routes Edit menu Undo/Redo to Record › Composite when active, delegating Unify and per-clip edits
-/// to `HistoryMenuCommands` (keeping `UnifyAutomation.swift` untouched).
+/// Routes Edit menu Undo/Redo to Record › Composite and Record › Capture Layout Studio when active,
+/// delegating Unify and per-clip edits to `HistoryMenuCommands` (keeping `UnifyAutomation.swift` untouched).
 struct CompositeAwareHistoryMenuCommands: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
         if workspace.historyDocument == .composite {
             CompositeHistoryMenuItems(composite: workspace.record.composite)
+        } else if workspace.historyDocument == .recordCapture {
+            RecordCaptureHistoryMenuItems(record: workspace.record)
         } else {
             HistoryMenuCommands(workspace: workspace)
         }
@@ -166,5 +168,16 @@ private struct CompositeHistoryMenuItems: View {
             .disabled(!composite.canUndo)
         Button(composite.redoTitle ?? "Redo Composite Change", action: composite.redo)
             .disabled(!composite.canRedo)
+    }
+}
+
+private struct RecordCaptureHistoryMenuItems: View {
+    @ObservedObject var record: RecordWorkspace
+
+    var body: some View {
+        Button(record.undoLayoutTitle ?? "Undo Layout Change", action: record.undoLayout)
+            .disabled(!record.canUndoLayout)
+        Button(record.redoLayoutTitle ?? "Redo Layout Change", action: record.redoLayout)
+            .disabled(!record.canRedoLayout)
     }
 }

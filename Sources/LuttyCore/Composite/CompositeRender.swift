@@ -207,6 +207,12 @@ public enum CompositeRender {
             baseDirectory: effectiveBase,
             engine: engine
         )
+        let activeLayouts = [state.scene.layout, state.outgoingScene?.layout].compactMap { $0 } + plan.project.customLayouts
+        let preloadedLayoutAssets = preloadLayoutAssets(
+            for: activeLayouts,
+            baseDirectory: effectiveBase,
+            engine: engine
+        )
 
         let pool: CompositionSourceReaderPool? = descriptors.isEmpty
             ? nil
@@ -218,6 +224,8 @@ public enum CompositeRender {
             pool: pool,
             stillImages: stillImages,
             preloadedCardImages: preloadedCardImages,
+            preloadedBorderImages: preloadedLayoutAssets.borderImages,
+            preloadedPartImages: preloadedLayoutAssets.partImages,
             sourceEdits: sourceEdits,
             tokenContext: tokenContext,
             baseDirectory: effectiveBase,
@@ -268,6 +276,12 @@ public enum CompositeRender {
             baseDirectory: effectiveBase,
             engine: engine
         )
+        let allLayouts = plan.scenes.map(\.layout) + plan.project.customLayouts
+        let preloadedLayoutAssets = preloadLayoutAssets(
+            for: allLayouts,
+            baseDirectory: effectiveBase,
+            engine: engine
+        )
 
         let pool: CompositionSourceReaderPool? = descriptors.isEmpty
             ? nil
@@ -306,6 +320,8 @@ public enum CompositeRender {
             pool: pool,
             stillImages: stillImages,
             preloadedCardImages: preloadedCardImages,
+            preloadedBorderImages: preloadedLayoutAssets.borderImages,
+            preloadedPartImages: preloadedLayoutAssets.partImages,
             sourceEdits: sourceEdits,
             tokenContext: tokenContext,
             baseDirectory: effectiveBase,
@@ -338,32 +354,49 @@ public enum CompositeRender {
     }
 
     private static func probeStillSize(at url: URL) -> CGSize? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
-              let height = props[kCGImagePropertyPixelHeight] as? CGFloat,
-              width > 0, height > 0 else {
-            return nil
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
+           let height = props[kCGImagePropertyPixelHeight] as? CGFloat,
+           width > 0, height > 0 {
+            if let orientationRaw = props[kCGImagePropertyOrientation] as? UInt32,
+               [5, 6, 7, 8].contains(orientationRaw) {
+                return CGSize(width: height, height: width)
+            }
+            return CGSize(width: width, height: height)
         }
-        if let orientationRaw = props[kCGImagePropertyOrientation] as? UInt32,
-           [5, 6, 7, 8].contains(orientationRaw) {
-            return CGSize(width: height, height: width)
+        let ext = url.pathExtension.lowercased()
+        if (ext == "svg" || ext == "pdf"),
+           let cgImage = RecordLayoutAssetStore.rasterizeVectorAsset(at: url) {
+            return CGSize(width: cgImage.width, height: cgImage.height)
         }
-        return CGSize(width: width, height: height)
+        return nil
     }
 
     /// Loads a still image from `url`, translates its extent origin to `(0, 0)`, and normalizes untagged
     /// images from sRGB into `GradeEngine.rec709` working space so live preview and offline export match.
+    /// Vector `.svg` and `.pdf` files are rasterized via `RecordLayoutAssetStore.rasterizeVectorAsset` with alpha preserved.
     public static func loadNormalizedStill(
         url: URL,
         inputProfile: InputProfile = .display,
         engine: GradeEngine = GradeEngine()
     ) -> CIImage? {
-        let supportedProfile = inputProfile.supported(for: url)
-        guard var image = try? engine.openStill(url, preview: false, input: supportedProfile),
-              !image.extent.isEmpty else {
-            return nil
+        let ext = url.pathExtension.lowercased()
+        var image: CIImage
+        if ext == "svg" || ext == "pdf" {
+            guard let cgImage = RecordLayoutAssetStore.rasterizeVectorAsset(at: url) else {
+                return nil
+            }
+            image = CIImage(cgImage: cgImage)
+        } else {
+            let supportedProfile = inputProfile.supported(for: url)
+            guard let opened = try? engine.openStill(url, preview: false, input: supportedProfile),
+                  !opened.extent.isEmpty else {
+                return nil
+            }
+            image = opened
         }
+        guard !image.extent.isEmpty else { return nil }
         if image.extent.origin != .zero, !image.extent.isInfinite {
             image = image.transformed(
                 by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
@@ -400,6 +433,74 @@ public enum CompositeRender {
         return result
     }
 
+    /// Preloads `visualBorder` image assets and `.image` `customParts` across `layouts` once per render/export
+    /// pass (preserving PNG/HEIC/WebP alpha channels) and registers any referenced custom overlay fonts.
+    public static func preloadLayoutAssets(
+        for layouts: [CompositeLayout],
+        baseDirectory: URL?,
+        engine: GradeEngine
+    ) -> (borderImages: [String: CIImage], partImages: [String: CIImage]) {
+        var borderImages: [String: CIImage] = [:]
+        var partImages: [String: CIImage] = [:]
+
+        func preloadBorder(_ spec: VisualBorderSpec?) {
+            guard let rawPath = spec?.relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawPath.isEmpty else {
+                return
+            }
+            if borderImages[rawPath] != nil { return }
+            let url = RecordLayoutAssetStore.resolveAssetURL(rawPath, relativeTo: baseDirectory)
+            if let existing = borderImages[url.path] {
+                borderImages[rawPath] = existing
+                return
+            }
+            if let loaded = loadNormalizedStill(url: url, inputProfile: .display, engine: engine) {
+                borderImages[rawPath] = loaded
+                borderImages[url.path] = loaded
+            }
+        }
+
+        for layout in layouts {
+            for slot in layout.slots {
+                preloadBorder(slot.visualBorder)
+            }
+            if let aspectVariants = layout.aspectVariants {
+                for variantSlots in aspectVariants.values {
+                    for slot in variantSlots {
+                        preloadBorder(slot.visualBorder)
+                    }
+                }
+            }
+            if let customParts = layout.customParts {
+                for part in customParts {
+                    preloadBorder(part.visualBorder)
+                    switch part.content {
+                    case let .image(rawPath, _):
+                        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, partImages[trimmed] == nil else { continue }
+                        let url = RecordLayoutAssetStore.resolveAssetURL(trimmed, relativeTo: baseDirectory)
+                        if let existing = partImages[url.path] {
+                            partImages[trimmed] = existing
+                            continue
+                        }
+                        if let loaded = loadNormalizedStill(url: url, inputProfile: .display, engine: engine) {
+                            partImages[trimmed] = loaded
+                            partImages[url.path] = loaded
+                        }
+                    case let .text(spec):
+                        if let fontPath = spec.fontAssetPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !fontPath.isEmpty {
+                            let fontURL = RecordLayoutAssetStore.resolveAssetURL(fontPath, relativeTo: baseDirectory)
+                            _ = RecordLayoutAssetStore.registerFontIfNeeded(at: fontURL)
+                        }
+                    }
+                }
+            }
+        }
+
+        return (borderImages, partImages)
+    }
+
     /// `CompositionFrameRenderer` adapter pulling frames from `CompositionSourceReaderPool` + still cache
     /// and composing through `CompositeRenderer.compose(...)` (and `crossfade` during transitions).
     private final class CompositePlanFrameRenderer: CompositionFrameRenderer, @unchecked Sendable {
@@ -407,6 +508,8 @@ public enum CompositeRender {
         let pool: CompositionSourceReaderPool?
         let stillImages: [String: CIImage]
         let preloadedCardImages: [String: CIImage]
+        let preloadedBorderImages: [String: CIImage]
+        let preloadedPartImages: [String: CIImage]
         let sourceEdits: [String: CompositeSourceEditOverrides]
         let tokenContext: TextTokenContext?
         let baseDirectory: URL?
@@ -417,6 +520,8 @@ public enum CompositeRender {
             pool: CompositionSourceReaderPool?,
             stillImages: [String: CIImage],
             preloadedCardImages: [String: CIImage],
+            preloadedBorderImages: [String: CIImage] = [:],
+            preloadedPartImages: [String: CIImage] = [:],
             sourceEdits: [String: CompositeSourceEditOverrides],
             tokenContext: TextTokenContext?,
             baseDirectory: URL?,
@@ -426,6 +531,8 @@ public enum CompositeRender {
             self.pool = pool
             self.stillImages = stillImages
             self.preloadedCardImages = preloadedCardImages
+            self.preloadedBorderImages = preloadedBorderImages
+            self.preloadedPartImages = preloadedPartImages
             self.sourceEdits = sourceEdits
             self.tokenContext = tokenContext
             self.baseDirectory = baseDirectory
@@ -498,6 +605,8 @@ public enum CompositeRender {
                 tokenContext: tokenContext,
                 blurredBackgroundSources: blurredSources,
                 preloadedCardImages: preloadedCardImages,
+                preloadedBorderImages: preloadedBorderImages,
+                preloadedPartImages: preloadedPartImages,
                 baseDirectory: baseDirectory,
                 drawShadows: true,
                 engine: engine
