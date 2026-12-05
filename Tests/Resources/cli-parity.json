@@ -4546,7 +4546,8 @@
         "record devices",
         "record plan",
         "record run",
-        "record session show"
+        "record session show",
+        "record session recover"
       ],
       "status": "covered",
       "history": "n/a",
@@ -5477,6 +5478,11 @@
     },
     {
       "id": "record session show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "record session recover",
       "inCapabilities": true,
       "inCLIdoc": true
     },
