@@ -26,6 +26,8 @@ struct SearchFocusRequest: Equatable {
 final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
     lazy var generation = GenerationWorkspace(jobMonitor: jobs)
+    /// On-device model downloads and status for Settings › Models and the inline prompts (WorkspaceModels.swift).
+    lazy var models = makeModelStoreController()
     let automation = AutomationWorkspace()
     let photos = PhotosWorkspace()
     private(set) lazy var unify: UnifyWorkspace = {

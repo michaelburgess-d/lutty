@@ -20,11 +20,13 @@ extension PaletteDestination {
         }
     }
 
-    static func settings(_ section: SettingsSection) -> PaletteDestination {
+    /// Nil for Models, which has no palette destination yet.
+    static func settings(_ section: SettingsSection) -> PaletteDestination? {
         switch section {
         case .shortcuts: .keyboardSettings
         case .editing: .toolSettings
         case .interface: .appearanceSettings
+        case .models: nil
         case .ai: .generationSettings
         }
     }
@@ -91,6 +93,13 @@ extension View {
     func paletteAnchor(_ destination: PaletteDestination) -> some View {
         transformAnchorPreference(key: TutorialTargetPreference.self, value: .bounds) { markers, anchor in
             markers[.control(destination)] = anchor
+        }
+    }
+
+    /// The same anchor for a view whose destination may be absent, keeping the view's identity either way.
+    func paletteAnchor(_ destination: PaletteDestination?) -> some View {
+        transformAnchorPreference(key: TutorialTargetPreference.self, value: .bounds) { markers, anchor in
+            if let destination { markers[.control(destination)] = anchor }
         }
     }
 

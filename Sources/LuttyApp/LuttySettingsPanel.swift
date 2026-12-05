@@ -8,16 +8,18 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case shortcuts = "Shortcuts"
     case interface = "UI"
     case editing = "Editing"
+    case models = "Models"
     case ai = "AI"
 
     var id: Self { self }
 
-    /// The short word the section switcher shows: "Keys | UI | Edit | AI".
+    /// The short word the section switcher shows: "Keys | UI | Edit | Models | AI".
     var word: String {
         switch self {
         case .shortcuts: "Keys"
         case .interface: "UI"
         case .editing: "Edit"
+        case .models: "Models"
         case .ai: "AI"
         }
     }
@@ -28,6 +30,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .shortcuts: "Shortcuts"
         case .interface: "Interface"
         case .editing: "Editing"
+        case .models: "Models"
         case .ai: "AI"
         }
     }
@@ -37,6 +40,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .shortcuts: "Record, import and export keyboard shortcuts."
         case .interface: "Theme, tooltips, layout and developer options."
         case .editing: "Enhance, style previews, My Auto, place names and media tools."
+        case .models: "On-device models: downloads, disk use and licences."
         case .ai: "The models AI Generation offers."
         }
     }
@@ -58,6 +62,8 @@ struct LuttySettingsPanel: View {
     /// The inspector's section tracker, told which subsection the masthead chevron acts on (plan 57).
     @Environment(\.luttySectionTracker) private var sectionTracker
     @StateObject private var model = Model()
+    /// For Settings › Models, whose controller the workspace owns.
+    @EnvironmentObject private var workspace: Workspace
 
     @MainActor
     private final class Model: ObservableObject {
@@ -107,8 +113,15 @@ struct LuttySettingsPanel: View {
             case .shortcuts: shortcutsSection
             case .interface: interfaceSection
             case .editing: editingSection
+            case .models: modelsSection
             case .ai: aiSection
             }
+        }
+        // Model Licences… and the inline prompts' Settings link ask for the Models section.
+        .onReceive(workspace.models.$settingsRequested) { requested in
+            guard requested else { return }
+            workspace.models.settingsRequested = false
+            section = .models
         }
         .foregroundStyle(LuttyTheme.primary)
         .onDisappear { cancelRecording() }
@@ -122,6 +135,13 @@ struct LuttySettingsPanel: View {
                       contentType: .json, defaultFilename: "lutty-shortcuts") { result in
             if case let .failure(error) = result { model.message = error.localizedDescription }
         }
+    }
+
+    // MARK: Models
+
+    /// Settings › Models (ModelsSettingsView.swift).
+    private var modelsSection: some View {
+        ModelsSettingsView(controller: workspace.models)
     }
 
     // MARK: Shortcuts

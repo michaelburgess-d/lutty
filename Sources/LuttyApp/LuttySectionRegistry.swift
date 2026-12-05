@@ -8,7 +8,7 @@ import SwiftUI
 //
 // - **Ids** are saved, so they never change with a title: Media's folder section is "media.folder" whatever folder
 //   is open. Settings ▸ Keys and AI build theirs from `ShortcutAction.Group` and `GenerationShelf` raw values.
-// - **Scopes.** Collapse All acts on one tab, or on one Settings subsection (Keys, UI, Edit, AI). Reset UI acts on
+// - **Scopes.** Collapse All acts on one tab, or on one Settings subsection (Keys, UI, Edit, Models, AI). Reset UI acts on
 //   every scope, groups included.
 // - **Saved state** is what a person, or an action taken for them, chose: a title click, Collapse All, Reset UI, a
 //   palette jump, a search-focus request or Choose Models. It lives in `LuttySettings` and defaults to collapsed.
@@ -209,6 +209,10 @@ enum LuttySectionRegistry {
             .section("settings.editing.myAuto", .settings(.editing)),
             .section("settings.editing.places", .settings(.editing)),
             .section("settings.editing.mediaTools", .settings(.editing)),
+            .section("settings.models.storage", .settings(.models)),
+            .section("settings.models.downloaded", .settings(.models)),
+            .section("settings.models.available", .settings(.models)),
+            .section("settings.models.builtIn", .settings(.models)),
             .section("settings.ai.search", .settings(.ai)),
         ]
         entries += GenerationShelf.allCases.map { LuttySectionEntry.section("settings.ai.\($0.rawValue)", .settings(.ai)) }

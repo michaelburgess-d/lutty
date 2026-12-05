@@ -29,6 +29,23 @@ package enum ModelInventory {
         }
     }
 
+    /// The model's licence notice, verbatim: the bundled notice file for bundled weights, the manifest's notice for
+    /// downloads, and nil for macOS frameworks, which have none of their own. Reads at most 64 KiB.
+    package static func noticeText(for model: ModelDescriptor) -> String? {
+        switch model.delivery {
+        case .bundled:
+            guard let url = bundledNoticeURL,
+                  let data = try? BoundedInput.readRegularFile(url, limit: 64 * 1024,
+                                                               limitMessage: "The bundled notice exceeds 64 KiB.")
+            else { return nil }
+            return String(data: data, encoding: .utf8)
+        case .download(let package):
+            return ModelNotices.text(for: package.license.noticeID ?? model.id)
+        case .system:
+            return nil
+        }
+    }
+
     static var bundledWeightsURL: URL? { lutty_rnnoise_copy_weights_url().map { $0 as URL } }
     static var bundledNoticeURL: URL? { lutty_rnnoise_copy_notice_url().map { $0 as URL } }
 

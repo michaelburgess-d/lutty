@@ -2,7 +2,9 @@ import SwiftUI
 
 struct BackgroundJobsButton: View {
     @ObservedObject var jobs: BackgroundJobs
-    var open: (BackgroundJob.Kind) -> Void
+    var open: (BackgroundJob.OpenTarget) -> Void
+    /// Model downloads open Settings › Models.
+    @EnvironmentObject private var workspace: Workspace
     @StateObject private var presentation = Presentation()
 
     @MainActor private final class Presentation: ObservableObject {
@@ -95,9 +97,14 @@ struct BackgroundJobsButton: View {
                             }
                                 .accessibilityHint(entry.title)
                         } else if !entry.state.isActive {
-                            LuttyIconButton(title: "Open \(entry.kind.rawValue)", systemImage: "arrow.up.right") {
+                            LuttyIconButton(title: entry.kind.openTarget == nil ? "Open Settings › Models"
+                                                : "Open \(entry.kind.rawValue)", systemImage: "arrow.up.right") {
                                 presentation.visible = false
-                                open(entry.kind)
+                                if let target = entry.kind.openTarget {
+                                    open(target)
+                                } else {
+                                    workspace.openModelSettings()
+                                }
                             }
                         }
                     }

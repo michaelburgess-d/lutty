@@ -1,0 +1,681 @@
+import Foundation
+import LuttyCore
+import Network
+import SwiftUI
+
+// Plan 00 stage 5: the app's view of `ModelStore`. One controller per workspace (`Workspace.models`) keeps a row per
+// manifest model, runs downloads as Swift tasks mirrored in the Jobs tray, and tells the inline download controls
+// and Settings › Models what to draw. Progress reaches the main actor at most ten times a second, and only views
+// that observe this controller redraw for it; the editor canvas never does.
+
+/// A download that is queued or running.
+struct ModelDownloadActivity: Equatable {
+    enum Phase: Equatable {
+        case queued, preparing, downloading, verifying, optimising, cancelling
+    }
+
+    var phase: Phase
+    var bytesDownloaded: Int64 = 0
+    var totalBytes: Int64
+    /// Nil until the rate settles, a few seconds into the download.
+    var secondsLeft: Double?
+
+    var fraction: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(1, max(0, Double(bytesDownloaded) / Double(totalBytes)))
+    }
+
+    /// The caption under the progress bar, such as "Downloading 42 / 94 MB · 11 s left".
+    var caption: String {
+        switch phase {
+        case .queued: "Queued · Starts after the current download"
+        case .preparing: "Preparing download…"
+        case .downloading:
+            "Downloading " + ModelFormat.progress(bytesDownloaded, of: totalBytes)
+                + (secondsLeft.map { " · " + ModelFormat.timeLeft($0) } ?? "")
+        case .verifying: "Verifying checksum…"
+        case .optimising: "Optimising for this Mac…"
+        case .cancelling: "Cancelling…"
+        }
+    }
+}
+
+/// Why the last download of a model stopped.
+enum ModelDownloadFailure: Equatable {
+    case offline
+    case lowDisk(required: Int64, available: Int64)
+    case unsupported(String)
+    case failed(String)
+}
+
+/// The one state a download control draws for a model.
+enum ModelAvailability: Equatable {
+    /// Not checked yet.
+    case unknown
+    /// Installed, bundled or provided by macOS: the feature runs now.
+    case ready
+    /// Downloadable and not installed. Partial bytes resume on the next download.
+    case missing(partialBytes: Int64)
+    case needsRepair(String)
+    /// A bundled or macOS model this Mac cannot use.
+    case unavailable(String)
+    case unsupported(String)
+    case active(ModelDownloadActivity)
+    case offline
+    case lowDisk(required: Int64, available: Int64)
+    case failed(String, partialBytes: Int64)
+}
+
+/// What `ModelStore` and the system report for one model, plus a download's progress or failure.
+struct ModelRowState: Equatable {
+    var status: ModelStatus = .notInstalled
+    /// Bundled and macOS models: whether this Mac can use them.
+    var available = false
+    var unsupportedReason: String?
+    var installedBytes: Int64 = 0
+    var activity: ModelDownloadActivity?
+    var failure: ModelDownloadFailure?
+
+    var partialBytes: Int64 {
+        if case .partial(let bytes) = status { return bytes }
+        return 0
+    }
+}
+
+/// Size and time text for the model controls.
+enum ModelFormat {
+    /// "94.1 MB", "2.8 MB", "1.12 GB".
+    static func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, count), countStyle: .file)
+    }
+
+    /// "42 / 94 MB": both counts in the total's unit.
+    static func progress(_ done: Int64, of total: Int64) -> String {
+        let (scale, unit, digits): (Double, String, Int) = switch total {
+        case 1_000_000_000...: (1e9, "GB", 2)
+        case 1_000_000...: (1e6, "MB", 0)
+        default: (1e3, "KB", 0)
+        }
+        let style = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(digits))
+        let done = (Double(min(max(0, done), total)) / scale).formatted(style)
+        return "\(done) / \((Double(total) / scale).formatted(style)) \(unit)"
+    }
+
+    /// "11 s left", "3 min left".
+    static func timeLeft(_ seconds: Double) -> String {
+        let seconds = max(1, seconds.rounded(.up))
+        return seconds < 90 ? "\(Int(seconds)) s left" : "\(Int((seconds / 60).rounded(.up))) min left"
+    }
+
+    /// "Smart Masks, Depth Effects" from manifest feature ids.
+    static func features(_ ids: [String]) -> String {
+        ids.map { id in
+            switch id {
+            case "smart-masks": "Smart Masks"
+            case "depth-effects": "Depth Effects"
+            case "denoise": "Voice Denoise"
+            case "auto-frame": "Auto Frame"
+            case "voice-isolation": "Voice Isolation"
+            default: id.split(separator: "-").map(\.capitalized).joined(separator: " ")
+            }
+        }.joined(separator: ", ")
+    }
+
+    /// "v2.1" from "2.1-apple-883f578" or "v0.2-22-g70f1d25".
+    static func version(_ raw: String) -> String {
+        let head = raw.split(separator: "-").first.map(String.init) ?? raw
+        return "v" + (head.hasPrefix("v") ? String(head.dropFirst()) : head)
+    }
+}
+
+extension ModelDescriptor {
+    /// The name before any parenthesised model name: "Subject Masks" for "Subject Masks (SAM 2.1 Small)".
+    var shortName: String {
+        displayName.split(separator: " (").first.map(String.init) ?? displayName
+    }
+
+    var license: License? {
+        switch delivery {
+        case .bundled(let resource): resource.license
+        case .download(let package): package.license
+        case .system: nil
+        }
+    }
+
+    var downloadPackage: DownloadPackage? {
+        if case .download(let package) = delivery { return package }
+        return nil
+    }
+
+    /// The size a person sees: the download, the bundled weights, or nil for macOS frameworks.
+    var sizeBytes: Int64? {
+        switch delivery {
+        case .bundled(let resource): Int64(resource.byteCount)
+        case .download(let package): package.downloadBytes
+        case .system: nil
+        }
+    }
+
+    var version: String? {
+        switch delivery {
+        case .bundled(let resource): resource.version
+        case .download(let package): package.version
+        case .system: nil
+        }
+    }
+
+    /// "Requires macOS 14.0 on Apple silicon." for the unsupported state.
+    var requirement: String {
+        guard let package = downloadPackage else { return "Not available on this Mac." }
+        return package.requiresAppleSilicon ? "Requires macOS \(package.minMacOS) on Apple silicon."
+            : "Requires macOS \(package.minMacOS) or newer."
+    }
+}
+
+@MainActor
+final class ModelStoreController: ObservableObject {
+    /// A request to show the acknowledgements, scrolled to a model's notice when it names one.
+    struct AcknowledgementsRequest: Identifiable, Equatable {
+        let id = UUID()
+        let modelID: String?
+    }
+
+    @Published private(set) var rows: [String: ModelRowState] = [:]
+    @Published private(set) var isOffline = ModelStore.defaultIsOffline()
+    @Published private(set) var totalInstalledBytes: Int64 = 0
+    @Published private(set) var totalPartialBytes: Int64 = 0
+    /// Free space on the models volume, nil until measured.
+    @Published private(set) var availableVolumeBytes: Int64?
+    @Published private(set) var refreshing = false
+    /// Set while the acknowledgements sheet should show.
+    @Published var acknowledgements: AcknowledgementsRequest?
+    /// Raised by `requestModelsSettings()`; Settings opens its Models section and clears it.
+    @Published var settingsRequested = false
+
+    /// Opens Settings › Models (the workspace sets it). Nil hides the inline prompt's Settings link.
+    var openSettings: (() -> Void)?
+
+    let models: [ModelDescriptor]
+    private let store: ModelStore
+    private let jobs: BackgroundJobs
+    private var active: [String: ActiveDownload] = [:]
+    /// Download All's remaining models, in order. Only one runs at a time.
+    private var bulkQueue: [String] = []
+    private var bulkWorker: Task<Void, Never>?
+    private var refreshed = false
+    private var builtInChecked = false
+    private var pathMonitor: NWPathMonitor?
+
+    private struct ActiveDownload {
+        let jobID: UUID
+        let token = UUID()
+        var task: Task<Void, Never>?
+        var completions: [@MainActor () -> Void] = []
+        var rateStart: (date: Date, bytes: Int64)?
+    }
+
+    init(store: ModelStore = .shared, jobs: BackgroundJobs, models: [ModelDescriptor] = ModelManifest.models) {
+        self.store = store
+        self.jobs = jobs
+        self.models = models
+    }
+
+    // MARK: Reading
+
+    func descriptor(_ id: String) -> ModelDescriptor? { models.first { $0.id == id } }
+
+    func availability(_ id: String) -> ModelAvailability {
+        guard let model = descriptor(id) else { return .unavailable("Unknown model ‘\(id)’.") }
+        guard let row = rows[id] else { return .unknown }
+        if let activity = row.activity { return .active(activity) }
+        guard model.downloadPackage != nil else {
+            return row.available ? .ready : .unavailable(Self.unavailableReason(model))
+        }
+        if case .installed = row.status { return .ready }
+        if let reason = row.unsupportedReason { return .unsupported(reason) }
+        switch row.failure {
+        case .offline: return .offline
+        case .lowDisk(let required, let available): return .lowDisk(required: required, available: available)
+        case .unsupported(let reason): return .unsupported(reason)
+        case .failed(let message): return .failed(message, partialBytes: row.partialBytes)
+        case nil: break
+        }
+        if isOffline { return .offline }
+        if case .corrupt(let reason) = row.status { return .needsRepair(reason) }
+        return .missing(partialBytes: row.partialBytes)
+    }
+
+    func isReady(_ id: String) -> Bool { availability(id) == .ready }
+
+    func isActive(_ id: String) -> Bool { active[id] != nil }
+
+    var hasActiveDownloads: Bool { !active.isEmpty }
+
+    /// Downloadable models this Mac supports that are neither installed nor downloading.
+    var downloadAllCandidates: [ModelDescriptor] {
+        models.filter { model in
+            guard model.downloadPackage != nil, let row = rows[model.id], row.unsupportedReason == nil,
+                  active[model.id] == nil else { return false }
+            if case .installed = row.status { return false }
+            return true
+        }
+    }
+
+    /// What Download All still has to fetch, less bytes already on disk from earlier partial downloads.
+    var downloadAllBytes: Int64 {
+        downloadAllCandidates.reduce(0) { total, model in
+            total + max(0, (model.sizeBytes ?? 0) - (rows[model.id]?.partialBytes ?? 0))
+        }
+    }
+
+    // MARK: Refreshing
+
+    /// Refreshes once per launch, for controls that only need to know whether a model is ready.
+    func refreshIfNeeded() async {
+        guard !refreshed else { return }
+        await refresh()
+    }
+
+    /// Reads every model's status, disk usage and free space from the store, off the main actor.
+    func refresh() async {
+        startMonitoringPath()
+        refreshing = true
+        defer { refreshing = false }
+        let checkBuiltIn = !builtInChecked
+        let snapshot = await Self.snapshot(store: store, models: models, checkBuiltIn: checkBuiltIn)
+        refreshed = true
+        builtInChecked = true
+        var updated = rows
+        for (id, entry) in snapshot.entries {
+            var row = updated[id] ?? ModelRowState()
+            if let status = entry.status { row.status = status }
+            if let available = entry.available { row.available = available }
+            if entry.status != nil { row.unsupportedReason = entry.unsupportedReason }
+            row.installedBytes = entry.installedBytes
+            if case .installed = row.status { row.failure = nil }
+            updated[id] = row
+        }
+        if updated != rows { rows = updated }
+        totalInstalledBytes = snapshot.installedBytes
+        totalPartialBytes = snapshot.partialBytes
+        availableVolumeBytes = snapshot.freeBytes
+    }
+
+    private struct Snapshot: Sendable {
+        struct Entry: Sendable {
+            var status: ModelStatus?
+            var available: Bool?
+            var unsupportedReason: String?
+            var installedBytes: Int64 = 0
+        }
+
+        var entries: [String: Entry] = [:]
+        var installedBytes: Int64 = 0
+        var partialBytes: Int64 = 0
+        var freeBytes: Int64?
+    }
+
+    private nonisolated static func snapshot(store: ModelStore, models: [ModelDescriptor],
+                                             checkBuiltIn: Bool) async -> Snapshot {
+        var snapshot = Snapshot()
+        for model in models {
+            var entry = Snapshot.Entry()
+            if model.downloadPackage != nil {
+                entry.status = await store.status(for: model.id)
+                let support = await store.platformSupport(for: model.id)
+                entry.unsupportedReason = support.supported ? nil : (support.reason ?? "Unsupported on this Mac.")
+                entry.installedBytes = await store.installedBytes(for: model.id)
+            } else if checkBuiltIn {
+                // Bundled weights are hashed here, once per launch; macOS frameworks are probed.
+                entry.available = ModelInventory.isAvailable(model)
+                entry.installedBytes = model.sizeBytes ?? 0
+            } else {
+                entry.installedBytes = model.sizeBytes ?? 0
+            }
+            snapshot.entries[model.id] = entry
+        }
+        let usage = await store.diskUsage()
+        snapshot.installedBytes = usage.totalInstalledBytes
+        snapshot.partialBytes = usage.totalPartialBytes
+        snapshot.freeBytes = try? ModelStore.defaultAvailableDiskSpace(at: store.rootDirectory)
+        return snapshot
+    }
+
+    private func refresh(_ id: String) async {
+        guard let model = descriptor(id), model.downloadPackage != nil else { return }
+        let store = self.store
+        let status = await store.status(for: id)
+        let bytes = await store.installedBytes(for: id)
+        let usage = await store.diskUsage()
+        update(id) {
+            $0.status = status
+            $0.installedBytes = bytes
+            if case .installed = status { $0.failure = nil }
+        }
+        totalInstalledBytes = usage.totalInstalledBytes
+        totalPartialBytes = usage.totalPartialBytes
+        availableVolumeBytes = try? ModelStore.defaultAvailableDiskSpace(at: store.rootDirectory)
+    }
+
+    private func startMonitoringPath() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        let forcedOffline = ModelStore.defaultIsOffline()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let offline = forcedOffline || path.status != .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, self.isOffline != offline else { return }
+                self.isOffline = offline
+                // Coming back online clears offline failures, so the prompts offer Download again.
+                if !offline {
+                    for (id, row) in self.rows where row.failure == .offline { self.update(id) { $0.failure = nil } }
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "Lutty.ModelStoreController.path", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    // MARK: Downloads
+
+    /// Downloads and installs a model, or joins its download in progress. `completion` runs on the main actor once
+    /// the model is installed, so a feature can run the action that asked for it; it never runs after a failure or
+    /// a cancel. A model that is already ready runs `completion` at once.
+    func download(_ id: String, completion: (@MainActor () -> Void)? = nil) {
+        guard let model = descriptor(id), model.downloadPackage != nil else {
+            if isReady(id) { completion?() }
+            return
+        }
+        if var download = active[id] {
+            if let completion { download.completions.append(completion) }
+            active[id] = download
+            // Downloading a model Download All queued starts it now.
+            if download.task == nil {
+                bulkQueue.removeAll { $0 == id }
+                begin(id)
+            }
+            return
+        }
+        if case .installed = rows[id]?.status {
+            completion?()
+            return
+        }
+        let jobID = jobs.start(model.displayName, kind: .modelDownload, detail: "Preparing download…") { [weak self] in
+            self?.jobCancelled(id)
+        }
+        active[id] = ActiveDownload(jobID: jobID, completions: completion.map { [$0] } ?? [])
+        begin(id)
+    }
+
+    /// Clears the last failure and downloads again; partial bytes resume.
+    func retry(_ id: String, completion: (@MainActor () -> Void)? = nil) {
+        update(id) { $0.failure = nil }
+        download(id, completion: completion)
+    }
+
+    /// Clears a failure without downloading, as an inline prompt's Cancel does.
+    func dismissFailure(_ id: String) {
+        update(id) { $0.failure = nil }
+    }
+
+    /// Queues every supported model that is not installed, one download at a time, each with its own Jobs row.
+    func downloadAll() {
+        let ids = downloadAllCandidates.map(\.id)
+        guard !ids.isEmpty else { return }
+        var queued: [BackgroundJob] = []
+        for id in ids {
+            guard let model = descriptor(id) else { continue }
+            let job = BackgroundJob(title: model.displayName, kind: .modelDownload, state: .queued,
+                                    detail: "Waiting for the current download")
+            queued.append(job)
+            active[id] = ActiveDownload(jobID: job.id)
+            update(id) {
+                $0.failure = nil
+                $0.activity = ModelDownloadActivity(phase: .queued, totalBytes: model.sizeBytes ?? 0)
+            }
+        }
+        jobs.queue(queued) { [weak self] jobID in
+            guard let self, let id = self.active.first(where: { $0.value.jobID == jobID })?.key else { return }
+            self.jobCancelled(id)
+        }
+        bulkQueue += ids
+        guard bulkWorker == nil else { return }
+        bulkWorker = Task { [weak self] in
+            while let self, let next = self.nextQueued() {
+                self.begin(next)
+                await self.active[next]?.task?.value
+            }
+            self?.bulkWorker = nil
+        }
+    }
+
+    private func nextQueued() -> String? {
+        while !bulkQueue.isEmpty {
+            let id = bulkQueue.removeFirst()
+            if let download = active[id], download.task == nil { return id }
+        }
+        return nil
+    }
+
+    /// Cancels a download, or takes a queued one off Download All's queue. Partial bytes stay on disk.
+    func cancel(_ id: String) {
+        guard let download = active[id] else { return }
+        jobs.markCancelRequested(download.jobID)
+        stop(id)
+    }
+
+    /// Cancels every download and empties Download All's queue.
+    func cancelAll() {
+        let ids = Array(active.keys)
+        bulkQueue.removeAll()
+        for id in ids { cancel(id) }
+    }
+
+    /// The Jobs tray's Cancel, which has already marked the row as cancelling.
+    private func jobCancelled(_ id: String) {
+        stop(id)
+    }
+
+    private func stop(_ id: String) {
+        guard let download = active[id] else { return }
+        if let task = download.task {
+            update(id) { $0.activity?.phase = .cancelling }
+            task.cancel()
+        } else {
+            bulkQueue.removeAll { $0 == id }
+            active[id] = nil
+            jobs.finish(download.jobID, state: .cancelled, detail: "Removed from the queue")
+            update(id) { $0.activity = nil }
+        }
+    }
+
+    private func begin(_ id: String) {
+        guard var download = active[id], download.task == nil, let model = descriptor(id) else { return }
+        jobs.run(download.jobID, detail: "Preparing download…")
+        jobs.setCancellation(download.jobID) { [weak self] in self?.jobCancelled(id) }
+        update(id) {
+            $0.failure = nil
+            $0.activity = ModelDownloadActivity(phase: .preparing, totalBytes: model.sizeBytes ?? 0)
+        }
+        let token = download.token
+        download.task = Task { [weak self] in await self?.install(id, token: token) }
+        active[id] = download
+    }
+
+    private func install(_ id: String, token: UUID) async {
+        guard let model = descriptor(id) else { return }
+        if isOffline {
+            finish(id, token: token, failure: .offline)
+            return
+        }
+        let (stream, continuation) = AsyncStream.makeStream(of: ModelInstallProgress.self,
+                                                            bufferingPolicy: .bufferingNewest(1))
+        // Applies the newest progress, then waits 100 ms: at most ten updates a second.
+        let pump = Task { [weak self] in
+            for await progress in stream {
+                self?.apply(progress, id: id, token: token)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        do {
+            let result = try await store.install(id, progress: { continuation.yield($0) })
+            continuation.finish()
+            pump.cancel()
+            finishInstalled(id, token: token, bytes: result.installedBytes)
+        } catch {
+            continuation.finish()
+            pump.cancel()
+            if Task.isCancelled || error is CancellationError {
+                finishCancelled(id, token: token)
+            } else {
+                finish(id, token: token, failure: failure(for: error, model: model))
+            }
+        }
+    }
+
+    private func apply(_ progress: ModelInstallProgress, id: String, token: UUID) {
+        guard var download = active[id], download.token == token else { return }
+        let phase: ModelDownloadActivity.Phase = switch progress.stage {
+        case .preflight: .preparing
+        case .downloading: .downloading
+        case .verifying: .verifying
+        case .assembling, .compiling, .installing: .optimising
+        }
+        var secondsLeft: Double?
+        if phase == .downloading {
+            let now = Date()
+            if let start = download.rateStart {
+                let elapsed = now.timeIntervalSince(start.date)
+                let done = progress.bytesDownloaded - start.bytes
+                if elapsed >= 3, done > 0 {
+                    secondsLeft = Double(progress.totalBytes - progress.bytesDownloaded) / (Double(done) / elapsed)
+                }
+            } else {
+                // Starts at the bytes already on disk, so a resumed download's rate counts only new bytes.
+                download.rateStart = (now, progress.bytesDownloaded)
+                active[id] = download
+            }
+        }
+        let activity = ModelDownloadActivity(phase: phase, bytesDownloaded: progress.bytesDownloaded,
+                                             totalBytes: progress.totalBytes, secondsLeft: secondsLeft)
+        update(id) {
+            // A cancel in progress keeps saying so until the task ends.
+            if $0.activity?.phase != .cancelling { $0.activity = activity }
+        }
+        guard rows[id]?.activity?.phase != .cancelling else { return }
+        jobs.updateFraction(download.jobID, fraction: phase == .downloading ? activity.fraction : nil,
+                            detail: activity.caption)
+    }
+
+    private func finishInstalled(_ id: String, token: UUID, bytes: Int64) {
+        guard let download = active[id], download.token == token else { return }
+        active[id] = nil
+        jobs.finish(download.jobID, detail: "Installed · \(ModelFormat.bytes(bytes))")
+        update(id) {
+            $0.activity = nil
+            $0.failure = nil
+            $0.status = .installed(version: descriptor(id)?.version ?? "")
+            $0.installedBytes = bytes
+        }
+        for completion in download.completions { completion() }
+        Task { await refresh(id) }
+    }
+
+    private func finishCancelled(_ id: String, token: UUID) {
+        guard let download = active[id], download.token == token else { return }
+        active[id] = nil
+        jobs.finish(download.jobID, state: .cancelled, detail: "Download resumes where it stopped")
+        update(id) { $0.activity = nil }
+        Task { await refresh(id) }
+    }
+
+    private func finish(_ id: String, token: UUID, failure: ModelDownloadFailure) {
+        guard let download = active[id], download.token == token else { return }
+        active[id] = nil
+        jobs.finish(download.jobID, state: .failed, detail: Self.message(for: failure, model: descriptor(id)))
+        update(id) {
+            $0.activity = nil
+            $0.failure = failure
+        }
+        Task { await refresh(id) }
+    }
+
+    private func failure(for error: any Error, model: ModelDescriptor) -> ModelDownloadFailure {
+        if let error = error as? ModelStoreError {
+            switch error {
+            case .offline: return .offline
+            case .insufficientDiskSpace(let required, let available):
+                return .lowDisk(required: required, available: available)
+            case .unsupportedPlatform(_, let reason): return .unsupported(reason)
+            case .checksumMismatch, .sizeMismatch: return .failed("Checksum mismatch — file discarded.")
+            case .downloadFailed:
+                if isOffline { return .offline }
+                let done = rows[model.id]?.activity?.bytesDownloaded ?? 0
+                return .failed(done > 0 ? "Download interrupted at \(ModelFormat.bytes(done))."
+                               : error.localizedDescription)
+            default: return .failed(error.localizedDescription)
+            }
+        }
+        if let error = error as? URLError,
+           [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(error.code) || isOffline {
+            return .offline
+        }
+        return .failed(error.localizedDescription)
+    }
+
+    /// The Jobs tray's and Settings' one-line text for a failure.
+    static func message(for failure: ModelDownloadFailure, model: ModelDescriptor?) -> String {
+        switch failure {
+        case .offline:
+            if let model, let size = model.sizeBytes {
+                return "Offline — connect to download \(model.shortName) (\(ModelFormat.bytes(size)))."
+            }
+            return "Offline — connect to download."
+        case .lowDisk(let required, let available):
+            return "Not enough free space. Need \(ModelFormat.bytes(required)), \(ModelFormat.bytes(available)) free."
+        case .unsupported(let reason): return reason
+        case .failed(let message): return message
+        }
+    }
+
+    private static func unavailableReason(_ model: ModelDescriptor) -> String {
+        switch model.delivery {
+        case .bundled: "The bundled model files failed verification. Reinstall Lutty."
+        case .system: "Not available on this Mac."
+        case .download: "Not installed."
+        }
+    }
+
+    // MARK: Removing
+
+    /// Removes an installed model and any partial download. Edits already made with it stay intact.
+    func remove(_ id: String) async {
+        guard active[id] == nil else { return }
+        do {
+            _ = try await store.remove(id)
+            update(id) { $0.failure = nil }
+        } catch {
+            update(id) { $0.failure = .failed(error.localizedDescription) }
+        }
+        await refresh(id)
+    }
+
+    // MARK: Navigation
+
+    /// Shows the acknowledgements, at a model's notice when given.
+    func showAcknowledgements(for modelID: String? = nil) {
+        acknowledgements = AcknowledgementsRequest(modelID: modelID)
+    }
+
+    /// Asks Settings to open its Models section, then opens Settings.
+    func requestModelsSettings() {
+        settingsRequested = true
+        openSettings?()
+    }
+
+    private func update(_ id: String, _ change: (inout ModelRowState) -> Void) {
+        var row = rows[id] ?? ModelRowState()
+        change(&row)
+        if rows[id] != row { rows[id] = row }
+    }
+}

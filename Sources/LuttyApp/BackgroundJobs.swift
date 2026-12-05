@@ -11,6 +11,7 @@ struct BackgroundJob: Identifiable, Equatable {
         case unify = "Unify"
         /// A Record tab capture in progress (plan 82). It runs until stopped; Stop is its cancellation.
         case recording = "Record"
+        case modelDownload = "Model Download"
 
         var symbol: String {
             switch self {
@@ -21,8 +22,29 @@ struct BackgroundJob: Identifiable, Equatable {
             case .media: "film"
             case .unify: "film.stack"
             case .recording: "record.circle"
+            case .modelDownload: "arrow.down.circle"
             }
         }
+
+        /// The tab a finished job's Open button shows. Model downloads open Settings › Models instead, which the
+        /// tray handles itself, so the rail's tab switch needs no Settings case.
+        var openTarget: OpenTarget? {
+            switch self {
+            case .export: .export
+            case .generation: .generation
+            case .photos: .photos
+            case .automation: .automation
+            case .media: .media
+            case .unify: .unify
+            case .recording: .recording
+            case .modelDownload: nil
+            }
+        }
+    }
+
+    /// The tabs a finished job can open.
+    enum OpenTarget {
+        case export, generation, photos, automation, media, unify, recording
     }
 
     enum State: String {

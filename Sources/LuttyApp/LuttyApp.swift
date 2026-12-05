@@ -39,6 +39,7 @@ struct LuttyApp: App {
                 Button("Empty Analysis Cache", action: workspace.clearAnalysisCache)
                     .disabled(workspace.clearingAnalysisCache)
                     .help("Deletes saved on-device analysis results. Results already on screen stay; media is re-analysed only when a feature next needs it.")
+                Button("Model Licences…") { workspace.openModelSettings(showingLicences: true) }
                 Button("Copy Debug Info", action: workspace.copyDebugInfo)
                     .disabled(!workspace.loadedExamples)
                 if let profile = LuttyProfiler.active {

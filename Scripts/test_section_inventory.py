@@ -30,7 +30,7 @@ PREFIXES = {
     "page.batch": ("batch.",), "page.generation": ("generation.",), "page.automation": ("workflows.",),
     "page.help": ("help.",), "page.record": ("record.",), "settings.shortcuts": ("settings.keys.", "settings.shortcuts."),
     "settings.interface": ("settings.ui.",), "settings.editing": ("settings.editing.",),
-    "settings.ai": ("settings.ai.",),
+    "settings.models": ("settings.models.",), "settings.ai": ("settings.ai.",),
 }
 # Interpolated ids in panels, and the enum whose raw values fill them.
 COMPUTED = {"settings.ai.": "GenerationShelf", "settings.shortcuts.": "ShortcutAction.Group"}

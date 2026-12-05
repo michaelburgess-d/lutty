@@ -88,6 +88,21 @@ struct ModelManifestTests {
         #expect(text.contains("Copyright (c) 2005-2017, Xiph.Org Foundation"))
     }
 
+    @Test func everyModelHasItsAcknowledgementNotice() throws {
+        for model in ModelManifest.models {
+            let text = ModelInventory.noticeText(for: model)
+            switch model.delivery {
+            case .bundled:
+                #expect(text?.contains("Copyright (c) 2005-2017, Xiph.Org Foundation") == true)
+            case .download(let package):
+                #expect(text != nil)
+                #expect(text == ModelNotices.text(for: package.license.noticeID ?? model.id))
+            case .system:
+                #expect(text == nil)
+            }
+        }
+    }
+
     @Test func missingWeightsFailBeforeRuntimeProbe() throws {
         let resource = try rnnoise()
         let error = try #require(throws: ModelInventory.VerificationFailure.self) {
