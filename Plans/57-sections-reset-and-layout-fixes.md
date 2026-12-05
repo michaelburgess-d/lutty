@@ -13,6 +13,8 @@ Owner feedback, 2026-12-05, after v0.6.0 and `a53e5bd`. Builds on [plan 56](56-o
 5. **Reset UI.** A Reset UI button at the left end of the status line, before the Timeline and Media toggles. It restores the default layout: timeline, media selector and inspector shown, Single preview, default sizes and overlay. It also collapses every section on every tab.
 6. **Status line split.** The hide/show toggles (and Reset UI) are on the left. The status information ("6 media files · 2 imported styles", recovery messages, export progress) is on the right, right-aligned.
 7. **Smaller rail icons.** The rail's icons, Help and Export among them, are too large. Drop the glyph by 2 pt (18 to 16 pt). Size the buttons to about 85% of today's 36 × 35 pt (about 31 × 30 pt). *Interpretation:* "the help and export icon menus" read as the rail, which the screenshot shows. All rail icons shrink together so the rail stays consistent. Confirm with the owner on the first screenshot.
+9. **Help never uses the preview area.** Help shows "Guided Tutorials", its intro and the completion message ("Well done. You finished Make a Reel.", the recap and Show Export in Finder) in the left-hand area (`TutorialPanel`'s `LuttyWorkspacePage`). That area must show the shared preview and tray, as on the editing tabs, and all of Help's content goes in its inspector. When a tutorial finishes, a **Feedback** section in Help's inspector expands and holds the completion message, recap and Show Export in Finder.
+10. **No tab uses the preview area for its own page** (owner principle, 2026-12-05). The owner believed Help was the last one. **AI Generation** (its output browser, `GenerationOutputBrowser`) and **Workflows** (the workflow editor, `AutomationPanel`'s `LuttyWorkspacePage`) still do. They are the three `WorkspaceSurface.fullPages`.
 8. **Full screen reaches the top.** In native full screen the inspector's and rail's dividers and backgrounds stop short of the top of the screen. A black band shows above them. They must run to the top edge, like the preview.
 
 ## Design
@@ -77,6 +79,20 @@ In native full screen (`workspace.nativeFullscreen`) the inspector column, its d
 - Apply the same to the inspector pane background, the rail background and the 1 pt dividers, rather than to the whole stack, so the masthead's content still starts below the menu-bar reveal area.
 - Check both preview full screen and native window full screen.
 
+### Help, AI Generation and Workflows in the inspector (9, 10)
+
+- **Retire the full-page surface.** `WorkspaceSurface.fullPages` empties. Help, AI Generation and Workflows become preview pages: the shared preview and tray on the left, all controls in sections in the inspector.
+  - Update `WorkspaceSurface`, `PreviewLayout`'s surfaces and the CLI `view layout` surface report and its scenarios.
+  - Update the tutorials' targets, which today point at full-page controls.
+  - Expand Preview and the preview controls then work on these tabs too, and the status line's separate Inspector toggle is no longer needed.
+- **Help.** Inspector sections, in order:
+  - **Tutorials:** the existing picker, plus the intro text that sits on the left today.
+  - **Feedback:** collapsed and empty until a tutorial finishes. Then it expands (even after Collapse All or Reset UI) and holds "Well done. You finished …", the recap, the output's name and Show Export in Finder. Starting another tutorial clears it.
+  - **About exports:** the note that tutorials write new files and never overwrite the samples. It may fold into Tutorials.
+- **AI Generation.** The preview shows the selected job's result (image or video) like any media, with a placeholder while a job runs. The saved-jobs list becomes a **Jobs** section in the inspector, beside the existing Task, Prompt/Model, Account and Jobs controls (merge the two job lists). Clean Up's source keeps showing in the preview.
+- **Workflows.** The preview shows the workflow's current source file. The workflow being edited (name, steps, last run's results) becomes inspector sections: **Workflow** (name and steps, with the existing insertion point and reorder), **Last Run**, then the existing Library, Record, Save and Run.
+- **Parity.** Automation recording, the CLI's automation and generation commands, and captures are unaffected, because only presentation moves. Re-check tutorials (Record a Workflow), the command palette's destinations on these tabs, and `ui screenshot` for each tab.
+
 ## Slices
 
 Each slice is independently shippable. The UI slices go to the UI/UX route. Build with the AGENTS.md wrappers, at most two compiling agents at once.
@@ -87,6 +103,11 @@ Each slice is independently shippable. The UI slices go to the UI/UX route. Buil
 | B · Chrome | 2, 5, 6, 7, 8 | `WorkspaceView.swift` (`NavigationRail`, `StatusLine`, `statusToggles`, safe-area), `RailIcon.swift`, `WorkspacePane.swift` (inspector background), `LuttyApp.swift` (View ▸ Reset UI), palette action, CLI `ui action reset-ui` | Build; rail icon y identical on every tab (log or test the frame); CLI scenario for `reset-ui` |
 | C · Sections | 3, 4 | `LuttyDisclosure.swift`, `TabArtwork.swift` (masthead chevron), a section registry, and every inspector panel file (Media, Styles, Picture, Audio, Text, Export, Unify, Batch, Workflows, AI Generation, Help, Settings) | Build; a check that no panel has content outside a section; Collapse All then Expand All restores; tutorials and palette jumps still open their section |
 
+| D · Help in the inspector | 9 | `TutorialViews.swift` (`TutorialPanel`), `GuidedTutorials.swift` (completion → Feedback), `WorkspaceSurface.swift`/`WorkspaceView.swift` routing for Help, CLI surface report and scenarios | Build; finishing each tutorial in the CLI tutorial scenarios still verifies; the Feedback section opens on completion; the left side is the preview |
+| E · AI Generation and Workflows in the inspector | 10 | `GenerationPanel.swift`, `GenerationOutputs.swift`, `GenerationWorkspace.swift` (selection to preview), `AutomationPanel.swift`, `AutomationWorkspace.swift`, routing, CLI surface and scenarios | Build; generation and automation CLI scenarios; tutorials; palette jumps; captures |
+
+Run D before E. D is small and closes the owner's direct report. E is larger and should use the components the UI architecture review proposes, if they are approved by then. Present E's design (what the preview shows on each tab) to the owner before implementing it.
+
 Slice C touches every panel, so run it as one agent, or split by panel group with disjoint files. B and C both touch the masthead area: B owns `WorkspacePane.swift`, C owns `TabArtwork.swift`. A and B can run in parallel. C's Reset UI hook (collapse every section) lands after B adds the button.
 
 ## Not in scope
@@ -94,6 +115,9 @@ Slice C touches every panel, so run it as one agent, or split by panel group wit
 The UI foundation refactor proposed by the queued UI architecture review. These slices should use and extend shared components (`LuttyDisclosure`, one fitting helper, one status-item style) rather than add new one-off ones, so that refactor gets easier rather than harder.
 
 ## Hands-on checks (GUI)
+
+- Help: the preview and tray show on the left. Finish a tutorial and the Feedback section opens with the recap and Show Export in Finder. Start another tutorial and Feedback clears.
+- AI Generation and Workflows (after E): no tab replaces the preview area with its own page.
 
 - Hide both Timeline and Media on a clip and on a still: the picture is centred. Show either: it sits on the transport or controls row. Full screen: centred.
 - The rail's first icon is at the same y on every tab, at three window heights.
