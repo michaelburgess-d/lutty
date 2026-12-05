@@ -443,6 +443,8 @@ A "Copy Debug Info" item in the menu copies the last 200 log lines and the app v
 
 **Shared coordinate contracts:** `FrameTransformStack` (`source <-> stabilised <-> geometry canvas <-> cropped output <-> viewport`) and `TimelineTimeMap` (`edited CMTime <-> source CMTime`) are the shared `LuttyCore` spatial and temporal coordinate contracts.
 
+**Shared composition core (`Sources/LuttyCore/Composition/`):** `MultiSourceTimelineClock`, `CompositionSourceReaderPool`, `CompositionAudioMixer`, and `CompositionExportPipeline` provide the Unify-independent multi-source timing, working-space frame pooling, 48 kHz float32 PCM mixing/limiting, and bounded-queue atomic offline export shared by Composite Stage 1 (and available for future Unify convergence).
+
 ## Rollout
 
 v1 ships as one Mac app behind the PR sequence at the bottom of this document. There is no feature flag service. The partial parsers are always on and always badged, so a bad parse is visible rather than gated.

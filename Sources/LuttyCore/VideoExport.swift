@@ -1152,7 +1152,7 @@ final class UncheckedBox<Value>: @unchecked Sendable {
 
 /// The reader may block inside AVFoundation. A separate serial queue drains only
 /// the samples already decoded, so neither track's writer waits for a reader.
-private final class ExportTrackPump<Sample>: @unchecked Sendable {
+final class ExportTrackPump<Sample>: @unchecked Sendable {
     private let readerQueue: DispatchQueue
     private let writerQueue: DispatchQueue
     private let buffer: BoundedSampleQueue<Sample>
@@ -1231,7 +1231,7 @@ private final class ExportTrackPump<Sample>: @unchecked Sendable {
 }
 
 /// Bounded single-producer / single-consumer queue where `pop()` never blocks the writer queue.
-private final class BoundedSampleQueue<Sample>: @unchecked Sendable {
+final class BoundedSampleQueue<Sample>: @unchecked Sendable {
     private let condition = NSCondition()
     private let capacity: Int
     private var items: [Sample] = []

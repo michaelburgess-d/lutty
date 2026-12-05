@@ -1,0 +1,347 @@
+@preconcurrency import AVFoundation
+import CoreGraphics
+@preconcurrency import CoreImage
+import CoreMedia
+import CoreVideo
+import Foundation
+import os
+
+/// Description of one video source managed by `CompositionSourceReaderPool`.
+public struct CompositionSourceDescriptor: Equatable, Sendable {
+    public let slotID: SourceSlotID
+    public let url: URL
+    /// Input color profile passed to `GradeEngine.videoFrame` for working-space normalization.
+    /// `.display` automatically honours Rec.709, BT.2100 HLG/PQ, and sRGB transfer tags.
+    public let inputProfile: InputProfile
+    /// Request 4:2:2 10-bit pixel buffers when decoding for 4:2:2 delivery (for example ProRes).
+    public let prefer422PixelFormat: Bool
+
+    public init(
+        slotID: SourceSlotID,
+        url: URL,
+        inputProfile: InputProfile = .display,
+        prefer422PixelFormat: Bool = false
+    ) {
+        self.slotID = slotID
+        self.url = url
+        self.inputProfile = inputProfile
+        self.prefer422PixelFormat = prefer422PixelFormat
+    }
+}
+
+/// Multi-source sequential `AVAssetReader` pool normalizing heterogeneous video sources
+/// (Rec.709, HLG/PQ HDR, and sRGB screen recordings) into Lutty's shared Rec.709 working space.
+///
+/// Each source retains a bounded 2-frame lookahead cache (`current` + `next`) so repeated timestamps
+/// on VFR screen recordings and `.holdLastFrame` holds return the cached `CIImage` with zero
+/// redundant decoding.
+public final class CompositionSourceReaderPool: @unchecked Sendable {
+    /// Static properties inspected when a source is opened.
+    public struct SourceInfo: Equatable, Sendable {
+        public let slotID: SourceSlotID
+        public let geometry: VideoFrameGeometry
+        public let duration: CMTime
+        public let nominalFrameRate: Double
+        public let transfer: VideoTransfer
+        public let warnings: [String]
+    }
+
+    /// Runtime decoding statistics for a source slot.
+    public struct SourceStats: Equatable, Sendable {
+        public let decodedFrames: Int
+        public let cacheHits: Int
+    }
+
+    private struct DecodedFrame {
+        let pts: CMTime
+        let image: CIImage
+    }
+
+    private final class SourceSlot {
+        let info: SourceInfo
+        let inputProfile: InputProfile
+        let trackTransfer: VideoTransfer
+        let decodeSettings: [String: NSNumber]
+        let track: AVAssetTrack
+        let asset: AVURLAsset
+        /// Retains any prepared MKV remux cache lease for the lifetime of this slot.
+        var prepared: MediaFormats.PreparedVideo?
+
+        var reader: AVAssetReader?
+        var output: AVAssetReaderTrackOutput?
+        var current: DecodedFrame?
+        var next: DecodedFrame?
+        var reachedEOF = false
+        var hasAdvancedPastFirstFrame = false
+        var decodedFrames = 0
+        var cacheHits = 0
+        var closed = false
+
+        init(
+            info: SourceInfo,
+            inputProfile: InputProfile,
+            trackTransfer: VideoTransfer,
+            decodeSettings: [String: NSNumber],
+            track: AVAssetTrack,
+            asset: AVURLAsset,
+            prepared: MediaFormats.PreparedVideo
+        ) {
+            self.info = info
+            self.inputProfile = inputProfile
+            self.trackTransfer = trackTransfer
+            self.decodeSettings = decodeSettings
+            self.track = track
+            self.asset = asset
+            self.prepared = prepared
+        }
+
+        func frame(at sourceTime: CMTime, engine: GradeEngine) throws -> CIImage? {
+            guard !closed, TimelineTimeMath.isTimelineTime(sourceTime), sourceTime >= .zero else {
+                return nil
+            }
+
+            // Backward seek past the currently cached frame: recreate the sequential reader at `sourceTime`.
+            if let existing = current, sourceTime < existing.pts, hasAdvancedPastFirstFrame {
+                resetReader()
+                try startReader(from: sourceTime, engine: engine)
+            } else if reader == nil, !reachedEOF {
+                try startReader(from: .zero, engine: engine)
+            }
+
+            guard let active = current else {
+                return nil
+            }
+
+            // Fast path: 2-frame lookahead cache hit (covers VFR repeats and `.holdLastFrame` at EOF).
+            if next == nil {
+                cacheHits += 1
+                return active.image
+            }
+            if let peek = next, sourceTime < peek.pts {
+                cacheHits += 1
+                return active.image
+            }
+
+            // Advance sequentially until `current.pts <= sourceTime < next.pts` or EOF.
+            while let peek = next, peek.pts <= sourceTime {
+                current = peek
+                hasAdvancedPastFirstFrame = true
+                next = try decodeNextFrame(engine: engine)
+            }
+            return current?.image
+        }
+
+        private func startReader(from startTime: CMTime, engine: GradeEngine) throws {
+            let assetReader = try AVAssetReader(asset: asset)
+            if startTime > .zero {
+                assetReader.timeRange = CMTimeRange(start: startTime, duration: .positiveInfinity)
+            }
+            let trackOutput = AVAssetReaderTrackOutput(track: track, outputSettings: decodeSettings)
+            trackOutput.alwaysCopiesSampleData = false
+            guard assetReader.canAdd(trackOutput) else {
+                throw LuttyError.message("Could not set up video decoding for source '\(info.slotID.rawValue)'.")
+            }
+            assetReader.add(trackOutput)
+            guard assetReader.startReading() else {
+                throw assetReader.error
+                    ?? LuttyError.message("Could not start video decoding for source '\(info.slotID.rawValue)'.")
+            }
+            reader = assetReader
+            output = trackOutput
+            reachedEOF = false
+            hasAdvancedPastFirstFrame = false
+            current = try decodeNextFrame(engine: engine)
+            if current != nil {
+                next = try decodeNextFrame(engine: engine)
+            } else {
+                next = nil
+                reachedEOF = true
+                releaseReader()
+            }
+        }
+
+        private func decodeNextFrame(engine: GradeEngine) throws -> DecodedFrame? {
+            guard let output else {
+                reachedEOF = true
+                return nil
+            }
+            while true {
+                enum Step {
+                    case frame(DecodedFrame)
+                    case skip
+                    case eof
+                }
+                let step: Step = autoreleasepool {
+                    guard let sample = output.copyNextSampleBuffer() else {
+                        return .eof
+                    }
+                    let pts = sample.presentationTimeStamp
+                    guard pts.isNumeric, let pixels = sample.imageBuffer else {
+                        return .skip
+                    }
+                    let image = normalizedImage(from: pixels, engine: engine)
+                    return .frame(DecodedFrame(pts: pts, image: image))
+                }
+                switch step {
+                case let .frame(decoded):
+                    decodedFrames += 1
+                    return decoded
+                case .skip:
+                    continue
+                case .eof:
+                    if let error = reader?.error {
+                        releaseReader()
+                        throw error
+                    }
+                    reachedEOF = true
+                    releaseReader()
+                    return nil
+                }
+            }
+        }
+
+        private func normalizedImage(from pixels: CVPixelBuffer, engine: GradeEngine) -> CIImage {
+            let effectiveInput = resolvedInputProfile(for: pixels)
+            var presented = info.geometry.present(pixels, using: engine, input: effectiveInput)
+            if presented.extent.origin != .zero, !presented.extent.isInfinite {
+                presented = presented.transformed(
+                    by: CGAffineTransform(translationX: -presented.extent.minX, y: -presented.extent.minY)
+                )
+            }
+            return presented
+        }
+
+        private func resolvedInputProfile(for pixels: CVPixelBuffer) -> InputProfile {
+            guard inputProfile == .display else { return inputProfile }
+            let bufferTransfer = VideoTransfer.of(pixels)
+            if bufferTransfer == .sdr, trackTransfer.isHDR {
+                return trackTransfer == .pq ? .pq : .hlg
+            }
+            return .display
+        }
+
+        private func resetReader() {
+            releaseReader()
+            current = nil
+            next = nil
+            reachedEOF = false
+            hasAdvancedPastFirstFrame = false
+        }
+
+        private func releaseReader() {
+            if let reader, reader.status == .reading {
+                reader.cancelReading()
+            }
+            output = nil
+            reader = nil
+        }
+
+        func close() {
+            closed = true
+            resetReader()
+            prepared = nil
+        }
+    }
+
+    private let engine: GradeEngine
+    private let slots: [SourceSlotID: SourceSlot]
+    private let lock = NSLock()
+    private var isClosed = false
+
+    private init(engine: GradeEngine, slots: [SourceSlotID: SourceSlot]) {
+        self.engine = engine
+        self.slots = slots
+    }
+
+    deinit {
+        close()
+    }
+
+    /// Opens and prepares all sources in `descriptors` using `MediaFormats.prepareVideoWithWarnings`,
+    /// inspecting geometry, pixel-format settings, and color transfer metadata.
+    public static func open(
+        sources descriptors: [CompositionSourceDescriptor],
+        engine: GradeEngine = GradeEngine()
+    ) async throws -> CompositionSourceReaderPool {
+        var slots: [SourceSlotID: SourceSlot] = [:]
+        slots.reserveCapacity(descriptors.count)
+
+        for descriptor in descriptors {
+            try Task.checkCancellation()
+            let prepared = try await MediaFormats.prepareVideoWithWarnings(descriptor.url)
+            let asset = prepared.makeAsset(preciseTiming: true)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw LuttyError.message("Source '\(descriptor.slotID.rawValue)' has no readable video track.")
+            }
+            let (naturalSize, preferredTransform, formatDescriptions, nominalRate) = try await track.load(
+                .naturalSize, .preferredTransform, .formatDescriptions, .nominalFrameRate
+            )
+            let duration = try await asset.load(.duration)
+            let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: preferredTransform)
+            guard geometry.bounds.width > 0, geometry.bounds.height > 0 else {
+                throw LuttyError.message("Source '\(descriptor.slotID.rawValue)' has invalid video dimensions.")
+            }
+            let decodeSettings = GradeEngine.videoPixelSettings(
+                for: formatDescriptions,
+                pixelFormat422: descriptor.prefer422PixelFormat
+            )
+            let transfer = VideoTransfer.of(formatDescriptions)
+            let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
+            let info = SourceInfo(
+                slotID: descriptor.slotID,
+                geometry: geometry,
+                duration: duration,
+                nominalFrameRate: fps,
+                transfer: transfer,
+                warnings: prepared.warnings
+            )
+            slots[descriptor.slotID] = SourceSlot(
+                info: info,
+                inputProfile: descriptor.inputProfile,
+                trackTransfer: transfer,
+                decodeSettings: decodeSettings,
+                track: track,
+                asset: asset,
+                prepared: prepared
+            )
+        }
+
+        return CompositionSourceReaderPool(engine: engine, slots: slots)
+    }
+
+    /// Returns inspected metadata for `sourceID`, if registered in this pool.
+    public func info(for sourceID: SourceSlotID) -> SourceInfo? {
+        slots[sourceID]?.info
+    }
+
+    /// Returns decoding/cache statistics for `sourceID`, if registered in this pool.
+    public func stats(for sourceID: SourceSlotID) -> SourceStats? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let slot = slots[sourceID] else { return nil }
+        return SourceStats(decodedFrames: slot.decodedFrames, cacheHits: slot.cacheHits)
+    }
+
+    /// Decodes or returns the cached working-space `CIImage` for `sourceID` at `sourceTime`.
+    ///
+    /// Uses a bounded 2-frame lookahead buffer per source so repeated lookups for the same displayed
+    /// frame (VFR screen recordings, freeze frames, `.holdLastFrame`) incur zero additional decoding.
+    public func frame(for sourceID: SourceSlotID, at sourceTime: CMTime) throws -> CIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isClosed, let slot = slots[sourceID] else { return nil }
+        return try slot.frame(at: sourceTime, engine: engine)
+    }
+
+    /// Cancels every active `AVAssetReader`, releases cached `CVPixelBuffer`-backed images,
+    /// and drops prepared remux leases. Safe to call multiple times.
+    public func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isClosed else { return }
+        isClosed = true
+        for slot in slots.values {
+            slot.close()
+        }
+    }
+}
