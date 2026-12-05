@@ -32,6 +32,7 @@ struct StyleLayerMenu: View {
         Button("Show Layer Settings") {
             UserDefaults.standard.set(true, forKey: Self.settingsExpandedKey)
             LuttySectionRegistry.open("styles.layers")
+            LuttySectionRegistry.open("styles.mask")
             if workspace.page != .looks { workspace.page = .looks }
             workspace.selectStyleLayer(layer.id)
         }
@@ -118,11 +119,6 @@ struct StyleLayerMenu: View {
             .disabled(workspace.grade.styleLayers.last?.id == layer.id || !inStack)
         Button("Move Layer Down") { workspace.moveStyleLayer(layer.id, by: -1) }
             .disabled(workspace.grade.styleLayers.first?.id == layer.id || !inStack)
-        if layer.mask != .whole {
-            Button("Duplicate Layer with Inverted Mask") {
-                workspace.duplicateStyleLayerWithInvertedMask(layer.id)
-            }
-        }
         Divider()
         Button("Delete Layer", role: .destructive) { workspace.removeStyleLayer(layer.id) }
     }

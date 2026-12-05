@@ -22,7 +22,8 @@ struct PictureAdjustmentControls: View {
     var paletteAnchors = false
     var mode: Mode = .clip
     var headerTitle: String = "Tone and Detail"
-    var resetTitle: String = "Reset Style Controls"
+    var resetTitle: String = "Reset Adjustments"
+    var showsHeader = true
     var showsHeaderReset = true
     /// Replaces the header reset, for a caller that records the reset as its own step.
     var onResetAll: (() -> Void)? = nil
@@ -48,20 +49,22 @@ struct PictureAdjustmentControls: View {
     var body: some View {
         let isNeutral = (mode == .adjustmentLayer ? adjustments.withoutVignette : adjustments) == PictureAdjustments()
         LazyVStack(alignment: .leading, spacing: 10) {
-            HStack {
-                // A label inside the Style Controls section, not a section of its own.
-                Text(headerTitle).font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .opacity(isEnabled ? 1 : 0.42)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if showsHeaderReset {
-                    LuttyIconButton(title: resetTitle, systemImage: "arrow.counterclockwise") {
-                        if let onResetAll { onResetAll() } else { adjustments = PictureAdjustments() }
+            if showsHeader && mode != .adjustmentLayer {
+                HStack {
+                    // A label inside the Adjustments section, not a section of its own.
+                    Text(headerTitle).font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .opacity(isEnabled ? 1 : 0.42)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if showsHeaderReset {
+                        LuttyIconButton(title: resetTitle, systemImage: "arrow.counterclockwise") {
+                            if let onResetAll { onResetAll() } else { adjustments = PictureAdjustments() }
+                        }
+                        .disabled(isNeutral)
                     }
-                    .disabled(isNeutral)
                 }
             }
 

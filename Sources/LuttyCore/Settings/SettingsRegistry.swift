@@ -64,6 +64,36 @@ public enum SettingsRegistry {
             legacyStorage: .preferencesV1("stylePreviewDelay")
         ),
         SettingDescriptor(
+            key: "editing.brush.defaultSize",
+            section: .editing,
+            order: 32,
+            title: "Default brush size",
+            summary: "Sets the radius new mask brushes start with, as a fraction of the picture's shorter side.",
+            searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "size", "radius"],
+            kind: .double(min: 0.005, max: 0.2, step: 0.005, unit: nil),
+            defaultValue: .double(0.05)
+        ),
+        SettingDescriptor(
+            key: "editing.brush.defaultHardness",
+            section: .editing,
+            order: 34,
+            title: "Default brush hardness",
+            summary: "Sets how much of a new mask brush is solid before its edge softens.",
+            searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "hardness", "hard", "soft", "edge"],
+            kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.75)
+        ),
+        SettingDescriptor(
+            key: "editing.brush.defaultFeather",
+            section: .editing,
+            order: 36,
+            title: "Default brush feather",
+            summary: "Sets how far a new mask brush's soft edge extends beyond its size.",
+            searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "feather", "soft", "falloff"],
+            kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.20)
+        ),
+        SettingDescriptor(
             key: "editing.styleAuto.method",
             section: .editing,
             order: 40,

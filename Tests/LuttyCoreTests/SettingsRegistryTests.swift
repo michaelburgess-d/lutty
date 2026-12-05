@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 39)
+        #expect(all.count == 42)
 
         var seenKeys: Set<String> = []
         for descriptor in all {
@@ -910,6 +910,9 @@ struct SettingsRegistryTests {
             "appearance.layout.infoOverlayAnchor",
             "appearance.layout.infoOverlayHidden",
             "editing.stylePreviewDelay",
+            "editing.brush.defaultSize",
+            "editing.brush.defaultHardness",
+            "editing.brush.defaultFeather",
             "media.placeNames.enabled",
             "tools.developerMode",
         ]
@@ -955,6 +958,30 @@ struct SettingsRegistryTests {
 
         let styleDelay = try #require(SettingsRegistry.descriptor(for: "editing.stylePreviewDelay")?.doubleSliderSpec)
         #expect(styleDelay == SettingDescriptor.DoubleSliderSpec(range: 0...2, step: 0.1, unit: "s", defaultValue: 0.5))
+
+        let brushSize = try #require(SettingsRegistry.descriptor(for: StyleBrushDefaults.sizeKey)?.doubleSliderSpec)
+        #expect(brushSize == SettingDescriptor.DoubleSliderSpec(
+            range: StyleBrushDefaults.sizeRange,
+            step: 0.005,
+            unit: nil,
+            defaultValue: StyleBrushDefaults.factory.size
+        ))
+
+        let brushHardness = try #require(SettingsRegistry.descriptor(for: StyleBrushDefaults.hardnessKey)?.doubleSliderSpec)
+        #expect(brushHardness == SettingDescriptor.DoubleSliderSpec(
+            range: StyleBrushDefaults.hardnessRange,
+            step: 0.05,
+            unit: nil,
+            defaultValue: StyleBrushDefaults.factory.hardness
+        ))
+
+        let brushFeather = try #require(SettingsRegistry.descriptor(for: StyleBrushDefaults.featherKey)?.doubleSliderSpec)
+        #expect(brushFeather == SettingDescriptor.DoubleSliderSpec(
+            range: StyleBrushDefaults.featherRange,
+            step: 0.05,
+            unit: nil,
+            defaultValue: StyleBrushDefaults.factory.feather
+        ))
 
         let multiPerPage = SettingsRegistry.descriptor(for: "appearance.layout.multiPerPage")?.allowedIntChoices
         #expect(multiPerPage == LayoutPreferences.multiPerPageChoices)

@@ -100,10 +100,11 @@ enum LuttySectionRegistry {
 
     private static let styles: [LuttySectionEntry] = [
         .section("styles.layers", .page(.looks)),
+        .section("styleLayers.settings", .page(.looks), .defaults(StyleLayerMenu.settingsExpandedKey)),
+        .section("styles.mask", .page(.looks)),
         .section("styles.controls", .page(.looks)),
         .section("styles.library", .page(.looks)),
         .section("styles.source", .page(.looks)),
-        .group("styleLayers.settings", .page(.looks), .defaults(StyleLayerMenu.settingsExpandedKey)),
         .group("styles.layer.texture", .page(.looks)),
         .group("styles.layer.maskRefine", .page(.looks)),
         .group("styles.controls.light", .page(.looks)),
@@ -244,6 +245,7 @@ enum LuttySectionRegistry {
             .section("settings.ui.developer", .settings(.interface)),
             .section("settings.editing.enhance", .settings(.editing)),
             .section("settings.editing.styles", .settings(.editing)),
+            .section("settings.editing.brushes", .settings(.editing)),
             .section("settings.editing.myAuto", .settings(.editing)),
             .section("settings.editing.places", .settings(.editing)),
             .section("settings.editing.export", .settings(.editing)),

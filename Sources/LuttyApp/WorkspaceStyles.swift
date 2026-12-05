@@ -175,10 +175,9 @@ extension Workspace {
         promoteLegacyStyle(in: &settings)
         let id = StyleStackEditing.brushIn(key: key, name: title, inverse: inverse, to: &settings.styleLayers)
         edit((inverse ? "Brush Out " : "Brush In ") + title, scope: .styles, grade: settings)
-        styleBrush.erases = false
         selectedStyleLayer = id
         if page != .looks { page = .looks }
-        styleBrush.enabled = true
+        beginBrushing(fresh: true)
     }
 
     func brushInStyle(_ look: Cube, inverse: Bool = false) {

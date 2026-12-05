@@ -307,31 +307,87 @@ struct LuttyPicker<Value: Hashable>: View {
     }
 }
 
-/// A row of icon choices in one outlined group. The chosen one has the accent outline and a heavier accent icon;
-/// the others are plain icons on the pane's background.
+/// A row of icon or titled choices in one outlined group. The chosen one has the accent outline and accent content;
+/// the others sit plain on the pane's background.
 struct LuttySegments<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let choices: [LuttyChoice<Value>]
-    let symbol: (Value) -> String
+    let symbol: ((Value) -> String)?
+    let showsTitle: Bool
     var detail: (Value) -> String = { _ in "" }
     var shortcut: (Value) -> ShortcutAction? = { _ in nil }
+
+    init(
+        title: String,
+        selection: Binding<Value>,
+        choices: [LuttyChoice<Value>],
+        symbol: @escaping (Value) -> String,
+        detail: @escaping (Value) -> String = { _ in "" },
+        shortcut: @escaping (Value) -> ShortcutAction? = { _ in nil }
+    ) {
+        self.title = title
+        _selection = selection
+        self.choices = choices
+        self.symbol = symbol
+        self.showsTitle = false
+        self.detail = detail
+        self.shortcut = shortcut
+    }
+
+    init(
+        title: String,
+        selection: Binding<Value>,
+        choices: [LuttyChoice<Value>],
+        showsTitle: Bool,
+        symbol: ((Value) -> String)? = nil,
+        detail: @escaping (Value) -> String = { _ in "" },
+        shortcut: @escaping (Value) -> ShortcutAction? = { _ in nil }
+    ) {
+        self.title = title
+        _selection = selection
+        self.choices = choices
+        self.symbol = symbol
+        self.showsTitle = showsTitle
+        self.detail = detail
+        self.shortcut = shortcut
+    }
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(choices) { choice in
                 let selected = selection == choice.id
                 Button { selection = choice.id } label: {
-                    Image(systemName: symbol(choice.id))
-                        .font(LuttyTheme.bodyFont.weight(selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                        .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
-                        .background {
-                            if selected {
-                                LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                    Group {
+                        if showsTitle {
+                            HStack(spacing: 5) {
+                                if let symbolName = symbol?(choice.id) {
+                                    Image(systemName: symbolName)
+                                        .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                                        .accessibilityHidden(true)
+                                }
+                                Text(choice.title)
+                                    .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                                    .lineLimit(1)
                             }
+                            .padding(.horizontal, 6)
+                        } else if let symbolName = symbol?(choice.id) {
+                            Image(systemName: symbolName)
+                                .font(LuttyTheme.bodyFont.weight(selected ? .semibold : .regular))
+                        } else {
+                            Text(choice.title)
+                                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                                .lineLimit(1)
                         }
-                        .contentShape(Rectangle())
+                    }
+                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
+                    .background {
+                        if selected {
+                            LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(choice.title)
@@ -528,6 +584,8 @@ struct LuttyInlineSliderRow: View {
     var isAtDefault: ((Double) -> Bool)? = nil
     var labelWidth: CGFloat = 65
     var readoutWidth: CGFloat = 60
+    var accessibilityTitle: String? = nil
+    var onEditingChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
         let quantizedBinding = Binding<Double>(
@@ -538,6 +596,7 @@ struct LuttyInlineSliderRow: View {
             }
         )
         let reading = readout(value)
+        let resolvedAccessibilityTitle = accessibilityTitle ?? title
         HStack(spacing: LuttyTheme.rowSpacing) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(LuttyTheme.secondaryFont.weight(.medium))
@@ -548,7 +607,8 @@ struct LuttyInlineSliderRow: View {
             .frame(width: labelWidth, alignment: .leading)
             .accessibilityHidden(true)
             HStack(spacing: 6) {
-                Slider(value: quantizedBinding, in: range) { Text(title) }
+                Slider(value: quantizedBinding, in: range, label: { Text(resolvedAccessibilityTitle) },
+                       onEditingChanged: onEditingChanged)
                     .labelsHidden()
                     .accessibilityValue(reading)
                 Text(reading)
@@ -558,8 +618,9 @@ struct LuttyInlineSliderRow: View {
                     .frame(width: readoutWidth, alignment: .trailing)
                     .accessibilityHidden(true)
             }
-            .sliderReset(title, value: $value, to: resetTo,
-                         isAtDefault: !mixed && (isAtDefault?(value) ?? (value == resetTo)))
+            .sliderReset(resolvedAccessibilityTitle, value: $value, to: resetTo,
+                         isAtDefault: !mixed && (isAtDefault?(value) ?? (value == resetTo)),
+                         onReset: { onEditingChanged(false) })
         }
     }
 }

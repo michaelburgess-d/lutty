@@ -134,6 +134,11 @@ struct WorkspaceView: View {
                 navigation.settingsSection = section
             }
         }
+        .onChange(of: workspace.requestedSettingsSection) { _, target in
+            guard let target else { return }
+            if navigation.settingsSection != target { navigation.settingsSection = target }
+            workspace.requestedSettingsSection = nil
+        }
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
         .background(PreviewWindowProbe(workspace: workspace) { window in
             navigation.windowNumber = window.windowNumber

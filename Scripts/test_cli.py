@@ -6162,6 +6162,30 @@ def settings(cli, root):
     theme = cli.call("settings", "get", "appearance.theme", without_workspace=True)
     assert theme["value"] == "nearBlack" and theme["default"] == "nearBlack" and theme["isOverridden"] is False
 
+    # Brush defaults: metadata, valid set, range validation, reset, and search (leaves no overrides behind)
+    brush_size = cli.call("settings", "get", "editing.brush.defaultSize", without_workspace=True)
+    assert brush_size["value"] == 0.05 and brush_size["default"] == 0.05 and brush_size["isOverridden"] is False, brush_size
+    assert brush_size["min"] == 0.005 and brush_size["max"] == 0.2 and brush_size["step"] == 0.005, brush_size
+    assert brush_size["affectsRendering"] is False, brush_size
+
+    set_brush_size = cli.call("settings", "set", "editing.brush.defaultSize", "0.08", without_workspace=True)
+    assert set_brush_size["newValue"] == 0.08 and set_brush_size["isOverridden"] is True, set_brush_size
+
+    cli.call("settings", "set", "editing.brush.defaultSize", "0.5", expected=("E_USAGE", 2), without_workspace=True)
+    assert cli.call("settings", "get", "editing.brush.defaultSize", without_workspace=True)["value"] == 0.08
+
+    reset_brush_size = cli.call("settings", "reset", "editing.brush.defaultSize", without_workspace=True)
+    assert "editing.brush.defaultSize" in reset_brush_size["resetKeys"], reset_brush_size
+    assert cli.call("settings", "get", "editing.brush.defaultSize", without_workspace=True)["isOverridden"] is False
+
+    brush_search = cli.call("settings", "list", "--search", "brush", without_workspace=True)
+    brush_search_keys = {entry["key"] for entry in brush_search["settings"]}
+    assert {
+        "editing.brush.defaultSize",
+        "editing.brush.defaultHardness",
+        "editing.brush.defaultFeather",
+    }.issubset(brush_search_keys), brush_search_keys
+
     # Valid sets across types
     set_theme = cli.call("settings", "set", "appearance.theme", "graphite", without_workspace=True)
     assert set_theme["oldValue"] == "nearBlack" and set_theme["newValue"] == "graphite"
