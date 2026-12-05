@@ -24,6 +24,16 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
   5. Check that the button row fits a narrow panel with Save to Photos shown.
   Quick Export has no result view of its own: it only shows a status message and adds a normal export row, so Share… is reached from that row. A Share action in the status message, and a "Share Latest Export" palette entry beside `revealOutput`, remain possible follow-ups.
 
+### Workstream C: Batch Culling, clip organisation, Moments and Speed
+
+- **Batch Culling milestone 1 (plan 51 stages 1–2, CLI)** verified on `mjb.mini` after rebasing on local `main` (`c144391`): `LUTTY_NATIVE_DEBUG=1 Scripts/build.sh all` (14.73 s, 0 errors); `python3 Scripts/test_section_inventory.py` and `--self-test` (84 registered ids, 84 used, 0 problems; mutations caught); full `Scripts/test.sh fast` (1,099 tests in 91 suites passed in 109.3 s, load about 6); `Scripts/test.sh media --filter 'BatchCulling|MediaMarkHistory|EditHistory|ShotGrading|LibraryReference|AudioEditing'` (59 tests in 6 suites passed in 14.8 s); `python3 Scripts/test_cli.py --match 'contract|cull|history|mark|moments'` (6 passed: contract, generation_contract, manual_moments, automation_moments, crop_geometry_history, cull).
+- **Open for culling:**
+  1. Measure `CullAnalyzer` on real stills and clips (`LUTTY_CULL_PROBE=1 LUTTY_NATIVE_DEBUG=1 Scripts/test.sh fast --filter 'BatchCullingTests/probeSamplesDirectoryPerformance'` after `Scripts/fetch-samples.sh`) against the plan's targets: median under 60 ms per still and warm cache reload under 5 ms.
+  2. Tune the sharpness mapping, the blur and exposure thresholds and the blink EAR gates on real footage and real portraits, including squinting and sunglasses. The current tests use generated images.
+  3. Burst grouping on real clips (the two Lavender clips should group, Pacific Cove should not) and log rendering for video samples are unverified on footage.
+  4. Live GUI checks: P/X/U on Media and Batch (and not on other pages), the status message, ⌘Z/⇧⌘Z and the History panel for single, coalesced and bulk marks, and marks surviving relaunch and relink after the move from UserDefaults.
+  5. Stage 3 (Cull mode UI, stacks, HUD, loupe, compare, `AppExportScope.picked`, Batch badges, a `.analysis` job kind) and the `Cull a Shoot` tutorial are not built yet.
+
 ### Post-v0.7.0 place names and Capture adapter
 
 - **Integrated verification on Mac mini (`mjb.mini`, CLT 27.2 / Swift 6.4.2 / SDK `26B118`)**:
