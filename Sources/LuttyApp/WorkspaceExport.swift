@@ -238,8 +238,10 @@ extension Workspace {
                 for ext in formats {
                     let stem = source.deletingPathExtension().lastPathComponent + "__" + preset.rawValue
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
+                    let batchConform = (batch && GradeEngine.isVideo(source)) ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(source: source, destination: destination, grade: decision, preset: preset,
-                                                aspect: aspect, location: location, settings: settings))
+                                                aspect: aspect, location: location, settings: settings,
+                                                conformHighFPS: batchConform))
                 }
             } catch {
                 skipped.append("\(source.lastPathComponent) · \(error.localizedDescription)")
@@ -383,8 +385,34 @@ extension Workspace {
                         }
                         warnings = result.warnings
                     } else {
+                        var exportGrade = grade
+                        if let conformTarget = job.conformHighFPS,
+                           GradeEngine.isVideo(job.source),
+                           !exportGrade.timeline.hasRetimeEdits {
+                            let prepared = try? await MediaFormats.prepareVideoWithWarnings(job.source)
+                            let asset = prepared?.makeAsset(preciseTiming: true) ?? AVURLAsset(url: job.source)
+                            if let track = try? await asset.loadTracks(withMediaType: .video).first {
+                                let fps = Double((try? await track.load(.nominalFrameRate)) ?? 0)
+                                let minFrame = try? await track.load(.minFrameDuration)
+                                let sourceLength = try? await asset.load(.duration)
+                                if fps >= HighFPSConform.minimumSourceFPS,
+                                   let sourceLength, sourceLength.isNumeric, sourceLength > .zero {
+                                    let oldTimeline = exportGrade.timeline
+                                    if exportGrade.timeline.conform(
+                                        sourceFPS: fps,
+                                        sourceFrameDuration: (minFrame?.isNumeric == true && minFrame! > .zero) ? minFrame : nil,
+                                        to: conformTarget,
+                                        sourceDuration: sourceLength
+                                    ), exportGrade.textOverlays.contains(where: { $0.start != nil || $0.end != nil }) {
+                                        let map = TimelineRetimingMap(from: oldTimeline, to: exportGrade.timeline,
+                                                                      sourceDuration: sourceLength)
+                                        exportGrade.textOverlays = map.remap(exportGrade.textOverlays)
+                                    }
+                                }
+                            }
+                        }
                         let result = try await ProductionExport.runVerified(
-                            source: job.source, grade: grade, destination: job.destination, preset: job.preset.rawValue,
+                            source: job.source, grade: exportGrade, destination: job.destination, preset: job.preset.rawValue,
                             aspect: job.aspect.rawValue, includeLocation: job.location, settings: job.settings,
                             onStaged: { [weak self] file in
                                 if !retry.isEmpty { await self?.resumeExportScratch(job.id, at: file) }

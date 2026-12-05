@@ -11,14 +11,48 @@ struct RetimedAudioPlan: Sendable {
         let editedFrames: Range<Int64>
         /// Absolute source PCM indices at the plan's sample rate. Nil denotes silence.
         let sourceFrames: Range<Int64>?
-        /// Nil denotes a direct PCM copy or silence.
+        /// Nil denotes a direct PCM copy, a speed ramp, or silence.
         let rate: RationalRate?
+        let ramp: SpeedRamp?
+        /// Normalized edited sub-range `[eStart, eEnd] ⊆ [0, 1]` within the segment's full ramp span
+        /// when track clipping trims a ramped run. Defaults to `0...1` for unclipped runs.
+        let rampEditedFractionRange: ClosedRange<Double>
+        let audioMode: SegmentAudioSpeedMode
         let anchor: Anchor?
         let fadeInFrames: Int
         let fadeOutFrames: Int
 
+        init(editedFrames: Range<Int64>, sourceFrames: Range<Int64>?, rate: RationalRate?,
+             ramp: SpeedRamp? = nil, rampEditedFractionRange: ClosedRange<Double> = 0.0...1.0,
+             audioMode: SegmentAudioSpeedMode = .keepPitch,
+             anchor: Anchor?, fadeInFrames: Int, fadeOutFrames: Int) {
+            self.editedFrames = editedFrames
+            self.sourceFrames = sourceFrames
+            self.rate = rate
+            self.ramp = ramp
+            self.rampEditedFractionRange = rampEditedFractionRange
+            self.audioMode = audioMode
+            self.anchor = anchor
+            self.fadeInFrames = fadeInFrames
+            self.fadeOutFrames = fadeOutFrames
+        }
+
         func sourceFrame(at editedFrame: Int64, sampleRate: Int32, in source: Range<Int64>) throws -> Int64 {
             guard editedFrame > editedFrames.lowerBound else { return source.lowerBound }
+            if let ramp {
+                let totalEdited = Double(editedFrames.upperBound - editedFrames.lowerBound)
+                guard totalEdited > 0 else { return source.lowerBound }
+                let f = min(1.0, max(0.0, Double(editedFrame - editedFrames.lowerBound) / totalEdited))
+                let eStart = rampEditedFractionRange.lowerBound
+                let eEnd = rampEditedFractionRange.upperBound
+                let midFraction = eStart + f * (eEnd - eStart)
+                let u = ramp.sourceFractionAndRate(atEditedFraction: midFraction).sourceFraction
+                let uStart = ramp.sourceFractionAndRate(atEditedFraction: eStart).sourceFraction
+                let uEnd = ramp.sourceFractionAndRate(atEditedFraction: eEnd).sourceFraction
+                let localU = uEnd > uStart ? min(1.0, max(0.0, (u - uStart) / (uEnd - uStart))) : 0.0
+                let offset = Int64((localU * Double(source.upperBound - source.lowerBound)).rounded(.down))
+                return min(max(source.lowerBound, source.lowerBound + offset), source.upperBound)
+            }
             guard let rate, let anchor else {
                 return source.lowerBound + min(editedFrame - editedFrames.lowerBound, source.upperBound - source.lowerBound)
             }
@@ -74,6 +108,8 @@ struct RetimedAudioPlan: Sendable {
         let edited: Range<CMTime>
         let source: Range<CMTime>?
         let rate: RationalRate?
+        let ramp: SpeedRamp?
+        let audioMode: SegmentAudioSpeedMode
 
         func appendRuns(to runs: inout [Run], edited frames: Range<Int64>, source: Range<CMTime>,
                         available: Range<CMTime>, scale: Int32) throws {
@@ -84,7 +120,7 @@ struct RetimedAudioPlan: Sendable {
             var end = try RetimedAudioPlan.frame(editedEnd, at: scale)
             var first = try RetimedAudioPlan.frame(available.lowerBound, at: scale, rounding: .roundTowardPositiveInfinity)
             var last = try RetimedAudioPlan.frame(available.upperBound, at: scale)
-            if rate == nil, start < end {
+            if rate == nil, ramp == nil, start < end {
                 // Keep the rounded affine offset fixed across the whole merged span. Grid
                 // disagreement at either edge can trim one source frame or pad one edited
                 // frame with silence. Ceiling the lower source bound keeps every read in range.
@@ -106,7 +142,21 @@ struct RetimedAudioPlan: Sendable {
                                Double(end - start) * 0.45).rounded())
             // Match AudioEditing's outer-edge rule: the original start plays straight in.
             let fadesIn = start > 0 || editedStart > .zero || available.lowerBound > .zero
+            let rampRange: ClosedRange<Double>
+            if ramp != nil {
+                let fullEditedSpan = (edited.upperBound - edited.lowerBound).seconds
+                if fullEditedSpan > 0 {
+                    let e0 = min(1.0, max(0.0, (editedStart - edited.lowerBound).seconds / fullEditedSpan))
+                    let e1 = min(1.0, max(e0, (editedEnd - edited.lowerBound).seconds / fullEditedSpan))
+                    rampRange = e0...e1
+                } else {
+                    rampRange = 0.0...1.0
+                }
+            } else {
+                rampRange = 0.0...1.0
+            }
             runs.append(Run(editedFrames: start..<end, sourceFrames: first..<last, rate: rate,
+                            ramp: ramp, rampEditedFractionRange: rampRange, audioMode: audioMode,
                             anchor: rate.map { _ in Run.Anchor(edited: edited.lowerBound, source: source.lowerBound) },
                             fadeInFrames: fadesIn ? fade : 0, fadeOutFrames: fade))
             if end < frames.upperBound { runs.append(RetimedAudioPlan.silence(end..<frames.upperBound)) }
@@ -115,6 +165,15 @@ struct RetimedAudioPlan: Sendable {
         private func editedBoundary(at boundary: CMTime, in source: Range<CMTime>) throws -> CMTime {
             if boundary == source.lowerBound { return edited.lowerBound }
             if boundary == source.upperBound { return edited.upperBound }
+            if let ramp {
+                let sourceSpan = (source.upperBound - source.lowerBound).seconds
+                let u = sourceSpan > 0 ? min(1.0, max(0.0, (boundary - source.lowerBound).seconds / sourceSpan)) : 0.0
+                let e = ramp.editedFraction(forSourceFraction: u)
+                let editedSpan = (edited.upperBound - edited.lowerBound).seconds
+                let offset = TimelineEdits.roundedTime(e * editedSpan)
+                let result = try RetimedAudioPlan.exact(TimelineTimeMath.add(edited.lowerBound, offset))
+                return min(max(edited.lowerBound, result), edited.upperBound)
+            }
             let result = try RetimedAudioPlan.exact(
                 rate?.editedTime(at: boundary, sourceStart: source.lowerBound, editedStart: edited.lowerBound)
                     ?? TimelineTimeMath.offset(edited.lowerBound, from: source.lowerBound, to: boundary))
@@ -135,13 +194,26 @@ struct RetimedAudioPlan: Sendable {
             guard start == previousEnd, start < end, sourceStart >= .zero else { throw invalidTimeline }
             previousEnd = end
             if segment.kind == .freeze {
-                guard sourceStart == sourceEnd, segment.rationalRate == nil else { throw invalidTimeline }
-                spans.append(Span(edited: start..<end, source: nil, rate: nil))
+                guard sourceStart == sourceEnd, segment.rationalRate == nil, segment.ramp == nil else { throw invalidTimeline }
+                spans.append(Span(edited: start..<end, source: nil, rate: nil, ramp: nil, audioMode: .mute))
                 continue
             }
             guard sourceStart < sourceEnd else { throw invalidTimeline }
             if segment.kind == .gap {
-                spans.append(Span(edited: start..<end, source: nil, rate: nil))
+                spans.append(Span(edited: start..<end, source: nil, rate: nil, ramp: nil, audioMode: .mute))
+                continue
+            }
+            if segment.audioMode == .mute {
+                spans.append(Span(edited: start..<end, source: nil, rate: nil, ramp: nil, audioMode: .mute))
+                continue
+            }
+            if let ramp = segment.ramp {
+                let sourceSpan = TimelineTimeMath.offset(.zero, from: sourceStart, to: sourceEnd)
+                let expectedDuration = ramp.editedDuration(forSourceDuration: sourceSpan)
+                let mappedEnd = try exact(TimelineTimeMath.add(start, expectedDuration))
+                guard mappedEnd == end else { throw invalidTimeline }
+                spans.append(Span(edited: start..<end, source: sourceStart..<sourceEnd, rate: nil,
+                                  ramp: ramp, audioMode: segment.audioMode))
                 continue
             }
             let rate = segment.rationalRate.flatMap { $0.isUnit ? nil : $0 }
@@ -149,18 +221,23 @@ struct RetimedAudioPlan: Sendable {
                                       ?? TimelineTimeMath.offset(start, from: sourceStart, to: sourceEnd))
             guard mappedEnd == end else { throw invalidTimeline }
             if let previous = spans.last, let previousSource = previous.source,
-               previousSource.upperBound == sourceStart, previous.rate == rate {
+               previous.ramp == nil,
+               previousSource.upperBound == sourceStart, previous.rate == rate,
+               previous.audioMode == segment.audioMode {
                 spans[spans.count - 1] = Span(edited: previous.edited.lowerBound..<end,
-                                              source: previousSource.lowerBound..<sourceEnd, rate: rate)
+                                              source: previousSource.lowerBound..<sourceEnd, rate: rate,
+                                              ramp: nil, audioMode: segment.audioMode)
             } else {
-                spans.append(Span(edited: start..<end, source: sourceStart..<sourceEnd, rate: rate))
+                spans.append(Span(edited: start..<end, source: sourceStart..<sourceEnd, rate: rate,
+                                  ramp: nil, audioMode: segment.audioMode))
             }
         }
         return spans
     }
 
     private static func silence(_ frames: Range<Int64>) -> Run {
-        Run(editedFrames: frames, sourceFrames: nil, rate: nil, anchor: nil, fadeInFrames: 0, fadeOutFrames: 0)
+        Run(editedFrames: frames, sourceFrames: nil, rate: nil, ramp: nil, audioMode: .mute,
+            anchor: nil, fadeInFrames: 0, fadeOutFrames: 0)
     }
 
     private static var invalidTimeline: LuttyError {

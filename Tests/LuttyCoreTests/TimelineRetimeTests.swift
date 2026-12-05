@@ -278,12 +278,5 @@ struct TimelineRetimeTests {
         } catch {
             #expect(error.localizedDescription == expected)
         }
-        do {
-            let mkv = url.deletingPathExtension().appendingPathExtension("mkv")
-            _ = try await GradeEngine().editedVideoFrame(from: mkv, at: 0, with: grade)
-            Issue.record("Expected retimed frame capture to reject MKV input before loading media.")
-        } catch {
-            #expect(error.localizedDescription == "Retimed frame capture does not support MKV input.")
-        }
     }
 }

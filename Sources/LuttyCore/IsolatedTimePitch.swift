@@ -44,10 +44,10 @@ final class IsolatedTimePitch {
         format = tagged
     }
 
-    func begin(rate: RationalRate, pull: @escaping Pull) throws {
+    func begin(rate: RationalRate, mode: SegmentAudioSpeedMode = .keepPitch, pull: @escaping Pull) throws {
         // A new graph clears the time-pitch window and the source cursor at every range boundary.
         run = nil
-        run = try Run(format: format, channels: channels, rate: rate, pull: pull)
+        run = try Run(format: format, channels: channels, rate: rate, mode: mode, pull: pull)
     }
 
     /// Renders exactly the requested interleaved Float32 frames on success. A rendering failure
@@ -78,7 +78,7 @@ final class IsolatedTimePitch {
         }
     }
 
-    private static func decodeLayout(_ data: Data, channels: Int) -> AVAudioChannelLayout? {
+    static func decodeLayout(_ data: Data, channels: Int) -> AVAudioChannelLayout? {
         data.withUnsafeBytes { bytes in
             let headerSize = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
             guard bytes.count >= headerSize else { return nil }
@@ -116,7 +116,7 @@ final class IsolatedTimePitch {
         private let engine: AVAudioEngine
         private let output: AVAudioPCMBuffer
 
-        init(format: AVAudioFormat, channels: Int, rate: RationalRate, pull: @escaping Pull) throws {
+        init(format: AVAudioFormat, channels: Int, rate: RationalRate, mode: SegmentAudioSpeedMode, pull: @escaping Pull) throws {
             let engine = AVAudioEngine()
             let blockFrames = AVAudioFrameCount(IsolatedTimePitch.blockFrames)
             try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: blockFrames)
@@ -124,16 +124,31 @@ final class IsolatedTimePitch {
             let source = AVAudioSourceNode(format: format) { _, _, frames, buffers in
                 input.render(frames: Int(frames), buffers: UnsafeMutableAudioBufferListPointer(buffers))
             }
-            let pitch = AVAudioUnitTimePitch()
-            pitch.rate = Float(rate.value)
-            // Validate both time-pitch buses through the throwing API before connecting the graph.
-            try pitch.auAudioUnit.inputBusses[0].setFormat(format)
-            try pitch.auAudioUnit.outputBusses[0].setFormat(format)
+            let effect: AVAudioUnitTimeEffect
+            switch mode {
+            case .keepPitch:
+                let pitch = AVAudioUnitTimePitch()
+                pitch.rate = Float(rate.value)
+                pitch.overlap = 16.0
+                pitch.pitch = 0.0
+                effect = pitch
+            case .varispeed:
+                let varispeed = AVAudioUnitVarispeed()
+                varispeed.rate = Float(rate.value)
+                effect = varispeed
+            case .mute:
+                let pitch = AVAudioUnitTimePitch()
+                pitch.rate = Float(rate.value)
+                effect = pitch
+            }
+            // Validate both time-effect buses through the throwing API before connecting the graph.
+            try effect.auAudioUnit.inputBusses[0].setFormat(format)
+            try effect.auAudioUnit.outputBusses[0].setFormat(format)
             engine.attach(source)
-            engine.attach(pitch)
-            engine.connect(source, to: pitch, format: format)
+            engine.attach(effect)
+            engine.connect(source, to: effect, format: format)
             // The default mixer can drop the channels beyond stereo.
-            engine.connect(pitch, to: engine.outputNode, format: format)
+            engine.connect(effect, to: engine.outputNode, format: format)
             guard let output = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat,
                                                frameCapacity: blockFrames) else {
                 throw RenderError.unsupportedFormat

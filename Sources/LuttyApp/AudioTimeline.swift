@@ -32,7 +32,8 @@ struct AudioTimeline: View {
                                 detail: "Set loudness, equalizer, noise reduction and voice processing.",
                                 shortcut: .audioTab, action: workspace.openAudioTools)
             }
-            .frame(width: TimelineLaneLayout.trailing, alignment: .trailing)
+            .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible),
+                   alignment: .trailing)
         }
         .font(LuttyTheme.secondaryFont)
         .padding(.horizontal, TimelineLaneLayout.inset)

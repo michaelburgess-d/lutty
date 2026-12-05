@@ -53,7 +53,8 @@ struct WorkspaceTray: View {
                                                            keep: workspace.keepMoment, cutToMoment: workspace.cutToMoment,
                                                            markerFocusChanged: { workspace.momentMarkerFocused = $0 }),
                                             addShortcut: .addMoment, previousShortcut: .previousMoment, nextShortcut: .nextMoment,
-                                            allowsAdd: workspace.canAddMoment)
+                                            allowsAdd: workspace.canAddMoment,
+                                            trailingWidth: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible))
                                 .devLabel("MomentsLane")
                             }
                             TimelineEditor(workspace: workspace)

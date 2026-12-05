@@ -25,7 +25,7 @@ enum TutorialArea: Hashable {
 enum TutorialTarget: Hashable {
     case tab(Page)
     case example(TutorialExample)
-    case play, scrub, split
+    case play, scrub, split, speed, freeze
     case style(StockLook)
     case crop(FrameCrop)
     case applyCrop
@@ -78,7 +78,7 @@ enum TutorialTarget: Hashable {
         switch self {
         // A section reached from a grouped title, such as Workflows under Batch, has no rail icon of its own.
         case .tab(let page): page.railPage == page ? .rail : .window
-        case .play, .scrub, .split, .select, .reelAdd: .preview
+        case .play, .scrub, .split, .speed, .freeze, .select, .reelAdd: .preview
         case .pause: .window
         default: .inspector
         }
@@ -101,7 +101,7 @@ enum TutorialTarget: Hashable {
     var blocksOtherControls: Bool {
         switch self {
         // The Match picker is a popover in its own window, which the spotlight would otherwise cover.
-        case .split, .export, .select, .reelAdd, .batchExport, .reelExport, .mark, .selectMatchReference, .stabilise: false
+        case .split, .speed, .freeze, .export, .select, .reelAdd, .batchExport, .reelExport, .mark, .selectMatchReference, .stabilise: false
         default: true
         }
     }
@@ -123,6 +123,8 @@ extension TutorialTarget {
         case .play: .init(.play)
         case .scrub: .init(.scrub)
         case .split: .init(.split)
+        case .speed: .init(.speed)
+        case .freeze: .init(.freeze)
         case .style(let look): .init(.style, look.rawValue)
         case .crop(let crop): .init(.crop, crop.rawValue)
         case .applyCrop: .init(.applyCrop)
@@ -164,6 +166,8 @@ extension TutorialTarget {
         case .play: self = .play
         case .scrub: self = .scrub
         case .split: self = .split
+        case .speed: self = .speed
+        case .freeze: self = .freeze
         case .style:
             guard let stock = StockLook(rawValue: value) else { return nil }
             self = .style(stock)

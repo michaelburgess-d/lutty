@@ -77,13 +77,12 @@ public extension GradeEngine {
         -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         guard Self.isVideo(source), seconds.isFinite else { throw LuttyError.message("Select a video frame.") }
         if grade.timeline.hasRetimeEdits {
-            guard !MediaFormats.isMatroska(source) else {
-                throw LuttyError.message("Retimed frame capture does not support MKV input.")
-            }
             let timeline = try await VideoFrameTimeline.load(from: source)
             let segments = try await timeline.retimedSegments(for: grade.timeline)
-            let frame = try await timeline.retimedFrameWithOwner(at: seconds, segments: segments, input: grade.input)
-            return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner)
+            return try await timeline.retimedFrameWithOwner(
+                at: seconds, segments: segments, input: grade.input,
+                conformedFrameRate: grade.timeline.conformedFrameRate
+            )
         }
         let timeline = try await VideoFrameTimeline.load(from: source)
         let segments = try await timeline.snappedSegments(for: grade.timeline)
@@ -131,13 +130,12 @@ public extension GradeEngine {
             throw LuttyError.message("Select a video frame.")
         }
         if grade.timeline.hasRetimeEdits {
-            guard !MediaFormats.isMatroska(source) else {
-                throw LuttyError.message("Retimed frame capture does not support MKV input.")
-            }
             let timeline = try await VideoFrameTimeline.load(from: source)
             let segments = try await timeline.retimedSegments(for: grade.timeline)
-            let frame = try await timeline.retimedFrameWithOwner(at: time, segments: segments, input: grade.input)
-            return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner)
+            return try await timeline.retimedFrameWithOwner(
+                at: time, segments: segments, input: grade.input,
+                conformedFrameRate: grade.timeline.conformedFrameRate
+            )
         }
         let timeline = try await VideoFrameTimeline.load(from: source)
         let segments = try await timeline.snappedSegments(for: grade.timeline)

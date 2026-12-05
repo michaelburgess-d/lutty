@@ -505,9 +505,6 @@ final class MultiPreviewModel: ObservableObject {
         cell.timeline = timeline
         cell.loadTask = Task { [weak self, weak cell] in
             do {
-                if timeline.hasRetimeEdits, MediaFormats.isMatroska(url) {
-                    throw LuttyError.message("Retimed playback does not support MKV input.")
-                }
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
                 let asset = prepared.makeAsset(preciseTiming: timeline.hasRetimeEdits)

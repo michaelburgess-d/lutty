@@ -28,7 +28,8 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
         let (nominalRate, minimum, scale) = try await video.load(.nominalFrameRate, .minFrameDuration, .naturalTimeScale)
         let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
         let nativeStep = ExportVideoSource.resolvedFrameDuration(minFrameDuration: minimum, timeScale: scale, fps: fps)
-        frameStep = FrameRate.resolve(sourceFPS: fps, acceptedRates: nil, frameDuration: nativeStep).rate.frameDuration
+        frameStep = timeline.conformedFrameRate?.frameDuration
+            ?? FrameRate.resolve(sourceFPS: fps, acceptedRates: nil, frameDuration: nativeStep).rate.frameDuration
         let segments = try await timeline.snappedSegments(sourceDuration: sourceDuration, track: video)
         guard let end = segments.last?.endTime, end > .zero else {
             throw LuttyError.message("The retimed playback timeline is empty.")
@@ -140,8 +141,12 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
                     guard edit.target.start < cut.end else { break }
                     let available = cut.intersection(edit.target).intersection(range)
                     guard available.isValid, available.duration > .zero else { continue }
-                    try insertPicture(available, from: source, at: segment.editedTime(forSourceTime: available.start),
-                                      endingAt: segment.editedTime(forSourceTime: available.end), on: track)
+                    if segment.ramp != nil {
+                        try insertRampedPicture(available, in: segment, from: source, on: track)
+                    } else {
+                        try insertPicture(available, from: source, at: segment.editedTime(forSourceTime: available.start),
+                                          endingAt: segment.editedTime(forSourceTime: available.end), on: track)
+                    }
                     if anchorSource == nil { anchorSource = available }
                 }
             }
@@ -159,6 +164,41 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
         let anchor = CMTimeRange(start: anchorSource.start, duration: length)
         try insertPicture(anchor, from: source, at: anchorStart, endingAt: end, on: track)
         return pictureRanges
+    }
+
+    private static func insertRampedPicture(_ available: CMTimeRange, in segment: TimelineSegment,
+                                            from source: AVAssetTrack, on track: AVMutableCompositionTrack) throws {
+        let editedStart = segment.editedTime(forSourceTime: available.start)
+        let editedEnd = segment.editedTime(forSourceTime: available.end)
+        let editedSpan = (editedEnd - editedStart).seconds
+        let sliceCount = min(120, max(2, Int((editedSpan * 24.0).rounded(.up))))
+        let sourceSpan = available.duration.seconds
+        var currentSource = available.start
+        var currentEdited = editedStart
+        for step in 1...sliceCount {
+            let nextSource: CMTime
+            let nextEdited: CMTime
+            if step == sliceCount {
+                nextSource = available.end
+                nextEdited = editedEnd
+            } else {
+                let frac = Double(step) / Double(sliceCount)
+                let candidateSource = TimelineTimeMath.add(available.start, TimelineEdits.roundedTime(frac * sourceSpan))
+                let candidateEdited = segment.editedTime(forSourceTime: candidateSource)
+                guard TimelineTimeMath.isExactTime(candidateSource), TimelineTimeMath.isExactTime(candidateEdited),
+                      candidateSource > currentSource, candidateSource < available.end,
+                      candidateEdited > currentEdited, candidateEdited < editedEnd else {
+                    continue
+                }
+                nextSource = candidateSource
+                nextEdited = candidateEdited
+            }
+            let sliceSource = CMTimeRange(start: currentSource, end: nextSource)
+            guard sliceSource.duration > .zero, nextEdited > currentEdited else { continue }
+            try insertPicture(sliceSource, from: source, at: currentEdited, endingAt: nextEdited, on: track)
+            currentSource = nextSource
+            currentEdited = nextEdited
+        }
     }
 
     private static func insertPicture(_ range: CMTimeRange, from source: AVAssetTrack, at start: CMTime,

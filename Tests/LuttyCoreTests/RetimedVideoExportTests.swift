@@ -17,7 +17,7 @@ struct RetimedVideoExportTests {
         // Play frames 0–2 at half speed, ripple frame 3 out, and hold frame 4 for 5/16 s.
         let sections: [[String: Any]] = [
             ["id": UUID().uuidString, "start": 0, "disposition": "keep",
-             "rateNumerator": 1, "rateDenominator": 2],
+             "rateNumerator": 1, "rateDenominator": 2, "slowMotionMethod": "nearest"],
             ["id": UUID().uuidString, "start": 0.36, "disposition": "remove"],
             ["id": UUID().uuidString, "start": 0.512, "disposition": "keep",
              "holdID": UUID().uuidString, "holdDurationValue": 5, "holdDurationTimeScale": 16],
@@ -121,16 +121,14 @@ struct RetimedVideoExportTests {
         let duration = CMTime(value: 1, timescale: 1)
         let section = try #require(grade.timeline.segments(sourceDuration: duration).first).id
         let slow = try #require(RationalRate(numerator: 1, denominator: 4))
-        try #require(grade.timeline.setSpeed(segmentID: section, rate: slow, sourceDuration: duration) == true)
+        try #require(grade.timeline.setSpeed(segmentID: section, rate: slow, slowMotionMethod: .nearest, sourceDuration: duration) == true)
         let output = folder.appending(path: "sample.mp4")
-        await #expect(throws: LuttyError.self) {
-            try await ProductionExport.plan(source: source, grade: grade, destination: output,
-                                            preset: "custom", aspect: "keep", settings: ["targetBytes": "500000"])
-        }
-        await #expect(throws: LuttyError.self) {
-            try await ProductionExport.plan(source: source, grade: grade, destination: folder.appending(path: "sample.mkv"),
-                                            preset: "custom", aspect: "keep", settings: ["container": "mkv"])
-        }
+        let targetPlan = try await ProductionExport.plan(source: source, grade: grade, destination: output,
+                                                         preset: "custom", aspect: "keep", settings: ["targetBytes": "500000"])
+        #expect(abs((targetPlan.duration ?? 0) - 4.0) < 0.05)
+        let mkvPlan = try await ProductionExport.plan(source: source, grade: grade, destination: folder.appending(path: "sample.mkv"),
+                                                      preset: "custom", aspect: "keep", settings: ["container": "mkv"])
+        #expect(abs((mkvPlan.duration ?? 0) - 4.0) < 0.05)
         let plan = try await ProductionExport.plan(source: source, grade: grade, destination: output,
                                                    preset: "prototype", aspect: "keep")
         #expect(plan.duration == 3)

@@ -231,6 +231,8 @@ package extension ShortcutAction {
         // Timeline & Moments
         case .split: ["cut", "slice", "razor"]
         case .freezeFrame: ["hold frame", "still hold", "pause frame"]
+        case .openSegmentSpeed: ["speed", "slow motion", "ramp", "retime", "conform"]
+        case .resetSegmentSpeed: ["speed", "1x", "normal speed", "reset retime"]
         case .detectShots: ["scene cut", "auto cuts", "find shots"]
         case .deleteSection: ["trim", "remove segment", "cut section"]
         case .rippleDelete: ["close gap", "auto shift", "ripple mode"]

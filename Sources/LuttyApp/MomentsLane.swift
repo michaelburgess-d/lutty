@@ -214,6 +214,7 @@ struct MomentsLane: View {
     var previousShortcut: ShortcutAction? = nil
     var nextShortcut: ShortcutAction? = nil
     var allowsAdd = true
+    var trailingWidth: CGFloat = TimelineLaneLayout.trailing
 
     /// Range bounds while an end is being dragged. Committed once on release.
     @StateObject private var dragState = DragState()
@@ -246,7 +247,7 @@ struct MomentsLane: View {
             }
             .frame(height: MomentsLaneLayout.trackHeight)
             trailing
-                .frame(width: TimelineLaneLayout.trailing, alignment: .trailing)
+                .frame(width: trailingWidth, alignment: .trailing)
         }
         .font(LuttyTheme.secondaryFont)
         .padding(.horizontal, TimelineLaneLayout.inset)

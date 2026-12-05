@@ -453,7 +453,7 @@ struct WorkspaceHistory: Codable {
                  "style layers move", "style layers remove",
                  "mask set", "mask click", "mask track", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match": self = .audio
-            case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split",
+            case "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze", "timeline delete", "timeline reset", "shots split",
                  "media moments keep-only":
                 self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
@@ -994,6 +994,35 @@ struct WorkspaceHistory: Codable {
             if field == .mark {
                 if let before = before.marks { files.formUnion(before.keys) }
                 if let after = after.marks { files.formUnion(after.keys) }
+            }
+            if field == .timeline,
+               files.contains(where: { (before.decision($0).textOverlays ?? []) != (after.decision($0).textOverlays ?? []) }) {
+                let compoundPatches = files.sorted().compactMap { file -> CompoundPatch? in
+                    var oldDecision = before.decision(file)
+                    var newDecision = after.decision(file)
+                    oldDecision.moments = nil
+                    newDecision.moments = nil
+                    let deltas = DomainDelta.diff(from: oldDecision, to: newDecision)
+                    guard !deltas.isEmpty else { return nil }
+                    return CompoundPatch(file: file, deltas: deltas, hadDecision: before.decisions[file] != nil)
+                }
+                if !compoundPatches.isEmpty {
+                    var history = before.history ?? WorkspaceHistory()
+                    let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
+                    guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
+                    history.sequence = nextSequence
+                    let label: String = switch id {
+                    case "timeline speed": "Set Speed"
+                    case "timeline ramp": "Set Speed Ramp"
+                    case "timeline conform": "Conform Frame Rate"
+                    case "timeline freeze": "Insert Freeze Frame"
+                    default: id
+                    }
+                    history.append(Entry(sequence: history.sequence, command: id, scope: .timeline, label: label,
+                                         patches: compoundPatches))
+                    after.history = history
+                    return
+                }
             }
             let patches = files.sorted().compactMap { file -> Patch? in
                 let old = field.value(for: file, in: before)

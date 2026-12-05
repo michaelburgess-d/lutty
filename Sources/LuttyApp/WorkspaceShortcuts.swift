@@ -179,6 +179,8 @@ extension Workspace {
         case .focusSearch: page == .media || page == .looks || showsTraySelector
         case .deleteSection: canDeleteTimelineSegment
         case .freezeFrame: canInsertFreezeFrame
+        case .openSegmentSpeed: speedTarget != nil || selectedFreezeFrame != nil
+        case .resetSegmentSpeed: speedTarget != nil
         case .detectShots: canDetectShots
         case .addMoment: canAddMoment
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask:
@@ -294,6 +296,8 @@ extension Workspace {
         case .compareNormalized: compareMode = "normalized"
         case .split: splitTimeline()
         case .freezeFrame: insertFreezeFrame()
+        case .openSegmentSpeed: showingSegmentSpeedPopover = true
+        case .resetSegmentSpeed: resetSelectedSegmentSpeed()
         case .detectShots: detectShots()
         case .addMoment: addMoment(at: playhead)
         case .findMoments: findMomentsForCurrent()
@@ -450,6 +454,8 @@ extension Workspace {
                 : (page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab")
         case .deleteSection: "Needs a section that can be deleted"
         case .freezeFrame: freezeUnavailableReason
+        case .openSegmentSpeed: speedUnavailableReason ?? "Select a section or move the playhead onto one"
+        case .resetSegmentSpeed: speedUnavailableReason ?? "Select a playing section to reset its speed"
         case .detectShots: shotDetectionUnavailableReason
         case .addMoment: "Needs the playhead over visible clip footage"
         case .findMoments: moments.running ? "Wait for the current analysis to finish" : "Needs a video"

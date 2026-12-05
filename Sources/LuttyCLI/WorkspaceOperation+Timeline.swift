@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreMedia
 import Foundation
 import LuttyCore
@@ -51,12 +52,10 @@ extension WorkspaceOperation {
 
     mutating func editTimeline() async throws -> (Any, WorkspaceState?) {
         let video = try state.video()
-        if ["timeline speed", "timeline freeze"].contains(id), MediaFormats.isMatroska(video) {
-            throw CLIError.usage("Timeline speed and freeze edits do not support MKV input.")
-        }
         let frames = try await VideoFrameTimeline.load(from: video)
         let sourceTime = await frames.durationTime
         let sourceDuration = sourceTime.seconds
+        let sourceFPS = await frames.fps
         var decision = state.decision(video.path)
         var timeline = decision.timeline ?? TimelineEdits()
         let previous = timeline
@@ -78,9 +77,81 @@ extension WorkspaceOperation {
         case "timeline speed":
             let section = UUID(uuidString: args[0])
                 ?? Int(args[0]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
+            let audioMode = try Self.parsePitchMode(command["pitch"])
+            let slowMotion = try Self.parseSlowMotionMethod(command["method"])
             guard let section, let rate = Self.timelineRate(args[1]),
-                  timeline.setSpeed(segmentID: section, rate: rate, sourceDuration: sourceTime) else {
+                  timeline.setSpeed(
+                    segmentID: section,
+                    rate: rate,
+                    audioMode: audioMode,
+                    slowMotionMethod: slowMotion,
+                    sourceDuration: sourceTime
+                  ) else {
                 throw CLIError.usage("Choose a clip ID or index and a decimal or fraction rate from 0.1× to 16×.")
+            }
+        case "timeline ramp":
+            let section = UUID(uuidString: args[0])
+                ?? Int(args[0]).flatMap { before.indices.contains($0) ? before[$0].id : nil }
+            guard let section else {
+                throw CLIError.usage("Choose a clip ID or index from timeline list.")
+            }
+            let audioMode = try Self.parsePitchMode(command["pitch"])
+            let slowMotion = try Self.parseSlowMotionMethod(command["method"])
+            let hasPoints = command["points"] != nil
+            let hasPreset = command["preset"] != nil
+            guard hasPoints != hasPreset else {
+                throw CLIError.usage("Specify either --points JSON or --preset ease-in|ease-out|dip|off.")
+            }
+            let ramp: SpeedRamp?
+            if let rawPreset = command["preset"] {
+                switch rawPreset.lowercased() {
+                case "ease-in": ramp = .easeIn()
+                case "ease-out": ramp = .easeOut()
+                case "dip": ramp = .pulseSlowMo()
+                case "off": ramp = nil
+                default: throw CLIError.usage("Choose --preset ease-in, ease-out, dip, or off.")
+                }
+            } else if let rawPoints = command["points"] {
+                let points = try Self.parseRampPoints(rawPoints)
+                guard let parsed = SpeedRamp(points: points) else {
+                    throw CLIError.usage("Provide 2 to 6 ramp points starting at 0, ending at 1, with rates from 0.1 to 16.")
+                }
+                ramp = parsed
+            } else {
+                ramp = nil
+            }
+            guard timeline.setSpeedRamp(
+                segmentID: section,
+                ramp: ramp,
+                audioMode: audioMode,
+                slowMotionMethod: slowMotion,
+                sourceDuration: sourceTime
+            ) else {
+                throw CLIError.usage("Could not apply speed ramp to this clip section.")
+            }
+        case "timeline conform":
+            guard let rawFPS = command["fps"] else {
+                throw CLIError.usage("Specify --fps off|23.976|24|25|29.97|30.")
+            }
+            guard let option = HighFPSConform.BatchOption(rawValue: rawFPS.lowercased()) else {
+                throw CLIError.usage("Choose --fps off, 23.976, 24, 25, 29.97, or 30.")
+            }
+            let frameDuration = await frames.sourceFrameDuration
+            if let target = option.frameRate,
+               HighFPSConform.rate(from: sourceFPS, sourceFrameDuration: frameDuration, to: target) == nil {
+                let supported = HighFPSConform.targets(forSourceFPS: sourceFPS, sourceFrameDuration: frameDuration)
+                    .map(\.title)
+                    .joined(separator: ", ")
+                let hint = supported.isEmpty ? "" : " Supported targets for this clip: \(supported)."
+                throw CLIError.usage("Cannot conform \(sourceFPS) fps clip to \(rawFPS) fps: the 1:1 speed ratio is outside the supported 0.1×–16× range.\(hint)")
+            }
+            guard timeline.conform(
+                sourceFPS: sourceFPS,
+                sourceFrameDuration: frameDuration,
+                to: option.frameRate,
+                sourceDuration: sourceTime
+            ) else {
+                throw CLIError.usage("Could not conform \(sourceFPS) fps clip to \(rawFPS) fps.")
             }
         case "timeline freeze":
             let time = try command.number(args[0], in: 0...previousDuration, label: "time")
@@ -119,13 +190,32 @@ extension WorkspaceOperation {
         let duration = resolved.last?.end ?? 0
         let segments: [[String: Any]] = resolved.map { segment in
             let kind = segment.isGap ? "gap" : segment.isFreeze ? "freeze" : "clip"
-            let rate = segment.isGap || segment.isFreeze ? 0 : segment.rationalRate?.value ?? 1
-            return ["id": segment.id.uuidString, "kind": kind, "rate": rate,
-                    "start": segment.start, "end": segment.end,
-                    "sourceStart": segment.sourceStart, "sourceEnd": segment.sourceEnd, "isGap": segment.isGap]
+            let rate = segment.isGap || segment.isFreeze ? 0 : (segment.ramp?.averageRate ?? segment.rationalRate?.value ?? 1)
+            let rampPayload: Any = segment.ramp.map { ramp in
+                ramp.points.map { ["sourceFraction": $0.sourceFraction, "rate": $0.rate] }
+            } ?? NSNull()
+            return [
+                "id": segment.id.uuidString,
+                "kind": kind,
+                "rate": rate,
+                "start": segment.start,
+                "end": segment.end,
+                "sourceStart": segment.sourceStart,
+                "sourceEnd": segment.sourceEnd,
+                "isGap": segment.isGap,
+                "audioMode": segment.audioMode.rawValue,
+                "slowMotionMethod": segment.slowMotionMethod.rawValue,
+                "isConformed": segment.isConformed,
+                "ramp": rampPayload,
+            ]
         }
-        var result: [String: Any] = ["duration": duration, "sourceDuration": sourceDuration,
-                                     "sourceFps": await frames.fps, "segments": segments]
+        var result: [String: Any] = [
+            "duration": duration,
+            "sourceDuration": sourceDuration,
+            "sourceFps": sourceFPS,
+            "conformedFps": timeline.conformedFrameRate?.value ?? NSNull(),
+            "segments": segments,
+        ]
         if let newSection { result["splitID"] = newSection.uuidString }
         if let freeze { result["freezeID"] = freeze.uuidString }
         guard id != "timeline list", timeline != previous else { return (result, nil) }
@@ -134,12 +224,48 @@ extension WorkspaceOperation {
             TimelineEdits.syncShotGrades(&shotGrades, from: previous, to: timeline)
             decision.shotGrades = shotGrades.isEmpty ? nil : shotGrades
         }
+        if command["retime-overlays"] != nil,
+           let overlays = decision.textOverlays,
+           overlays.contains(where: { $0.start != nil || $0.end != nil }) {
+            let map = TimelineRetimingMap(from: previous, to: timeline, sourceDuration: sourceTime)
+            let remapped = map.remap(overlays)
+            decision.textOverlays = remapped
+            result["retimedOverlays"] = remapped.count
+        }
         state.decisions[video.path] = decision
         state.transport.time = min(state.transport.time, duration)
         return (result, state)
     }
 
-    private static func timelineRate(_ text: String) -> RationalRate? {
+    private static func parsePitchMode(_ raw: String?) throws -> SegmentAudioSpeedMode? {
+        guard let raw else { return nil }
+        switch raw.lowercased() {
+        case "keep", "keeppitch", "keep-pitch": return .keepPitch
+        case "varispeed": return .varispeed
+        case "mute": return .mute
+        default: throw CLIError.usage("Choose --pitch keep, varispeed, or mute.")
+        }
+    }
+
+    private static func parseSlowMotionMethod(_ raw: String?) throws -> SlowMotionMethod? {
+        guard let raw else { return nil }
+        switch raw.lowercased() {
+        case "auto", "automatic": return .automatic
+        case "nearest": return .nearest
+        case "blend": return .blend
+        case "optical-flow", "opticalflow": return .opticalFlow
+        default: throw CLIError.usage("Choose --method auto, nearest, blend, or optical-flow.")
+        }
+    }
+
+    private static func parseRampPoints(_ raw: String) throws -> [SpeedRampPoint] {
+        guard let decoded = try? JSONDecoder().decode([SpeedRampPoint].self, from: Data(raw.utf8)) else {
+            throw CLIError.usage("--points takes a JSON array of {\"sourceFraction\": ..., \"rate\": ...} objects.")
+        }
+        return decoded
+    }
+
+    static func timelineRate(_ text: String) -> RationalRate? {
         let fraction = text.split(separator: "/", omittingEmptySubsequences: false)
         if fraction.count == 2, let numerator = Int32(fraction[0]), let denominator = Int32(fraction[1]) {
             return RationalRate(numerator: numerator, denominator: denominator)

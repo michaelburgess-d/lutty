@@ -264,6 +264,8 @@ Tonal-range RGB (`TonalRGBAdjustments`) stores 12 values (`All`, `Shadows`, `Mid
 
 Automatic Moments (`MomentDetector`, `MomentAnalyzer`) extract SoundAnalysis audio windows plus 50 ms RMS loudness novelty (`moments.signals.audio`) and Vision camera-registration, shift-compensated 64×36 grayscale subject motion, face presence, and saliency (`moments.signals.visual`) into `AnalysisCache` / `AnalysisArtifactStore`, emit deterministic SHA-256 suggestion IDs, project all source-time moments through `TimelineTimeMap.visibleEditedRanges(forSourceRange:includeFreezes: false)`, and support undoable `Keep Only Moments` cuts and `AutomationWorkflow` v13 `momentsAction` (`findMoments`, `keepOnlyMoments`) replay.
 
+Timeline retiming (`SpeedRamp`, `HighFPSConform`, `SlowMotionSynthesizer`, `RampAudioRenderer`, `TimelineRetimingMap`) fits a 2–6 point Fritsch-Carlson monotone cubic Hermite spline in slowness `s(u) = 1/r(u)` with closed-form cubic integration and Newton-Raphson inversion inside `TimelineTimeMap`, maps ≥ 95 fps clips 1:1 via `HighFPSConform` (tracking per-section `isConformed`), synthesizes slow-motion frames identically in preview and export via `SlowMotionSynthesizer` (`extendedLinearSRGB` Frame Blend and macOS 15.4+ `VTFrameProcessor` `64RGBAHalf` optical flow on already-presented working-space frames), renders continuous speed-ramp pitch-preserved or varispeed PCM cached under `AnalysisCache` (`audio.retime`) with clipped sub-range support, remaps timed overlays atomically across retimes with `TimelineRetimingMap`, supports retimed Target-Size (with FPS step-down) and MKV input/output delivery, and persists across `AutomationWorkflow` v15.
+
 ### Preview architecture
 
 ```mermaid

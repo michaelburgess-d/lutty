@@ -291,7 +291,11 @@ public struct ShortcutContext: Equatable, Sendable {
         case .enhance:
             return enhanceUnavailableReason
         case .freezeFrame:
-            return isNativeVideo ? nil : "Needs a native video clip"
+            return isVideo ? nil : "Select a video in an editing tab"
+        case .openSegmentSpeed:
+            return "Available in the app"
+        case .resetSegmentSpeed:
+            return selectedTimelineSegment ? nil : "Needs a selected section on the timeline"
         case .detectShots:
             return shotDetectionUnavailableReason
         case .markPick, .markReject, .clearMark:
@@ -354,7 +358,7 @@ public struct ShortcutContext: Equatable, Sendable {
             hasSelection && canEditActiveShotMatch && !shotMatchRunning
         case .toggleMatchReference:
             isComparingMatchReference || (viewerReferenceCompareAllowed && !shotMatchRunning && hasShotMatch)
-        case .focusSearch, .deleteSection, .freezeFrame, .detectShots, .addMoment,
+        case .focusSearch, .deleteSection, .freezeFrame, .openSegmentSpeed, .resetSegmentSpeed, .detectShots, .addMoment,
              .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown,
              .toggleMaskOverlay, .invertMask,
              .undo, .redo, .revealOutput, .reviewGeneration,

@@ -107,7 +107,7 @@ struct TimelineRetimeAuthoringTests {
         }
     }
 
-    @Test func workflowsRejectRetimeOnMatroskaAndCanClearIt() async throws {
+    @Test func workflowsApplyAndClearRetimeOnMatroska() async throws {
         let before = Grade()
         var after = before
         let owner = try #require(before.timeline.segments(sourceDuration: duration).first).id
@@ -117,11 +117,10 @@ struct TimelineRetimeAuthoringTests {
         let reset = AutomationWorkflow(name: "Restore speed", steps: [try capture(after, before)])
         let target = URL(fileURLWithPath: "/example.mkv")
         let prepared = try add.prepared(availableStyles: [:])
-        await #expect(throws: LuttyError.self) {
-            try await prepared.apply(to: before, source: target, sourceDuration: duration.seconds)
-        }
+        let slowed = try await prepared.apply(to: before, source: target, sourceDuration: duration.seconds)
+        #expect(slowed.timeline.hasRetimeEdits)
         let cleared = try await reset.prepared(availableStyles: [:])
-            .apply(to: after, source: target, sourceDuration: duration.seconds)
+            .apply(to: slowed, source: target, sourceDuration: duration.seconds)
         #expect(!cleared.timeline.hasRetimeEdits)
     }
 

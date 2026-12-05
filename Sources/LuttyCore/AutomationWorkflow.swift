@@ -21,7 +21,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 12 adds adjustment brush layers, tonal-range RGB controls, and Composite steps.
     /// Version 13 adds automatic Moments actions (`findMoments` and `keepOnlyMoments`).
     /// Version 14 adds video stabilisation settings.
-    public static let currentVersion = 14
+    /// Version 15 adds speed ramps, audio pitch modes, slow-motion methods, and high-FPS conform.
+    public static let currentVersion = 15
 
     public enum MomentsAction: Codable, Equatable, Sendable {
         case findMoments(force: Bool = false)
@@ -73,6 +74,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: \.usesSpeedRampOrConform) { return 15 }
         if steps.contains(where: \.changesStabilisation) { return 14 }
         if steps.contains(where: { $0.momentsAction != nil }) { return 13 }
         if !composite.isEmpty || steps.contains(where: { $0.usesAdjustmentLayers || $0.usesTonalRGB }) { return 12 }
@@ -106,6 +108,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledCompositeSteps: Bool
     private let mislabelledMomentsActionSteps: Bool
     private let mislabelledStabilisation: Bool
+    private let mislabelledSpeedRampConformSteps: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -136,6 +139,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledCompositeSteps = false
         self.mislabelledMomentsActionSteps = false
         self.mislabelledStabilisation = false
+        self.mislabelledSpeedRampConformSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -173,6 +177,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledCompositeSteps = false
             mislabelledMomentsActionSteps = false
             mislabelledStabilisation = false
+            mislabelledSpeedRampConformSteps = false
             return
         }
         if declaredVersion >= 6 {
@@ -211,6 +216,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledCompositeSteps = declaredVersion < 12 && !composite.isEmpty
         mislabelledMomentsActionSteps = declaredVersion < 13 && steps.contains(where: { $0.momentsAction != nil })
         mislabelledStabilisation = declaredVersion < 14 && steps.contains(where: \.changesStabilisation)
+        mislabelledSpeedRampConformSteps = declaredVersion < 15 && steps.contains(where: \.usesSpeedRampOrConform)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -312,6 +318,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledStabilisation else {
             throw LuttyError.message("Video stabilisation steps need a version 14 workflow.")
+        }
+        guard !mislabelledSpeedRampConformSteps else {
+            throw LuttyError.message("Speed ramps, pitch modes, slow-motion methods, and high-FPS conform need a version 15 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -595,9 +604,6 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                     throw LuttyError.message("Step \(index + 1) (\(step.title)): \(error.localizedDescription)")
                 }
             }
-            if result.grade.timeline.hasRetimeEdits, MediaFormats.isMatroska(source) {
-                throw LuttyError.message("This workflow leaves speed or freeze edits on an MKV clip. Retimed playback and export require native video.")
-            }
             if result.grade.retouch != original.retouch, !result.grade.retouch.isEmpty {
                 try Task.checkCancellation()
                 let input = result.grade.input.supported(for: source)
@@ -773,6 +779,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var changesAutoBias: Bool { autoBias != nil }
     fileprivate var changesRetouch: Bool { retouch != nil }
     fileprivate var usesExactTimelineTimes: Bool { timeline?.usesExactTimes == true }
+    fileprivate var usesSpeedRampOrConform: Bool { timeline?.usesSpeedRampOrConform == true }
     fileprivate var changesShotGrades: Bool { shotGrades != nil }
     fileprivate var usesSmartMasks: Bool {
         guard let styles else { return false }

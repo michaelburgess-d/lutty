@@ -7,6 +7,7 @@ public actor VideoFrameTimeline {
     public let duration: Double
     public let fps: Double
     package let durationTime: CMTime
+    package let sourceFrameDuration: CMTime
     package let hasHDRTransfer: Bool
     private let outputFrameDuration: CMTime
     private let asset: AVURLAsset
@@ -15,10 +16,14 @@ public actor VideoFrameTimeline {
     private let videoScale: CMTimeScale
     private let nominalFrameRate: Float
     private let edits: [CMTimeMapping]
+    private let sourceGaps: [CMTimeRange]
     /// Clean aperture, orientation and natural size, placed as export and the viewer place them.
     private let geometry: VideoFrameGeometry
     private let pixelSettings: [String: NSNumber]
     private let readerQueue = DispatchSerialQueue(label: "lutty.reader.video.timeline", qos: .userInitiated)
+    private let opticalFlowSession = OpticalFlowSession()
+    private var lastOpticalFlowSegmentID: UUID?
+    private var lastOpticalFlowTick: CMTime?
 
     // Keep cursor selection and the corresponding decode in one serialized operation.
     public nonisolated var unownedExecutor: UnownedSerialExecutor { readerQueue.asUnownedSerialExecutor() }
@@ -46,6 +51,7 @@ public actor VideoFrameTimeline {
         self.videoScale = scale
         self.nominalFrameRate = nominalRate
         self.edits = segments.filter { !$0.isEmpty }.map(\.timeMapping)
+        self.sourceGaps = segments.filter(\.isEmpty).map(\.timeMapping.target).filter { !$0.isEmpty }
         self.geometry = geometry
         self.pixelSettings = pixelSettings
         self.hasHDRTransfer = hasHDRTransfer
@@ -54,6 +60,7 @@ public actor VideoFrameTimeline {
         let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
         self.fps = fps
         let nativeStep = ExportVideoSource.resolvedFrameDuration(minFrameDuration: minimum, timeScale: scale, fps: fps)
+        self.sourceFrameDuration = nativeStep
         self.outputFrameDuration = FrameRate.resolve(sourceFPS: fps, acceptedRates: nil, frameDuration: nativeStep).rate.frameDuration
     }
 
@@ -124,40 +131,47 @@ public actor VideoFrameTimeline {
         return segments
     }
 
-    package func retimedTime(from seconds: Double, by frames: Int, end: CMTime) -> CMTime? {
+    package func retimedTime(from seconds: Double, by frames: Int, end: CMTime,
+                             frameDuration: CMTime? = nil) -> CMTime? {
         guard seconds.isFinite else { return nil }
         let cursor = min(max(seconds, 0), end.seconds)
         let time = TimelineEdits.roundedTime(cursor, scale: 1_000_000_000) + CMTime(value: 1, timescale: 1_000_000_000)
-        return retimedTime(from: time, by: frames, end: end)
+        return retimedTime(from: time, by: frames, end: end, frameDuration: frameDuration)
     }
 
-    func retimedTime(from time: CMTime, by frames: Int, end: CMTime) -> CMTime? {
-        return TimelineTimeMath.steppedOutputTime(from: time, by: frames, end: end, step: outputFrameDuration)
+    func retimedTime(from time: CMTime, by frames: Int, end: CMTime,
+                     frameDuration: CMTime? = nil) -> CMTime? {
+        return TimelineTimeMath.steppedOutputTime(from: time, by: frames, end: end,
+                                                  step: frameDuration ?? outputFrameDuration)
     }
 
     package func retimedFrame(at seconds: Double, segments: [TimelineSegment], input: InputProfile,
-                              longEdge: Int = .max) throws -> (image: CIImage, time: Double, isGap: Bool) {
-        let frame = try retimedFrameWithOwner(at: seconds, segments: segments, input: input, longEdge: longEdge)
+                              longEdge: Int = .max, conformedFrameRate: FrameRate? = nil)
+        throws -> (image: CIImage, time: Double, isGap: Bool) {
+        let frame = try retimedFrameWithOwner(at: seconds, segments: segments, input: input,
+                                              longEdge: longEdge, conformedFrameRate: conformedFrameRate)
         return (frame.image, frame.time, frame.isGap)
     }
 
     package func retimedFrameWithOwner(at seconds: Double, segments: [TimelineSegment], input: InputProfile,
-                                       longEdge: Int = .max) throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
+                                       longEdge: Int = .max, conformedFrameRate: FrameRate? = nil)
+        throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         guard let end = segments.last?.endTime,
-              let tick = retimedTime(from: seconds, by: 0, end: end) else {
+              let tick = retimedTime(from: seconds, by: 0, end: end, frameDuration: conformedFrameRate?.frameDuration) else {
             throw LuttyError.message("The video has no retimed frame at this time.")
         }
         return try retimedFrameWithOwner(atTick: tick, segments: segments, input: input, longEdge: longEdge)
     }
 
     package func retimedFrameWithOwner(at time: CMTime, segments: [TimelineSegment], input: InputProfile,
-                                       longEdge: Int = .max) throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
+                                       longEdge: Int = .max, conformedFrameRate: FrameRate? = nil)
+        throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         guard TimelineTimeMath.isTimelineTime(time),
               let end = segments.last?.endTime else {
             throw LuttyError.message("The video has no retimed frame at this time.")
         }
         let clamped = min(max(.zero, time), end)
-        guard let tick = retimedTime(from: clamped, by: 0, end: end) else {
+        guard let tick = retimedTime(from: clamped, by: 0, end: end, frameDuration: conformedFrameRate?.frameDuration) else {
             throw LuttyError.message("The video has no retimed frame at this time.")
         }
         return try retimedFrameWithOwner(atTick: tick, segments: segments, input: input, longEdge: longEdge)
@@ -169,10 +183,50 @@ public actor VideoFrameTimeline {
             throw LuttyError.message("The video has no retimed frame at this time.")
         }
         let black = CIImage(color: .black).cropped(to: geometry.bounds)
-        guard !segment.isGap, let sample = try displayedSample(at: segment.sourceTime(at: tick)),
+        let requested = segment.sourceTime(at: tick)
+        guard !segment.isGap, let sample = try displayedSample(at: requested),
               sample >= segment.sourceStartTime else { return (black, tick.seconds, nil, true, nil) }
+
+        let instantaneousRate = segment.instantaneousRate(at: tick)
+        let effectiveMethod = SlowMotionSynthesizer.effectiveMethod(for: segment, instantaneousRate: instantaneousRate)
+        if effectiveMethod != .nearest, sample < requested,
+           let nextTime = try? steppedTimestamp(from: sample, by: 1),
+           nextTime > sample, nextTime < segment.sourceEndTime,
+           !sourceGapOverlaps(from: sample, to: nextTime) {
+            let span = (nextTime - sample).seconds
+            if span > 0 {
+                let phase = (requested - sample).seconds / span
+                if phase > 1e-4 && phase < 1.0 - 1e-4 {
+                    let prevDecoded = try decodeRawBuffer(at: sample)
+                    let nextDecoded = try decodeRawBuffer(at: nextTime)
+                    let prevCI = geometry.present(prevDecoded.pixels, using: Self.engine, input: input)
+                    let nextCI = geometry.present(nextDecoded.pixels, using: Self.engine, input: input)
+                    let isDiscontinuity = lastOpticalFlowSegmentID != segment.id
+                        || lastOpticalFlowTick.map { tick <= $0 } ?? true
+                    let image: CIImage
+                    if (effectiveMethod == .opticalFlow || effectiveMethod == .automatic),
+                       let synthesized = opticalFlowSession.interpolate(
+                           previous: prevCI, previousTime: prevDecoded.time,
+                           next: nextCI, nextTime: nextDecoded.time,
+                           phase: phase, isDiscontinuity: isDiscontinuity,
+                           context: Self.engine.context
+                       ) {
+                        lastOpticalFlowSegmentID = segment.id
+                        lastOpticalFlowTick = tick
+                        image = synthesized
+                    } else {
+                        image = SlowMotionSynthesizer.blendLinear(previous: prevCI, next: nextCI, phase: phase)
+                    }
+                    return (PreviewMedia.scaled(image, longEdge: longEdge), tick.seconds, requested, false, segment.sectionID)
+                }
+            }
+        }
         let frame = try decodeFrameWithTimestamp(at: sample, input: input, longEdge: longEdge)
         return (frame.image, tick.seconds, frame.time, false, segment.sectionID)
+    }
+
+    private func sourceGapOverlaps(from start: CMTime, to end: CMTime) -> Bool {
+        sourceGaps.contains { $0.start < end && $0.end > start }
     }
 
     func displayedSample(at source: CMTime) throws -> CMTime? {
@@ -251,8 +305,7 @@ public actor VideoFrameTimeline {
         return range.containsTime(cursor.presentationTimeStamp) ? cursor : nil
     }
 
-    private func decodeFrameWithTimestamp(at time: CMTime, input: InputProfile, longEdge: Int) throws
-        -> (image: CIImage, time: CMTime) {
+    private func decodeRawBuffer(at time: CMTime) throws -> (pixels: CVPixelBuffer, time: CMTime) {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: pixelSettings)
         output.alwaysCopiesSampleData = false
@@ -269,8 +322,14 @@ public actor VideoFrameTimeline {
             throw reader.error ?? LuttyError.message("Could not decode the requested frame.")
         }
         try Task.checkCancellation()
-        let image = geometry.present(pixels, using: Self.engine, input: input)
-        return (PreviewMedia.scaled(image, longEdge: longEdge), sample.presentationTimeStamp)
+        return (pixels, sample.presentationTimeStamp)
+    }
+
+    private func decodeFrameWithTimestamp(at time: CMTime, input: InputProfile, longEdge: Int) throws
+        -> (image: CIImage, time: CMTime) {
+        let decoded = try decodeRawBuffer(at: time)
+        let image = geometry.present(decoded.pixels, using: Self.engine, input: input)
+        return (PreviewMedia.scaled(image, longEdge: longEdge), decoded.time)
     }
 
     private static let engine = GradeEngine()

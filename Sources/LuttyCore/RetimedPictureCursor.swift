@@ -17,8 +17,29 @@ final class RetimedPictureCursor {
         /// The selected original picture. Nil means black.
         let sample: Sample?
         let sectionID: UUID
+        /// Following source sample for slow-motion interpolation (`blend` / `opticalFlow`), if bracketing `sourceTime`.
+        let nextSample: Sample?
+        /// Normalized interpolation phase `(sourceTime - sample.time) / (nextSample.time - sample.time)` in `(0, 1)`.
+        let blendPhase: Double
+        /// Resolved slow-motion method (`.nearest` for freezes, gaps, conformed clips, or `rate >= 1`).
+        let slowMotionMethod: SlowMotionMethod
+        /// True on first frame of a segment or after a cut/freeze/gap/source-gap discontinuity.
+        let isDiscontinuity: Bool
         /// Owning source section for the displayed picture, or nil when no picture is shown.
         var pictureOwner: UUID? { sample == nil ? nil : sectionID }
+
+        init(editedTime: CMTime, sourceTime: CMTime?, sample: Sample?, sectionID: UUID,
+             nextSample: Sample? = nil, blendPhase: Double = 0,
+             slowMotionMethod: SlowMotionMethod = .nearest, isDiscontinuity: Bool = false) {
+            self.editedTime = editedTime
+            self.sourceTime = sourceTime
+            self.sample = sample
+            self.sectionID = sectionID
+            self.nextSample = nextSample
+            self.blendPhase = blendPhase
+            self.slowMotionMethod = slowMotionMethod
+            self.isDiscontinuity = isDiscontinuity
+        }
     }
 
     private let segments: [TimelineSegment]
@@ -33,6 +54,8 @@ final class RetimedPictureCursor {
     private var precedingGapEnd = CMTime.zero
     private var nextEditedTime = CMTime.zero
     private var lastRequestedTime: CMTime?
+    private var lastSegmentID: UUID?
+    private var hadGap = false
     private var previous: Sample?
     private var following: Sample?
     private var sourceEnded = false
@@ -93,9 +116,13 @@ final class RetimedPictureCursor {
             segmentIndex += 1
         }
         let segment = segments[segmentIndex]
+        let isSegmentChange = lastSegmentID != segment.id || hadGap
         let frame: Frame
         if segment.kind == .gap {
-            frame = Frame(editedTime: editedTime, sourceTime: nil, sample: nil, sectionID: segment.sectionID)
+            hadGap = true
+            lastSegmentID = segment.id
+            frame = Frame(editedTime: editedTime, sourceTime: nil, sample: nil, sectionID: segment.sectionID,
+                          isDiscontinuity: true)
         } else {
             let requested = segment.sourceTime(at: editedTime)
             guard Self.isExactTime(requested), requested >= segment.sourceStartTime,
@@ -107,13 +134,47 @@ final class RetimedPictureCursor {
                 precedingGapEnd = max(precedingGapEnd, sourceGaps[sourceGapIndex].end)
                 sourceGapIndex += 1
             }
-            let sample = if sourceGapIndex < sourceGaps.count, sourceGaps[sourceGapIndex].containsTime(requested) {
+            let inSourceGap = sourceGapIndex < sourceGaps.count && sourceGaps[sourceGapIndex].containsTime(requested)
+            let sample = if inSourceGap {
                 Optional<Sample>.none
             } else {
                 try selectSample(at: requested, sectionStart: max(segment.sourceStartTime, precedingGapEnd))
             }
+            let instantaneousRate = segment.instantaneousRate(at: editedTime)
+            let effectiveMethod = SlowMotionSynthesizer.effectiveMethod(for: segment, instantaneousRate: instantaneousRate)
+            var nextSample: Sample? = nil
+            var blendPhase = 0.0
+            if !inSourceGap, effectiveMethod != .nearest, let sample, sample.time < requested {
+                if following == nil && !sourceEnded {
+                    try peekFollowing()
+                }
+                if let candidate = following,
+                   candidate.time > sample.time,
+                   candidate.time < segment.sourceEndTime,
+                   !sourceGapOverlaps(from: sample.time, to: candidate.time) {
+                    let span = (candidate.time - sample.time).seconds
+                    if span > 0 {
+                        let phase = (requested - sample.time).seconds / span
+                        if phase > 1e-4 && phase < 1.0 - 1e-4 {
+                            nextSample = candidate
+                            blendPhase = phase
+                        }
+                    }
+                }
+            }
             lastRequestedTime = requested
-            frame = Frame(editedTime: editedTime, sourceTime: requested, sample: sample, sectionID: segment.sectionID)
+            lastSegmentID = segment.id
+            hadGap = inSourceGap || sample == nil
+            frame = Frame(
+                editedTime: editedTime,
+                sourceTime: requested,
+                sample: sample,
+                sectionID: segment.sectionID,
+                nextSample: nextSample,
+                blendPhase: blendPhase,
+                slowMotionMethod: nextSample == nil ? .nearest : effectiveMethod,
+                isDiscontinuity: isSegmentChange || inSourceGap
+            )
         }
 
         // Exact addition keeps every tick on the grid anchored at zero, including after joins.
@@ -125,18 +186,7 @@ final class RetimedPictureCursor {
         // An exact hit needs no lookahead. Repeated requests in a freeze reuse this buffer.
         while previous?.time != requested {
             if following == nil && !sourceEnded {
-                try checkCancellation()
-                let sample = try readSample()
-                try checkCancellation()
-                if let sample {
-                    guard TimelineTimeMath.isTimelineTime(sample.time),
-                          previous.map({ sample.time > $0.time }) ?? true else {
-                        throw LuttyError.message("Retimed picture decoder must provide increasing original presentation timestamps.")
-                    }
-                    following = sample
-                } else {
-                    sourceEnded = true
-                }
+                try peekFollowing()
             }
             guard let following, following.time <= requested else { break }
             previous = following
@@ -145,6 +195,30 @@ final class RetimedPictureCursor {
         // A decoded picture before the cut, or a future picture after a track lead, cannot fill this tick.
         guard let previous, previous.time >= sectionStart else { return nil }
         return previous
+    }
+
+    private func peekFollowing() throws {
+        try checkCancellation()
+        let sample = try readSample()
+        try checkCancellation()
+        if let sample {
+            guard TimelineTimeMath.isTimelineTime(sample.time),
+                  previous.map({ sample.time > $0.time }) ?? true else {
+                throw LuttyError.message("Retimed picture decoder must provide increasing original presentation timestamps.")
+            }
+            following = sample
+        } else {
+            sourceEnded = true
+        }
+    }
+
+    private func sourceGapOverlaps(from start: CMTime, to end: CMTime) -> Bool {
+        var idx = sourceGapIndex
+        while idx < sourceGaps.count, sourceGaps[idx].start < end {
+            if sourceGaps[idx].end > start { return true }
+            idx += 1
+        }
+        return false
     }
 
     private static func isExactTime(_ time: CMTime) -> Bool {

@@ -62,6 +62,38 @@ enum WorkspaceInteraction {
         let ripple: Bool?
     }
 
+    enum SegmentRef: Sendable {
+        case index(Int)
+        case id(UUID)
+    }
+
+    struct TimelineSpeedEdit: Sendable {
+        let segment: SegmentRef?
+        let rate: RationalRate
+        let audioMode: SegmentAudioSpeedMode?
+        let slowMotionMethod: SlowMotionMethod?
+        let retimeOverlays: Bool
+    }
+
+    struct TimelineFreezeEdit: Sendable {
+        let time: Double?
+        let duration: Double?
+        let retimeOverlays: Bool
+    }
+
+    struct TimelineRampEdit: Sendable {
+        let segment: SegmentRef?
+        let ramp: SpeedRamp?
+        let audioMode: SegmentAudioSpeedMode?
+        let slowMotionMethod: SlowMotionMethod?
+        let retimeOverlays: Bool
+    }
+
+    struct TimelineConformEdit: Sendable {
+        let target: FrameRate?
+        let retimeOverlays: Bool
+    }
+
     /// A Multi page to show: a one-based page number, or the next or previous page.
     typealias MultiPageRequest = MultiPageStep
 
@@ -103,6 +135,10 @@ enum WorkspaceInteraction {
     case deleteOverlay(Int)
     case timelineCut(Double)
     case timelineDelete(TimelineDelete)
+    case timelineSpeed(TimelineSpeedEdit)
+    case timelineFreeze(TimelineFreezeEdit)
+    case timelineRamp(TimelineRampEdit)
+    case timelineConform(TimelineConformEdit)
     case detectShots
     case acceptShotSplits
     case fullscreen(String)
@@ -131,7 +167,9 @@ enum WorkspaceInteraction {
 
     var needsVideo: Bool {
         switch self {
-        case .scrub, .timelineCut, .timelineDelete, .detectShots, .acceptShotSplits, .stabilize: true
+        case .scrub, .timelineCut, .timelineDelete, .timelineSpeed, .timelineFreeze, .timelineRamp, .timelineConform,
+             .detectShots, .acceptShotSplits, .stabilize:
+            true
         case .sequence(let steps): steps.contains(where: \.needsVideo)
         default: false
         }
@@ -487,6 +525,31 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if let time = try await edits.deleteSection(at: deletion.time, ripple: deletion.ripple ?? true, in: state) {
                 state.transport.time = time
             }
+        case .timelineSpeed(let edit):
+            if let time = try await edits.setSpeed(edit, playhead: state.transport.time, in: state) {
+                state.transport.time = time
+                state.transport.playing = false
+            }
+        case .timelineFreeze(let edit):
+            if let hold = try await edits.freeze(
+                at: edit.time ?? state.transport.time,
+                duration: edit.duration,
+                retimeOverlays: edit.retimeOverlays,
+                in: state
+            ) {
+                state.transport.time = hold
+                state.transport.playing = false
+            }
+        case .timelineRamp(let edit):
+            if let time = try await edits.setSpeedRamp(edit, playhead: state.transport.time, in: state) {
+                state.transport.time = time
+                state.transport.playing = false
+            }
+        case .timelineConform(let edit):
+            if let time = try await edits.conform(edit, playhead: state.transport.time, in: state) {
+                state.transport.time = time
+                state.transport.playing = false
+            }
         case .detectShots: try await edits.detectShots(in: state)
         case .acceptShotSplits: try await edits.acceptShotSplits(in: state)
         case .fullscreen(let choice):
@@ -626,6 +689,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .freezeFrame:
             if let hold = try await edits.freeze(at: state.transport.time, in: state) {
                 state.transport.time = hold
+                state.transport.playing = false
+            }
+        case .resetSegmentSpeed:
+            if let time = try await edits.resetSpeed(at: state.transport.time, in: state) {
+                state.transport.time = time
                 state.transport.playing = false
             }
         case .detectShots: try await edits.detectShots(in: state)
@@ -1060,6 +1128,9 @@ extension AdditionalCommands {
         if action == "jobs", command["value"] == nil { return .showJobs("toggle") }
         if action == "detect-shots", command["value"] == nil { return .detectShots }
         if action == "accept-shot-splits", command["value"] == nil { return .acceptShotSplits }
+        if action == "timeline-freeze", command["value"] == nil {
+            return .timelineFreeze(.init(time: nil, duration: nil, retimeOverlays: true))
+        }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
         return try uiInteraction(action: action, data: Data(value.utf8), command: command)
     }
@@ -1200,6 +1271,110 @@ extension AdditionalCommands {
                 throw CLIError.usage("Provide a time in seconds and an optional ripple boolean.")
             }
             return .timelineDelete(deletion)
+        case "timeline-speed":
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CLIError.usage("Timeline speed needs {\"rate\": 0.5} with optional \"segment\", \"pitch\", \"method\", and \"retimeOverlays\".")
+            }
+            let rateString: String?
+            if let text = object["rate"] as? String {
+                rateString = text
+            } else if let num = object["rate"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+                rateString = num.stringValue
+            } else {
+                rateString = nil
+            }
+            guard let rateString, let rate = WorkspaceOperation.timelineRate(rateString) else {
+                throw CLIError.usage("Timeline speed rate must be a decimal or fraction from 0.1 to 16.")
+            }
+            let segmentRef = try parseSegmentRef(object["segment"])
+            let audioMode = try parseAudioSpeedMode(object["pitch"])
+            let method = try parseSlowMotionMethod(object["method"])
+            let retimeOverlays = (object["retimeOverlays"] as? Bool) ?? true
+            return .timelineSpeed(.init(segment: segmentRef, rate: rate, audioMode: audioMode,
+                                        slowMotionMethod: method, retimeOverlays: retimeOverlays))
+        case "timeline-freeze":
+            if isRawNullOrEmpty(data) {
+                return .timelineFreeze(.init(time: nil, duration: nil, retimeOverlays: true))
+            }
+            if let seconds = try? decoder.decode(Double.self, from: data) {
+                let time = try command.number(String(seconds), in: 0...86_400, label: "time")
+                return .timelineFreeze(.init(time: time, duration: nil, retimeOverlays: true))
+            }
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CLIError.usage("Timeline freeze needs optional {\"time\": SECONDS, \"duration\": SECONDS, \"retimeOverlays\": true}.")
+            }
+            let time: Double?
+            if let rawTime = object["time"], !(rawTime is NSNull) {
+                guard let num = rawTime as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+                    throw CLIError.usage("Timeline freeze time must be a number in seconds.")
+                }
+                time = try command.number(String(num.doubleValue), in: 0...86_400, label: "time")
+            } else {
+                time = nil
+            }
+            let duration: Double?
+            if let rawDuration = object["duration"], !(rawDuration is NSNull) {
+                guard let num = rawDuration as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+                    throw CLIError.usage("Timeline freeze duration must be a number in seconds.")
+                }
+                duration = try command.number(String(num.doubleValue), in: 0.001...86_400, label: "hold duration")
+            } else {
+                duration = nil
+            }
+            let retimeOverlays = (object["retimeOverlays"] as? Bool) ?? true
+            return .timelineFreeze(.init(time: time, duration: duration, retimeOverlays: retimeOverlays))
+        case "timeline-ramp":
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw CLIError.usage("Timeline ramp needs {\"preset\": \"ease-in|ease-out|dip|off\"} or {\"points\": [...]} with optional \"segment\", \"pitch\", \"method\", and \"retimeOverlays\".")
+            }
+            let segmentRef = try parseSegmentRef(object["segment"])
+            let audioMode = try parseAudioSpeedMode(object["pitch"])
+            let method = try parseSlowMotionMethod(object["method"])
+            let retimeOverlays = (object["retimeOverlays"] as? Bool) ?? true
+            let hasPoints = object["points"] != nil && !(object["points"] is NSNull)
+            let hasPreset = object["preset"] != nil && !(object["preset"] is NSNull)
+            guard hasPoints != hasPreset else {
+                throw CLIError.usage("Timeline ramp needs either \"preset\" or \"points\".")
+            }
+            let ramp: SpeedRamp?
+            if let rawPreset = object["preset"] as? String {
+                switch rawPreset.lowercased() {
+                case "ease-in": ramp = .easeIn()
+                case "ease-out": ramp = .easeOut()
+                case "dip": ramp = .pulseSlowMo()
+                case "off": ramp = nil
+                default: throw CLIError.usage("Choose preset ease-in, ease-out, dip, or off.")
+                }
+            } else if let rawPoints = object["points"],
+                      let pointsData = try? JSONSerialization.data(withJSONObject: rawPoints),
+                      let decoded = try? decoder.decode([SpeedRampPoint].self, from: pointsData),
+                      let parsed = SpeedRamp(points: decoded) {
+                ramp = parsed
+            } else {
+                throw CLIError.usage("Provide 2 to 6 ramp points starting at 0, ending at 1, with rates from 0.1 to 16.")
+            }
+            return .timelineRamp(.init(segment: segmentRef, ramp: ramp, audioMode: audioMode,
+                                       slowMotionMethod: method, retimeOverlays: retimeOverlays))
+        case "timeline-conform":
+            let rawFPS: String?
+            let retimeOverlays: Bool
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let str = object["fps"] as? String {
+                    rawFPS = str
+                } else if let num = object["fps"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+                    rawFPS = num.stringValue
+                } else {
+                    rawFPS = nil
+                }
+                retimeOverlays = (object["retimeOverlays"] as? Bool) ?? true
+            } else {
+                rawFPS = jsonString(data)
+                retimeOverlays = true
+            }
+            guard let rawFPS, let option = HighFPSConform.BatchOption(rawValue: rawFPS.lowercased()) else {
+                throw CLIError.usage("Timeline conform needs fps off, 23.976, 24, 25, 29.97, or 30.")
+            }
+            return .timelineConform(.init(target: option.frameRate, retimeOverlays: retimeOverlays))
         case "history":
             if let history = try? decoder.decode(WorkspaceInteraction.History.self, from: data) {
                 guard ["undo", "redo"].contains(history.direction),
@@ -1288,5 +1463,34 @@ extension AdditionalCommands {
         default:
             throw CLIError.usage("Unsupported UI action.")
         }
+    }
+
+    private static func parseSegmentRef(_ raw: Any?) throws -> WorkspaceInteraction.SegmentRef? {
+        guard let raw, !(raw is NSNull) else { return nil }
+        if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+           let index = Int(exactly: number.doubleValue), index >= 0 {
+            return .index(index)
+        }
+        if let text = raw as? String {
+            if let uuid = UUID(uuidString: text) { return .id(uuid) }
+            if let index = Int(text), index >= 0 { return .index(index) }
+        }
+        throw CLIError.usage("Timeline segment must be a zero-based index or segment UUID.")
+    }
+
+    private static func parseAudioSpeedMode(_ raw: Any?) throws -> SegmentAudioSpeedMode? {
+        guard let raw, !(raw is NSNull) else { return nil }
+        guard let text = raw as? String, let parsed = SegmentAudioSpeedMode.parse(text) else {
+            throw CLIError.usage("Pitch mode must be keep, varispeed, or mute.")
+        }
+        return parsed
+    }
+
+    private static func parseSlowMotionMethod(_ raw: Any?) throws -> SlowMotionMethod? {
+        guard let raw, !(raw is NSNull) else { return nil }
+        guard let text = raw as? String, let parsed = SlowMotionMethod.parse(text) else {
+            throw CLIError.usage("Slow-motion method must be auto, nearest, blend, or optical-flow.")
+        }
+        return parsed
     }
 }

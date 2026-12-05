@@ -50,11 +50,16 @@ final class RetimedAudioSampleSource: AudioSampleSource {
     convenience init(asset: AVAsset, track: AVAssetTrack, plan: RetimedAudioPlan,
                      delivery: AudioDeliveryFormat) throws {
         try self.init(plan: plan, delivery: delivery,
+                      sourceURL: (asset as? AVURLAsset)?.url, trackID: track.trackID,
                       makeReader: RetimedPCMConfiguration.assetReader(asset: asset, track: track, delivery: delivery))
     }
 
-    init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat, makeReader: @escaping RetimedAudioReaderFactory) throws {
-        let configuration = try RetimedPCMConfiguration(plan: plan, delivery: delivery, makeReader: makeReader)
+    init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat,
+         sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
+         makeReader: @escaping RetimedAudioReaderFactory) throws {
+        let configuration = try RetimedPCMConfiguration(plan: plan, delivery: delivery,
+                                                        sourceURL: sourceURL, trackID: trackID,
+                                                        makeReader: makeReader)
         cursor = RetimedPCMCursor(configuration, at: 0)
         format = try configuration.formatDescription()
     }
@@ -112,12 +117,15 @@ final class RetimedAudioPreviewFeed: AudioPreviewFeed {
     convenience init(asset: AVAsset, track: AVAssetTrack, plan: RetimedAudioPlan,
                      delivery: AudioDeliveryFormat, sourceSampleRate: Double) throws {
         try self.init(plan: plan, delivery: delivery, sourceSampleRate: sourceSampleRate,
+                      sourceURL: (asset as? AVURLAsset)?.url, trackID: track.trackID,
                       makeReader: RetimedPCMConfiguration.assetReader(asset: asset, track: track, delivery: delivery))
     }
 
     init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat, sourceSampleRate: Double? = nil,
+         sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
          makeReader: @escaping RetimedAudioReaderFactory) throws {
         configuration = try RetimedPCMConfiguration(plan: plan, delivery: delivery, sourceSampleRate: sourceSampleRate,
+                                                    sourceURL: sourceURL, trackID: trackID,
                                                     makeReader: makeReader)
     }
 
@@ -133,10 +141,13 @@ private struct RetimedPCMConfiguration {
     let plan: RetimedAudioPlan
     let channels: Int
     let layout: Data?
+    let sourceURL: URL?
+    let trackID: CMPersistentTrackID?
     let makeReader: RetimedAudioReaderFactory
     private let resamplePeriod: Int64
 
     init(plan: RetimedAudioPlan, delivery: AudioDeliveryFormat, sourceSampleRate: Double? = nil,
+         sourceURL: URL? = nil, trackID: CMPersistentTrackID? = nil,
          makeReader: @escaping RetimedAudioReaderFactory) throws {
         guard plan.sampleRate > 0, delivery.sampleRate == Double(plan.sampleRate),
               delivery.sourceChannels <= Int(UInt32.max) / (Self.blockFrames * MemoryLayout<Float>.stride) else {
@@ -145,6 +156,8 @@ private struct RetimedPCMConfiguration {
         self.plan = plan
         channels = delivery.sourceChannels
         layout = delivery.sourceLayout
+        self.sourceURL = sourceURL
+        self.trackID = trackID
         self.makeReader = makeReader
         guard let sourceRate = Int32(exactly: sourceSampleRate ?? delivery.sampleRate), sourceRate > 0 else {
             throw AudioPreviewFeedError.unexpectedLayout
@@ -209,6 +222,8 @@ private final class RetimedPCMCursor: AudioPreviewFeedReader {
     private var runOutputAnchor: Int64 = 0
     private var input: RetimedPCMInput?
     private var pitch: IsolatedTimePitch?
+    private var rampSamples: [Float]?
+    private var rampRunStart: Int64 = 0
     private var scratch: [Float]
     private var stopped = false
 
@@ -237,7 +252,7 @@ private final class RetimedPCMCursor: AudioPreviewFeedReader {
         guard !stopped, !isAtEnd else { return false }
         do {
             let run = configuration.plan.runs[runIndex]
-            if input == nil, let source = run.sourceFrames {
+            if input == nil && rampSamples == nil, let source = run.sourceFrames {
                 try begin(run: run, source: source)
             }
             let count = Int(min(Int64(RetimedPCMConfiguration.blockFrames), run.editedFrames.upperBound - frame))
@@ -272,9 +287,43 @@ private final class RetimedPCMCursor: AudioPreviewFeedReader {
         prepareToRetire()
         input?.cancel()
         input = nil
+        rampSamples = nil
     }
 
     private func begin(run: RetimedAudioPlan.Run, source: Range<Int64>) throws {
+        if let ramp = run.ramp {
+            let editedCount = run.editedFrames.upperBound - run.editedFrames.lowerBound
+            let sourceCount = source.upperBound - source.lowerBound
+            let decodeStart = configuration.decodeStart(for: source.lowerBound, runStart: source.lowerBound)
+            let rampInput = RetimedPCMInput(configuration, frames: source, decodeStart: decodeStart)
+            defer { rampInput.cancel() }
+            let identity: RampAudioRenderer.CacheIdentity? = if let url = configuration.sourceURL,
+                                                                let trackID = configuration.trackID {
+                RampAudioRenderer.CacheIdentity(
+                    sourceURL: url,
+                    trackID: trackID,
+                    sourceStart: source.lowerBound,
+                    sourceEnd: source.upperBound
+                )
+            } else {
+                nil
+            }
+            let rendered = try RampAudioRenderer.render(
+                ramp: ramp,
+                rampEditedFractionRange: run.rampEditedFractionRange,
+                audioMode: run.audioMode,
+                sampleRate: configuration.plan.sampleRate,
+                channels: channels,
+                layout: configuration.layout,
+                sourceFrameCount: sourceCount,
+                editedFrameCount: editedCount,
+                pull: rampInput.pull,
+                cacheIdentity: identity
+            )
+            rampSamples = rendered.samples
+            rampRunStart = run.editedFrames.lowerBound
+            return
+        }
         let runStart = run.editedFrames.lowerBound
         let elapsed = frame - runStart
         let stretch: RationalRate? = run.rate.flatMap { $0.isUnit ? nil : $0 }
@@ -290,7 +339,7 @@ private final class RetimedPCMCursor: AudioPreviewFeedReader {
         guard let stretch else { return }
         let pitch = try IsolatedTimePitch(sampleRate: configuration.plan.sampleRate, channels: channels,
                                           layout: configuration.layout)
-        try pitch.begin(rate: stretch, pull: input.pull)
+        try pitch.begin(rate: stretch, mode: run.audioMode, pull: input.pull)
         self.pitch = pitch
         var discarded: Int64 = 0
         while discarded < preroll {
@@ -304,7 +353,20 @@ private final class RetimedPCMCursor: AudioPreviewFeedReader {
         let samples = frames * channels
         try scratch.withUnsafeMutableBufferPointer {
             let buffer = UnsafeMutableBufferPointer(rebasing: $0[..<samples])
-            if let pitch {
+            if let rampSamples {
+                buffer.baseAddress!.update(repeating: 0, count: samples)
+                let frameOffset = Int(start - rampRunStart)
+                if frameOffset >= 0 {
+                    let sampleOffset = frameOffset * channels
+                    let available = max(0, rampSamples.count - sampleOffset)
+                    let copyCount = min(samples, available)
+                    if copyCount > 0 {
+                        rampSamples.withUnsafeBufferPointer { src in
+                            buffer.baseAddress!.update(from: src.baseAddress!.advanced(by: sampleOffset), count: copyCount)
+                        }
+                    }
+                }
+            } else if let pitch {
                 try pitch.render(frames: frames, into: buffer)
             } else if let input {
                 try input.pull(buffer, start - runOutputAnchor)

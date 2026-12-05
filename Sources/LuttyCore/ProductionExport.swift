@@ -439,15 +439,14 @@ public enum ProductionExport {
         posterTime: Double?
     ) async throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         if grade.timeline.hasRetimeEdits {
-            guard !MediaFormats.isMatroska(source) else {
-                throw LuttyError.message("Retimed frame capture does not support MKV input.")
-            }
             let timeline = try await VideoFrameTimeline.load(from: source)
             let segments = try await timeline.retimedSegments(for: grade.timeline)
             let editedDuration = segments.last?.end ?? 0
             let targetTime = resolvePosterTime(requested: posterTime, duration: editedDuration)
-            let frame = try await timeline.retimedFrameWithOwner(at: targetTime, segments: segments, input: grade.input)
-            return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner)
+            return try await timeline.retimedFrameWithOwner(
+                at: targetTime, segments: segments, input: grade.input,
+                conformedFrameRate: grade.timeline.conformedFrameRate
+            )
         }
         let timeline = try await VideoFrameTimeline.load(from: source)
         let segments = try await timeline.snappedSegments(for: grade.timeline)
@@ -1535,15 +1534,8 @@ extension ProductionExport {
         }
 
         func checkRetimedDelivery(_ timeline: TimelineEdits, ext: String) throws {
-            guard isVideoSource, timeline.hasRetimeEdits else { return }
-            guard !MediaFormats.isMatroska(source), ext != "mkv" else {
-                throw LuttyError.message("Retimed export does not support MKV input or output.")
-            }
-            if outputsVideo {
-                guard delivery.targetBytes == nil else {
-                    throw LuttyError.message("Target-size delivery is unavailable for native retimed export.")
-                }
-            }
+            // Retimed MKV input/output and target-size delivery are supported on the native pipeline.
+            _ = (timeline, ext)
         }
 
         func checkDestination(_ url: URL) throws -> String {
@@ -1653,8 +1645,10 @@ extension ProductionExport {
                   max(size.width, size.height) <= CGFloat(Int32.max) else {
                 throw LuttyError.message("Export dimensions are out of range.")
             }
-            let resolvedRate = fps.map {
-                FrameRate.resolve(sourceFPS: $0, acceptedRates: acceptedRates, frameDuration: frameDuration)
+            let effectiveFPS = grade.timeline.conformedFrameRate?.value ?? fps
+            let effectiveFrameDuration = grade.timeline.conformedFrameRate?.frameDuration ?? frameDuration
+            let resolvedRate = effectiveFPS.map {
+                FrameRate.resolve(sourceFPS: $0, acceptedRates: acceptedRates, frameDuration: effectiveFrameDuration)
             }
             var outputRate = resolvedRate?.rate
             var regridsFrameRate = resolvedRate?.regrids ?? false

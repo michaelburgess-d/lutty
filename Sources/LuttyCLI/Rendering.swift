@@ -177,11 +177,9 @@ enum Playback {
         let resolved = try await frames?.retimedSegments(for: edits)
         let (duration, fps, sourceDuration): (Double, Double, Double)
         if let frames, let end = resolved?.last?.end {
-            guard !MediaFormats.isMatroska(source) else {
-                throw CLIError.failed("E_PLAYBACK", "Retimed playback does not support MKV input.")
-            }
             duration = end
-            fps = min(30, await frames.fps)
+            let nativeFPS = await frames.fps
+            fps = min(30, edits.conformedFrameRate?.value ?? nativeFPS)
             sourceDuration = await frames.duration
         } else {
             let info = try await GradeEngine.videoInfo(source)
@@ -200,7 +198,13 @@ enum Playback {
             try await Task.sleep(until: began.advanced(by: .seconds(elapsed)), clock: .continuous)
             position = min(duration, max(0, origin + rate * elapsed))
             if let frames, let resolved {
-                _ = try await frames.retimedFrame(at: position, segments: resolved, input: .display, longEdge: 640)
+                _ = try await frames.retimedFrame(
+                    at: position,
+                    segments: resolved,
+                    input: .display,
+                    longEdge: 640,
+                    conformedFrameRate: edits.conformedFrameRate
+                )
             } else if let sourceTime = edits.sourceTime(at: position, sourceDuration: sourceDuration) {
                 _ = try await scrubber.frame(at: sourceTime, precision: .exact)
             }

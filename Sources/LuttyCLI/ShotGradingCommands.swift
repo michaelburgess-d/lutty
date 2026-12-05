@@ -131,9 +131,6 @@ enum ShotGradingCommands {
         let frames = try await VideoFrameTimeline.load(from: url)
         let segments: [TimelineSegment]
         if timeline.hasRetimeEdits {
-            guard !MediaFormats.isMatroska(url) else {
-                throw CLIError.usage("Retimed shot grading does not support MKV input.")
-            }
             segments = try await frames.retimedSegments(for: timeline)
         } else {
             segments = try await frames.snappedSegments(for: timeline)
