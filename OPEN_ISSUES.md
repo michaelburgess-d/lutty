@@ -13,6 +13,16 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 
 - **`WorkspaceOperation.swift` split (Plan 95 prerequisite)**: `Sources/LuttyCLI/WorkspaceOperation.swift` now keeps the struct, `run()` and the dispatch switch (295 lines); helpers moved verbatim into `WorkspaceOperation+Media/Looks/Edits/View/Timeline/Export.swift`. Behaviour-neutral: the normalised line multiset matches the original apart from imports, extension wrappers and `private` dropped where a member is now used across files. Verified on `mjb.mini`: `LUTTY_NATIVE_DEBUG=1 Scripts/build.sh all` passed with no warnings in `LuttyCLI`; `python3 Scripts/test_section_inventory.py --self-test` passed; `LUTTY_NATIVE_DEBUG=1 Scripts/test.sh fast` passed 1,077 tests in 89 suites (95.8 s); `Scripts/test_cli.py --match media|view|export|edit` passed 3 + 3 + 1 + 1 scenarios. No live GUI checks needed.
 
+- **Plan 94 probes**: all six probe scripts exist. Results and what is still open are recorded with the Plan 94 Spotlight results below.
+- **Plan 96 constants audit**: written into the plan. It has 10 owner decisions open. The registry will start from the existing settings and the uncontroversial candidates.
+- **Plan 95 parity inventory, report-only check and `export quick`**: `Tests/Resources/cli-parity.json` has 330 entries and 168 commands. In report-only mode, `CLIParityTests` found 0 shortcut actions or Automation steps missing from the inventory, and 10 uncovered items with no command: per-shot grading (the commands exist but aren't registered), Composite and Record projects, `clearSelection` and per-item My Auto clear. `export quick` replays the workspace's `lastExport`, which `export run` writes. `QuickExportConfiguration` now lives in LuttyCore with unchanged Codable keys. Verified: `LUTTY_NATIVE_DEBUG=1 Scripts/build.sh all` passed; `Scripts/test.sh fast` passed 1,080 tests in 91 suites (92.9 s); section inventory passed (84 ids, 0 problems) and its self-test passed; `test_cli.py --match` passed for export (2), cli_parity, media (3), view (3), edit and contract (2). Owner decisions open: whether `media mark` gets undo history (the app keeps marks outside history), the 12 proposed exemptions, and an optional `auto bias save-from --apply-here`.
+- **Share…**: finished export rows, including Quick Export's, offer **Share…** beside Show in Finder and Save to Photos, and in the row's context menu. It shares only the finished file. Waiting, rendering, failed and cancelled rows offer nothing, and neither does a finished row whose file has gone. Verified only by building `LuttyApp`. Live GUI checks still open:
+  1. Share a finished video and a finished still from the button and from the context menu. Check that AirDrop, Messages and Mail are listed.
+  2. Cancel the sheet and confirm nothing changes.
+  3. Confirm failed, cancelled and running rows show no Share…, and that it disappears after the output file is deleted.
+  4. Check that VoiceOver reads "Share" and that the tooltip appears.
+  5. Check that the button row fits a narrow panel with Save to Photos shown.
+
 ### Post-v0.7.0 place names and Capture adapter
 
 - **Integrated verification on Mac mini (`mjb.mini`, CLT 27.2 / Swift 6.4.2 / SDK `26B118`)**:

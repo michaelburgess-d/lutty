@@ -6,7 +6,7 @@ The initial Picture slice adds standalone show, set and reset commands for the 1
 
 It is the first of five closing passes, run after the feature plans it covers have landed: **95 CLI**, [96 Settings](96-settings-and-configuration-pass-NEXT.md), [97 UI polish](97-ui-polish-pass-NEXT.md), [98 Help and tutorials](98-help-and-tutorials-pass-NEXT.md), [99 Robustness, performance and code quality](99-robustness-performance-and-code-quality-pass-NEXT.md).
 
-Direct crop and geometry commands now record scoped Picture history. The inventory identified compound edit history, read-only batch dry runs, job controls and Quick Export as the next gaps. [Development handoff](development-resume.md)
+Direct crop and geometry commands now record scoped Picture history. Stage 1 is done. `Tests/Resources/cli-parity.json` lists 330 app-side items against 168 contract commands, and `CLI.md` has a summary table. `CLIParityTests` and the `cli_parity` CLI scenario report gaps; they fail only with `LUTTY_PARITY_STRICT=1`. `export quick` repeats the workspace's last `export run`. The next gaps are history for compound edits, lock-free batch dry runs, job controls and registering the per-shot `shots grade` commands. The stage 2 decisions are still open. [Development handoff](development-resume.md)
 
 ## Why
 
