@@ -2,7 +2,7 @@
 
 Detect cut and dissolve boundaries in video clips on-device using TransNetV2 (with an instant histogram and feature-difference fallback), surfacing them as non-destructive suggested split points on the timeline that can be accepted one by one or all at once. Once a clip is divided into segments, users can grade at the shot level: running Auto per shot instead of across the whole clip, and layering per-shot Style and Picture overrides on top of the clip base grade with full undo, export, and inspector shot-list support.
 
-Hard-cut detection and accepted splits are available. Manual per-shot Picture has a shared frame-owner model and split-only preview, capture and export verification. Inspector authoring and CLI activation are still pending. [Development handoff](development-resume.md)
+Hard-cut detection, accepted splits, and manual per-shot Picture grading app activation (`ShotPictureScopeHeader`, `PictureAdjustmentControls` `.shotDelta` mode, `WorkspaceShotGrading` coalesced drag/discrete reset, Single/Multi retimed + gap parity, timeline override pip, and Automation v9 replay) are now on `main` and verified headlessly. Live GUI verification, CLI activation, and Shot Auto, styles and transitions remain open. [Development handoff](development-resume.md)
 
 ---
 
