@@ -491,7 +491,7 @@ def preview_and_tutorial(cli, root):
         return cli.call("tutorial", *args, without_workspace=True, **kwargs)
 
     assert [guide["id"] for guide in tutorial("list")["tutorials"]] == [
-        "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise"]
+        "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise", "speed"]
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
