@@ -1701,9 +1701,16 @@ public final class RecordCaptureWriter: @unchecked Sendable {
     ) async throws {
         try Task.checkCancellation()
         let (signal, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let completedFlag = CallbackCompletionFlag()
         start {
-            continuation.yield(true)
-            continuation.finish()
+            if completedFlag.markCompleted() {
+                continuation.yield(true)
+                continuation.finish()
+            }
+        }
+        if completedFlag.isCompleted {
+            try Task.checkCancellation()
+            return
         }
         try await withThrowingTaskGroup(of: Bool.self) { group in
             group.addTask {
@@ -1732,6 +1739,97 @@ public final class RecordCaptureWriter: @unchecked Sendable {
             }
         }
     }
+
+    /// Coordinates `AVAssetWriterInput` readiness notifications on top of `awaitCallbackWithTimeout`,
+    /// ensuring stalled waits throw `writerTimedOut` before sibling cancellation/cleanup can wake
+    /// the waiter and never missing notifications between callback installation and state recheck.
+    internal final class VideoReadinessWaiter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var nextToken: UInt64 = 0
+        private var pendingToken: UInt64?
+        private var pendingCallback: (@Sendable () -> Void)?
+
+        init() {}
+
+        var hasPendingCallback: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return pendingCallback != nil
+        }
+
+        func notifyReady() {
+            let callback = takePendingCallback()
+            callback?()
+        }
+
+        func waitUntilReady(
+            stream: RecordStreamKind,
+            timeout: Duration,
+            isReadyOrStopped: @escaping @Sendable () -> Bool
+        ) async throws {
+            try Task.checkCancellation()
+            let token = allocateToken()
+            defer { clearPendingCallback(matching: token) }
+
+            try await RecordCaptureWriter.awaitCallbackWithTimeout(
+                timeout,
+                operationName: "waitForReadyForMoreMediaData",
+                stream: stream
+            ) { [self] completion in
+                self.installPendingCallback(completion, token: token)
+                if isReadyOrStopped() {
+                    self.notifyReady(matching: token)
+                }
+            }
+        }
+
+        private func allocateToken() -> UInt64 {
+            lock.lock()
+            defer { lock.unlock() }
+            nextToken &+= 1
+            return nextToken
+        }
+
+        private func installPendingCallback(_ callback: @escaping @Sendable () -> Void, token: UInt64) {
+            lock.lock()
+            pendingToken = token
+            pendingCallback = callback
+            lock.unlock()
+        }
+
+        private func clearPendingCallback(matching token: UInt64) {
+            lock.lock()
+            if pendingToken == token {
+                pendingToken = nil
+                pendingCallback = nil
+            }
+            lock.unlock()
+        }
+
+        private func takePendingCallback() -> (@Sendable () -> Void)? {
+            lock.lock()
+            let callback = pendingCallback
+            pendingToken = nil
+            pendingCallback = nil
+            lock.unlock()
+            return callback
+        }
+
+        private func notifyReady(matching token: UInt64) {
+            let callback = takePendingCallback(matching: token)
+            callback?()
+        }
+
+        private func takePendingCallback(matching token: UInt64) -> (@Sendable () -> Void)? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard pendingToken == token else { return nil }
+            let callback = pendingCallback
+            pendingToken = nil
+            pendingCallback = nil
+            return callback
+        }
+    }
 }
 
 // MARK: - Video Stream Writer
@@ -1744,8 +1842,7 @@ private final class VideoStreamWriter: @unchecked Sendable {
     private let input: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let readyQueue: DispatchQueue
-    private let readyLock = NSLock()
-    private var readyContinuation: AsyncStream<Void>.Continuation?
+    private let readinessWaiter = RecordCaptureWriter.VideoReadinessWaiter()
 
     init(
         kind: RecordStreamKind,
@@ -1809,7 +1906,7 @@ private final class VideoStreamWriter: @unchecked Sendable {
         self.adaptor = adaptor
 
         input.requestMediaDataWhenReady(on: readyQueue) { [weak self] in
-            self?.notifyReady()
+            self?.readinessWaiter.notifyReady()
         }
     }
 
@@ -1858,67 +1955,21 @@ private final class VideoStreamWriter: @unchecked Sendable {
 
     /// Cancels writing only when zero samples have been accepted so no empty stub remains on disk.
     func cancelBeforeFirstAcceptedSample() {
-        notifyReady()
+        readinessWaiter.notifyReady()
         if writer.status == .writing {
             writer.cancelWriting()
         }
     }
 
     private func waitUntilReady(timeout: Duration) async throws {
-        let (signal, continuation) = AsyncStream<Void>.makeStream()
-        installReadyContinuation(continuation)
-        defer { clearReadyContinuation() }
-
-        if input.isReadyForMoreMediaData || writer.status != .writing {
-            notifyReady()
-            return
+        let inputBox = UncheckedBox(input)
+        let writerBox = UncheckedBox(writer)
+        try await readinessWaiter.waitUntilReady(
+            stream: kind,
+            timeout: timeout
+        ) {
+            inputBox.value.isReadyForMoreMediaData || writerBox.value.status != .writing
         }
-
-        let streamKind = kind
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                var iterator = signal.makeAsyncIterator()
-                _ = await iterator.next()
-                try Task.checkCancellation()
-            }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                continuation.finish()
-                throw RecordCaptureWriterError.writerTimedOut(
-                    operation: "waitForReadyForMoreMediaData",
-                    stream: streamKind
-                )
-            }
-            do {
-                _ = try await group.next()
-                group.cancelAll()
-            } catch {
-                group.cancelAll()
-                throw error
-            }
-        }
-    }
-
-    private func installReadyContinuation(_ continuation: AsyncStream<Void>.Continuation) {
-        readyLock.lock()
-        let previous = readyContinuation
-        readyContinuation = continuation
-        readyLock.unlock()
-        previous?.finish()
-    }
-
-    private func clearReadyContinuation() {
-        readyLock.lock()
-        readyContinuation = nil
-        readyLock.unlock()
-    }
-
-    private func notifyReady() {
-        readyLock.lock()
-        let current = readyContinuation
-        readyContinuation = nil
-        readyLock.unlock()
-        current?.finish()
     }
 
     private static func resolvedVideoSettings(
@@ -2068,6 +2119,26 @@ private final class ReaderCancelGuard: @unchecked Sendable {
         defer { lock.unlock() }
         guard !cancelled else { return false }
         cancelled = true
+        return true
+    }
+}
+
+/// Tracks once-only completion of a callback wait using synchronous NSLock helpers (Swift 6 safe).
+private final class CallbackCompletionFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+
+    var isCompleted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return completed
+    }
+
+    func markCompleted() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !completed else { return false }
+        completed = true
         return true
     }
 }

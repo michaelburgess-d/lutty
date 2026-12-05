@@ -909,4 +909,110 @@ struct RecordCaptureWriterTests {
         }
         #expect(!preCancelledCallback.hasStoredCallback)
     }
+
+    @Test func videoReadinessWaiterThrowsTimeoutBeforeCleanupAndHonorsCancellationAndRecheck() async throws {
+        // Stalled readiness waits must consistently throw waitForReadyForMoreMediaData writerTimedOut
+        // without waking as false success, and must clear any pending callback before exiting.
+        for iteration in 0..<5 {
+            let waiter = RecordCaptureWriter.VideoReadinessWaiter()
+            do {
+                try await waiter.waitUntilReady(stream: .camera, timeout: .milliseconds(20)) {
+                    false
+                }
+                Issue.record("Expected stalled readiness wait iteration \(iteration) to time out.")
+            } catch let error as RecordCaptureWriterError {
+                #expect(error == .writerTimedOut(operation: "waitForReadyForMoreMediaData", stream: .camera))
+            } catch {
+                Issue.record("Expected writerTimedOut on readiness iteration \(iteration), got \(error).")
+            }
+            #expect(!waiter.hasPendingCallback)
+            // Late readiness notifications after timeout must remain safe no-ops.
+            waiter.notifyReady()
+        }
+
+        // Real readiness or writer-status transition observed on the post-install recheck returns immediately.
+        let immediateWaiter = RecordCaptureWriter.VideoReadinessWaiter()
+        try await immediateWaiter.waitUntilReady(stream: .screen, timeout: .milliseconds(20)) {
+            true
+        }
+        #expect(!immediateWaiter.hasPendingCallback)
+
+        // A readiness notification firing between callback installation and recheck is never missed.
+        let installedBeforeRecheck = CallbackBox()
+        let raceWaiter = RecordCaptureWriter.VideoReadinessWaiter()
+        try await raceWaiter.waitUntilReady(stream: .camera, timeout: .milliseconds(50)) {
+            if raceWaiter.hasPendingCallback {
+                installedBeforeRecheck.store {}
+            }
+            raceWaiter.notifyReady()
+            return false
+        }
+        #expect(installedBeforeRecheck.hasStoredCallback)
+        #expect(!raceWaiter.hasPendingCallback)
+
+        // Real asynchronous readiness delivery before the deadline wakes cleanly and clears state.
+        let asyncWaiter = RecordCaptureWriter.VideoReadinessWaiter()
+        try await asyncWaiter.waitUntilReady(stream: .screen, timeout: .seconds(5)) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(15)) {
+                asyncWaiter.notifyReady()
+            }
+            return false
+        }
+        #expect(!asyncWaiter.hasPendingCallback)
+
+        // Cancelling the parent task while stalled throws CancellationError promptly and cleans up.
+        let cancelledWaiter = RecordCaptureWriter.VideoReadinessWaiter()
+        let (installedStream, installedContinuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let cancelledTask = Task {
+            try await cancelledWaiter.waitUntilReady(stream: .camera, timeout: .seconds(10)) {
+                installedContinuation.yield(true)
+                installedContinuation.finish()
+                return false
+            }
+        }
+        var installedIterator = installedStream.makeAsyncIterator()
+        let installed = await installedIterator.next()
+        #expect(installed == true)
+        #expect(cancelledWaiter.hasPendingCallback)
+
+        let clock = ContinuousClock()
+        let cancelStart = clock.now
+        cancelledTask.cancel()
+        do {
+            try await cancelledTask.value
+            Issue.record("Expected parent-cancelled readiness wait to throw CancellationError.")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("Expected CancellationError, got \(error).")
+        }
+        #expect(cancelStart.duration(to: clock.now) < .seconds(2))
+        #expect(!cancelledWaiter.hasPendingCallback)
+        cancelledWaiter.notifyReady()
+
+        // A pre-cancelled parent task throws CancellationError immediately without installing or rechecking.
+        let (gateStream, gateContinuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let preCancelledWaiter = RecordCaptureWriter.VideoReadinessWaiter()
+        let preCancelledRecheck = CallbackBox()
+        let preCancelledTask = Task {
+            var iterator = gateStream.makeAsyncIterator()
+            _ = await iterator.next()
+            try await preCancelledWaiter.waitUntilReady(stream: .camera, timeout: .seconds(10)) {
+                preCancelledRecheck.store {}
+                return true
+            }
+        }
+        preCancelledTask.cancel()
+        gateContinuation.finish()
+        do {
+            try await preCancelledTask.value
+            Issue.record("Expected pre-cancelled readiness wait to throw CancellationError.")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("Expected CancellationError for pre-cancelled readiness wait, got \(error).")
+        }
+        #expect(!preCancelledRecheck.hasStoredCallback)
+        #expect(!preCancelledWaiter.hasPendingCallback)
+    }
 }
