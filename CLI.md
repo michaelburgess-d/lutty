@@ -228,13 +228,17 @@ Use these commands with a workspace that has a video selected.
 "$cli" audio presets
 "$cli" --workspace "$session" audio preset voice --channel both
 "$cli" --workspace "$session" audio waveform --bins 128
+"$cli" --workspace "$session" audio profile [--file PATH | --scope SCOPE] [--track SPEC] [--no-cache]
+"$cli" --workspace "$session" audio match [--file PATH | --scope SCOPE] [--mode off|levels|tone] [--reference PATH] [--keep-reference] [--speech-target LUFS] [--ambience-offset DB] [--max-boost DB] [--track SPEC] [--dry-run] [--no-cache]
 ```
 
 Waveform bins use edited time. For stored speed changes and holds, the waveform reads the retimed PCM and keeps holds and gaps flat.
 
 With Normalize enabled, `loudnessTarget` accepts `social` (−14 LUFS), `podcast` (−16 LUFS) and `broadcast` (−23 LUFS). Set it to `automatic` or `null` to follow the export preset. Automatic chooses Social for YouTube, Instagram and WhatsApp, and Podcast elsewhere. The production export plan includes the resolved `loudnessTarget` when normalization is enabled.
 
-The EQ bands are `bassDB`, `lowMidDB`, `midDB`, `highMidDB`, and `trebleDB`. A top-level band writes to both channels. Nested `leftEQ` and `rightEQ` values override individual channels. Set an override to `null` to inherit the shared gain. Audio edits also travel with portable recipes through the `audio` group. Audio cleanup runs locally.
+The EQ bands are `bassDB`, `lowMidDB`, `midDB`, `highMidDB`, and `trebleDB`. A top-level band writes to both channels. Nested `leftEQ` and `rightEQ` values override individual channels. Set an override to `null` to inherit the shared gain. `highPassHz` accepts values from `20` to `200` Hz (or `null` to clear). Audio edits also travel with portable recipes through the `audio` group. Audio cleanup runs locally.
+
+`audio profile` and `audio match --dry-run` run read-only without taking the workspace lock. `--track SPEC` accepts a positive integer track ID or a JSON object mapping clip paths or basenames to track IDs when automatic primary-track selection finds ambiguous multi-track audio (selection fails closed rather than guessing). `--keep-reference` requires `--reference` and leaves the reference clip's edits unchanged; when `--reference` points outside the target scope, keeping the reference unchanged is enforced automatically. Applying `audio match` revalidates source revisions and snapshots before committing a single `.audio` history entry (no-op runs leave history unchanged).
 
 ### Saved automation workflows
 
@@ -263,6 +267,8 @@ Workflows with moment operations use version 4. Each step applies its timeline e
 Workflows that change a Personal Auto offset use version 5. In a step, an omitted `autoBias` preserves the item's offset, `null` clears it, and an object of Picture offsets replaces it. Version 4 recipes use the same field semantics in the Auto group. Version 6 workflows can include an `enhance` request with `steps` and an optional `automaticLoudnessTarget`. The step reruns those analyses for each source and honours saved opt-outs. When omitted, the target for the Automatic check is Podcast. Version 7 records a retouch step with the spot arrays before and after the edit. Replay requires a still with the recorded starting spots or the completed result. Portable recipes preserve the target’s spots.
 
 Version 8 records timeline speed changes, freeze frames and cut timestamps that require precision beyond the legacy clock. The workflow applies cuts first, then updates speed and hold fields on matching source intervals. An interval ending at the original clip's end extends to the target clip's end. Cut-only workflows on the legacy clock retain their existing format.
+
+Version 10 adds set-level `audioMatch` steps (`AutomationAudioMatchStep`) that replay stored `AudioEdits` decisions directly without re-profiling audio or reading PCM. Targets map deterministically in three tiers (`sourcePath`, `relativePath`, then unique `fileName`), failing closed on ambiguous collisions and honoring per-step `missingTargetPolicy` (`fail` or `skipMissing`). Workflows containing `audioMatch` steps require video targets (`requiresVideo`); versions 1 through 9 omit `audioMatch`.
 
 ### Unify videos
 

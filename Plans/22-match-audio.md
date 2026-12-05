@@ -2,7 +2,7 @@
 
 Give a set of clips one consistent sound: comparable speech level, quieter ambience, the same rumble filter and noise reduction, and smooth joins. Match Audio measures every clip, solves for per-clip adjustments against a shared baseline, and applies them either as editable audio settings (Batch) or at plan time (Unify).
 
-The shared profiler reads edited PCM, the solver produces resolved adjustments, and the shared audio chain applies the optional high-pass. The batch transaction can preview, revalidate and replay the reviewed values. Batch and CLI entry points, set-level Automation and live listening remain open. [Development handoff](development-resume.md)
+The shared profiler reads edited PCM, the solver produces resolved adjustments, and the shared audio chain applies the optional high-pass. Batch (`batch.audio`), Audio **Match to…** (`audio.match`), CLI (`audio profile`, `audio match`, recipe `highPassHz`), and set-level Automation v10 stored-value replay are now wired and verified with synthetic fast, media, and prototype CLI tests. Live listening on real footage, speech fallback on real footage, non-unit mid-run preroll checks, and live GUI sheet inspection remain open. [Development handoff](development-resume.md)
 
 ## Why
 
@@ -120,12 +120,12 @@ Profiles are cached by source and edited timeline. If plan 00's `AnalysisCache` 
 ## CLI contract
 
 ```sh
-lutty-cli --workspace "$session" audio profile [--scope SCOPE]
-lutty-cli --workspace "$session" audio match [--scope SCOPE] [--mode levels|tone] [--reference PATH]
-          [--speech-target LUFS] [--ambience-offset DB] [--max-boost DB] [--dry-run]
+lutty-cli --workspace "$session" audio profile [--file PATH | --scope SCOPE] [--track SPEC] [--no-cache]
+lutty-cli --workspace "$session" audio match [--file PATH | --scope SCOPE] [--mode off|levels|tone] [--reference PATH] [--keep-reference]
+          [--speech-target LUFS] [--ambience-offset DB] [--max-boost DB] [--track SPEC] [--dry-run] [--no-cache]
 ```
 
-`audio profile` returns each clip's measurements and class. `audio match --dry-run` returns the adjustments without writing them. Unify takes the same values in its options JSON:
+`audio profile` returns each clip's track selection, available tracks, snapshot token, and measurements/class without taking the workspace lock. `audio match --dry-run` runs read-only and lock-free and returns the solved adjustments without writing them. Unify takes the same values in its options JSON:
 
 ```json
 {"audio": {"match": "tone", "ambienceOffsetDB": 9, "maxBoostDB": 12, "joinSeconds": 0.15}}
