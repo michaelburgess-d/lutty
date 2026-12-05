@@ -417,6 +417,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let viewing: ViewingTransform
         let highDynamicRange: Bool
         let headroom: CGFloat
+        let anchor: PictureAnchor
     }
 
     init(workspace: Workspace) {
@@ -627,10 +628,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             ? ViewerSurface.quantizedHeadroom(screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) : 1
         let overlays = grade.textOverlays.filter { $0.isVisible(at: time) }
         grade.textOverlays = overlays
+        // One placement for the frame, the text hit targets and the render key, read once per draw.
+        let anchor = workspace.pictureAnchor
         if let canvasView {
             if workspace.page == .text, let source, let asset = workspace.selection {
                 let canvas = CGRect(origin: .zero, size: grade.cropBounds(in: source.extent).size)
-                if let viewport = GradeEngine.viewportTransform(for: canvas, in: bounds.size, zoom: zoom, pan: pan) {
+                if let viewport = GradeEngine.viewportTransform(for: canvas, in: bounds.size, zoom: zoom, pan: pan,
+                                                                anchor: anchor) {
                     let points = CGAffineTransform(scaleX: canvasView.bounds.width / bounds.width,
                                                    y: canvasView.bounds.height / bounds.height)
                     canvasView.textInteraction.update(asset: asset, overlays: overlays, canvas: canvas,
@@ -656,7 +660,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, overlays: overlays, fullResolution: fullResolution,
-                            viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom)
+                            viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom,
+                            anchor: anchor)
         lastOverlayTime = time
         lastPan = workspace.pan
         if requestedFrame != key {
@@ -698,7 +703,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       time: time, bounds: bounds, zoom: zoom, pan: pan,
                                       usesLanczos: usesLanczos, exportPlan: exportPlan,
                                       showFullCanvas: workspace.cropEditing || workspace.brushEditing,
-                                      sourceScale: workspace.isVideo || fullResolution ? 1 : workspace.stillSourceScale)
+                                      sourceScale: workspace.isVideo || fullResolution ? 1 : workspace.stillSourceScale,
+                                      pictureAnchor: anchor)
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {

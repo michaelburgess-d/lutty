@@ -166,6 +166,15 @@ final class Workspace: ObservableObject {
                                 hasMoments: hasMomentLane, previewControls: page.surface.showsStage)
     }
 
+    /// Where the fitted picture sits on the canvas (plan 57): on its bottom edge while the tray shows the clip's
+    /// lanes or the media selector, and centred when it shows neither, with no media and in full-screen preview.
+    /// The same rule as `previewLayout(in:).pictureAnchor`, from the same facts, without measuring the column. The
+    /// viewer, the crop, brush, text and Retouch overlays and the Export frame all read it.
+    var pictureAnchor: PictureAnchor {
+        LuttyCore.PreviewLayout.pictureAnchor(preferences: layout, transport: trayTransport, mode: previewMode,
+                                              hasFilmstrip: showsTraySelector)
+    }
+
     /// What the shared tray's transport controls on the current tab.
     var trayTransport: TrayTransport { page.surface.transport(video: isVideo) }
 
@@ -436,23 +445,13 @@ final class Workspace: ObservableObject {
         PictureFraming(source: CGRect(origin: .zero, size: sourceSize), geometry: activeGeometry)
     }
 
-    func fittedSourceFrame(in size: CGSize) -> CGRect {
-        guard sourceSize.width > 0, sourceSize.height > 0 else { return .zero }
-        let scale = min(size.width / sourceSize.width, size.height / sourceSize.height)
-        let fitted = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
-        // Centred across and on the bottom edge (y is down here), as the viewer draws it.
-        return CGRect(x: (size.width - fitted.width) / 2, y: size.height - fitted.height,
-                      width: fitted.width, height: fitted.height)
-    }
-
+    /// The delivered canvas fitted into the preview canvas, in its top-left coordinates (SwiftUI's), at zoom 1 and no
+    /// pan, as the viewer draws it while cropping or brushing. The crop overlay and style brush use it. While
+    /// cropping it is the draft framing's canvas, otherwise the committed one's.
     func fittedCanvasFrame(in size: CGSize) -> CGRect {
         let canvas = (cropEditing ? activeFraming : currentFraming).canvas.size
-        guard canvas.width > 0, canvas.height > 0 else { return .zero }
-        let scale = min(size.width / canvas.width, size.height / canvas.height)
-        let fitted = CGSize(width: canvas.width * scale, height: canvas.height * scale)
-        // Centred across and on the bottom edge (y is down here), as the viewer draws it.
-        return CGRect(x: (size.width - fitted.width) / 2, y: size.height - fitted.height,
-                      width: fitted.width, height: fitted.height)
+        return PictureFit(extent: CGRect(origin: .zero, size: canvas), in: size, zoom: 1, pan: .zero,
+                          anchor: pictureAnchor)?.flippedFrame ?? .zero
     }
 
     /// Adds the strokes of one brush gesture to the selected layer in a single grade change, so a drag split where

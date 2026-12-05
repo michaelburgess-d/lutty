@@ -61,6 +61,9 @@ struct LuttyApp: App {
                 Divider()
                 // Inspector, timeline lanes, Single | Multi, the Info overlay and Reset Layout (PreviewOverlays.swift).
                 LayoutCommands(workspace: workspace)
+                // Reset Layout, then the section reset that plan 57 Slice C adds (WorkspaceResetUI.swift).
+                Button("Reset UI", action: workspace.resetUI)
+                    .help(Workspace.resetUIDetail)
             }
             CommandGroup(replacing: .help) {
                 Button("Lutty Tutorials") { workspace.page = .help }

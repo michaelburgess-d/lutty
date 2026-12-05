@@ -175,6 +175,7 @@ private extension ShortcutAction {
         case .autoFrame: ["reframe", "smart crop"]
         case .grabFrame: ["still", "snapshot"]
         case .revealOutput: ["Finder", "output folder"]
+        case .resetUI: ["reset layout", "default layout", "restore panels", "interface"]
         default: []
         }
         return aliases + [rawValue, group.rawValue]

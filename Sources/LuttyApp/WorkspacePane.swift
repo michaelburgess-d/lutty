@@ -18,10 +18,22 @@ private struct WorkspaceShowsInspectorKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+/// The safe-area edges the window chrome's backgrounds and 1 pt dividers extend under (plan 57): the top in native
+/// full screen, so the inspector and rail run to the top of the screen like the preview, with no band above them.
+/// Only the backgrounds and dividers extend; the masthead and rail buttons keep their places. `WorkspaceView` sets it.
+private struct WorkspaceChromeBleedKey: EnvironmentKey {
+    static let defaultValue: Edge.Set = []
+}
+
 extension EnvironmentValues {
     var workspaceShowsInspector: Bool {
         get { self[WorkspaceShowsInspectorKey.self] }
         set { self[WorkspaceShowsInspectorKey.self] = newValue }
+    }
+
+    var workspaceChromeBleed: Edge.Set {
+        get { self[WorkspaceChromeBleedKey.self] }
+        set { self[WorkspaceChromeBleedKey.self] = newValue }
     }
 
     var workspaceTrayInset: CGFloat {
@@ -40,6 +52,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
     @Environment(\.paletteJump) private var paletteJump
     @Environment(\.workspaceTrayInset) private var trayInset
     @Environment(\.workspaceShowsInspector) private var inspectorShown
+    @Environment(\.workspaceChromeBleed) private var chromeBleed
     let width: CGFloat
     let page: Page
     var inspectorTitle: String?
@@ -58,6 +71,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
             }
             if showsInspector && inspectorShown {
                 Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+                    .ignoresSafeArea(.container, edges: chromeBleed)
                 inspectorPane
             }
         }
@@ -68,8 +82,7 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
             LuttyPaneMasthead(title: inspectorTitle ?? page.rawValue, page: page)
                 .padding(.horizontal, LuttyTheme.paneInset)
                 .padding(.vertical, LuttyPaneMasthead.verticalPadding)
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-                .padding(.horizontal, LuttyTheme.paneInset)
+            mastheadRule
             ScrollViewReader { proxy in
                 inspectorScroll
                     .modifier(InspectorAutoScroll(tutorials: tutorials, jump: paletteJump, proxy: proxy))
@@ -77,8 +90,16 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
             .frame(maxHeight: .infinity)
         }
         .frame(width: width)
-        .background(LuttyTheme.inspector)
+        // Only the background runs under the top safe area in native full screen; the masthead stays below it.
+        .background { LuttyTheme.inspector.ignoresSafeArea(.container, edges: chromeBleed) }
         .environment(\.workspaceTrayInset, 0)
+    }
+
+    /// The rule under the masthead, in the same place on every tab and full page. Plan 57 Slice C puts the
+    /// Collapse All / Expand All chevron at its trailing end, as an overlay here, so this is its one home.
+    private var mastheadRule: some View {
+        Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            .padding(.horizontal, LuttyTheme.paneInset)
     }
 
     private var inspectorScroll: some View {

@@ -268,6 +268,7 @@ extension Workspace {
         case .toggleMediaSelector: layout.selector = layout.selector.toggledVisibility
         case .toggleInspector: layout.inspector.toggle()
         case .toggleTimelineLanes: layout.lanes.toggle()
+        case .resetUI: resetUI()
         }
     }
 

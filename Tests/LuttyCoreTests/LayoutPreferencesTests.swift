@@ -235,6 +235,59 @@ struct LayoutPreferencesTests {
         #expect(grid.canvasHeight == 120 && grid.filmstripHeight == 700 - 34 - 120)
     }
 
+    /// Plan 57: the picture sits on the bottom edge while the tray shows a region (the clip's lanes, or the media
+    /// selector at any size but Hidden), and is centred otherwise: both hidden, no media, and full screen. The rule
+    /// without bounds (`PreviewLayout.pictureAnchor(preferences:…)`) agrees with every measured layout.
+    @Test func pictureAnchorFollowsTheTrayRegions() {
+        for height in [300.0, 700, 1560] {
+            let size = CGSize(width: 840, height: height)
+            for selector in SelectorSize.allCases {
+                for lanes in [true, false] {
+                    for transport in TrayTransport.allCases {
+                        for mode in [PreviewMode.editor, .fullscreen] {
+                            for media in [true, false] {
+                                for (styles, moments, controls) in [(false, false, true), (true, false, true),
+                                                                    (false, true, true), (false, false, false)] {
+                                    let preferences = LayoutPreferences(selector: selector, lanes: lanes)
+                                    let layout = PreviewLayout(in: size, preferences: preferences, transport: transport,
+                                                               mode: mode, hasFilmstrip: media, hasPhotoStyles: styles,
+                                                               hasMoments: moments, previewControls: controls)
+                                    let label = "\(height) \(selector) lanes:\(lanes) \(transport) \(mode) media:\(media) "
+                                        + "styles:\(styles) moments:\(moments) controls:\(controls)"
+                                    let shown = mode == .editor && (layout.showsLanes || layout.showsSelector)
+                                    #expect(layout.pictureAnchor == (shown ? .bottom : .center), "\(label)")
+                                    let unmeasured = PreviewLayout.pictureAnchor(preferences: preferences,
+                                                                                 transport: transport, mode: mode,
+                                                                                 hasFilmstrip: media)
+                                    #expect(unmeasured == layout.pictureAnchor, "\(label)")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let size = CGSize(width: 840, height: 700)
+        func anchor(_ transport: TrayTransport, _ preferences: LayoutPreferences = .defaults, media: Bool = true,
+                    mode: PreviewMode = .editor) -> PictureAnchor {
+            PreviewLayout(in: size, preferences: preferences, transport: transport, mode: mode, hasFilmstrip: media,
+                          previewControls: true).pictureAnchor
+        }
+        let bare = LayoutPreferences(selector: .hidden, lanes: false)
+        // The owner's cases: both regions hidden centres a clip and a still; either one shown puts it on the tray.
+        #expect(anchor(.clip, bare) == .center && anchor(.none, bare) == .center)
+        #expect(anchor(.clip) == .bottom && anchor(.none) == .bottom)
+        #expect(anchor(.clip, LayoutPreferences(selector: .hidden, lanes: true)) == .bottom)
+        #expect(anchor(.clip, LayoutPreferences(selector: .grid, lanes: false)) == .bottom)
+        // Lanes are a clip's: a still with the selector hidden is centred whatever the lanes preference says.
+        #expect(anchor(.none, LayoutPreferences(selector: .hidden, lanes: true)) == .center)
+        // No media has no selector, and full screen centres even while a clip's lanes show.
+        #expect(anchor(.none, media: false) == .center)
+        #expect(anchor(.clip, mode: .fullscreen) == .center && anchor(.none, mode: .fullscreen) == .center)
+        // The Unify storyboard row is not a region of its own.
+        #expect(anchor(.storyboard, LayoutPreferences(selector: .hidden)) == .center)
+    }
+
     @Test func gridFollowsItsFractionAndKeepsTheCanvas() {
         let size = CGSize(width: 840, height: 700)
         for fraction in [0.2, 0.45, 0.8] {

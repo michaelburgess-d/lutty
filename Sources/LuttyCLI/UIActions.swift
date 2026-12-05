@@ -104,6 +104,8 @@ enum WorkspaceInteraction {
     case setSelector(SelectorSize)
     case toggleLanes
     case toggleInspector
+    /// Reset UI: the CLI's view layout returns to the defaults, as `view layout-reset`. Sections are app-only.
+    case resetUI
     case setArrangement(PreviewArrangement)
     case multiPage(MultiPageRequest)
     case openCleanup
@@ -309,6 +311,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             state.view.updateLayout { $0.lanes.toggle() }
         case .toggleInspector:
             state.view.updateLayout { $0.inspector.toggle() }
+        case .resetUI:
+            state.view.resetLayout()
         case .setArrangement(let arrangement):
             state.view.updateLayout { $0.arrangement = arrangement }
         case .multiPage(let request):
@@ -514,6 +518,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             state.view.updateLayout { $0.inspector.toggle() }
         case .toggleTimelineLanes:
             state.view.updateLayout { $0.lanes.toggle() }
+        // As `reset-ui`: the view layout's defaults. Section state is app-only.
+        case .resetUI:
+            state.view.resetLayout()
         default: break
         }
     }
@@ -592,7 +599,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
             return state.current == nil ? "Select media first" : nil
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop, .undo, .redo, .addMoment, .dismissMoment,
-             .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes:
+             .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes, .resetUI:
             return nil
         case .previousMoment, .nextMoment:
             guard let current = state.current, edits.moments(for: URL(fileURLWithPath: current), in: state)
@@ -756,6 +763,7 @@ extension AdditionalCommands {
         if action == "toggle-media-grid", command["value"] == nil { return .toggleMediaGrid }
         if action == "toggle-lanes", command["value"] == nil { return .toggleLanes }
         if action == "toggle-inspector", command["value"] == nil { return .toggleInspector }
+        if action == "reset-ui", command["value"] == nil { return .resetUI }
         if action == "detect-shots", command["value"] == nil { return .detectShots }
         if action == "accept-shot-splits", command["value"] == nil { return .acceptShotSplits }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
@@ -852,6 +860,7 @@ extension AdditionalCommands {
         case "toggle-media-grid": return .toggleMediaGrid
         case "toggle-lanes": return .toggleLanes
         case "toggle-inspector": return .toggleInspector
+        case "reset-ui": return .resetUI
         case "set-selector":
             guard let size = jsonString(data).flatMap(SelectorSize.init(rawValue:)) else {
                 throw CLIError.usage("Selector size must be \"hidden\", \"strip\", \"rows\", or \"grid\".")

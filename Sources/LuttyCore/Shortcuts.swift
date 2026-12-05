@@ -129,6 +129,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case addMoment, previousMoment, nextMoment, dismissMoment
     case cycleMediaSelector, toggleMediaSelector
     case toggleInspector, toggleTimelineLanes
+    /// Reset UI (plan 57): the default layout, and later every section collapsed. A layout preference with no
+    /// default chord, listed here so the palette, Settings ▸ Keys and the CLI reach it like any other action.
+    case resetUI
 
     public var id: Self { self }
 
@@ -148,7 +151,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var group: Group {
         switch self {
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .commandPalette, .toggleInspector:
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .commandPalette, .toggleInspector,
+             .resetUI:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
              .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector:
@@ -284,6 +288,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleMediaSelector: "Hide or Show Media Selector"
         case .toggleInspector: "Hide or Show Inspector"
         case .toggleTimelineLanes: "Hide or Show Timeline Lanes"
+        case .resetUI: "Reset UI"
         }
     }
 
@@ -316,7 +321,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
-             .toggleInspector, .toggleTimelineLanes:
+             .toggleInspector, .toggleTimelineLanes, .resetUI:
             .global
         }
     }

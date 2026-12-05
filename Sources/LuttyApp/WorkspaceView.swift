@@ -31,6 +31,10 @@ struct WorkspaceView: View {
         }
     }
 
+    /// In native full screen the rail's and inspector's backgrounds and dividers run under the top safe area to the
+    /// top of the screen (plan 57); their buttons and masthead do not move. See `workspaceChromeBleed`.
+    private var chromeBleed: Edge.Set { workspace.nativeFullscreen ? .top : [] }
+
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
@@ -38,6 +42,7 @@ struct WorkspaceView: View {
                     workspaceContent(inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
                     if !workspace.previewFullscreen {
                         Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+                            .ignoresSafeArea(.container, edges: chromeBleed)
                         // The rail is narrower than its label, which reaches over the inspector's top corner; the
                         // full pages' labels step down a row to clear it.
                         NavigationRail(workspace: workspace)
@@ -57,12 +62,14 @@ struct WorkspaceView: View {
             }
             let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
                             workspace.libraryWriteError].compactMap { $0 }
-            // The status line always shows outside full screen: its left end is where the tray's regions hide and
-            // show, so that place never moves. The status text is left out when it only repeats the file name.
+            // The status line always shows outside full screen: its left end is where the layout resets and the
+            // tray's regions hide and show, so that place never moves. The status text is left out when it only
+            // repeats the file name.
             if !workspace.previewFullscreen {
                 Divider()
                 StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
-                           recovery: recovery, exporting: workspace.exporting, toggles: workspace.statusToggles)
+                           recovery: recovery, exporting: workspace.exporting, toggles: workspace.statusToggles,
+                           resetUI: workspace.resetUI)
                     .devLabel("StatusLine")
             }
         }
@@ -84,6 +91,7 @@ struct WorkspaceView: View {
         // Captures never show developer labels.
         .environment(\.luttyCaptureSession, workspace.isCaptureSession)
         .environment(\.paletteJump, workspace.paletteJump)
+        .environment(\.workspaceChromeBleed, chromeBleed)
         .onReceive(workspace.paletteJump.$request) { request in
             // A palette jump to a Settings entry opens that section, as choosing it in Settings does.
             guard let request, request.id != navigation.appliedJump else { return }
@@ -225,6 +233,7 @@ struct WorkspaceView: View {
 @MainActor
 struct NavigationRail: View {
     @ObservedObject var workspace: Workspace
+    @Environment(\.workspaceChromeBleed) private var chromeBleed
 
     private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .unify, .batch, .export]
 
@@ -240,7 +249,9 @@ struct NavigationRail: View {
                             tab(.help)
                             Spacer(minLength: 6)
                         }
-                        .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                        // Top-anchored (plan 57): the tabs start at the rail's top on every tab, the full pages
+                        // included. Centred, they moved whenever the foot below (jobs, history) changed height.
+                        .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
                     }
                     .scrollIndicators(.automatic)
                     .scrollBounceBehavior(.basedOnSize)
@@ -266,7 +277,8 @@ struct NavigationRail: View {
         }
         .padding(.vertical, 9)
         .frame(width: LuttyTheme.railWidth)
-        .background(LuttyTheme.rail)
+        // Only the background runs under the top safe area in native full screen; the buttons stay below it.
+        .background { LuttyTheme.rail.ignoresSafeArea(.container, edges: chromeBleed) }
     }
 
     private var backgroundJobsButton: some View {
@@ -293,6 +305,7 @@ struct NavigationRail: View {
         .optionTooltip(page.rawValue, detail: page.railDetail, placement: .left, action: page.shortcut)
         .accessibilityLabel(page.rawValue)
         .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("lutty.rail.\(page.automationName)")
         .tutorialRailTarget(page, current: workspace.page, tutorials: workspace.tutorials)
     }
 }
@@ -338,7 +351,8 @@ extension Workspace {
                     + "or a grid.",
             shortcut: .toggleMediaSelector) { [weak self] in
                 guard let self else { return }
-                layout.selector = layout.selector == .hidden ? .strip : .hidden
+                // As Hide or Show Media Selector does: a hidden selector comes back as the strip.
+                layout.selector = layout.selector.toggledVisibility
             })
         if !page.surface.showsStage {
             let inspector = layout.inspector
@@ -351,59 +365,91 @@ extension Workspace {
     }
 }
 
-/// The line under the window. Its left end always holds the Timeline and Media toggles
-/// (`Workspace.statusToggles`), in the same place on every tab; after them it reports what the workspace is
-/// doing, any recovery messages and export progress.
+/// The line under the window (plan 57). Left to right: Reset UI, then the Timeline, Media and Inspector toggles
+/// (`Workspace.statusToggles`), always in the same place on every tab; then, right-aligned at the far end, what the
+/// workspace is doing, any recovery messages and export progress.
 struct StatusLine: View {
     let status: String
     let recovery: [String]
     let exporting: Bool
     var toggles: [StatusToggle] = []
+    /// Reset UI (`Workspace.resetUI`), the leftmost item. Nil leaves it out.
+    var resetUI: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
+            if let resetUI {
+                StatusItem(id: "reset-ui", symbol: "arrow.counterclockwise", title: "Reset UI",
+                           tooltip: "Reset UI", detail: Workspace.resetUIDetail, shortcut: .resetUI, action: resetUI)
+            }
             ForEach(toggles) { toggle in
-                Button(action: toggle.toggle) {
-                    HStack(spacing: 5) {
-                        Image(systemName: toggle.shown ? "eye" : "eye.slash")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 18)
-                        Text(toggle.title).fontWeight(.medium)
-                        if !toggle.note.isEmpty {
-                            Text("· " + toggle.note).foregroundStyle(LuttyTheme.secondary)
-                        }
-                    }
-                    .foregroundStyle(toggle.shown ? LuttyTheme.primary : LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!toggle.enabled)
-                .opacity(toggle.enabled ? 1 : 0.4)
-                .optionTooltip((toggle.shown ? "Hide " : "Show ") + toggle.title, detail: toggle.detail,
-                               action: toggle.shortcut)
-                .accessibilityLabel(toggle.title)
-                .accessibilityValue(toggle.shown ? "Shown" : "Hidden")
-                .accessibilityHint(toggle.detail)
-                .accessibilityIdentifier("lutty.status.\(toggle.id)")
+                StatusItem(id: toggle.id, symbol: toggle.shown ? "eye" : "eye.slash", title: toggle.title,
+                           note: toggle.note, active: toggle.shown, enabled: toggle.enabled,
+                           tooltip: (toggle.shown ? "Hide " : "Show ") + toggle.title, detail: toggle.detail,
+                           shortcut: toggle.shortcut, value: toggle.shown ? "Shown" : "Hidden", action: toggle.toggle)
             }
-            if !toggles.isEmpty {
-                Rectangle().fill(LuttyTheme.divider).frame(width: 1, height: 14).accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 3) {
+            // The information takes the rest of the line and sits at its right end. The items keep their size, so
+            // at a narrow width the status text wraps to its two lines and then truncates.
+            VStack(alignment: .trailing, spacing: 3) {
                 Text(status).lineLimit(2)
                 ForEach(recovery, id: \.self) { message in
                     Text(message)
                 }
             }
+            .multilineTextAlignment(.trailing)
             .textSelection(.enabled)
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .trailing)
             if exporting { ProgressView().controlSize(.small) }
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
+    }
+}
+
+/// The status line's one item style (plan 57), shared by Reset UI and the region toggles: a 12 pt glyph in an
+/// 18 pt column, a medium-weight title and an optional secondary note, as a plain button with an Option tooltip.
+/// An inactive item (a hidden region) is drawn in the secondary colour; a disabled one is dimmed but keeps its place.
+struct StatusItem: View {
+    /// Stable id, independent of the title: `lutty.status.<id>` for accessibility and tests.
+    let id: String
+    let symbol: String
+    let title: String
+    /// Extra detail after the title, such as the selector's file count.
+    var note = ""
+    var active = true
+    var enabled = true
+    let tooltip: String
+    let detail: String
+    var shortcut: ShortcutAction?
+    /// The accessibility value, such as Shown or Hidden for a toggle. Nil for an action.
+    var value: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 18)
+                Text(title).fontWeight(.medium)
+                if !note.isEmpty {
+                    Text("· " + note).foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+            .foregroundStyle(active ? LuttyTheme.primary : LuttyTheme.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .optionTooltip(tooltip, detail: detail, action: shortcut)
+        .accessibilityLabel(title)
+        .accessibilityValue(value ?? "")
+        .accessibilityHint(detail)
+        .accessibilityIdentifier("lutty.status.\(id)")
     }
 }

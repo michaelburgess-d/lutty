@@ -949,8 +949,11 @@ struct WorkspaceOperation {
             let w = try command.integer(command["width"] ?? "960", in: 1...4096, label: "width")
             let h = try command.integer(command["height"] ?? "540", in: 1...4096, label: "height")
             let zoom = state.view.zoomMode == "actual" ? min(8, max(image.extent.width / Double(w), image.extent.height / Double(h))) : state.view.zoom
+            // `--width` and `--height` are the canvas. The picture sits where the app's viewer would put it for this
+            // layout (`pictureAnchor` in `view layout`).
             image = render.engine.viewport(image, size: CGSize(width: w, height: h), zoom: zoom,
-                                           pan: CGSize(width: state.view.pan[0], height: state.view.pan[1]))
+                                           pan: CGSize(width: state.view.pan[0], height: state.view.pan[1]),
+                                           anchor: columnFacts.pictureAnchor)
         } else if let value = command["long-edge"] {
             let edge = try command.integer(value, in: 1...4096, label: "long edge")
             let scale = min(1, Double(edge) / max(image.extent.width, image.extent.height))
@@ -1044,19 +1047,44 @@ struct WorkspaceOperation {
         return (try json(state.view), state)
     }
 
+    /// What the app's left-hand column is laid out from, read from the workspace state. `view layout` measures the
+    /// column from these, and `view render` places the picture by the same rule (`PreviewLayout.pictureAnchor`).
+    private struct ColumnFacts {
+        let mode: PreviewMode
+        let surface: WorkspaceSurface
+        let source: URL?
+        let transport: TrayTransport
+        let preferences: LayoutPreferences
+        /// The selector depends on the library, not the tab's filters, so it keeps its place on every tab.
+        let hasFilmstrip: Bool
+
+        var pictureAnchor: PictureAnchor {
+            PreviewLayout.pictureAnchor(preferences: preferences, transport: transport, mode: mode,
+                                        hasFilmstrip: hasFilmstrip)
+        }
+    }
+
+    private var columnFacts: ColumnFacts {
+        let surface = WorkspaceSurface(page: state.view.page) ?? .page
+        let source = state.current.map { URL(fileURLWithPath: $0) }
+        return ColumnFacts(mode: state.view.previewMode ?? .editor, surface: surface, source: source,
+                           transport: surface.transport(video: source.map(GradeEngine.isVideo) ?? false),
+                           preferences: state.view.layoutPreferences, hasFilmstrip: !state.files.isEmpty)
+    }
+
     private func previewLayout() async throws -> [String: Any] {
         let width = try command.number(command["width"] ?? "800", in: 1...32_768, label: "width")
         let height = try command.number(command["height"] ?? "600", in: 1...32_768, label: "height")
-        let mode = state.view.previewMode ?? .editor
-        let surface = WorkspaceSurface(page: state.view.page) ?? .page
-        let source = state.current.map { URL(fileURLWithPath: $0) }
-        let video = source.map(GradeEngine.isVideo) ?? false
-        let transport = surface.transport(video: video)
+        let facts = columnFacts
+        let mode = facts.mode
+        let surface = facts.surface
+        let source = facts.source
+        let transport = facts.transport
         let photoStyles = state.view.page == "media" && (source.map(GradeEngine.isStill) ?? false)
         // Every tab shares one left-hand column: its content above one tray. The selector depends on the library,
         // not the tab's filters, so it keeps its place on every tab. Only the Media tab adds the still style shelf.
-        let filmstrip = !state.files.isEmpty
-        let preferences = state.view.layoutPreferences
+        let filmstrip = facts.hasFilmstrip
+        let preferences = facts.preferences
         let gallery = state.view.gallery
         let hasMoments = state.current.map { state.moments(for: $0).moments.contains { $0.state != .dismissed } } ?? false
         let preview = PreviewLayout(in: CGSize(width: width, height: height), preferences: preferences,
@@ -1080,6 +1108,9 @@ struct WorkspaceOperation {
             // the canvas on the tabs that show it: in a clip's transport row, or in a row of their own for a still
             // or no media. `previewControlsHeight` is that own row's height, and 0 when the transport row holds them.
             "showsPreviewControls": preview.showsPreviewControls, "previewControlsHeight": preview.controlsRowHeight,
+            // Where a fitted picture shorter than the canvas sits: `bottom` (on the transport or controls row) while
+            // the tray shows the lanes or the selector, `center` otherwise and in full screen. `view render` uses it.
+            "pictureAnchor": preview.pictureAnchor.rawValue,
         ]
         if let top = preview.previewControlsTop { layout["previewControlsTop"] = top }
         layout["selector"] = preferences.selector.rawValue

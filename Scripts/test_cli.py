@@ -427,6 +427,8 @@ def media_preview_layout(cli, root):
     assert video["showsPreviewControls"] and video["previewControlsHeight"] == 0
     assert video["previewControlsTop"] == video["transportTop"] == video["canvasHeight"]
     assert video["audioLaneTop"] - video["timelineTop"] == 40
+    # The tray shows the lanes and the selector, so the picture sits on the transport row.
+    assert video["pictureAnchor"] == "bottom"
     click = {"action": "preview-double-click", "value": None}
     play = {"action": "key", "value": {"key": "space"}}
     single = {"action": "preview-single-click", "value": None}
@@ -456,6 +458,7 @@ def media_preview_layout(cli, root):
     assert layout["previewControlsTop"] == layout["canvasHeight"] == layout["styleCarouselTop"] - 34
     assert abs(layout["canvasHeight"] + layout["previewControlsHeight"] + layout["styleCarouselHeight"]
                + layout["filmstripHeight"] - 700) < 0.01
+    assert layout["pictureAnchor"] == "bottom"
     before = digest(cli.workspace)
     hover = cli.call("ui", "action", "hover-look", "--value", '"warm"')["state"]
     assert hover["previewLook"] == "warm" and not hover["lookCommitted"]
@@ -539,6 +542,8 @@ def media_preview_layout(cli, root):
     # Full screen keeps the controls row, so Exit Full Screen stays in reach for a still as it does for a clip.
     assert focused["canvasHeight"] == 700 - 34 and focused["previewControlsTop"] == 700 - 34
     assert not focused["showsStyleCarousel"] and not focused["showsFilmstrip"]
+    # Full screen centres the picture.
+    assert focused["pictureAnchor"] == "center"
 
 
 def custom_layout(cli, root):
@@ -605,6 +610,9 @@ def custom_layout(cli, root):
             reference = reference or tab
             assert tab["filmstripHeight"] == reference["filmstripHeight"], (size, page)
             assert abs(tab["trayTop"] + tab["trayHeight"] - 700) < 0.01, (size, page)
+            # The clip's lanes show on every tab but Unify, whose storyboard row is not a region, so only Unify with
+            # the selector hidden centres the picture.
+            assert tab["pictureAnchor"] == ("center" if size == "hidden" and page == "unify" else "bottom"), (size, page)
             if page != "unify":
                 for key in ("canvasHeight", "trayTop", "trayHeight", "transportTop", "timelineTop"):
                     assert tab[key] == reference[key], (size, page, key)
@@ -640,6 +648,36 @@ def custom_layout(cli, root):
     restored_lanes = layout()
     assert restored_lanes["timelineTop"] == default["timelineTop"] and not restored_lanes["lanesCollapsed"]
     cli.call("view", "lanes", "maybe", expected=("E_USAGE", 2))
+
+    # Plan 57: the picture sits on the tray while it shows the lanes or the selector, and is centred when both are
+    # hidden and in full screen. `view render` places it by the same decision; the square canvas letterboxes the clip.
+    assert default["pictureAnchor"] == lanes_off["pictureAnchor"] == restored_lanes["pictureAnchor"] == "bottom"
+    on_tray, centred, full, back = (root / f"{name}.png" for name in ("on-tray", "centred", "full-screen", "back"))
+
+    def render(path):
+        assert cli.call("view", "render", path, "--width", 320, "--height", 320)["height"] == 320
+
+    render(on_tray)
+    cli.call("view", "lanes", "off")
+    cli.call("view", "selector", "hidden")
+    bare = layout()
+    assert bare["pictureAnchor"] == "center" and bare["selectorCollapsed"] and bare["lanesCollapsed"]
+    render(centred)
+    assert digest(centred) != digest(on_tray)
+    # Either region alone puts it back on the tray.
+    cli.call("view", "lanes", "on")
+    assert layout()["pictureAnchor"] == "bottom"
+    cli.call("view", "lanes", "off")
+    cli.call("view", "selector", "strip")
+    assert layout()["pictureAnchor"] == "bottom"
+    cli.call("view", "lanes", "on")
+    cli.call("view", "fullscreen", "on")
+    assert layout()["pictureAnchor"] == "center"
+    render(full)
+    assert digest(full) == digest(centred)
+    cli.call("view", "fullscreen", "off")
+    render(back)
+    assert digest(back) == digest(on_tray)
 
     # The inspector hides; the rail stays.
     assert not cli.call("view", "inspector", "off")["layout"]["inspector"]

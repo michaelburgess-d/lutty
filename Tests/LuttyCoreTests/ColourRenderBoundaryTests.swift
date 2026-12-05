@@ -318,19 +318,95 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
 
 // MARK: - CD-08 Viewport of a translated extent
 
-/// A picture shorter than the viewer sits on its bottom edge, on the transport below it; a narrower one is centred
-/// across. Overlays use `Workspace.fittedCanvasFrame`, which places it the same way in flipped coordinates.
-@Test(.fastTest, .timeLimit(.minutes(1))) func viewportSitsAShortPictureOnTheBottomEdgeAndCentresANarrowOne() {
-    let wide = GradeEngine.viewportTransform(for: CGRect(x: 0, y: 0, width: 160, height: 90),
-                                             in: CGSize(width: 320, height: 400), zoom: 1, pan: .zero)
-    #expect(wide?.a == 2 && wide?.tx == 0 && wide?.ty == 0)
-    let tall = GradeEngine.viewportTransform(for: CGRect(x: 0, y: 0, width: 90, height: 160),
-                                             in: CGSize(width: 400, height: 320), zoom: 1, pan: .zero)
-    #expect(tall?.a == 2 && tall?.tx == 110 && tall?.ty == 0)
-    // Zoomed past the view, the picture is centred and pans as before.
-    let zoomed = GradeEngine.viewportTransform(for: CGRect(x: 0, y: 0, width: 160, height: 90),
-                                               in: CGSize(width: 160, height: 90), zoom: 2, pan: .zero)
-    #expect(zoomed?.tx == -80 && zoomed?.ty == -45)
+/// A picture narrower than the viewer is centred across. One shorter than the viewer sits on its bottom edge, on the
+/// transport below it, while the tray shows a region, and in the middle when it does not (plan 57). Zoomed past the
+/// view, the picture is centred and pans the same either way.
+@Test(.fastTest, .timeLimit(.minutes(1))) func viewportPlacesAShortPictureByItsAnchorAndCentresANarrowOne() {
+    let wideExtent = CGRect(x: 0, y: 0, width: 160, height: 90), wideView = CGSize(width: 320, height: 400)
+    let tallExtent = CGRect(x: 0, y: 0, width: 90, height: 160), tallView = CGSize(width: 400, height: 320)
+    for anchor in PictureAnchor.allCases {
+        let wide = GradeEngine.viewportTransform(for: wideExtent, in: wideView, zoom: 1, pan: .zero, anchor: anchor)
+        #expect(wide?.a == 2 && wide?.d == 2 && wide?.tx == 0, "\(anchor)")
+        #expect(wide?.ty == (anchor == .bottom ? 0 : 110), "\(anchor)")
+        let tall = GradeEngine.viewportTransform(for: tallExtent, in: tallView, zoom: 1, pan: .zero, anchor: anchor)
+        #expect(tall?.a == 2 && tall?.tx == 110 && tall?.ty == 0, "\(anchor)")
+        let zoomed = GradeEngine.viewportTransform(for: wideExtent, in: CGSize(width: 160, height: 90), zoom: 2,
+                                                   pan: .zero, anchor: anchor)
+        #expect(zoomed?.tx == -80 && zoomed?.ty == -45, "\(anchor)")
+        // A picture exactly as tall as the view has no slack to place.
+        let exact = GradeEngine.viewportTransform(for: wideExtent, in: CGSize(width: 400, height: 90), zoom: 1,
+                                                  pan: .zero, anchor: anchor)
+        #expect(exact?.tx == 120 && exact?.ty == 0, "\(anchor)")
+    }
+}
+
+/// The shared fit (`PictureFit`) gives the viewport transform, the frame in view units (y up) and the same frame in
+/// top-left coordinates, which the crop overlay and style brush use (`Workspace.fittedCanvasFrame`).
+@Test(.fastTest, .timeLimit(.minutes(1))) func pictureFitFramesMatchItsTransformInBothCoordinateSystems() throws {
+    let view = CGSize(width: 320, height: 400)
+    // Landscape, letterboxed top and bottom, from an extent whose origin is not zero.
+    let translated = CGRect(x: 10, y: 20, width: 160, height: 90)
+    let placements: [(PictureAnchor, CGFloat)] = [(.bottom, 0), (.center, 110)]
+    for (anchor, minY) in placements {
+        let fit = try #require(PictureFit(extent: translated, in: view, zoom: 1, pan: .zero, anchor: anchor))
+        #expect(fit.scale == 2 && fit.viewSize == view)
+        #expect(fit.frame == CGRect(x: 0, y: minY, width: 320, height: 180), "\(anchor)")
+        #expect(translated.applying(fit.transform) == fit.frame, "\(anchor)")
+        #expect(CGPoint(x: 10, y: 20).applying(fit.transform) == fit.frame.origin, "\(anchor)")
+        // Top-left: bottom is 400 - 180 = 220 down; centred is 110 down, the same as y up.
+        #expect(fit.flippedFrame == CGRect(x: 0, y: anchor == .bottom ? 220 : 110, width: 320, height: 180), "\(anchor)")
+        #expect(PictureFit.flipped(fit.flippedFrame, height: view.height) == fit.frame, "\(anchor)")
+    }
+    // Portrait, pillarboxed: centred across, and no vertical slack, so the anchors agree.
+    let portrait = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 90, height: 160),
+                                           in: CGSize(width: 400, height: 320), zoom: 1, pan: .zero, anchor: .bottom))
+    #expect(portrait.frame == CGRect(x: 110, y: 0, width: 180, height: 320))
+    #expect(portrait == PictureFit(extent: CGRect(x: 0, y: 0, width: 90, height: 160),
+                                   in: CGSize(width: 400, height: 320), zoom: 1, pan: .zero, anchor: .center))
+    // Pan is clamped so a zoomed picture still covers the view, whatever the anchor.
+    for anchor in PictureAnchor.allCases {
+        let zoomed = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 160, height: 90),
+                                             in: CGSize(width: 160, height: 90), zoom: 2,
+                                             pan: CGSize(width: 500, height: -500), anchor: anchor))
+        #expect(zoomed.frame == CGRect(x: 0, y: -90, width: 320, height: 180), "\(anchor)")
+        // At a fit there is nothing to pan.
+        let fitted = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 160, height: 90), in: view, zoom: 1,
+                                             pan: CGSize(width: 40, height: 40), anchor: anchor))
+        #expect(fitted.frame.minX == 0 && fitted.frame.minY == (anchor == .bottom ? 0 : 110), "\(anchor)")
+    }
+    // Empty bounds, an empty extent or an unusable zoom have no fit.
+    let extent = CGRect(x: 0, y: 0, width: 16, height: 9)
+    #expect(PictureFit(extent: extent, in: .zero, zoom: 1, pan: .zero, anchor: .center) == nil)
+    #expect(PictureFit(extent: extent, in: CGSize(width: 10, height: 0), zoom: 1, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit(extent: .zero, in: view, zoom: 1, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit(extent: extent, in: view, zoom: 0, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit(extent: extent, in: view, zoom: .nan, pan: .zero, anchor: .center) == nil)
+    #expect(GradeEngine.viewportTransform(for: extent, in: .zero, zoom: 1, pan: .zero, anchor: .center) == nil)
+}
+
+/// The overlay frame lines up with the rendered picture: inside the fit's frame is the picture, outside it the
+/// letterbox, and a point inside the top-left frame, converted to the view's y-up pixels, is on the picture.
+@Test(.fastTest, .timeLimit(.minutes(1))) func renderedPictureFillsExactlyTheFitFrame() throws {
+    let engine = GradeEngine()
+    let picture = flat(SIMD4(0.9, 0.1, 0.1, 1), CGRect(x: 5, y: 7, width: 32, height: 18))
+    let size = CGSize(width: 32, height: 36)
+    for anchor in PictureAnchor.allCases {
+        let fit = try #require(PictureFit(extent: picture.extent, in: size, zoom: 1, pan: .zero, anchor: anchor))
+        let image = engine.viewport(picture, size: size, zoom: 1, pan: .zero, anchor: anchor)
+        let inside = fit.frame, top = fit.flippedFrame
+        #expect(inside == CGRect(x: 0, y: anchor == .bottom ? 0 : 9, width: 32, height: 18), "\(anchor)")
+        // The first and last rows of the frame (y up) are the picture; the row above it is the letterbox, and so is
+        // the row below it when centred.
+        #expect(pixel(image, 1, inside.minY, engine: engine).x > 0.8, "\(anchor)")
+        #expect(pixel(image, 30, inside.maxY - 1, engine: engine).x > 0.8, "\(anchor)")
+        #expect(pixel(image, 16, inside.maxY, engine: engine).x < 0.05, "\(anchor)")
+        if anchor == .center { #expect(pixel(image, 16, inside.minY - 1, engine: engine).x < 0.05) }
+        // Row r from the top is y-up pixel row height - 1 - r: the top-left frame's first row is the picture's top
+        // row, and the row before it is the letterbox.
+        #expect(pixel(image, top.midX, size.height - 1 - top.minY, engine: engine).x > 0.8, "\(anchor)")
+        #expect(pixel(image, top.midX, size.height - top.minY, engine: engine).x < 0.05, "\(anchor)")
+        #expect(pixel(image, top.midX, size.height - top.maxY, engine: engine).x > 0.8, "\(anchor)")
+    }
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func viewportPlacesATranslatedExtentLikeItsZeroOriginCopy() {
@@ -341,15 +417,20 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
     }
     let translated = patch(at: CGPoint(x: 10, y: 20)), zero = patch(at: .zero)
     let size = CGSize(width: 8, height: 4)
-    let transform = GradeEngine.viewportTransform(for: translated.extent, in: size, zoom: 1, pan: .zero)
-    #expect(CGPoint(x: 10, y: 20).applying(transform ?? .identity) == .zero)
-    let views: [(Double, CGSize)] = [(1, .zero), (2, CGSize(width: 3, height: 1)), (2, CGSize(width: 50, height: -50))]
-    for (zoom, pan) in views {
-        let bounds = CGRect(origin: .zero, size: size)
-        let moved = rgba(engine.viewport(translated, size: size, zoom: zoom, pan: pan), bounds, engine: engine)
-        let reference = rgba(engine.viewport(zero, size: size, zoom: zoom, pan: pan), bounds, engine: engine)
-        #expect(zip(moved, reference).allSatisfy { simd_reduce_max(simd_abs($0 - $1)) < 0.002 }, "zoom \(zoom) pan \(pan)")
-        // The picture covers the viewport rather than leaving the black background: red plus blue is 1 throughout.
-        #expect(moved.allSatisfy { $0.x + $0.z > 0.8 }, "zoom \(zoom) pan \(pan)")
+    for anchor in PictureAnchor.allCases {
+        let transform = GradeEngine.viewportTransform(for: translated.extent, in: size, zoom: 1, pan: .zero, anchor: anchor)
+        #expect(CGPoint(x: 10, y: 20).applying(transform ?? .identity) == .zero)
+        let views: [(Double, CGSize)] = [(1, .zero), (2, CGSize(width: 3, height: 1)), (2, CGSize(width: 50, height: -50))]
+        for (zoom, pan) in views {
+            let bounds = CGRect(origin: .zero, size: size)
+            let moved = rgba(engine.viewport(translated, size: size, zoom: zoom, pan: pan, anchor: anchor), bounds,
+                             engine: engine)
+            let reference = rgba(engine.viewport(zero, size: size, zoom: zoom, pan: pan, anchor: anchor), bounds,
+                                 engine: engine)
+            #expect(zip(moved, reference).allSatisfy { simd_reduce_max(simd_abs($0 - $1)) < 0.002 },
+                    "zoom \(zoom) pan \(pan) \(anchor)")
+            // The picture covers the viewport rather than leaving the black background: red plus blue is 1 throughout.
+            #expect(moved.allSatisfy { $0.x + $0.z > 0.8 }, "zoom \(zoom) pan \(pan) \(anchor)")
+        }
     }
 }

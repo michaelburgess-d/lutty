@@ -1608,6 +1608,39 @@ def ui_edit_gestures(cli, root):
     assert digest(cli.workspace) == previous
 
 
+def ui_reset_ui(cli, root):
+    # Reset UI (plan 57) restores the default layout and leaves the page, selection and edits alone. Like the other
+    # `ui action`s it reports the resulting state without writing the workspace.
+    cli.call("workspace", "init")
+    cli.call("media", "add", PHOTO, CHART)
+    cli.call("media", "select", PHOTO)
+    cli.call("edit", "recipe", dumps({"picture": {"contrast": 0.25}}))
+    cli.call("view", "page", "picture")
+    cli.call("view", "lanes", "off")
+    cli.call("view", "inspector", "off")
+    cli.call("view", "selector", "grid", "--fraction", 0.3)
+    cli.call("view", "preview", "multi")
+    before = digest(cli.workspace)
+
+    def assert_defaults(state):
+        assert state["selector"] == "strip" and state["lanes"] and state["inspector"], state
+        assert state["previewArrangement"] == "single" and state["page"] == "picture", state
+        assert state["current"] == str(PHOTO) and state["selected"] == [str(PHOTO)], state
+
+    assert_defaults(cli.call("ui", "action", "reset-ui")["state"])
+    assert digest(cli.workspace) == before
+    assert cli.call("grade", "show")["picture"]["contrast"] == 0.25
+
+    steps = [{"action": "toggle-lanes", "value": None}, {"action": "set-selector", "value": "hidden"},
+             {"action": "reset-ui", "value": None}]
+    assert_defaults(cli.call("ui", "action", "sequence", "--value", dumps(steps))["state"])
+
+    found = cli.call("ui", "action", "palette", "--value", dumps({"query": "Reset UI", "run": 0}))["state"]
+    assert found["shortcutAction"] == "resetUI", found
+    assert_defaults(found)
+    assert digest(cli.workspace) == before
+
+
 def format_stills(cli, root):
     cli.call("workspace", "init")
     source = root / "transparent.png"
@@ -1876,4 +1909,5 @@ def scenarios():
         ("ui-compare-shortcut", lambda c, t: ui_action(c, t, "key", {"key": "grave"}, {"compare": "creative"})),
         ("ui-shortcut-profile", ui_shortcut_profile), ("shared-selection-shortcuts", shared_selection_shortcuts),
         ("ui-edit-gestures", ui_edit_gestures),
+        ("ui-reset-ui", ui_reset_ui),
     ]

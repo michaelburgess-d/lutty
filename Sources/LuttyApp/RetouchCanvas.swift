@@ -24,11 +24,13 @@ struct RetouchViewMapping {
         framing = PictureFraming(source: bounds, geometry: grade.geometry)
         crop = grade.cropBounds(in: bounds)
         guard crop.width > 0, crop.height > 0, framing.canvas.width > 0, framing.canvas.height > 0 else { return nil }
-        // The viewer works in drawable pixels and pans by drawable pixels; the transform scales with both.
+        // The viewer works in drawable pixels and pans by drawable pixels; the fit scales with both, so the same fit
+        // in points needs the pan in points. The anchor is the viewer's own.
         let scale = max(1, backingScale)
         let pan = CGSize(width: workspace.pan.width / scale, height: workspace.pan.height / scale)
         guard let viewport = GradeEngine.viewportTransform(for: CGRect(origin: .zero, size: crop.size), in: size,
-                                                           zoom: workspace.zoom, pan: pan) else { return nil }
+                                                           zoom: workspace.zoom, pan: pan,
+                                                           anchor: workspace.pictureAnchor) else { return nil }
         self.viewport = viewport
         inverse = viewport.inverted()
         viewHeight = size.height
@@ -39,9 +41,7 @@ struct RetouchViewMapping {
 
     /// The visible picture on screen, in view points.
     var pictureRect: CGRect {
-        let corners = [CGPoint.zero, CGPoint(x: crop.width, y: crop.height)].map { $0.applying(viewport) }
-        return CGRect(x: corners[0].x, y: viewHeight - corners[1].y,
-                      width: corners[1].x - corners[0].x, height: corners[1].y - corners[0].y)
+        PictureFit.flipped(CGRect(origin: .zero, size: crop.size).applying(viewport), height: viewHeight)
     }
 
     func viewPoint(sourcePixel point: CGPoint) -> CGPoint {

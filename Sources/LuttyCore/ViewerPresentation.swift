@@ -222,11 +222,12 @@ public enum ViewerResolution {
     public static func needsFullResolution(canvas: CGRect, previewIsReduced: Bool, viewport: CGSize,
                                            zoom: Double, pan: CGSize) -> Bool {
         guard previewIsReduced,
-              let transform = GradeEngine.viewportTransform(for: canvas, in: viewport, zoom: zoom, pan: pan) else {
+              // Only the scale matters here, and the anchor never changes it.
+              let fit = PictureFit(extent: canvas, in: viewport, zoom: zoom, pan: pan, anchor: .center) else {
             return false
         }
         // The drawable shows more than one device pixel per preview pixel.
-        return transform.a > 1.001
+        return fit.scale > 1.001
     }
 }
 
@@ -291,10 +292,13 @@ public struct ViewerRenderFrame: Sendable {
     public let exportPlan: ProductionExport.Plan?
     public let sourceScale: CGFloat
     public var showFullCanvas: Bool
+    /// Where a picture shorter than `bounds` sits: the workspace's `PreviewLayout.pictureAnchor` in the viewer.
+    /// The default keeps the bottom placement that Multi cells and older callers render with.
+    public let pictureAnchor: PictureAnchor
 
     public init(source: CIImage?, grade: Grade, time: Double?, bounds: CGRect, zoom: Double, pan: CGSize,
                 usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false,
-                sourceScale: CGFloat = 1) {
+                sourceScale: CGFloat = 1, pictureAnchor: PictureAnchor = .bottom) {
         self.source = source
         self.sourceScale = sourceScale
         self.grade = grade
@@ -305,6 +309,14 @@ public struct ViewerRenderFrame: Sendable {
         self.usesLanczos = usesLanczos
         self.exportPlan = exportPlan
         self.showFullCanvas = showFullCanvas
+        self.pictureAnchor = pictureAnchor
+    }
+
+    /// The Export frame in `bounds` (y up): the delivery's aspect at its largest, placed by `pictureAnchor`. The
+    /// export preview is rendered at this size and its outline drawn around it. Nil without an export plan.
+    public var exportFrame: CGRect? {
+        exportPlan.flatMap { PictureFit.deliveryFrame(width: $0.width, height: $0.height, in: bounds.size,
+                                                      anchor: pictureAnchor) }
     }
 
     public func image(using engine: GradeEngine) -> CIImage {
@@ -313,19 +325,15 @@ public struct ViewerRenderFrame: Sendable {
             let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas, sourceScale: sourceScale)
             guard usesLanczos,
                   let transform = GradeEngine.viewportTransform(for: graded.extent, in: bounds.size,
-                                                                zoom: zoom, pan: pan),
+                                                                zoom: zoom, pan: pan, anchor: pictureAnchor),
                   transform.a < 1 else {
-                return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan)
+                return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan, anchor: pictureAnchor)
             }
             let scaled = PreviewMedia.downscale(graded, scaleX: transform.a, scaleY: transform.d)
             let positioned = scaled.transformed(by: CGAffineTransform(translationX: transform.tx, y: transform.ty))
             return positioned.composited(over: CIImage(color: .black).cropped(to: bounds)).cropped(to: bounds)
         }
-        let ratio = Double(exportPlan.width) / Double(exportPlan.height)
-        let width = min(bounds.width, bounds.height * ratio)
-        let height = width / ratio
-        // Centred across, on the bottom edge (y is up), as `GradeEngine.viewportTransform` places the picture.
-        let frame = CGRect(x: (bounds.width - width) / 2, y: 0, width: width, height: height)
+        guard let frame = exportFrame else { return CIImage(color: .black).cropped(to: bounds) }
         let workspaceFill = CIImage(color: CIColor(red: 0.11, green: 0.11, blue: 0.12)).cropped(to: bounds)
         let outline = CIImage(color: CIColor(red: 0.46, green: 0.46, blue: 0.48))
             .cropped(to: frame.insetBy(dx: -2, dy: -2).intersection(bounds))

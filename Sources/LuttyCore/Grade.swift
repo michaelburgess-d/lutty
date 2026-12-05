@@ -452,31 +452,24 @@ public struct GradeEngine: Sendable {
                                textFrame: textFrame)
     }
 
-    public func viewport(_ graded: CIImage, size: CGSize, zoom: Double, pan: CGSize,
+    /// The graded picture fitted into a view of `size` over `background`, as `viewportTransform` places it.
+    public func viewport(_ graded: CIImage, size: CGSize, zoom: Double, pan: CGSize, anchor: PictureAnchor,
                          background: CIColor = .black) -> CIImage {
         let bounds = CGRect(origin: .zero, size: size)
         let background = CIImage(color: background).cropped(to: bounds)
-        guard let transform = Self.viewportTransform(for: graded.extent, in: size, zoom: zoom, pan: pan) else {
+        guard let transform = Self.viewportTransform(for: graded.extent, in: size, zoom: zoom, pan: pan,
+                                                     anchor: anchor) else {
             return background
         }
         return graded.transformed(by: transform).composited(over: background).cropped(to: bounds)
     }
 
-    public static func viewportTransform(for extent: CGRect, in size: CGSize, zoom: Double, pan: CGSize) -> CGAffineTransform? {
-        guard extent.width > 0, extent.height > 0, size.width > 0, size.height > 0,
-              zoom.isFinite, zoom > 0 else { return nil }
-        let fit = min(size.width / extent.width, size.height / extent.height) * zoom
-        let maximumX = max(0, (extent.width * fit - size.width) / 2)
-        let maximumY = max(0, (extent.height * fit - size.height) / 2)
-        let panX = min(maximumX, max(-maximumX, pan.width))
-        let panY = min(maximumY, max(-maximumY, pan.height))
-        // The scaled extent's corner lands at (x, y), wherever the extent's origin is. A picture narrower than the
-        // view is centred; one shorter than the view sits on its bottom edge (y is up), directly on the transport
-        // or the preview controls below it, so the spare height is above the picture rather than split around it.
-        let slackY = size.height - extent.height * fit
-        let x = (size.width - extent.width * fit) / 2 + panX - extent.minX * fit
-        let y = (slackY > 0 ? 0 : slackY / 2) + panY - extent.minY * fit
-        return CGAffineTransform(a: fit, b: 0, c: 0, d: fit, tx: x, ty: y)
+    /// Picture pixels to view units (y up) for the viewer: the shared fit (`PictureFit`). A picture narrower than the
+    /// view is centred across; one shorter than it sits where `anchor` says (`PreviewLayout.pictureAnchor`): on the
+    /// bottom edge, on the transport or preview controls below, or centred when the tray shows no region.
+    public static func viewportTransform(for extent: CGRect, in size: CGSize, zoom: Double, pan: CGSize,
+                                         anchor: PictureAnchor) -> CGAffineTransform? {
+        PictureFit(extent: extent, in: size, zoom: zoom, pan: pan, anchor: anchor)?.transform
     }
 
     public func exportJPEG(_ image: CIImage, with grade: Grade, to url: URL) throws {

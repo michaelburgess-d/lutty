@@ -57,6 +57,97 @@ struct ViewerParityTests {
         #expect(difference <= 0.004, "downscaled viewer and export differ by \(difference)")
     }
 
+    // MARK: Picture placement (plan 57)
+
+    /// A letterboxed viewer frame puts the picture where the anchor says, with the same pixels as export inside it
+    /// and the black letterbox outside it, at both tray states: bottom while the tray shows a region, centred when not.
+    @Test(.fastTest) func letterboxedViewerPlacesThePictureByItsAnchor() throws {
+        let engine = GradeEngine()
+        let source = Self.chart()
+        let bounds = CGRect(x: 0, y: 0, width: 64, height: 72)
+        let plan = Self.plan(width: 64, height: 36, normalizedCrop: CropGeometry.full)
+        let export = ProductionExport.render(source, plan: plan, grade: Grade(), engine: engine, opaque: true)
+        let placements: [(PictureAnchor, CGFloat)] = [(.bottom, 0), (.center, 18)]
+        for (anchor, minY) in placements {
+            let viewer = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
+                                           usesLanczos: true, exportPlan: nil, pictureAnchor: anchor).image(using: engine)
+            let fit = try #require(PictureFit(extent: source.extent, in: bounds.size, zoom: 1, pan: .zero, anchor: anchor))
+            #expect(fit.frame == CGRect(x: 0, y: minY, width: 64, height: 36), "\(anchor)")
+            let placed = export.transformed(by: CGAffineTransform(translationX: fit.frame.minX, y: fit.frame.minY))
+            let difference = Self.maximumDifference(viewer, placed, in: fit.frame, engine: engine)
+            #expect(difference <= 0.002, "\(anchor): viewer and export differ by \(difference)")
+            // Above the picture, and below it when centred, is the black letterbox.
+            let above = CGRect(x: 0, y: fit.frame.maxY, width: 64, height: bounds.height - fit.frame.maxY)
+            #expect(Self.pixels(viewer, in: above, engine: engine).allSatisfy { $0.x + $0.y + $0.z < 0.01 }, "\(anchor)")
+            if anchor == .center {
+                let below = CGRect(x: 0, y: 0, width: 64, height: fit.frame.minY)
+                #expect(Self.pixels(viewer, in: below, engine: engine).allSatisfy { $0.x + $0.y + $0.z < 0.01 })
+            }
+        }
+    }
+
+    /// The Export frame keeps its delivery size (the plan's aspect at its largest, zoom 1, no pan) and moves with the
+    /// anchor. Inside it is the export preview, around it a 2-point outline, and beyond that the workspace fill. The
+    /// overlay frame in the app's top-left coordinates is the same extent flipped.
+    @Test(.fastTest) func letterboxedExportFrameFollowsTheAnchorAndKeepsItsDeliverySize() throws {
+        let engine = GradeEngine()
+        let source = Self.chart()
+        // A 16:9 delivery in a square canvas, so the frame is letterboxed; its pixel size differs from the canvas.
+        let plan = Self.plan(width: 32, height: 18, normalizedCrop: CropGeometry.full)
+        let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        // The backing colours as `ViewerRenderFrame` makes them, read back the same way as the frame.
+        func colour(_ red: Double, _ blue: Double) -> SIMD4<Float> {
+            Self.pixels(CIImage(color: CIColor(red: red, green: red, blue: blue)), in: CGRect(x: 0, y: 0, width: 1, height: 1),
+                        engine: engine)[0]
+        }
+        let fill = colour(0.11, 0.12), outline = colour(0.46, 0.48)
+        #expect(outline.x > fill.x + 0.1)
+        func matches(_ value: SIMD4<Float>, _ expected: SIMD4<Float>) -> Bool {
+            simd_reduce_max(simd_abs(SIMD3(value.x, value.y, value.z) - SIMD3(expected.x, expected.y, expected.z))) < 0.01
+        }
+        let placements: [(PictureAnchor, CGFloat)] = [(.bottom, 0), (.center, 14)]
+        for (anchor, minY) in placements {
+            let frame = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
+                                          usesLanczos: true, exportPlan: plan, pictureAnchor: anchor)
+            let exportFrame = try #require(frame.exportFrame)
+            #expect(exportFrame == CGRect(x: 0, y: minY, width: 64, height: 36), "\(anchor)")
+            #expect(PictureFit.flipped(exportFrame, height: bounds.height)
+                        == CGRect(x: 0, y: anchor == .bottom ? 28 : 14, width: 64, height: 36), "\(anchor)")
+            let viewer = frame.image(using: engine)
+            // Interior: the export preview at the frame's size, moved to the frame.
+            let preview = ProductionExport.renderPreview(source, plan: plan, grade: Grade(), engine: engine,
+                                                         size: exportFrame.size)
+                .transformed(by: CGAffineTransform(translationX: exportFrame.minX, y: exportFrame.minY))
+            let difference = Self.maximumDifference(viewer, preview, in: exportFrame, engine: engine)
+            #expect(difference <= 0.002, "\(anchor): export preview differs by \(difference)")
+            // Outline: the two rows above the frame; then the workspace fill.
+            func sample(_ y: CGFloat) -> SIMD4<Float> {
+                Self.pixels(viewer, in: CGRect(x: 32, y: y, width: 1, height: 1), engine: engine)[0]
+            }
+            #expect(matches(sample(exportFrame.maxY + 1), outline), "\(anchor): outline \(sample(exportFrame.maxY + 1))")
+            #expect(matches(sample(exportFrame.maxY + 4), fill), "\(anchor): fill \(sample(exportFrame.maxY + 4))")
+            if anchor == .center {
+                #expect(matches(sample(exportFrame.minY - 1), outline), "outline below \(sample(exportFrame.minY - 1))")
+                #expect(matches(sample(exportFrame.minY - 4), fill), "fill below \(sample(exportFrame.minY - 4))")
+            }
+        }
+        // Without an anchor the frame keeps the bottom placement Multi cells render with, and no plan has no frame.
+        let unanchored = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
+                                           usesLanczos: true, exportPlan: plan)
+        #expect(unanchored.exportFrame?.minY == 0)
+        #expect(ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
+                                  usesLanczos: true, exportPlan: nil).exportFrame == nil)
+        // A tall delivery in a wide canvas is pillarboxed, centred across, with no vertical slack to place.
+        let tall = Self.plan(width: 18, height: 32, normalizedCrop: CropGeometry.full)
+        for anchor in PictureAnchor.allCases {
+            let frame = PictureFit.deliveryFrame(width: tall.width, height: tall.height,
+                                                 in: CGSize(width: 64, height: 32), anchor: anchor)
+            #expect(frame == CGRect(x: 23, y: 0, width: 18, height: 32), "\(anchor)")
+        }
+        #expect(PictureFit.deliveryFrame(width: 0, height: 18, in: bounds.size, anchor: .center) == nil)
+        #expect(PictureFit.deliveryFrame(width: 32, height: 18, in: .zero, anchor: .bottom) == nil)
+    }
+
     // MARK: Video geometry
 
     @Test(.fastTest) func viewerPlacesCleanApertureAndNaturalSizeLikeExport() {
