@@ -26,6 +26,8 @@ public struct RecordScreenDisplayDescriptor: Equatable, Hashable, Sendable {
     public let pointPixelScale: Double
     public let isMain: Bool
     public let name: String
+    /// Display bounds in global CoreGraphics point coordinates (`.zero` when unavailable).
+    public let frame: CGRect
 
     public init(
         displayID: CGDirectDisplayID,
@@ -33,7 +35,8 @@ public struct RecordScreenDisplayDescriptor: Equatable, Hashable, Sendable {
         heightPoints: Int,
         pointPixelScale: Double = 1.0,
         isMain: Bool = false,
-        name: String? = nil
+        name: String? = nil,
+        frame: CGRect = .zero
     ) {
         self.displayID = displayID
         self.widthPoints = widthPoints
@@ -41,6 +44,7 @@ public struct RecordScreenDisplayDescriptor: Equatable, Hashable, Sendable {
         self.pointPixelScale = pointPixelScale
         self.isMain = isMain
         self.name = name ?? (isMain ? "Main Display (\(displayID))" : "Display \(displayID)")
+        self.frame = frame
     }
 
     public var nativePixelSize: RecordScreenPixelSize {
@@ -237,6 +241,69 @@ public struct RecordScreenShareableTargets: Equatable, Sendable {
     }
 }
 
+/// Picker-delivered `SCContentFilter` wrapper that bypasses legacy `CGPreflightScreenCaptureAccess`
+/// and `SCShareableContent` enumeration on macOS 14+.
+public final class RecordPrebuiltScreenFilter: Equatable, @unchecked Sendable {
+    public let filter: SCContentFilter
+    public let displayName: String
+    public let targetKind: RecordDeviceMetadata.ScreenTargetKind
+    private let contentRectOverride: CGRect?
+    private let pointPixelScaleOverride: Double?
+
+    public init(
+        filter: SCContentFilter,
+        displayName: String,
+        targetKind: RecordDeviceMetadata.ScreenTargetKind
+    ) {
+        self.filter = filter
+        self.displayName = displayName
+        self.targetKind = targetKind
+        self.contentRectOverride = nil
+        self.pointPixelScaleOverride = nil
+    }
+
+    internal init(
+        filter: SCContentFilter = SCContentFilter(),
+        contentRectOverride: CGRect,
+        pointPixelScaleOverride: Double,
+        displayName: String,
+        targetKind: RecordDeviceMetadata.ScreenTargetKind
+    ) {
+        self.filter = filter
+        self.displayName = displayName
+        self.targetKind = targetKind
+        self.contentRectOverride = contentRectOverride
+        self.pointPixelScaleOverride = pointPixelScaleOverride
+    }
+
+    public var contentRect: CGRect {
+        contentRectOverride ?? filter.contentRect
+    }
+
+    public var pointPixelScale: Double {
+        pointPixelScaleOverride ?? Double(filter.pointPixelScale)
+    }
+
+    public var deviceMetadata: RecordDeviceMetadata {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmed.isEmpty ? "Selected Screen" : trimmed
+        return RecordDeviceMetadata(
+            deviceID: "picker:\(targetKind.rawValue)",
+            displayName: resolvedName,
+            screenTargetKind: targetKind
+        )
+    }
+
+    public static func == (lhs: RecordPrebuiltScreenFilter, rhs: RecordPrebuiltScreenFilter) -> Bool {
+        lhs === rhs
+            || (lhs.filter === rhs.filter
+                && lhs.displayName == rhs.displayName
+                && lhs.targetKind == rhs.targetKind
+                && lhs.contentRectOverride == rhs.contentRectOverride
+                && lhs.pointPixelScaleOverride == rhs.pointPixelScaleOverride)
+    }
+}
+
 /// Configuration options for ScreenCaptureKit screen video and optional system audio capture.
 public struct RecordScreenCaptureOptions: Equatable, Sendable {
     public let target: RecordScreenCaptureTarget
@@ -250,6 +317,12 @@ public struct RecordScreenCaptureOptions: Equatable, Sendable {
     public let colorSpace: RecordColorSpace
     public let queueDepth: Int
     public let operationTimeout: Duration
+    /// When `true` (default for H.264/HEVC), captures native video-range YCbCr (`420v` + Rec.709 matrix);
+    /// when `false` (for ProRes 422), keeps `32BGRA` to preserve 4:2:2 chroma.
+    public let preferYCbCrPixelFormat: Bool
+    /// Optional picker-supplied `SCContentFilter` bypassing legacy Screen Recording TCC preflight and
+    /// `SCShareableContent` enumeration.
+    public let prebuiltFilter: RecordPrebuiltScreenFilter?
 
     public init(
         target: RecordScreenCaptureTarget,
@@ -262,7 +335,9 @@ public struct RecordScreenCaptureOptions: Equatable, Sendable {
         audioChannels: Int = 2,
         colorSpace: RecordColorSpace = .sRGB,
         queueDepth: Int = 6,
-        operationTimeout: Duration = .seconds(15)
+        operationTimeout: Duration = .seconds(15),
+        preferYCbCrPixelFormat: Bool = true,
+        prebuiltFilter: RecordPrebuiltScreenFilter? = nil
     ) {
         self.target = target
         self.maxLongEdgePixels = maxLongEdgePixels
@@ -275,6 +350,8 @@ public struct RecordScreenCaptureOptions: Equatable, Sendable {
         self.colorSpace = colorSpace
         self.queueDepth = queueDepth
         self.operationTimeout = operationTimeout
+        self.preferYCbCrPixelFormat = preferYCbCrPixelFormat
+        self.prebuiltFilter = prebuiltFilter
     }
 }
 
@@ -358,18 +435,92 @@ public enum RecordScreenCaptureSizing {
         )
     }
 
+    /// Resolves even positive pixel dimensions directly from an `SCContentFilter`'s `contentRect`
+    /// and `pointPixelScale`, optionally capping the long edge at `maxLongEdge`.
+    public static func resolvedPixelSize(
+        fromContentRect contentRect: CGRect,
+        pointPixelScale: Double,
+        maxLongEdge: Int? = 3840
+    ) throws -> RecordScreenPixelSize {
+        try resolvedPixelSize(
+            sourceWidthPoints: Double(contentRect.width),
+            sourceHeightPoints: Double(contentRect.height),
+            pointPixelScale: pointPixelScale,
+            maxLongEdgePixels: maxLongEdge
+        )
+    }
+
+    /// Returns the display whose global point bounds have the largest positive overlap area with `rect`.
+    /// Uses `displayFrames[display.displayID]` when supplied, else `display.frame` when non-empty,
+    /// falling back to `CGDisplayBounds(display.displayID)`.
+    public static func displayWithLargestOverlap(
+        for rect: CGRect,
+        in displays: [RecordScreenDisplayDescriptor],
+        displayFrames: [CGDirectDisplayID: CGRect] = [:]
+    ) -> RecordScreenDisplayDescriptor? {
+        guard !rect.isNull, !rect.isEmpty, !displays.isEmpty else { return nil }
+        var bestDisplay: RecordScreenDisplayDescriptor?
+        var bestArea: CGFloat = 0
+        for display in displays {
+            let bounds = resolvedFrame(for: display, displayFrames: displayFrames)
+            let overlap = bounds.intersection(rect)
+            guard !overlap.isNull, !overlap.isEmpty else { continue }
+            let area = overlap.width * overlap.height
+            if area > bestArea || (area == bestArea && area > 0 && display.isMain && !(bestDisplay?.isMain ?? false)) {
+                bestArea = area
+                bestDisplay = display
+            }
+        }
+        return bestArea > 0 ? bestDisplay : nil
+    }
+
+    /// Selects the display ID holding the largest cumulative intersection area across an application's
+    /// windows, falling back to the main display (or first display) if no window intersects any display.
+    public static func bestDisplayIDForApplication(
+        windows: [RecordScreenWindowDescriptor],
+        displays: [RecordScreenDisplayDescriptor],
+        displayFrames: [CGDirectDisplayID: CGRect] = [:]
+    ) -> CGDirectDisplayID? {
+        guard !displays.isEmpty else { return nil }
+        var bestDisplay: RecordScreenDisplayDescriptor?
+        var bestArea: CGFloat = 0
+        for display in displays {
+            let bounds = resolvedFrame(for: display, displayFrames: displayFrames)
+            var cumulativeArea: CGFloat = 0
+            for window in windows {
+                guard !window.frame.isNull, !window.frame.isEmpty else { continue }
+                let overlap = bounds.intersection(window.frame)
+                if !overlap.isNull, !overlap.isEmpty {
+                    cumulativeArea += overlap.width * overlap.height
+                }
+            }
+            if cumulativeArea > bestArea
+                || (cumulativeArea == bestArea && cumulativeArea > 0 && display.isMain && !(bestDisplay?.isMain ?? false)) {
+                bestArea = cumulativeArea
+                bestDisplay = display
+            }
+        }
+        if bestArea > 0, let bestDisplay {
+            return bestDisplay.displayID
+        }
+        return displays.first(where: \.isMain)?.displayID ?? displays.first?.displayID
+    }
+
     /// Resolves the native (uncapped) even pixel dimensions for a discovered window using the backing scale
-    /// of the display whose CoreGraphics bounds intersect `window.frame` (falling back to the main display's
-    /// scale, the first display's scale, or `defaultScale`).
+    /// of the display with the **largest overlap area** against `window.frame` (falling back to the main
+    /// display's scale, the first display's scale, or `defaultScale`).
     public static func nativePixelSize(
         for window: RecordScreenWindowDescriptor,
         displays: [RecordScreenDisplayDescriptor],
-        defaultScale: Double = 2.0
+        defaultScale: Double = 2.0,
+        displayFrames: [CGDirectDisplayID: CGRect] = [:]
     ) -> RecordScreenPixelSize? {
         guard window.frame.width > 0, window.frame.height > 0 else { return nil }
-        let matchingDisplay = displays.first { display in
-            CGDisplayBounds(display.displayID).intersects(window.frame)
-        } ?? displays.first(where: \.isMain) ?? displays.first
+        let matchingDisplay = displayWithLargestOverlap(
+            for: window.frame,
+            in: displays,
+            displayFrames: displayFrames
+        ) ?? displays.first(where: \.isMain) ?? displays.first
         let scale = matchingDisplay?.pointPixelScale ?? defaultScale
         return try? resolvedPixelSize(
             sourceWidthPoints: Double(window.frame.width),
@@ -377,6 +528,62 @@ public enum RecordScreenCaptureSizing {
             pointPixelScale: scale,
             maxLongEdgePixels: nil
         )
+    }
+
+    /// Unified native (uncapped) pixel-size resolver for any `RecordScreenCaptureTarget` against a
+    /// `RecordScreenShareableTargets` snapshot, using largest-overlap display matching for both
+    /// `.window` and `.application(..., displayID: nil)`.
+    public static func nativePixelSize(
+        for target: RecordScreenCaptureTarget,
+        in targets: RecordScreenShareableTargets,
+        defaultScale: Double = 2.0,
+        displayFrames: [CGDirectDisplayID: CGRect] = [:]
+    ) -> RecordScreenPixelSize? {
+        switch target {
+        case let .display(displayID, _):
+            return targets.display(withID: displayID)?.nativePixelSize
+        case let .window(windowID):
+            guard let window = targets.window(withID: windowID) else { return nil }
+            return nativePixelSize(
+                for: window,
+                displays: targets.displays,
+                defaultScale: defaultScale,
+                displayFrames: displayFrames
+            )
+        case let .application(bundleIdentifier, processID, displayID):
+            if let displayID {
+                return targets.display(withID: displayID)?.nativePixelSize
+            }
+            let trimmedBundle = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let appWindows = targets.windows.filter { window in
+                if let processID {
+                    return window.ownerProcessID == processID
+                }
+                return !trimmedBundle.isEmpty && window.ownerBundleIdentifier == trimmedBundle
+            }
+            if let bestDisplayID = bestDisplayIDForApplication(
+                windows: appWindows,
+                displays: targets.displays,
+                displayFrames: displayFrames
+            ), let display = targets.display(withID: bestDisplayID) {
+                return display.nativePixelSize
+            }
+            return targets.displays.first(where: \.isMain)?.nativePixelSize
+                ?? targets.displays.first?.nativePixelSize
+        }
+    }
+
+    private static func resolvedFrame(
+        for display: RecordScreenDisplayDescriptor,
+        displayFrames: [CGDirectDisplayID: CGRect]
+    ) -> CGRect {
+        if let explicit = displayFrames[display.displayID] {
+            return explicit
+        }
+        if !display.frame.isNull, !display.frame.isEmpty {
+            return display.frame
+        }
+        return CGDisplayBounds(display.displayID)
     }
 }
 
@@ -386,18 +593,21 @@ public enum RecordScreenCaptureSizing {
 public protocol RecordScreenTargetDiscovering: Sendable {
     func discoverTargets(
         excludingDesktopWindows: Bool,
-        onScreenWindowsOnly: Bool
+        onScreenWindowsOnly: Bool,
+        excludedDisplayIDs: Set<CGDirectDisplayID>
     ) async throws -> RecordScreenShareableTargets
 }
 
 public extension RecordScreenTargetDiscovering {
     func discoverTargets(
         excludingDesktopWindows: Bool = true,
-        onScreenWindowsOnly: Bool = true
+        onScreenWindowsOnly: Bool = true,
+        excludedDisplayIDs: Set<CGDirectDisplayID> = []
     ) async throws -> RecordScreenShareableTargets {
         try await discoverTargets(
             excludingDesktopWindows: excludingDesktopWindows,
-            onScreenWindowsOnly: onScreenWindowsOnly
+            onScreenWindowsOnly: onScreenWindowsOnly,
+            excludedDisplayIDs: excludedDisplayIDs
         )
     }
 }
@@ -417,7 +627,8 @@ public struct SystemRecordScreenTargetDiscovery: RecordScreenTargetDiscovering {
 
     public func discoverTargets(
         excludingDesktopWindows: Bool = true,
-        onScreenWindowsOnly: Bool = true
+        onScreenWindowsOnly: Bool = true,
+        excludedDisplayIDs: Set<CGDirectDisplayID> = []
     ) async throws -> RecordScreenShareableTargets {
         let status = authorizer.authorizationStatus(for: .screen)
         guard status == .authorized else {
@@ -427,7 +638,7 @@ public struct SystemRecordScreenTargetDiscovery: RecordScreenTargetDiscovering {
             throw RecordCaptureAdapterError.invalidConfiguration("Screen discovery timeout must be positive.")
         }
 
-        return try await RecordAVCaptureController.runBoundedOperation(
+        return try await RecordBoundedOperation.runBoundedOperation(
             operationTimeout,
             operationName: "discoverScreenTargets",
             stream: .screen
@@ -436,7 +647,10 @@ public struct SystemRecordScreenTargetDiscovery: RecordScreenTargetDiscovering {
                 excludingDesktopWindows: excludingDesktopWindows,
                 onScreenWindowsOnly: onScreenWindowsOnly
             )
-            return RecordScreenCaptureHelpers.buildShareableTargets(from: content.value)
+            return RecordScreenCaptureHelpers.buildShareableTargets(
+                from: content.value,
+                excludedDisplayIDs: excludedDisplayIDs
+            )
         }
     }
 }
@@ -485,11 +699,13 @@ internal final class ScreenCaptureKitStreamBackend: RecordCaptureStreamBackend, 
     private let config: RecordCaptureVideoConfig
     private let authorizer: any RecordCapturePermissionAuthorizer
     private let hostClock: any RecordCaptureHostClock
+    private let prepareStreamObserverForTesting: (@Sendable (SCContentFilter, SCStreamConfiguration, RecordScreenPixelSize) -> Bool)?
     private let videoOutputQueue = DispatchQueue(label: "lutty.record.sck.video.output", qos: .userInitiated)
     private let audioOutputQueue = DispatchQueue(label: "lutty.record.sck.audio.output", qos: .userInitiated)
     private let stateLock = NSLock()
 
     private var _resolvedDeviceMetadata: RecordDeviceMetadata?
+    private var _resolvedPixelSize: RecordScreenPixelSize?
     private var stream: SCStream?
     private var delegateBridge: ScreenStreamDelegateBridge?
     private var starting = false
@@ -501,12 +717,14 @@ internal final class ScreenCaptureKitStreamBackend: RecordCaptureStreamBackend, 
         options: RecordScreenCaptureOptions,
         config: RecordCaptureVideoConfig,
         authorizer: any RecordCapturePermissionAuthorizer = SystemRecordCapturePermissionAuthorizer(),
-        hostClock: any RecordCaptureHostClock = SystemRecordCaptureHostClock()
+        hostClock: any RecordCaptureHostClock = SystemRecordCaptureHostClock(),
+        prepareStreamObserverForTesting: (@Sendable (SCContentFilter, SCStreamConfiguration, RecordScreenPixelSize) -> Bool)? = nil
     ) {
         self.options = options
         self.config = config
         self.authorizer = authorizer
         self.hostClock = hostClock
+        self.prepareStreamObserverForTesting = prepareStreamObserverForTesting
     }
 
     deinit {
@@ -549,36 +767,85 @@ internal final class ScreenCaptureKitStreamBackend: RecordCaptureStreamBackend, 
         return _resolvedDeviceMetadata
     }
 
+    var resolvedPixelSize: RecordScreenPixelSize? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _resolvedPixelSize
+    }
+
     func prepare(onEvent: @escaping @Sendable (RecordCaptureStreamEvent) -> Void) async throws {
-        // Defense-in-depth permission check before touching SCShareableContent.
-        let status = authorizer.authorizationStatus(for: .screen)
-        guard status == .authorized else {
-            throw RecordCaptureAdapterError.permissionDenied(stream: .screen, status: status)
+        if options.prebuiltFilter == nil {
+            // Defense-in-depth permission check before touching SCShareableContent.
+            let status = authorizer.authorizationStatus(for: .screen)
+            guard status == .authorized else {
+                throw RecordCaptureAdapterError.permissionDenied(stream: .screen, status: status)
+            }
         }
         try RecordScreenCaptureHelpers.validateOptions(options, videoConfig: config)
 
-        let timeout = options.operationTimeout
-        let target = options.target
-        let contentBox = try await RecordAVCaptureController.runBoundedOperation(
-            timeout,
-            operationName: "fetchShareableContent",
-            stream: .screen
-        ) {
-            try await RecordScreenCaptureHelpers.fetchShareableContent(
-                excludingDesktopWindows: true,
-                onScreenWindowsOnly: false
+        let filter: SCContentFilter
+        let metadata: RecordDeviceMetadata
+        let contentRect: CGRect
+        let pointPixelScale: Double
+
+        if let prebuilt = options.prebuiltFilter {
+            filter = prebuilt.filter
+            metadata = prebuilt.deviceMetadata
+            contentRect = prebuilt.contentRect
+            pointPixelScale = prebuilt.pointPixelScale
+        } else {
+            let timeout = options.operationTimeout
+            let target = options.target
+            let contentBox = try await RecordBoundedOperation.runBoundedOperation(
+                timeout,
+                operationName: "fetchShareableContent",
+                stream: .screen
+            ) {
+                try await RecordScreenCaptureHelpers.fetchShareableContent(
+                    excludingDesktopWindows: true,
+                    onScreenWindowsOnly: false
+                )
+            }
+
+            let resolved = try RecordScreenCaptureHelpers.resolveContentFilter(
+                for: target,
+                in: contentBox.value
             )
+            filter = resolved.0
+            metadata = resolved.1
+            contentRect = filter.contentRect
+            pointPixelScale = Double(filter.pointPixelScale)
         }
 
-        let (filter, metadata) = try RecordScreenCaptureHelpers.resolveContentFilter(
-            for: target,
-            in: contentBox.value
-        )
+        let resolvedSize: RecordScreenPixelSize
+        if let computed = try? RecordScreenCaptureSizing.resolvedPixelSize(
+            fromContentRect: contentRect,
+            pointPixelScale: pointPixelScale,
+            maxLongEdge: options.maxLongEdgePixels
+        ) {
+            resolvedSize = computed
+        } else {
+            resolvedSize = RecordScreenPixelSize(width: config.width, height: config.height)
+        }
 
         let scConfig = RecordScreenCaptureHelpers.makeStreamConfiguration(
             options: options,
-            videoConfig: config
+            videoConfig: config,
+            resolvedPixelSize: resolvedSize
         )
+
+        if let observer = prepareStreamObserverForTesting, observer(filter, scConfig, resolvedSize) {
+            let wasStopped = stateLock.withLock { () -> Bool in
+                if stopped { return true }
+                _resolvedDeviceMetadata = metadata
+                _resolvedPixelSize = resolvedSize
+                return false
+            }
+            if wasStopped {
+                throw RecordCaptureAdapterError.invalidState("Screen capture backend was stopped before prepare completed.")
+            }
+            return
+        }
 
         let bridge = ScreenStreamDelegateBridge(
             onEvent: onEvent,
@@ -606,6 +873,7 @@ internal final class ScreenCaptureKitStreamBackend: RecordCaptureStreamBackend, 
                 return true
             }
             _resolvedDeviceMetadata = metadata
+            _resolvedPixelSize = resolvedSize
             stream = scStream
             delegateBridge = bridge
             starting = false
@@ -638,7 +906,7 @@ internal final class ScreenCaptureKitStreamBackend: RecordCaptureStreamBackend, 
         let bridgeBox = UncheckedBox(bridge)
         let capturesAudio = options.capturesSystemAudio
         do {
-            try await RecordAVCaptureController.runBoundedOperation(
+            try await RecordBoundedOperation.runBoundedOperation(
                 options.operationTimeout,
                 operationName: "startScreenCapture",
                 stream: .screen
@@ -697,7 +965,7 @@ internal final class ScreenCaptureKitStreamBackend: RecordCaptureStreamBackend, 
             (failedBridge ?? bridge).deactivate()
             if wasStarted, let failedStream {
                 let cleanupStream = UncheckedBox(failedStream)
-                _ = await RecordAVCaptureController.runBoundedCleanup(
+                _ = await RecordBoundedOperation.runBoundedCleanup(
                     options.operationTimeout,
                     operationName: "stopScreenCaptureAfterFailure",
                     stream: .screen
@@ -753,7 +1021,7 @@ internal final class ScreenCaptureKitStreamBackend: RecordCaptureStreamBackend, 
 
         if wasStarted {
             let streamBox = UncheckedBox(scStream)
-            _ = await RecordAVCaptureController.runBoundedCleanup(
+            _ = await RecordBoundedOperation.runBoundedCleanup(
                 options.operationTimeout,
                 operationName: "stopScreenCapture",
                 stream: .screen
@@ -897,25 +1165,7 @@ private final class ScreenStreamDelegateBridge: NSObject, SCStreamOutput, SCStre
 // MARK: - Testable Sample Extraction, Config, & Error Mapping Helpers
 
 internal enum RecordScreenCaptureHelpers {
-    /// Carries an already-converted host timestamp alongside the source-clock `rawPTS` so downstream
-    /// drift tracking observes the exact `(rawPTS, hostTime)` anchor pair without re-sampling `CMClock`.
-    internal struct PreconvertedClockMapper: RecordCaptureClockMapping, Equatable, Sendable {
-        let hostTime: CMTime
-
-        init(hostTime: CMTime) {
-            self.hostTime = hostTime
-        }
-
-        func convertToHostTime(_ sourceTime: CMTime) throws -> CMTime {
-            guard TimelineTimeMath.isTimelineTime(hostTime), hostTime.value >= 0 else {
-                throw RecordCaptureAdapterError.invalidTimestamp(
-                    "Preconverted host timestamp must be a non-negative finite timeline CMTime."
-                )
-            }
-            _ = try RecordClock.normalizeHostTimestamp(hostTime)
-            return hostTime
-        }
-    }
+    internal typealias PreconvertedClockMapper = RecordPreconvertedClockMapper
 
     internal struct ExtractedScreenFrame: @unchecked Sendable {
         let pixelBuffer: CVPixelBuffer
@@ -923,8 +1173,8 @@ internal enum RecordScreenCaptureHelpers {
         let hostTime: CMTime
         let hostNanoseconds: Int64
 
-        var clockMapper: PreconvertedClockMapper {
-            PreconvertedClockMapper(hostTime: hostTime)
+        var clockMapper: RecordPreconvertedClockMapper {
+            RecordPreconvertedClockMapper(hostTime: hostTime)
         }
     }
 
@@ -934,8 +1184,8 @@ internal enum RecordScreenCaptureHelpers {
         let hostTime: CMTime
         let hostNanoseconds: Int64
 
-        var clockMapper: PreconvertedClockMapper {
-            PreconvertedClockMapper(hostTime: hostTime)
+        var clockMapper: RecordPreconvertedClockMapper {
+            RecordPreconvertedClockMapper(hostTime: hostTime)
         }
     }
 
@@ -1031,120 +1281,7 @@ internal enum RecordScreenCaptureHelpers {
     /// Synchronously copies linear PCM audio (`Float32`, `Int16`, or `Int32`, interleaved or planar) from a
     /// `CMSampleBuffer` into an owned `AVAudioPCMBuffer` so the `CMSampleBuffer` is never retained past callback return.
     internal static func copyAudioPCMBuffer(from sampleBuffer: CMSampleBuffer) throws -> AVAudioPCMBuffer {
-        guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
-              let asbdPointer = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription) else {
-            throw RecordCaptureAdapterError.deviceSetupFailed(
-                stream: .screen,
-                detail: "Screen audio sample buffer is missing an audio format description."
-            )
-        }
-        var asbd = asbdPointer.pointee
-        guard asbd.mFormatID == kAudioFormatLinearPCM else {
-            throw RecordCaptureAdapterError.deviceSetupFailed(
-                stream: .screen,
-                detail: "Screen audio sample buffer is not linear PCM (formatID: \(asbd.mFormatID))."
-            )
-        }
-        guard let format = AVAudioFormat(streamDescription: &asbd) else {
-            throw RecordCaptureAdapterError.deviceSetupFailed(
-                stream: .screen,
-                detail: "Could not construct AVAudioFormat from screen audio sample buffer."
-            )
-        }
-        switch format.commonFormat {
-        case .pcmFormatFloat32, .pcmFormatInt16, .pcmFormatInt32:
-            break
-        default:
-            throw RecordCaptureAdapterError.deviceSetupFailed(
-                stream: .screen,
-                detail: "Unsupported screen audio PCM common format (\(format.commonFormat.rawValue))."
-            )
-        }
-
-        let sampleCount = CMSampleBufferGetNumSamples(sampleBuffer)
-        guard sampleCount > 0, let frameCount = AVAudioFrameCount(exactly: sampleCount) else {
-            throw RecordCaptureAdapterError.deviceSetupFailed(
-                stream: .screen,
-                detail: "Screen audio sample buffer contains zero frames."
-            )
-        }
-        guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
-            throw RecordCaptureAdapterError.deviceSetupFailed(
-                stream: .screen,
-                detail: "Could not allocate AVAudioPCMBuffer for \(frameCount) screen audio frames."
-            )
-        }
-        pcmBuffer.frameLength = frameCount
-
-        var bufferListSizeNeeded = 0
-        let sizeStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer,
-            bufferListSizeNeededOut: &bufferListSizeNeeded,
-            bufferListOut: nil,
-            bufferListSize: 0,
-            blockBufferAllocator: kCFAllocatorDefault,
-            blockBufferMemoryAllocator: kCFAllocatorDefault,
-            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-            blockBufferOut: nil
-        )
-        guard sizeStatus == noErr, bufferListSizeNeeded > 0 else {
-            throw RecordCaptureAdapterError.deviceSetupFailed(
-                stream: .screen,
-                detail: "Failed to query screen audio buffer list size (OSStatus \(sizeStatus))."
-            )
-        }
-
-        let rawMemory = UnsafeMutableRawPointer.allocate(
-            byteCount: bufferListSizeNeeded,
-            alignment: MemoryLayout<AudioBufferList>.alignment
-        )
-        defer { rawMemory.deallocate() }
-        let audioBufferListPointer = rawMemory.bindMemory(to: AudioBufferList.self, capacity: 1)
-
-        var blockBuffer: CMBlockBuffer?
-        let copyStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer,
-            bufferListSizeNeededOut: nil,
-            bufferListOut: audioBufferListPointer,
-            bufferListSize: bufferListSizeNeeded,
-            blockBufferAllocator: kCFAllocatorDefault,
-            blockBufferMemoryAllocator: kCFAllocatorDefault,
-            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-            blockBufferOut: &blockBuffer
-        )
-        guard copyStatus == noErr else {
-            throw RecordCaptureAdapterError.deviceSetupFailed(
-                stream: .screen,
-                detail: "Failed to extract screen audio buffer list (OSStatus \(copyStatus))."
-            )
-        }
-
-        try withExtendedLifetime(blockBuffer) {
-            let sourceList = UnsafeMutableAudioBufferListPointer(audioBufferListPointer)
-            let destinationList = UnsafeMutableAudioBufferListPointer(pcmBuffer.mutableAudioBufferList)
-            guard sourceList.count == destinationList.count else {
-                throw RecordCaptureAdapterError.deviceSetupFailed(
-                    stream: .screen,
-                    detail: "Screen audio buffer list plane mismatch (\(sourceList.count) vs \(destinationList.count))."
-                )
-            }
-
-            for index in 0..<sourceList.count {
-                let src = sourceList[index]
-                let dst = destinationList[index]
-                guard let srcData = src.mData,
-                      let dstData = dst.mData,
-                      dst.mDataByteSize > 0,
-                      src.mDataByteSize >= dst.mDataByteSize else {
-                    throw RecordCaptureAdapterError.deviceSetupFailed(
-                        stream: .screen,
-                        detail: "Screen audio plane \(index) has invalid byte size (\(src.mDataByteSize) vs \(dst.mDataByteSize))."
-                    )
-                }
-                memcpy(dstData, srcData, Int(dst.mDataByteSize))
-            }
-        }
-        return pcmBuffer
+        try RecordAudioBufferExtractor.copyAudioPCMBuffer(from: sampleBuffer, stream: .screen)
     }
 
     /// Maps ScreenCaptureKit stream errors to structured `RecordInterruptionReason` values using raw
@@ -1222,7 +1359,7 @@ internal enum RecordScreenCaptureHelpers {
         guard options.operationTimeout > .zero else {
             throw RecordCaptureAdapterError.invalidConfiguration("Screen operationTimeout must be positive.")
         }
-        if case let .application(bundleIdentifier, processID, _) = options.target {
+        if options.prebuiltFilter == nil, case let .application(bundleIdentifier, processID, _) = options.target {
             let trimmed = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty || processID != nil else {
                 throw RecordCaptureAdapterError.invalidConfiguration(
@@ -1255,18 +1392,31 @@ internal enum RecordScreenCaptureHelpers {
         }
     }
 
-    internal static func buildShareableTargets(from content: SCShareableContent) -> RecordScreenShareableTargets {
+    internal static func filterDisplays(
+        _ displays: [RecordScreenDisplayDescriptor],
+        excluding excludedDisplayIDs: Set<CGDirectDisplayID>
+    ) -> [RecordScreenDisplayDescriptor] {
+        guard !excludedDisplayIDs.isEmpty else { return displays }
+        return displays.filter { !excludedDisplayIDs.contains($0.displayID) }
+    }
+
+    internal static func buildShareableTargets(
+        from content: SCShareableContent,
+        excludedDisplayIDs: Set<CGDirectDisplayID> = []
+    ) -> RecordScreenShareableTargets {
         let mainDisplayID = CGMainDisplayID()
-        let displays = content.displays.map { display -> RecordScreenDisplayDescriptor in
+        let rawDisplays = content.displays.map { display -> RecordScreenDisplayDescriptor in
             let scale = displayPointPixelScale(for: display)
             return RecordScreenDisplayDescriptor(
                 displayID: display.displayID,
                 widthPoints: display.width,
                 heightPoints: display.height,
                 pointPixelScale: scale,
-                isMain: display.displayID == mainDisplayID
+                isMain: display.displayID == mainDisplayID,
+                frame: display.frame
             )
         }
+        let displays = filterDisplays(rawDisplays, excluding: excludedDisplayIDs)
         let windows = content.windows.map { window -> RecordScreenWindowDescriptor in
             RecordScreenWindowDescriptor(
                 windowID: window.windowID,
@@ -1365,8 +1515,46 @@ internal enum RecordScreenCaptureHelpers {
             if let displayID {
                 targetDisplay = content.displays.first { $0.displayID == displayID }
             } else {
+                let matchingPIDs = Set(matchingApps.map(\.processID))
+                let appWindows = content.windows.compactMap { window -> RecordScreenWindowDescriptor? in
+                    guard let ownerPID = window.owningApplication?.processID,
+                          matchingPIDs.contains(ownerPID) else {
+                        return nil
+                    }
+                    return RecordScreenWindowDescriptor(
+                        windowID: window.windowID,
+                        title: window.title,
+                        ownerName: window.owningApplication?.applicationName,
+                        ownerBundleIdentifier: window.owningApplication?.bundleIdentifier,
+                        ownerProcessID: ownerPID,
+                        frame: window.frame,
+                        isOnScreen: window.isOnScreen,
+                        isActive: window.isActive
+                    )
+                }
                 let mainID = CGMainDisplayID()
-                targetDisplay = content.displays.first { $0.displayID == mainID } ?? content.displays.first
+                let displayDescriptors = content.displays.map { display in
+                    RecordScreenDisplayDescriptor(
+                        displayID: display.displayID,
+                        widthPoints: display.width,
+                        heightPoints: display.height,
+                        pointPixelScale: displayPointPixelScale(for: display),
+                        isMain: display.displayID == mainID,
+                        frame: display.frame
+                    )
+                }
+                let displayFrames = Dictionary(
+                    uniqueKeysWithValues: content.displays.map { ($0.displayID, $0.frame) }
+                )
+                if let bestDisplayID = RecordScreenCaptureSizing.bestDisplayIDForApplication(
+                    windows: appWindows,
+                    displays: displayDescriptors,
+                    displayFrames: displayFrames
+                ) {
+                    targetDisplay = content.displays.first { $0.displayID == bestDisplayID }
+                } else {
+                    targetDisplay = content.displays.first { $0.displayID == mainID } ?? content.displays.first
+                }
             }
             guard let display = targetDisplay else {
                 throw RecordCaptureAdapterError.deviceNotFound(
@@ -1390,20 +1578,31 @@ internal enum RecordScreenCaptureHelpers {
 
     internal static func makeStreamConfiguration(
         options: RecordScreenCaptureOptions,
-        videoConfig: RecordCaptureVideoConfig
+        videoConfig: RecordCaptureVideoConfig,
+        resolvedPixelSize: RecordScreenPixelSize? = nil
     ) -> SCStreamConfiguration {
         let scConfig = SCStreamConfiguration()
-        scConfig.width = videoConfig.width
-        scConfig.height = videoConfig.height
+        scConfig.width = resolvedPixelSize?.width ?? videoConfig.width
+        scConfig.height = resolvedPixelSize?.height ?? videoConfig.height
         scConfig.scalesToFit = true
         scConfig.preservesAspectRatio = true
-        scConfig.pixelFormat = kCVPixelFormatType_32BGRA
+        scConfig.captureResolution = .best
+        if options.preferYCbCrPixelFormat {
+            scConfig.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            scConfig.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
+        } else {
+            scConfig.pixelFormat = kCVPixelFormatType_32BGRA
+        }
         scConfig.showsCursor = options.showsCursor
         scConfig.queueDepth = options.queueDepth
         let ticks = max(1, Int64((120_000.0 / options.frameRate).rounded()))
         scConfig.minimumFrameInterval = CMTime(value: ticks, timescale: 120_000)
         if options.colorSpace == .sRGB {
-            scConfig.colorSpaceName = CGColorSpace.sRGB
+            if #available(macOS 15.0, *) {
+                scConfig.colorSpaceName = CGColorSpace.sRGB
+            } else {
+                scConfig.colorSpaceName = CGColorSpace.itur_709
+            }
         }
         scConfig.capturesAudio = options.capturesSystemAudio
         if options.capturesSystemAudio {

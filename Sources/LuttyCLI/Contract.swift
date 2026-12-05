@@ -265,6 +265,7 @@ struct Command {
         .init("record plan \(recordPlanOptions)", values: recordPlanValues, flags: recordPlanFlags),
         .init("record run \(recordPlanOptions) --duration SECONDS", values: recordPlanValues + ["duration"], flags: recordPlanFlags),
         .init("record session show FOLDER", 1...1, nameWords: 3),
+        .init("record session recover FOLDER", 1...1, nameWords: 3),
         .init("composite layouts"),
     ]
 }

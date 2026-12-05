@@ -1,12 +1,13 @@
 import CoreGraphics
 import CoreMedia
+import Darwin
 import Foundation
 
 /// Serializable screen target choice for Capture planning (maps directly onto `RecordScreenCaptureTarget`).
 public enum RecordScreenChoice: Codable, Hashable, Sendable {
     case display(id: UInt32)
     case window(id: UInt32)
-    case application(bundleIdentifier: String)
+    case application(bundleIdentifier: String, displayID: UInt32? = nil)
 
     /// Equivalent ScreenCaptureKit capture target (always excludes Lutty's own windows for display capture).
     public var captureTarget: RecordScreenCaptureTarget {
@@ -15,8 +16,11 @@ public enum RecordScreenChoice: Codable, Hashable, Sendable {
             return .display(displayID: CGDirectDisplayID(id), excludeCurrentProcess: true)
         case let .window(id):
             return .window(windowID: CGWindowID(id))
-        case let .application(bundleIdentifier):
-            return .application(bundleIdentifier: bundleIdentifier)
+        case let .application(bundleIdentifier, displayID):
+            return .application(
+                bundleIdentifier: bundleIdentifier,
+                displayID: displayID.map { CGDirectDisplayID($0) }
+            )
         }
     }
 
@@ -24,6 +28,7 @@ public enum RecordScreenChoice: Codable, Hashable, Sendable {
         case kind
         case id
         case bundleIdentifier
+        case displayID
     }
 
     private enum Kind: String, Codable {
@@ -41,7 +46,10 @@ public enum RecordScreenChoice: Codable, Hashable, Sendable {
         case .window:
             self = .window(id: try container.decode(UInt32.self, forKey: .id))
         case .application:
-            self = .application(bundleIdentifier: try container.decode(String.self, forKey: .bundleIdentifier))
+            self = .application(
+                bundleIdentifier: try container.decode(String.self, forKey: .bundleIdentifier),
+                displayID: try container.decodeIfPresent(UInt32.self, forKey: .displayID)
+            )
         }
     }
 
@@ -54,9 +62,10 @@ public enum RecordScreenChoice: Codable, Hashable, Sendable {
         case let .window(id):
             try container.encode(Kind.window, forKey: .kind)
             try container.encode(id, forKey: .id)
-        case let .application(bundleIdentifier):
+        case let .application(bundleIdentifier, displayID):
             try container.encode(Kind.application, forKey: .kind)
             try container.encode(bundleIdentifier, forKey: .bundleIdentifier)
+            try container.encodeIfPresent(displayID, forKey: .displayID)
         }
     }
 }
@@ -196,6 +205,94 @@ public struct RecordPlannedFile: Codable, Equatable, Sendable {
     }
 }
 
+/// `/Volumes`-safe free disk space helper shared across Capture App and CLI.
+///
+/// Prevents unmounted `/Volumes/<name>` targets from silently falling back to the boot disk,
+/// avoids APFS purgeable snapshot over-reporting via `.volumeAvailableCapacityKey`, and falls
+/// back to POSIX `statvfs` on ExFAT/FAT32/SMB volumes where `URLResourceValues` returns `nil`.
+public enum RecordDiskSpace {
+    /// Returns `true` when `url` targets an unmounted `/Volumes/<name>...` or `/System/Volumes/<name>...`
+    /// path, a dangling volume symlink, or a stale local directory left under `/Volumes/<name>`.
+    public static func isVolumeMissing(for url: URL) -> Bool {
+        if VolumeSpace.isUnmountedVolumePath(url) {
+            return true
+        }
+        let standardized = url.standardizedFileURL
+        let components = standardized.pathComponents
+        guard components.count >= 3,
+              components[0] == "/",
+              components[1] == "Volumes" else {
+            return false
+        }
+        let volumeRoot = URL(fileURLWithPath: "/Volumes/\(components[2])", isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: volumeRoot.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            return true
+        }
+
+        // Distinguish a real mount point (or macOS's boot-volume symlink inside `/Volumes`)
+        // from a stale local directory created on the boot disk under `/Volumes/<name>`.
+        var linkInfo = stat()
+        let isSymlink = volumeRoot.path.withCString { cPath in
+            Darwin.lstat(cPath, &linkInfo) == 0 && (linkInfo.st_mode & S_IFMT) == S_IFLNK
+        }
+        if isSymlink {
+            return false
+        }
+
+        var rootStat = statfs()
+        let hasRootStat = volumeRoot.path.withCString { statfs($0, &rootStat) == 0 }
+        guard hasRootStat else {
+            return true
+        }
+        var volumesStat = statfs()
+        let hasVolumesStat = "/Volumes".withCString { statfs($0, &volumesStat) == 0 }
+        if hasVolumesStat {
+            let rootMount = withUnsafeBytes(of: rootStat.f_mntonname) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            let volumesMount = withUnsafeBytes(of: volumesStat.f_mntonname) { bytes in
+                String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            if rootMount == volumesMount {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns conservative available bytes (excluding APFS purgeable space) for the volume hosting `url`,
+    /// or `nil` if `url` targets a missing `/Volumes/<name>` mount or cannot be queried.
+    /// Reuses `VolumeSpace.nearestExistingAncestor` for mount-boundary and symlink traversal, while
+    /// intentionally avoiding `.volumeAvailableCapacityForImportantUsageKey` (APFS purgeable space) and
+    /// adding a POSIX `statvfs` fallback for ExFAT/FAT32/SMB volumes.
+    public static func availableBytes(near url: URL) -> Int64? {
+        guard url.isFileURL else { return nil }
+        guard !isVolumeMissing(for: url),
+              let probe = VolumeSpace.nearestExistingAncestor(for: url),
+              probe.path != "/Volumes" else {
+            return nil
+        }
+
+        if let values = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
+           let available = values.volumeAvailableCapacity {
+            return Int64(available)
+        }
+
+        var vfs = statvfs()
+        let rc = probe.path.withCString { statvfs($0, &vfs) }
+        guard rc == 0 else { return nil }
+        let blockSize = UInt64(vfs.f_frsize > 0 ? vfs.f_frsize : vfs.f_bsize)
+        let availableBlocks = UInt64(vfs.f_bavail)
+        let (bytes, overflow) = availableBlocks.multipliedReportingOverflow(by: blockSize)
+        if overflow || bytes > UInt64(Int64.max) {
+            return Int64.max
+        }
+        return Int64(bytes)
+    }
+}
+
 /// Disk space safety thresholds for active Capture recordings (warn at 10 min, stop cleanly at 1 min).
 public enum RecordDiskSafety {
     public static let warnMinutes: Double = 10.0
@@ -306,6 +403,12 @@ public struct RecordPlan: Codable, Equatable, Sendable {
             } else {
                 embeddedMic = nil
             }
+            let cameraBitRate = RecordPlanner.targetVideoBitRate(
+                width: width,
+                height: height,
+                frameRate: cameraFile.frameRate ?? RecordPlanner.defaultCameraFrameRate,
+                codec: settings.cameraCodec
+            )
             cameraConfig = RecordCaptureVideoConfig(
                 width: width,
                 height: height,
@@ -314,8 +417,12 @@ public struct RecordPlan: Codable, Equatable, Sendable {
                 colorSpace: .deviceNative,
                 isVariableFrameRate: false,
                 fileName: cameraFile.fileName,
+                fragmentInterval: CMTime(value: 6, timescale: 1),
                 sourceDevice: cameraSourceDevice,
-                embeddedAudio: embeddedMic
+                embeddedAudio: embeddedMic,
+                averageBitRate: cameraBitRate,
+                maxKeyFrameIntervalSeconds: 2.0,
+                backpressurePolicy: .dropWhenNotReady
             )
         } else {
             cameraConfig = nil
@@ -348,6 +455,12 @@ public struct RecordPlan: Codable, Equatable, Sendable {
                     bitRate: RecordPlanner.systemAudioAACBitRate
                 )
                 : nil
+            let screenBitRate = RecordPlanner.targetVideoBitRate(
+                width: width,
+                height: height,
+                frameRate: screenFile.frameRate ?? Double(settings.screenFrameRate),
+                codec: settings.screenCodec
+            )
             screenConfig = RecordCaptureVideoConfig(
                 width: width,
                 height: height,
@@ -356,8 +469,12 @@ public struct RecordPlan: Codable, Equatable, Sendable {
                 colorSpace: .sRGB,
                 isVariableFrameRate: true,
                 fileName: screenFile.fileName,
+                fragmentInterval: CMTime(value: 6, timescale: 1),
                 sourceDevice: screenSourceDevice ?? screenChoice.captureTarget.fallbackDeviceMetadata,
-                embeddedAudio: embeddedSystemAudio
+                embeddedAudio: embeddedSystemAudio,
+                averageBitRate: screenBitRate,
+                maxKeyFrameIntervalSeconds: 2.0,
+                backpressurePolicy: .dropWhenNotReady
             )
             screenOptions = RecordScreenCaptureOptions(
                 target: screenChoice.captureTarget,
@@ -369,7 +486,8 @@ public struct RecordPlan: Codable, Equatable, Sendable {
                 audioSampleRate: RecordPlanner.audioSampleRate,
                 audioChannels: RecordPlanner.systemAudioChannels,
                 colorSpace: .sRGB,
-                operationTimeout: operationTimeout
+                operationTimeout: operationTimeout,
+                preferYCbCrPixelFormat: settings.screenCodec != .proRes
             )
         } else {
             screenConfig = nil
@@ -391,6 +509,9 @@ public struct RecordPlan: Codable, Equatable, Sendable {
             screenOptions: screenOptions,
             permissionPolicy: permissionPolicy,
             operationTimeout: operationTimeout,
+            videoBufferCapacity: RecordLiveCaptureConfiguration.liveVideoBufferCapacity,
+            audioBufferCapacity: 4096,
+            dropOldestVideoFramesWhenFull: true,
             layoutID: layoutID,
             attachments: attachments,
             copyAttachments: settings.copyAttachments
@@ -438,6 +559,22 @@ public enum RecordPlanner {
         case .proRes:
             return 1.60
         }
+    }
+
+    /// Target video bitrate in bits per second for compressed codecs (`.hevc`, `.h264`), matching
+    /// `estimatedVideoBytesPerMinute` and clamped to sensible encoder bounds. Returns `nil` for `.proRes`.
+    public static func targetVideoBitRate(
+        width: Int,
+        height: Int,
+        frameRate: Double,
+        codec: RecordVideoCodecChoice
+    ) -> Int? {
+        guard codec != .proRes else { return nil }
+        guard width > 0, height > 0, frameRate.isFinite, frameRate > 0 else { return nil }
+        let rawBPS = Double(width) * Double(height) * frameRate * bitsPerPixelPerFrame(for: codec)
+        guard rawBPS.isFinite, rawBPS > 0 else { return nil }
+        let clamped = min(max(rawBPS.rounded(), 500_000), 150_000_000)
+        return Int(clamped)
     }
 
     /// Video-only storage estimate in bytes per minute, scaling linearly with `width × height × frameRate`.
@@ -494,7 +631,7 @@ public enum RecordPlanner {
             throw RecordPlanError.invalidScreenFrameRate(settings.screenFrameRate)
         }
 
-        if case let .application(bundleIdentifier) = screenChoice {
+        if case let .application(bundleIdentifier, _) = screenChoice {
             guard trimmedNonEmpty(bundleIdentifier) != nil else {
                 throw RecordPlanError.invalidScreenTarget("Application target requires a non-empty bundleIdentifier.")
             }

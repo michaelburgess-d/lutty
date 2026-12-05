@@ -562,6 +562,136 @@ struct RecordScreenCaptureAdapterTests {
         #expect(copiedInt32[1][3] == -2_000_000)
     }
 
+    @Test func copyAudioPCMBufferHandlesFourChannelFallbackAndMultiChunkBlockBuffer() throws {
+        // 1. 4-channel interleaved Float32 without embedded channel layout -> discrete fallback.
+        let channels = 4
+        let frameCount = 6
+        var samples: [Float] = []
+        samples.reserveCapacity(frameCount * channels)
+        for frame in 0..<frameCount {
+            for ch in 0..<channels {
+                samples.append(Float(ch + 1) * 0.125 + Float(frame) * 0.01)
+            }
+        }
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: UInt32(MemoryLayout<Float>.size * channels),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(MemoryLayout<Float>.size * channels),
+            mChannelsPerFrame: UInt32(channels),
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var formatDescription: CMAudioFormatDescription?
+        try #require(
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &formatDescription
+            ) == noErr
+        )
+        let desc = try #require(formatDescription)
+
+        // Split across two misaligned chunks to force CoreMedia to allocate a fresh retained CMBlockBuffer.
+        let splitCount = 2 * channels
+        let chunkA = Array(samples[0..<splitCount])
+        let chunkB = Array(samples[splitCount...])
+
+        func makeChunk(_ chunk: [Float], pad: Int) throws -> CMBlockBuffer {
+            let bytes = chunk.count * MemoryLayout<Float>.size
+            var block: CMBlockBuffer?
+            try #require(
+                CMBlockBufferCreateWithMemoryBlock(
+                    allocator: kCFAllocatorDefault,
+                    memoryBlock: nil,
+                    blockLength: bytes + pad,
+                    blockAllocator: kCFAllocatorDefault,
+                    customBlockSource: nil,
+                    offsetToData: pad,
+                    dataLength: bytes,
+                    flags: kCMBlockBufferAssureMemoryNowFlag,
+                    blockBufferOut: &block
+                ) == kCMBlockBufferNoErr
+            )
+            let created = try #require(block)
+            try #require(
+                chunk.withUnsafeBytes { raw in
+                    CMBlockBufferReplaceDataBytes(
+                        with: raw.baseAddress!,
+                        blockBuffer: created,
+                        offsetIntoDestination: 0,
+                        dataLength: bytes
+                    )
+                } == kCMBlockBufferNoErr
+            )
+            return created
+        }
+
+        let blockA = try makeChunk(chunkA, pad: 1)
+        let blockB = try makeChunk(chunkB, pad: 7)
+        var composite: CMBlockBuffer?
+        try #require(
+            CMBlockBufferCreateEmpty(
+                allocator: kCFAllocatorDefault,
+                capacity: 2,
+                flags: 0,
+                blockBufferOut: &composite
+            ) == kCMBlockBufferNoErr
+        )
+        let combined = try #require(composite)
+        try #require(
+            CMBlockBufferAppendBufferReference(
+                combined,
+                targetBBuf: blockA,
+                offsetToData: 0,
+                dataLength: chunkA.count * MemoryLayout<Float>.size,
+                flags: 0
+            ) == kCMBlockBufferNoErr
+        )
+        try #require(
+            CMBlockBufferAppendBufferReference(
+                combined,
+                targetBBuf: blockB,
+                offsetToData: 0,
+                dataLength: chunkB.count * MemoryLayout<Float>.size,
+                flags: 0
+            ) == kCMBlockBufferNoErr
+        )
+        #expect(!CMBlockBufferIsRangeContiguous(combined, atOffset: 0, length: samples.count * MemoryLayout<Float>.size))
+
+        var sb: CMSampleBuffer?
+        try #require(
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: combined,
+                formatDescription: desc,
+                sampleCount: frameCount,
+                presentationTimeStamp: CMTime(value: 30, timescale: 1),
+                packetDescriptions: nil,
+                sampleBufferOut: &sb
+            ) == noErr
+        )
+        let sampleBuffer = try #require(sb)
+
+        let copied = try RecordScreenCaptureHelpers.copyAudioPCMBuffer(from: sampleBuffer)
+        #expect(copied.frameLength == AVAudioFrameCount(frameCount))
+        #expect(copied.format.channelCount == 4)
+        #expect(copied.format.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | 4))
+        let dstPtr = try #require(
+            UnsafeMutableAudioBufferListPointer(copied.mutableAudioBufferList)[0].mData
+        ).assumingMemoryBound(to: Float.self)
+        for i in 0..<samples.count {
+            #expect(abs(dstPtr[i] - samples[i]) < 1e-6)
+        }
+    }
+
     // MARK: - Exhaustive SCStreamError Mapping
 
     @Test func mapStreamErrorExhaustivelyCoversSCStreamErrorCodesAndUnknownErrors() {
@@ -611,5 +741,252 @@ struct RecordScreenCaptureAdapterTests {
         let (foreignReason, foreignDetail) = RecordScreenCaptureHelpers.mapStreamError(foreignError)
         #expect(foreignReason == .captureError)
         #expect(foreignDetail == "Foreign error")
+    }
+
+    // MARK: - Stream Configuration (420v / 32BGRA, Capture Resolution, Color Space)
+
+    @Test func makeStreamConfigurationApplies420vForCompressedCodecsBGRAForProResBestResolutionAndOSColorSpace() {
+        let videoConfig = RecordCaptureVideoConfig(
+            width: 3840,
+            height: 2160,
+            codec: .hevc,
+            colorSpace: .sRGB,
+            isVariableFrameRate: true
+        )
+
+        // 1. H.264 / HEVC (preferYCbCrPixelFormat = true) -> 420v + Rec.709 matrix + .best captureResolution.
+        let ycbcrOptions = RecordScreenCaptureOptions(
+            target: .display(displayID: 1),
+            frameRate: 60,
+            colorSpace: .sRGB,
+            preferYCbCrPixelFormat: true
+        )
+        let ycbcrConfig = RecordScreenCaptureHelpers.makeStreamConfiguration(
+            options: ycbcrOptions,
+            videoConfig: videoConfig
+        )
+        #expect(ycbcrConfig.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        #expect(ycbcrConfig.colorMatrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        #expect(ycbcrConfig.captureResolution == .best)
+        if #available(macOS 15.0, *) {
+            #expect(ycbcrConfig.colorSpaceName == CGColorSpace.sRGB)
+        } else {
+            #expect(ycbcrConfig.colorSpaceName == CGColorSpace.itur_709)
+        }
+
+        // 2. ProRes (preferYCbCrPixelFormat = false) -> 32BGRA + .best captureResolution.
+        let proResOptions = RecordScreenCaptureOptions(
+            target: .display(displayID: 1),
+            frameRate: 30,
+            colorSpace: .sRGB,
+            preferYCbCrPixelFormat: false
+        )
+        let proResConfig = RecordScreenCaptureHelpers.makeStreamConfiguration(
+            options: proResOptions,
+            videoConfig: videoConfig
+        )
+        #expect(proResConfig.pixelFormat == kCVPixelFormatType_32BGRA)
+        #expect(proResConfig.captureResolution == .best)
+    }
+
+    // MARK: - Largest-Overlap Display Sizing, Auto-Display App Selection, Excluded Displays & ContentRect Sizing
+
+    @Test func largestOverlapDisplayAutoAppSelectionExcludedDisplaysAndContentRectSizing() throws {
+        // Two displays side-by-side:
+        // Display 1 (main, 1x): x in [0, 1920), y in [0, 1080)
+        // Display 2 (external Retina 2x): x in [1920, 4480), y in [0, 1440)
+        let display1Frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let display2Frame = CGRect(x: 1920, y: 0, width: 2560, height: 1440)
+        let display1 = RecordScreenDisplayDescriptor(
+            displayID: 101,
+            widthPoints: 1920,
+            heightPoints: 1080,
+            pointPixelScale: 1.0,
+            isMain: true,
+            name: "Main 1x",
+            frame: display1Frame
+        )
+        let display2 = RecordScreenDisplayDescriptor(
+            displayID: 202,
+            widthPoints: 2560,
+            heightPoints: 1440,
+            pointPixelScale: 2.0,
+            isMain: false,
+            name: "Studio 2x",
+            frame: display2Frame
+        )
+        let frames: [CGDirectDisplayID: CGRect] = [
+            101: display1Frame,
+            202: display2Frame,
+        ]
+
+        // Window straddles both displays: 200x800 on Display 1 (160,000 pt²) vs 800x800 on Display 2 (640,000 pt²).
+        // Must pick Display 2 (2x scale -> 2000x1600), NOT Display 1 (first intersecting)!
+        let straddlingWindow = RecordScreenWindowDescriptor(
+            windowID: 55,
+            title: "Slides",
+            ownerName: "Keynote",
+            ownerBundleIdentifier: "com.apple.iWork.Keynote",
+            ownerProcessID: 4242,
+            frame: CGRect(x: 1720, y: 100, width: 1000, height: 800)
+        )
+        let bestOverlap = try #require(RecordScreenCaptureSizing.displayWithLargestOverlap(
+            for: straddlingWindow.frame,
+            in: [display1, display2],
+            displayFrames: frames
+        ))
+        #expect(bestOverlap.displayID == 202)
+
+        let windowPixels = try #require(RecordScreenCaptureSizing.nativePixelSize(
+            for: straddlingWindow,
+            displays: [display1, display2],
+            displayFrames: frames
+        ))
+        #expect(windowPixels == RecordScreenPixelSize(width: 2000, height: 1600))
+
+        // Auto-display selection for an app whose windows live on Display 2 resolves to Display 2.
+        let appWindow1 = RecordScreenWindowDescriptor(
+            windowID: 88,
+            title: "Editor",
+            ownerName: "Xcode",
+            ownerBundleIdentifier: "com.apple.dt.Xcode",
+            ownerProcessID: 9001,
+            frame: CGRect(x: 2000, y: 50, width: 1200, height: 900)
+        )
+        let appWindow2 = RecordScreenWindowDescriptor(
+            windowID: 89,
+            title: "Small Utility",
+            ownerName: "Xcode",
+            ownerBundleIdentifier: "com.apple.dt.Xcode",
+            ownerProcessID: 9001,
+            frame: CGRect(x: 100, y: 100, width: 300, height: 200)
+        )
+        let autoDisplayID = try #require(RecordScreenCaptureSizing.bestDisplayIDForApplication(
+            windows: [appWindow1, appWindow2],
+            displays: [display1, display2],
+            displayFrames: frames
+        ))
+        #expect(autoDisplayID == 202)
+
+        // Unified target nativePixelSize resolves `.application(..., displayID: nil)` to Display 2's native 5K size.
+        let targets = RecordScreenShareableTargets(
+            displays: [display1, display2],
+            windows: [straddlingWindow, appWindow1, appWindow2],
+            applications: [RecordScreenApplicationDescriptor(bundleIdentifier: "com.apple.dt.Xcode", name: "Xcode", processID: 9001)]
+        )
+        let appTargetSize = try #require(RecordScreenCaptureSizing.nativePixelSize(
+            for: .application(bundleIdentifier: "com.apple.dt.Xcode", processID: nil, displayID: nil),
+            in: targets,
+            displayFrames: frames
+        ))
+        #expect(appTargetSize == RecordScreenPixelSize(width: 5120, height: 2880))
+
+        // App with no intersecting windows falls back to main display (101).
+        let offscreenWindow = RecordScreenWindowDescriptor(
+            windowID: 99,
+            ownerBundleIdentifier: "com.example.Ghost",
+            frame: CGRect(x: -5000, y: -5000, width: 400, height: 300)
+        )
+        let fallbackDisplayID = try #require(RecordScreenCaptureSizing.bestDisplayIDForApplication(
+            windows: [offscreenWindow],
+            displays: [display1, display2],
+            displayFrames: frames
+        ))
+        #expect(fallbackDisplayID == 101)
+
+        // excludedDisplayIDs filtering removes virtual/excluded displays cleanly.
+        let filtered = RecordScreenCaptureHelpers.filterDisplays([display1, display2], excluding: [202])
+        #expect(filtered.map(\.displayID) == [101])
+
+        // resolvedPixelSize(fromContentRect:pointPixelScale:maxLongEdge:) matches Retina 4K cap & uncapped sizing.
+        let rectCapped = try RecordScreenCaptureSizing.resolvedPixelSize(
+            fromContentRect: CGRect(x: 1920, y: 0, width: 2560, height: 1440),
+            pointPixelScale: 2.0,
+            maxLongEdge: 3840
+        )
+        #expect(rectCapped == RecordScreenPixelSize(width: 3840, height: 2160))
+
+        let rectUncapped = try RecordScreenCaptureSizing.resolvedPixelSize(
+            fromContentRect: CGRect(x: 0, y: 0, width: 1201, height: 803),
+            pointPixelScale: 2.0,
+            maxLongEdge: nil
+        )
+        #expect(rectUncapped == RecordScreenPixelSize(width: 2402, height: 1606))
+    }
+
+    // MARK: - Pre-Built SCContentFilter Core Seam Bypasses Legacy TCC Preflight
+
+    @Test func prebuiltFilterBypassesDeniedAndNotDeterminedPermissionAuthorizerAndDerivesSize() async throws {
+        for deniedStatus: RecordCaptureAuthorizationStatus in [.denied, .notDetermined] {
+            let authorizer = StubAuthorizer(screenStatus: deniedStatus)
+            let prebuilt = RecordPrebuiltScreenFilter(
+                contentRectOverride: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+                pointPixelScaleOverride: 2.0,
+                displayName: "Picker Display",
+                targetKind: .display
+            )
+            let options = RecordScreenCaptureOptions(
+                target: .display(displayID: 1),
+                maxLongEdgePixels: 3840,
+                frameRate: 60,
+                preferYCbCrPixelFormat: true,
+                prebuiltFilter: prebuilt
+            )
+            let videoConfig = RecordCaptureVideoConfig(
+                width: 1920,
+                height: 1080,
+                codec: .hevc,
+                isVariableFrameRate: true
+            )
+
+            final class CapturedConfig: @unchecked Sendable {
+                private let lock = NSLock()
+                private var _width = 0
+                private var _height = 0
+                private var _pixelFormat: OSType = 0
+                private var _resolution: SCCaptureResolutionType = .automatic
+
+                func record(_ scConfig: SCStreamConfiguration) {
+                    lock.withLock {
+                        _width = scConfig.width
+                        _height = scConfig.height
+                        _pixelFormat = scConfig.pixelFormat
+                        _resolution = scConfig.captureResolution
+                    }
+                }
+
+                var width: Int { lock.withLock { _width } }
+                var height: Int { lock.withLock { _height } }
+                var pixelFormat: OSType { lock.withLock { _pixelFormat } }
+                var resolution: SCCaptureResolutionType { lock.withLock { _resolution } }
+            }
+
+            let captured = CapturedConfig()
+
+            let backend = ScreenCaptureKitStreamBackend(
+                options: options,
+                config: videoConfig,
+                authorizer: authorizer,
+                prepareStreamObserverForTesting: { _, scConfig, resolvedSize in
+                    captured.record(scConfig)
+                    #expect(resolvedSize == RecordScreenPixelSize(width: 3840, height: 2160))
+                    return true
+                }
+            )
+
+            try await backend.prepare { _ in }
+            #expect(authorizer.statusChecks == 0)
+            #expect(authorizer.requestCalls == 0)
+            #expect(backend.resolvedDeviceMetadata == RecordDeviceMetadata(
+                deviceID: "picker:display",
+                displayName: "Picker Display",
+                screenTargetKind: .display
+            ))
+            #expect(backend.resolvedPixelSize == RecordScreenPixelSize(width: 3840, height: 2160))
+            #expect(captured.width == 3840)
+            #expect(captured.height == 2160)
+            #expect(captured.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            #expect(captured.resolution == .best)
+        }
     }
 }

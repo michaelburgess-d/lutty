@@ -15,6 +15,8 @@ enum RecordCommands {
             return try await recordRun(command)
         case "record session show":
             return try sessionShow(command)
+        case "record session recover":
+            return try await sessionRecover(command)
         case "composite layouts":
             return try compositeLayouts()
         default:
@@ -197,7 +199,13 @@ enum RecordCommands {
 
     private static func plan(_ command: Invocation) async throws -> Any {
         let (plan, _) = try await buildPlan(command)
-        return try json(plan)
+        var payload = (try json(plan) as? [String: Any]) ?? [:]
+        if RecordDiskSpace.isVolumeMissing(for: plan.sessionFolder) {
+            var warnings = (payload["warnings"] as? [String]) ?? []
+            warnings.append("Destination volume is not mounted: \(plan.sessionFolder.path)")
+            payload["warnings"] = warnings
+        }
+        return payload
     }
 
     // MARK: - record run
@@ -216,7 +224,13 @@ enum RecordCommands {
         let duration = try command.number(rawDuration, in: 0.1...86_400, label: "duration")
         let (plan, metadata) = try await buildPlan(command)
 
-        if let initialFreeBytes = freeDiskBytes(near: plan.sessionFolder) {
+        if RecordDiskSpace.isVolumeMissing(for: plan.sessionFolder) {
+            throw CLIError.failed(
+                "E_IO",
+                "Destination volume is not mounted: \(plan.sessionFolder.path)"
+            )
+        }
+        if let initialFreeBytes = RecordDiskSpace.availableBytes(near: plan.sessionFolder) {
             let initialMinutes = plan.recordingMinutesRemaining(freeBytes: initialFreeBytes)
             if RecordDiskSafety.status(minutesRemaining: initialMinutes) == .stop {
                 throw CLIError.failed(
@@ -312,7 +326,11 @@ enum RecordCommands {
         }
         let diskMonitorTask = Task<Void, Never> {
             while !Task.isCancelled {
-                if let freeBytes = freeDiskBytes(near: monitorURL) {
+                if RecordDiskSpace.isVolumeMissing(for: monitorURL) {
+                    stopContinuation.yield(.diskSpaceLow(0))
+                    return
+                }
+                if let freeBytes = RecordDiskSpace.availableBytes(near: monitorURL) {
                     let minutesLeft = plan.recordingMinutesRemaining(freeBytes: freeBytes)
                     if RecordDiskSafety.status(minutesRemaining: minutesLeft) == .stop {
                         stopContinuation.yield(.diskSpaceLow(minutesLeft))
@@ -389,22 +407,7 @@ enum RecordCommands {
         }
     }
 
-    private static func freeDiskBytes(near folder: URL) -> Int64? {
-        var url = folder
-        while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 {
-            url = url.deletingLastPathComponent()
-        }
-        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        if let important = values?.volumeAvailableCapacityForImportantUsage, important > 0 {
-            return important
-        }
-        if let standard = values?.volumeAvailableCapacity {
-            return Int64(standard)
-        }
-        return nil
-    }
-
-    // MARK: - record session show
+    // MARK: - record session show / recover
 
     private static func sessionShow(_ command: Invocation) throws -> [String: Any] {
         let folderPath = WorkspaceState.path(command.arguments[0])
@@ -424,6 +427,43 @@ enum RecordCommands {
             throw CLIError.failed("E_INVALID", error.localizedDescription)
         }
 
+        return try formatTakeInspection(inspection, folderURL: folderURL)
+    }
+
+    private static func sessionRecover(_ command: Invocation) async throws -> [String: Any] {
+        let folderPath = WorkspaceState.path(command.arguments[0])
+        let folderURL = URL(fileURLWithPath: folderPath, isDirectory: true)
+
+        let inspection: RecordTakeInspection
+        do {
+            inspection = try await RecordCaptureWriter.recoverUnfinishedTake(at: folderURL)
+        } catch let error as RecordSessionError {
+            switch error {
+            case .ioFailed:
+                throw CLIError.failed("E_IO", error.localizedDescription)
+            case .takeAlreadyOwned:
+                throw CLIError.failed("E_RECORD", error.localizedDescription)
+            default:
+                throw CLIError.failed("E_INVALID", error.localizedDescription)
+            }
+        } catch let error as RecordCaptureWriterError {
+            switch error {
+            case .invalidConfiguration, .invalidSample, .invalidStopTime:
+                throw CLIError.failed("E_INVALID", error.localizedDescription)
+            default:
+                throw CLIError.failed("E_RECORD", error.localizedDescription)
+            }
+        } catch {
+            throw CLIError.failed("E_RECORD", error.localizedDescription)
+        }
+
+        return try formatTakeInspection(inspection, folderURL: folderURL)
+    }
+
+    private static func formatTakeInspection(
+        _ inspection: RecordTakeInspection,
+        folderURL: URL
+    ) throws -> [String: Any] {
         let streamSummaries: [[String: Any]] = inspection.streams.map { item in
             var row: [String: Any] = [
                 "kind": item.stream.kind.rawValue,
@@ -507,27 +547,23 @@ enum RecordCommands {
                     authorizer: authorizer,
                     operationTimeout: .seconds(3)
                 )
+                let onScreenWindowsOnly: Bool
+                switch screenChoice {
+                case .display:
+                    onScreenWindowsOnly = true
+                case .window, .application:
+                    onScreenWindowsOnly = false
+                }
                 if let targets = try? await screenDiscovery.discoverTargets(
                     excludingDesktopWindows: true,
-                    onScreenWindowsOnly: true
+                    onScreenWindowsOnly: onScreenWindowsOnly
                 ) {
                     let target = screenChoice.captureTarget
                     screenDeviceMetadata = targets.deviceMetadata(for: target)
-                    switch screenChoice {
-                    case let .display(id):
-                        screenPixelSize = targets.display(withID: CGDirectDisplayID(id))?.nativePixelSize
-                    case let .window(id):
-                        if let window = targets.window(withID: CGWindowID(id)) {
-                            screenPixelSize = RecordScreenCaptureSizing.nativePixelSize(
-                                for: window,
-                                displays: targets.displays
-                            )
-                        }
-                    case .application:
-                        if let mainDisplay = targets.displays.first(where: \.isMain) ?? targets.displays.first {
-                            screenPixelSize = mainDisplay.nativePixelSize
-                        }
-                    }
+                    screenPixelSize = RecordScreenCaptureSizing.nativePixelSize(
+                        for: target,
+                        in: targets
+                    )
                 }
             }
         }

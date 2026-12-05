@@ -1469,4 +1469,246 @@ struct RecordSessionTests {
         #expect(decoded.cues.isEmpty)
         #expect(decoded.streams.microphone?.fileName == "voice.wav")
     }
+
+    @Test func asyncSerialGateCancelsQueuedWaiterPromptlyWithoutDeadlockingNextWaiter() async throws {
+        let gate = RecordAsyncSerialGate()
+        let (holderEntered, holderEnteredCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (releaseHolder, releaseHolderCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+        let holder = Task {
+            await gate.withLock {
+                holderEnteredCont.yield(())
+                holderEnteredCont.finish()
+                var iter = releaseHolder.makeAsyncIterator()
+                _ = await iter.next()
+            }
+        }
+        var enteredIter = holderEntered.makeAsyncIterator()
+        _ = await enteredIter.next()
+
+        let cancelledWaiter = Task {
+            try await gate.withLockCancellable {
+                Issue.record("Cancelled waiter must not enter critical section.")
+                return 1
+            }
+        }
+        // Yield briefly so cancelledWaiter parks in the queue behind holder.
+        try await Task.sleep(for: .milliseconds(20))
+
+        let secondWaiter = Task {
+            try await gate.withLockCancellable {
+                return 42
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+
+        let clock = ContinuousClock()
+        let cancelStart = clock.now
+        cancelledWaiter.cancel()
+        do {
+            _ = try await cancelledWaiter.value
+            Issue.record("Expected cancelled queued waiter to throw CancellationError.")
+        } catch is CancellationError {
+            // Expected.
+        }
+        #expect(cancelStart.duration(to: clock.now) < .seconds(1))
+
+        // Release holder: secondWaiter must acquire cleanly without deadlock.
+        releaseHolderCont.yield(())
+        releaseHolderCont.finish()
+        await holder.value
+        let secondResult = try await secondWaiter.value
+        #expect(secondResult == 42)
+    }
+
+    @Test func exFATPublishExclusivelyFallbackAndPostRenameFileIdentity() throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("ExFATFallback", isDirectory: true)
+        let owner = try RecordTakeOwner.claimNextTake(in: sessionDir)
+        defer { owner.close() }
+
+        let origin: Int64 = 10_000_000_000
+        let initialClock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin)
+        let pendingCam = RecordStream(
+            kind: .camera,
+            status: .pending,
+            writerOutcome: .absent,
+            container: .mov,
+            isFragmented: true,
+            timing: .missingFirstSample(),
+            video: RecordVideoMetadata(width: 1920, height: 1080, nominalFrameRate: 30, codec: .hevc)
+        )
+        let initialSession = try RecordSession(
+            name: "ExFAT Take",
+            takeNumber: 1,
+            status: .inProgress,
+            clock: initialClock,
+            streams: RecordStreams(camera: pendingCam)
+        )
+
+        // Inject ENOTSUP for both RENAME_EXCL and linkat -> forces O_CREAT | O_EXCL fallback.
+        try owner.publishInitial(
+            initialSession,
+            renameExclusive: { _, _, _ in ENOTSUP },
+            linkEntry: { _, _, _ in ENOTSUP }
+        )
+
+        let loadedInitial = try RecordSession.load(fromTakeDirectory: owner.directoryURL)
+        #expect(loadedInitial == initialSession)
+
+        // Subsequent replaceCheckpoint MUST succeed even though O_CREAT | O_EXCL created a new inode
+        // distinct from the staged temp file (verifies post-publish FileIdentity re-stat!).
+        let finishedClock = try RecordClock(
+            kind: .hostMonotonic,
+            originNanoseconds: origin,
+            endNanoseconds: origin + 2_000_000_000
+        )
+        let completedCam = try makeCompletedCamera(
+            originNanoseconds: origin,
+            firstSampleNanoseconds: origin + 50_000_000,
+            lastSampleNanoseconds: origin + 1_900_000_000,
+            durationNanoseconds: 1_900_000_000
+        )
+        let finalSession = try RecordSession(
+            id: initialSession.id,
+            name: initialSession.name,
+            takeNumber: 1,
+            status: .completed,
+            clock: finishedClock,
+            streams: RecordStreams(camera: completedCam)
+        )
+        try owner.replaceCheckpoint(finalSession)
+        let loadedFinal = try RecordSession.load(fromTakeDirectory: owner.directoryURL)
+        #expect(loadedFinal == finalSession)
+
+        // Direct publishExclusively with ENOTSUP/ENOTSUP must reject EEXIST as .invalidTarget.
+        let takePath = owner.directoryURL.path
+        let dirFD = try RecordTakeStorage.openAnchoredDirectory(atPath: takePath)
+        defer { _ = Darwin.close(dirFD) }
+        let payload = try finalSession.encode()
+        let staged = try RecordTakeStorage.stageTemporaryManifest(
+            data: payload,
+            in: dirFD,
+            directoryPath: takePath
+        )
+        defer { _ = RecordTakeStorage.unlinkEntry(named: staged.tempName, in: dirFD) }
+
+        do {
+            try RecordTakeStorage.publishExclusively(
+                tempName: staged.tempName,
+                to: RecordSession.manifestFileName,
+                data: payload,
+                in: dirFD,
+                directoryPath: takePath,
+                targetPath: RecordTakeStorage.join(takePath, RecordSession.manifestFileName),
+                renameExclusive: { _, _, _ in ENOTSUP },
+                linkEntry: { _, _, _ in EPERM }
+            )
+            Issue.record("Expected EEXIST on O_CREAT | O_EXCL fallback to throw invalidTarget.")
+        } catch let error as RecordSessionError {
+            if case .invalidTarget = error {
+                // Expected.
+            } else {
+                Issue.record("Expected RecordSessionError.invalidTarget, got \(error).")
+            }
+        }
+    }
+
+    @Test func additiveNCLCDriftDroppedFramesEmbeddedAudioInterruptionAndPointerLogRoundTrip() throws {
+        let origin: Int64 = 100_000_000_000
+        let end: Int64 = 105_000_000_000
+        let clock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin, endNanoseconds: end)
+
+        let embeddedAudioFault = try RecordInterruption(
+            reason: .deviceDisconnected,
+            at: origin + 2_000_000_000,
+            relativeTo: origin,
+            detail: "USB mic unplugged mid-take"
+        )
+        let cameraStream = RecordStream(
+            kind: .camera,
+            status: .completed,
+            writerOutcome: .finalized,
+            fileName: "camera.mov",
+            container: .mov,
+            isFragmented: true,
+            timing: try RecordStreamTiming(
+                firstSampleNanoseconds: origin + 10_000_000,
+                lastSampleNanoseconds: end - 10_000_000,
+                relativeTo: origin,
+                durationNanoseconds: end - origin,
+                isVariableFrameRate: false,
+                clockDriftPPM: -42.5,
+                clockRateRatio: 0.9999575,
+                droppedVideoFrameCount: 3
+            ),
+            video: RecordVideoMetadata(
+                width: 1920,
+                height: 1080,
+                nominalFrameRate: 30,
+                codec: .hevc,
+                colorSpace: .deviceNative,
+                rotationDegrees: 0,
+                colorPrimaries: "ITU_R_709_2",
+                transferFunction: "ITU_R_709_2",
+                yCbCrMatrix: "ITU_R_709_2",
+                bitDepth: 10
+            ),
+            audio: RecordAudioMetadata(
+                content: .microphone,
+                codec: .aac,
+                sampleRate: 48_000,
+                channels: 1
+            ),
+            embeddedAudioInterruption: embeddedAudioFault
+        )
+
+        // Take with embeddedAudioInterruption must be .interrupted (not .completed).
+        #expect(throws: RecordSessionError.self) {
+            _ = try RecordSession(
+                name: "BadCompletedWithEmbeddedFault",
+                takeNumber: 1,
+                status: .completed,
+                clock: clock,
+                streams: RecordStreams(camera: cameraStream)
+            )
+        }
+
+        let session = try RecordSession(
+            name: "V2 Additive Fields",
+            takeNumber: 1,
+            createdAt: Date(timeIntervalSince1970: 1_796_398_200),
+            status: .interrupted,
+            clock: clock,
+            streams: RecordStreams(camera: cameraStream),
+            pointerLogFileName: "pointer.jsonl"
+        )
+        let encoded = try session.encode()
+        let decoded = try RecordSession.decode(from: encoded)
+        #expect(decoded == session)
+        #expect(decoded.pointerLogFileName == "pointer.jsonl")
+        #expect(decoded.streams.camera?.video?.colorPrimaries == "ITU_R_709_2")
+        #expect(decoded.streams.camera?.video?.transferFunction == "ITU_R_709_2")
+        #expect(decoded.streams.camera?.video?.yCbCrMatrix == "ITU_R_709_2")
+        #expect(decoded.streams.camera?.video?.bitDepth == 10)
+        #expect(decoded.streams.camera?.timing.clockDriftPPM == -42.5)
+        #expect(decoded.streams.camera?.timing.clockRateRatio == 0.9999575)
+        #expect(decoded.streams.camera?.timing.droppedVideoFrameCount == 3)
+        #expect(decoded.streams.camera?.embeddedAudioInterruption == embeddedAudioFault)
+
+        // Reject path traversal and colliding filenames in pointerLogFileName.
+        for badPointerName in ["../escape.jsonl", "sub/pointer.jsonl", ".hidden.jsonl", "session.json", "camera.mov"] {
+            #expect(throws: RecordSessionError.self) {
+                _ = try RecordSession(
+                    name: "BadPointerLog",
+                    takeNumber: 1,
+                    status: .interrupted,
+                    clock: clock,
+                    streams: RecordStreams(camera: cameraStream),
+                    pointerLogFileName: badPointerName
+                )
+            }
+        }
+    }
 }

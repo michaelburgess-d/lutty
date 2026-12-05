@@ -1,5 +1,7 @@
 import AppKit
 import AVFoundation
+import CoreMedia
+import LuttyCore
 import SwiftUI
 
 /// The setup preview's live camera (plan 82). A plain `AVCaptureSession` shown through
@@ -29,13 +31,16 @@ final class RecordCameraPreview: ObservableObject {
             let session = box.session
             session.beginConfiguration()
             for input in session.inputs { session.removeInput(input) }
-            if session.canSetSessionPreset(.medium) { session.sessionPreset = .medium }
+            // Never set `.medium` (which downgrades `device.activeFormat` to SD); locking the scored
+            // native format inside `beginConfiguration()`/`commitConfiguration()` keeps full native quality
+            // while `AVCaptureVideoPreviewLayer` scales for display.
             var problem: String?
             if let device = AVCaptureDevice(uniqueID: deviceID) {
                 do {
                     let input = try AVCaptureDeviceInput(device: device)
                     if session.canAddInput(input) {
                         session.addInput(input)
+                        Self.selectBestNativeFormat(for: device)
                     } else {
                         problem = "The camera is in use by another app."
                     }
@@ -76,6 +81,36 @@ final class RecordCameraPreview: ObservableObject {
                 // Otherwise this only waits for the queue, so earlier starts and stops have finished.
                 continuation.resume()
             }
+        }
+    }
+
+    /// Selects the best native YCbCr format without mutating the device down to a low-resolution preset.
+    private nonisolated static func selectBestNativeFormat(for device: AVCaptureDevice) {
+        let formats = device.formats
+        let candidates = formats.map { format -> RecordCameraFormatCandidate in
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let subType = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+            let validRanges = format.videoSupportedFrameRateRanges.filter {
+                $0.minFrameRate.isFinite && $0.maxFrameRate.isFinite && $0.maxFrameRate > 0
+            }
+            return RecordCameraFormatCandidate(
+                width: Int(dims.width),
+                height: Int(dims.height),
+                mediaSubType: subType,
+                minFrameRate: validRanges.map(\.minFrameRate).min() ?? 0,
+                maxFrameRate: validRanges.map(\.maxFrameRate).max() ?? 0
+            )
+        }
+        guard let bestIndex = RecordCameraFormatScorer.selectBestNativeFormat(from: candidates),
+              formats.indices.contains(bestIndex) else {
+            return
+        }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            device.activeFormat = formats[bestIndex]
+        } catch {
+            // Leave the device's current format if another owner holds the configuration lock.
         }
     }
 }
