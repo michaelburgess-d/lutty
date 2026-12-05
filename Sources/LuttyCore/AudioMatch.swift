@@ -45,11 +45,99 @@ public struct AudioMatchAdjustment: Codable, Equatable, Sendable {
         gainDB.isFinite && AudioEdits.gainRange.contains(gainDB)
             && noiseReduction.isFinite && AudioEdits.noiseRange.contains(noiseReduction)
             && eqDeltasDB.allValues.allSatisfy { $0.isFinite && AudioEdits.eqRange.contains($0) }
-            && (highPassHz.map { $0.isFinite && $0 > 0 } ?? true)
+            && (highPassHz.map { $0.isFinite && AudioEdits.highPassRangeHz.contains($0) } ?? true)
+    }
+
+    /// Applies this resolved adjustment onto `edits` in place without re-running inference or rebasing.
+    ///
+    /// Composition and clamping policy:
+    /// - **No-op / silent**: `.silent` adjustments and neutral adjustments (every sanitized field zero/`nil`,
+    ///   including `.off` mode outputs) leave `edits` completely unchanged, preserving `normalizeLoudness`.
+    /// - **Normalization**: Any genuinely applied adjustment disables `edits.normalizeLoudness` because
+    ///   Match Audio already resolved clip level, while preserving `edits.loudnessTarget`.
+    /// - **Gain**: Replaces `edits.gainDB` with `gainDB` clamped to `AudioEdits.gainRange`, because
+    ///   `AudioMatchProfile` measures pre-user-DSP PCM and the solved gain lands the clip on target.
+    /// - **High-pass**: When `highPassHz` is positive and finite, sets `edits.highPassHz` clamped to
+    ///   `AudioEdits.highPassRangeHz` to enforce consistent set texture. When `nil` (for example in `.levels`
+    ///   mode or clean sets without rumble), any pre-existing `edits.highPassHz` is preserved.
+    /// - **Noise reduction**: When positive, raises `edits.noiseReduction` to `max(existing, noiseReduction)`
+    ///   clamped to `AudioEdits.noiseRange` so floor protection never weakens stronger user denoise; when
+    ///   zero (for example in `.levels` mode), pre-existing `edits.noiseReduction` is preserved.
+    /// - **Five-band EQ**: Adds each non-zero finite band delta to `both`, `left`, and `right` channels,
+    ///   clamped to `AudioEdits.eqRange`, preserving per-channel relative overrides and leaving zero-delta
+    ///   bands (and all bands in `.levels` mode) untouched.
+    /// - **Unrelated edits**: Always preserves `muted`, `removed`, `leftMuted`, `rightMuted`, `voiceMode`
+    ///   (never auto-enabling voice isolation), and `loudnessTarget`.
+    public func apply(to edits: inout AudioEdits) {
+        guard clipClass != .silent else { return }
+
+        let resolvedGainDB = gainDB.isFinite
+            ? Self.cleanZero(Self.clamp(gainDB, to: AudioEdits.gainRange))
+            : 0
+        let resolvedHighPassHz: Double? = highPassHz.flatMap { hz in
+            guard hz.isFinite, hz > 0 else { return nil }
+            return Self.clamp(hz, to: AudioEdits.highPassRangeHz)
+        }
+        let resolvedNoise = noiseReduction.isFinite
+            ? Self.cleanZero(Self.clamp(noiseReduction, to: AudioEdits.noiseRange))
+            : 0
+        let bandDeltas: [(AudioEdits.EQBand, Double)] = AudioEdits.EQBand.allCases.compactMap { band in
+            let raw = eqDeltasDB[band]
+            guard raw.isFinite else { return nil }
+            let cleaned = Self.cleanZero(raw)
+            return cleaned == 0 ? nil : (band, cleaned)
+        }
+
+        guard resolvedGainDB != 0 || resolvedHighPassHz != nil || resolvedNoise > 0 || !bandDeltas.isEmpty else {
+            return
+        }
+
+        let base = edits
+        edits.normalizeLoudness = false
+        edits.gainDB = resolvedGainDB
+        if let resolvedHighPassHz {
+            edits.highPassHz = resolvedHighPassHz
+        }
+        if resolvedNoise > 0 {
+            let baseNoise = base.noiseReduction.isFinite
+                ? Self.clamp(base.noiseReduction, to: AudioEdits.noiseRange)
+                : 0
+            edits.noiseReduction = Self.cleanZero(max(baseNoise, resolvedNoise))
+        }
+        for (band, delta) in bandDeltas {
+            let baseBoth = base.eqGain(for: band, channel: .both)
+            let bothValue = Self.cleanZero(
+                Self.clamp((baseBoth.isFinite ? baseBoth : 0) + delta, to: AudioEdits.eqRange)
+            )
+            edits.setEQGain(bothValue, for: band, channel: .both)
+            for channel in [AudioEdits.EQChannel.left, .right] {
+                let baseChannel = base.eqGain(for: band, channel: channel)
+                let channelValue = Self.cleanZero(
+                    Self.clamp((baseChannel.isFinite ? baseChannel : 0) + delta, to: AudioEdits.eqRange)
+                )
+                edits.setEQGain(channelValue, for: band, channel: channel)
+            }
+        }
+    }
+
+    /// Returns a copy of `edits` with this resolved adjustment applied.
+    public func applying(to edits: AudioEdits = AudioEdits()) -> AudioEdits {
+        var updated = edits
+        apply(to: &updated)
+        return updated
+    }
+
+    /// Standalone `AudioEdits` produced by applying this resolved adjustment to neutral edits.
+    public var audioEdits: AudioEdits {
+        applying(to: AudioEdits())
     }
 
     private static func cleanZero(_ value: Double) -> Double {
         abs(value) < 1e-12 ? 0 : value
+    }
+
+    private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        min(range.upperBound, max(range.lowerBound, value))
     }
 }
 
@@ -81,8 +169,8 @@ public enum AudioMatch {
     public static let maxBoostRange = 0.0 ... AudioEdits.gainRange.upperBound
     /// Lower gain bound in dB (`−18`, within `AudioEdits.gainRange`).
     public static let minGainDB = -18.0
-    /// Valid shared high-pass cutoff range in Hz (`20…200`).
-    public static let highPassRangeHz = 20.0 ... 200.0
+    /// Valid shared high-pass cutoff range in Hz (`20…200`, matching `AudioEdits.highPassRangeHz`).
+    public static let highPassRangeHz = AudioEdits.highPassRangeHz
 
     public static let defaultSpeechTargetLUFS = AudioLoudnessMeter.defaultTargetLUFS
     public static let defaultAmbienceOffsetDB = 9.0
@@ -375,6 +463,16 @@ public enum AudioMatch {
         }
 
         return results
+    }
+
+    /// Applies a resolved `AudioMatchAdjustment` to `edits`, returning updated `AudioEdits`.
+    ///
+    /// Delegates to `AudioMatchAdjustment.applying(to:)` with no additional inference or rebasing.
+    public static func apply(
+        _ adjustment: AudioMatchAdjustment,
+        to edits: AudioEdits = AudioEdits()
+    ) -> AudioEdits {
+        adjustment.applying(to: edits)
     }
 
     // MARK: - Private helpers

@@ -677,8 +677,9 @@ final class AudioProcessorStages {
 
 /// A streaming processor shared by the player tap, loudness analysis and export.
 /// Signal chain: neural Denoise (RNNoise), Voice Isolate/Reduce (Apple Sound Isolation) or the
-/// mid/side voice filter, 5-band EQ, channel mutes, gain, the expander when RNNoise is unavailable,
-/// and the look-ahead true-peak limiter. All channels share one latency, reported by `latencyFrames`.
+/// mid/side voice filter, optional per-channel rumble high-pass, 5-band EQ, channel mutes, gain,
+/// the expander when RNNoise is unavailable, and the look-ahead true-peak limiter.
+/// All channels share one latency, reported by `latencyFrames`.
 struct AudioProcessor {
     /// Which latency-bearing stages a processor has. A playback session rebuilds when an edit
     /// needs a stage its processor lacks.
@@ -711,31 +712,60 @@ struct AudioProcessor {
     }
 
     private struct ChannelEQState {
+        var highPass: AudioBiquad
         var bands: [AudioBiquad]
 
         init(edits: AudioEdits, channel: AudioEdits.EQChannel, rate: Double) {
+            if let highPassHz = AudioProcessor.activeHighPassHz(in: edits) {
+                highPass = AudioBiquad(coefficients: Self.highPassCoefficients(for: highPassHz, rate: rate))
+            } else {
+                highPass = AudioBiquad(coefficients: .identity)
+            }
             bands = AudioEdits.EQBand.allCases.map { band in
                 AudioBiquad(coefficients: Self.coefficients(for: band, edits: edits, channel: channel, rate: rate))
             }
         }
 
-        mutating func update(edits: AudioEdits, channel: AudioEdits.EQChannel, rate: Double, rampFrames: Int) {
+        mutating func update(edits: AudioEdits, channel: AudioEdits.EQChannel, rate: Double,
+                             rampFrames: Int, highPassWasInactive: Bool) {
+            if let highPassHz = AudioProcessor.activeHighPassHz(in: edits) {
+                let next = Self.highPassCoefficients(for: highPassHz, rate: rate)
+                if highPassWasInactive {
+                    // Start from a clean state at the new cutoff while `currentHighPassWet` ramps 0 -> 1.
+                    highPass = AudioBiquad(coefficients: next)
+                } else {
+                    highPass.setTarget(next, rampFrames: rampFrames)
+                }
+            }
             for (index, band) in AudioEdits.EQBand.allCases.enumerated() {
                 let next = Self.coefficients(for: band, edits: edits, channel: channel, rate: rate)
                 bands[index].setTarget(next, rampFrames: rampFrames)
             }
         }
 
-        mutating func reset() {
+        mutating func reset(highPassActive: Bool) {
+            if highPassActive {
+                highPass.reset()
+            } else {
+                highPass = AudioBiquad(coefficients: .identity)
+            }
             for index in bands.indices { bands[index].reset() }
         }
 
-        mutating func next(_ sample: Double) -> Double {
+        mutating func next(_ sample: Double, highPassWet: Double) -> Double {
             var value = sample
+            if highPassWet > 1e-6 {
+                let filtered = highPass.next(value)
+                value = highPassWet >= 1.0 - 1e-6 ? filtered : value + highPassWet * (filtered - value)
+            }
             for index in bands.indices where !bands[index].isBypassed {
                 value = bands[index].next(value)
             }
             return value
+        }
+
+        private static func highPassCoefficients(for frequencyHz: Double, rate: Double) -> AudioBiquad.Coefficients {
+            AudioBiquad.Coefficients.make(.highPass, frequency: frequencyHz, sampleRate: rate)
         }
 
         private static func coefficients(for band: AudioEdits.EQBand, edits: AudioEdits,
@@ -794,6 +824,8 @@ struct AudioProcessor {
     private var targetNoise: Double
     private var currentVoice: VoiceGains
     private var targetVoice: VoiceGains
+    private var currentHighPassWet: Double
+    private var targetHighPassWet: Double
     private var currentMutes: [Double]
     private var targetMutes: [Double]
 
@@ -856,6 +888,9 @@ struct AudioProcessor {
         let initialVoice = VoiceGains.forMode(self.stages.hasVoiceIsolation ? .off : edits.voiceMode)
         currentVoice = initialVoice
         targetVoice = initialVoice
+        let initialHighPassWet = Self.activeHighPassHz(in: edits) != nil ? 1.0 : 0.0
+        currentHighPassWet = initialHighPassWet
+        targetHighPassWet = initialHighPassWet
 
         currentMutes = (0..<count).map { index in
             Self.muteTarget(edits: edits, channel: Self.eqChannel(for: index, left: left, right: right, mono: count == 1),
@@ -900,15 +935,19 @@ struct AudioProcessor {
         targetGain = pow(10.0, newEdits.gainDB / 20.0) * newNormalizedGain
         targetNoise = newEdits.noiseReduction
         targetVoice = VoiceGains.forMode(stages.hasVoiceIsolation ? .off : newEdits.voiceMode)
+        let highPassWasInactive = currentHighPassWet <= 1e-6
+        targetHighPassWet = Self.activeHighPassHz(in: newEdits) != nil ? 1.0 : 0.0
         for index in 0..<channelCount {
             let channel = Self.eqChannel(for: index, left: leftIndex, right: rightIndex, mono: channelCount == 1)
             targetMutes[index] = Self.muteTarget(edits: newEdits, channel: channel, mono: channelCount == 1)
-            channels[index].update(edits: newEdits, channel: channel, rate: rate, rampFrames: eqRampFrames)
+            channels[index].update(edits: newEdits, channel: channel, rate: rate,
+                                   rampFrames: eqRampFrames, highPassWasInactive: highPassWasInactive)
         }
     }
 
     mutating func reset() {
-        for index in channels.indices { channels[index].reset() }
+        let highPassActive = targetHighPassWet > 0
+        for index in channels.indices { channels[index].reset(highPassActive: highPassActive) }
         sideLowPhase.reset()
         sideHighPhase.reset()
         midVoice.reset()
@@ -920,6 +959,7 @@ struct AudioProcessor {
         currentGain = targetGain
         currentNoise = targetNoise
         currentVoice = targetVoice
+        currentHighPassWet = targetHighPassWet
         for index in currentMutes.indices { currentMutes[index] = targetMutes[index] }
     }
 
@@ -1035,6 +1075,7 @@ struct AudioProcessor {
         currentVoice.high = smooth(currentVoice.high, toward: targetVoice.high, coeff: paramSmoothCoeff)
         currentVoice.side = smooth(currentVoice.side, toward: targetVoice.side, coeff: paramSmoothCoeff)
         currentVoice.wet = smooth(currentVoice.wet, toward: targetVoice.wet, coeff: paramSmoothCoeff)
+        currentHighPassWet = smooth(currentHighPassWet, toward: targetHighPassWet, coeff: paramSmoothCoeff)
         for ch in 0..<activeChannels {
             currentMutes[ch] = smooth(currentMutes[ch], toward: targetMutes[ch], coeff: muteSmoothCoeff)
         }
@@ -1066,9 +1107,9 @@ struct AudioProcessor {
                                     highGain: currentVoice.high, wet: currentVoice.wet)
         }
 
-        // 3. Per-channel EQ, channel mutes, and gain.
+        // 3. Per-channel rumble high-pass, 5-band EQ, channel mutes, and gain.
         for ch in 0..<activeChannels {
-            work[ch] = channels[ch].next(work[ch]) * currentMutes[ch] * currentGain
+            work[ch] = channels[ch].next(work[ch], highPassWet: currentHighPassWet) * currentMutes[ch] * currentGain
         }
 
         // 4. Post-gain linked adaptive-floor downward expander, the Denoise fallback without RNNoise.
@@ -1120,6 +1161,13 @@ struct AudioProcessor {
         if current == target { return target }
         let next = coeff * current + (1.0 - coeff) * target
         return abs(next - target) < 1e-7 ? target : next
+    }
+
+    /// Clamps a positive finite `highPassHz` to `AudioEdits.highPassRangeHz`; non-positive or non-finite
+    /// values behave as inactive so invalid edits cannot destabilise the biquad.
+    private static func activeHighPassHz(in edits: AudioEdits) -> Double? {
+        guard let hz = edits.highPassHz, hz.isFinite, hz > 0 else { return nil }
+        return min(AudioEdits.highPassRangeHz.upperBound, max(AudioEdits.highPassRangeHz.lowerBound, hz))
     }
 
     /// The EQ settings a channel follows. A mono track follows Left, as the inspector edits it: Left
