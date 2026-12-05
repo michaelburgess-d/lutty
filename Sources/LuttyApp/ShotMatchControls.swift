@@ -333,24 +333,34 @@ struct MatchReferencePickerPopover: View {
             if let selection = workspace.selection {
                 LuttyIconButton(title: "Frame at Playhead (\(ShotMatchFormat.time(workspace.playhead)))",
                                 systemImage: "camera.viewfinder",
-                                detail: "Use the frame under the playhead as the reference.", showsTitle: true) {
+                                detail: workspace.showingTimelineGap
+                                    ? "Move the playhead onto visible footage to use the current frame as a reference."
+                                    : "Use the frame under the playhead as the reference.",
+                                showsTitle: true) {
                     workspace.matchCurrent(
                         to: .file(url: selection, frameTime: workspace.playhead,
                                   shotSectionID: workspace.activeShotPictureOwner),
                         referenceMode: mode
                     )
                 }
+                .disabled(workspace.showingTimelineGap)
             }
             let activeShot = workspace.activeShotMatchScopeSectionID
             let shots = workspace.shotPictureShots.filter { $0.sectionID != activeShot }
-            if workspace.shotPictureShots.count > 1 {
-                ForEach(shots, id: \.sectionID) { shot in
-                    LuttyIconButton(title: "Shot \(shot.index)", systemImage: "film.stack",
-                                    detail: "Use the middle frame of Shot \(shot.index) as the reference.",
-                                    showsTitle: true) {
-                        workspace.matchCurrent(to: .shotInCurrentClip(sectionID: shot.sectionID), referenceMode: mode)
+            if workspace.shotPictureShots.count > 1, !shots.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(shots, id: \.sectionID) { shot in
+                            LuttyIconButton(title: "Shot \(shot.index)", systemImage: "film.stack",
+                                            detail: "Use the middle frame of Shot \(shot.index) as the reference.",
+                                            showsTitle: true) {
+                                workspace.matchCurrent(to: .shotInCurrentClip(sectionID: shot.sectionID), referenceMode: mode)
+                            }
+                        }
                     }
                 }
+                .frame(maxHeight: 160)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -370,6 +380,7 @@ struct MatchLayerCard: View {
 
     @MainActor private final class Interaction: ObservableObject {
         var draggingStrength = false
+        var draggingSlider = false
     }
 
     init(workspace: Workspace) {
@@ -385,7 +396,12 @@ struct MatchLayerCard: View {
         if let layer = workspace.activeShotMatch {
             card(layer, shotID: workspace.activeShotMatchScopeSectionID)
                 .disabled(workspace.selection == nil || !workspace.canEditActiveShotMatch)
-                .onDisappear { interaction.draggingStrength = false }
+                .onDisappear {
+                    interaction.draggingStrength = false
+                    if interaction.draggingSlider {
+                        sliderEditingChanged(false)
+                    }
+                }
         }
     }
 
@@ -395,6 +411,7 @@ struct MatchLayerCard: View {
     }
 
     private func sliderEditingChanged(_ editing: Bool) {
+        interaction.draggingSlider = editing
         if workspace.isEditingShotPicture || (!editing && workspace.shotPictureGestureSectionID != nil) {
             workspace.shotPictureSliderEditing(editing)
         } else {
@@ -512,7 +529,8 @@ struct MatchLayerCard: View {
                             action: workspace.toggleMatchReferenceComparison)
                 .accessibilityValue(comparing ? "On" : "Off")
                 .accessibilityAddTraits(comparing ? .isSelected : [])
-                .disabled(!comparing && (!hasReferenceFile || workspace.shotMatchState.isRunning))
+                .disabled(!comparing && (!hasReferenceFile || !workspace.viewerReferenceCompareAllowed
+                                         || workspace.shotMatchState.isRunning))
             let stale = workspace.isActiveShotMatchStale
             LuttyIconButton(title: "Recompute Shot Match", systemImage: "arrow.clockwise",
                             detail: stale ? "Reference grade changed — click to update match."

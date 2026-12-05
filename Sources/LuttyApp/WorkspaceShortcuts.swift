@@ -159,7 +159,10 @@ extension Workspace {
         case .smallerRetouchBrush, .largerRetouchBrush: canRetouch
         case .startRecording: record.canToggleRecording
         case .matchToReference: selection != nil && canEditActiveShotMatch && !shotMatchState.isRunning
-        case .toggleMatchReference: isComparingMatchReference || (activeShotMatch?.reference.path?.isEmpty == false)
+        case .toggleMatchReference:
+            isComparingMatchReference
+                || (viewerReferenceCompareAllowed && !shotMatchState.isRunning
+                    && activeShotMatch?.reference.path?.isEmpty == false)
         default: true
         }
     }
@@ -369,7 +372,10 @@ extension Workspace {
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
         case .matchToReference: shotMatchState.isRunning ? "Wait for the current match to finish"
             : selection == nil ? "Needs selected media" : "Move the playhead onto a shot"
-        case .toggleMatchReference: "Apply a Shot Match first"
+        case .toggleMatchReference:
+            shotMatchState.isRunning ? "Wait for the current match to finish"
+                : (activeShotMatch?.reference.path?.isEmpty != false ? "Apply a Shot Match first"
+                    : "Not available in this view")
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
     }

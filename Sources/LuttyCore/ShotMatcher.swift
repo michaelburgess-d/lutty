@@ -548,11 +548,13 @@ public struct ShotMatcher: Sendable {
         var spanEnd: Double?
         var sampleTimes: [Double] = []
         let maxFrames: Int
+        let hasExplicitFrameTime: Bool
         if isVideo {
             if let explicitTime = input.frameTime, explicitTime.isFinite {
                 let clamped = max(0, explicitTime)
                 sampleTimes = [clamped]
                 maxFrames = 1
+                hasExplicitFrameTime = true
             } else {
                 let resolved = try await resolveVideoSamplePlan(
                     url: standardized,
@@ -563,9 +565,11 @@ public struct ShotMatcher: Sendable {
                 spanEnd = resolved.spanEnd
                 sampleTimes = resolved.times
                 maxFrames = resolved.times.count
+                hasExplicitFrameTime = false
             }
         } else {
             maxFrames = 1
+            hasExplicitFrameTime = false
         }
 
         let effectiveOwner: UUID? = input.shotSectionID
@@ -665,11 +669,18 @@ public struct ShotMatcher: Sendable {
         } else {
             var seenTimes: Set<Int64> = []
             var lastError: Error?
+            var explicitGapHit = false
             for t in sampleTimes {
                 try Task.checkCancellation()
                 do {
                     let frame = try await engine.editedVideoFrameWithOwner(from: standardized, at: t, with: prepared)
-                    if frame.isGap { continue }
+                    if frame.isGap {
+                        if hasExplicitFrameTime {
+                            explicitGapHit = true
+                            break
+                        }
+                        continue
+                    }
                     let quantized = Int64((frame.time * 1000.0).rounded())
                     guard seenTimes.insert(quantized).inserted else { continue }
                     let owner = effectiveOwner ?? frame.pictureOwner
@@ -696,7 +707,13 @@ public struct ShotMatcher: Sendable {
                     lastError = error
                 }
             }
+            if explicitGapHit {
+                throw LuttyError.message("The selected time falls in a timeline gap. Choose a frame with visible footage.")
+            }
             if renderedFrames.isEmpty {
+                if hasExplicitFrameTime {
+                    throw lastError ?? LuttyError.message("Could not read a visible frame at the requested time.")
+                }
                 do {
                     let fallback = try await engine.editedVideoFrameWithOwner(from: standardized, at: 0, with: prepared)
                     let owner = effectiveOwner ?? fallback.pictureOwner
@@ -1443,8 +1460,6 @@ public struct ShotMatcher: Sendable {
     private struct ChromaticitySummary {
         let neutralMeanRGB: SIMD3<Double>
         let neutralFraction: Double
-        let skinMeanRGB: SIMD3<Double>
-        let skinFraction: Double
         let fallbackMeanRGB: SIMD3<Double>
         let fallbackWeight: Double
     }
@@ -1457,8 +1472,6 @@ public struct ShotMatcher: Sendable {
     ) -> ChromaticitySummary {
         var neutralSum = SIMD3<Double>.zero
         var neutralWeight = 0.0
-        var skinSum = SIMD3<Double>.zero
-        var skinWeight = 0.0
         var fallbackSum = SIMD3<Double>.zero
         var fallbackWeight = 0.0
         var validCount = 0
@@ -1471,18 +1484,13 @@ public struct ShotMatcher: Sendable {
             let lab = ShotMatchOklab.linearToOklab(rgb)
             let chroma = hypot(lab.y, lab.z)
             let relativeChroma = chroma / max(lab.x, 0.05)
-            let wSkin = Double(s.skinWeight)
             var wNeutral = 1.0 - smoothstep(0.030, 0.080, relativeChroma)
             if excludeVisionSkin {
-                wNeutral *= max(0.0, 1.0 - wSkin)
+                wNeutral *= max(0.0, 1.0 - Double(s.skinWeight))
             }
             if wNeutral > 0 {
                 neutralSum += rgb * wNeutral
                 neutralWeight += wNeutral
-            }
-            if wSkin > 0 {
-                skinSum += rgb * wSkin
-                skinWeight += wSkin
             }
             let wFallback = 1.0 / (1.0 + 10.0 * relativeChroma)
             fallbackSum += rgb * wFallback
@@ -1493,8 +1501,6 @@ public struct ShotMatcher: Sendable {
         return ChromaticitySummary(
             neutralMeanRGB: neutralWeight > 1e-6 ? neutralSum / neutralWeight : .zero,
             neutralFraction: neutralWeight / denom,
-            skinMeanRGB: skinWeight > 1e-6 ? skinSum / skinWeight : .zero,
-            skinFraction: skinWeight / denom,
             fallbackMeanRGB: fallbackWeight > 1e-6 ? fallbackSum / fallbackWeight : .zero,
             fallbackWeight: fallbackWeight
         )

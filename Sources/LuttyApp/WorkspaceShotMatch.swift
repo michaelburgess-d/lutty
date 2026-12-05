@@ -525,6 +525,7 @@ extension Workspace {
             shotMatchState.singleErrorMessage = nil
             shotMatchState.singleLastSummary = "Shot Match cancelled. Nothing was changed."
         }
+        syncMatchReferenceSession()
         status = "Shot Match cancelled."
     }
 
@@ -728,7 +729,8 @@ extension Workspace {
     func toggleMatchReferenceComparison() {
         if isComparingMatchReference {
             endMatchReferenceComparison()
-        } else if activeShotMatch != nil {
+        } else if viewerReferenceCompareAllowed, !shotMatchState.isRunning,
+                  activeShotMatch?.reference.path?.isEmpty == false {
             beginMatchReferenceComparison()
         }
     }
@@ -748,6 +750,10 @@ extension Workspace {
 
     /// Switches the reference comparison between `.graded` and `.source`, optionally recomputing the match.
     func setMatchReferenceMode(_ mode: ShotMatchReference.Mode, recompute: Bool = true) {
+        if recompute, activeShotMatch != nil {
+            recomputeActiveShotMatch(referenceMode: mode)
+            return
+        }
         if var session = matchReferenceSession, session.referenceMode != mode {
             session.referenceMode = mode
             session.referenceGradeHash = nil
@@ -757,9 +763,6 @@ extension Workspace {
             session.loadError = nil
             matchReferenceSession = session
             refreshMatchReferencePreview()
-        }
-        if recompute, activeShotMatch != nil {
-            recomputeActiveShotMatch(referenceMode: mode)
         }
     }
 
@@ -936,7 +939,14 @@ extension Workspace {
             if let defaultTargetURL, standardized == defaultTargetURL.standardizedFileURL {
                 stripTargetOwnShotMatch(from: &refGrade, targetShotID: targetShotID)
             }
-            let name = media.contains(standardized) ? mediaTitle(standardized) : standardized.lastPathComponent
+            let baseName = media.contains(standardized) ? mediaTitle(standardized) : standardized.lastPathComponent
+            let name: String
+            if isVideo, standardized == selection,
+               let shotSectionID, let index = shotIndex(for: shotSectionID) {
+                name = "Shot \(index) (\(baseName))"
+            } else {
+                name = baseName
+            }
             return ResolvedReference(
                 input: ShotMatchInput(
                     url: standardized,
@@ -1006,12 +1016,14 @@ extension Workspace {
         case .failure(let error):
             if error is CancellationError {
                 if let jobID { jobs.finish(jobID, state: .cancelled) }
+                syncMatchReferenceSession()
                 return
             }
             let message = "Could not match frame: \(error.localizedDescription)"
             shotMatchState.singleErrorMessage = message
             status = message
             if let jobID { jobs.finish(jobID, state: .failed, detail: error.localizedDescription) }
+            syncMatchReferenceSession()
             return
         case .success(let value):
             result = value
@@ -1033,6 +1045,7 @@ extension Workspace {
                 shotMatchState.singleErrorMessage = message
                 status = message
                 if let jobID { jobs.finish(jobID, state: .failed, detail: message) }
+                syncMatchReferenceSession()
                 return
             }
             next.shotGrades.setShotMatch(layer, for: targetShotID)

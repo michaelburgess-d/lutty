@@ -159,26 +159,26 @@ enum AutomationCommands {
         }
     }
 
+    static func referenceGradeLookup(for workflow: AutomationWorkflow,
+                                     in state: WorkspaceState) -> (@Sendable (URL) -> Grade?)? {
+        let refPaths = workflow.shotMatchReferencePaths
+        guard !refPaths.isEmpty else { return nil }
+        let libraryURLs = state.styleURLs
+        var savedRefGrades: [URL: Grade] = [:]
+        for path in refPaths where state.files.contains(path) || state.decisions[path] != nil {
+            if let resolved = try? state.decision(path).grade(library: libraryURLs) {
+                savedRefGrades[URL(fileURLWithPath: path).standardizedFileURL] = resolved
+            }
+        }
+        guard !savedRefGrades.isEmpty else { return nil }
+        let capturedRefGrades = savedRefGrades
+        return { url in capturedRefGrades[url.standardizedFileURL] }
+    }
+
     static func run(_ command: Invocation, state: WorkspaceState, selectedFiles: [String]?,
                     preview: Bool) async throws -> (Any, WorkspaceState?) {
         let workflow = try resolve(command.arguments[0], saved: command["saved"] != nil, libraryPath: command["library"])
-        let refPaths = workflow.shotMatchReferencePaths
-        var savedRefGrades: [URL: Grade] = [:]
-        if !refPaths.isEmpty {
-            let libraryURLs = state.styleURLs
-            for path in refPaths where state.files.contains(path) || state.decisions[path] != nil {
-                if let resolved = try? state.decision(path).grade(library: libraryURLs) {
-                    savedRefGrades[URL(fileURLWithPath: path).standardizedFileURL] = resolved
-                }
-            }
-        }
-        let capturedRefGrades = savedRefGrades
-        let refGradeLookup: (@Sendable (URL) -> Grade?)?
-        if capturedRefGrades.isEmpty {
-            refGradeLookup = nil
-        } else {
-            refGradeLookup = { url in capturedRefGrades[url.standardizedFileURL] }
-        }
+        let refGradeLookup = referenceGradeLookup(for: workflow, in: state)
         let replay = try Replay(workflow: workflow, library: state.styleURLs, referenceGrade: refGradeLookup)
         let files = try selectedFiles ?? state.scope(command["scope"] ?? "current")
         let registered = Set(state.files)

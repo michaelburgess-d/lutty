@@ -157,7 +157,11 @@ extension WorkspaceOperation {
         let library = state.styleURLs
         let automation = try (saved ?? portable).map { reference in
             let workflow = try AutomationCommands.resolve(reference, saved: saved != nil, libraryPath: command["library"])
-            return try AutomationCommands.Replay(workflow: workflow, library: library)
+            return try AutomationCommands.Replay(
+                workflow: workflow,
+                library: library,
+                referenceGrade: AutomationCommands.referenceGradeLookup(for: workflow, in: state)
+            )
         }
         struct PreparedExportItem {
             let file: String

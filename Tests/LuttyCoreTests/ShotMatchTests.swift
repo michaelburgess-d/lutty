@@ -1733,6 +1733,74 @@ struct ShotMatchTests {
         #expect(abs(cpu15.x - gpu15.x) < 0.01 && abs(cpu15.y - gpu15.y) < 0.01 && abs(cpu15.z - gpu15.z) < 0.01)
     }
 
+    @Test func explicitFrameTimeInTimelineGapIsRejected() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-shotmatch-gap-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let clipURL = dir.appending(path: "gap-clip.mov")
+        // 1.5s @ 30fps (45 frames): [0, 0.5) cool dark blue, [0.5, 1.0) mid green, [1.0, 1.5) warm bright.
+        try await writeTestVideo(
+            to: clipURL,
+            width: 64,
+            height: 36,
+            frameRate: .rate30,
+            frameCount: 45,
+            colorForPixel: { frameIndex, _, _ in
+                if frameIndex < 15 { return (40, 60, 110) }
+                if frameIndex < 30 { return (70, 150, 80) }
+                return (200, 160, 115)
+            }
+        )
+
+        var gapGrade = Grade()
+        gapGrade.autoMode = .off
+        gapGrade.timeline.rippleDelete = false
+        let rawMiddleID = gapGrade.splitTimeline(at: 0.5, sourceDuration: 1.5)
+        let middleID = try #require(rawMiddleID)
+        let rawThirdID = gapGrade.splitTimeline(at: 1.0, sourceDuration: 1.5)
+        _ = try #require(rawThirdID)
+        let deletedMiddle = gapGrade.deleteTimelineSegment(id: middleID, sourceDuration: 1.5)
+        #expect(deletedMiddle)
+
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+
+        // Confirm t = 0.75 is indeed a non-ripple timeline gap.
+        let gapFrame = try await engine.editedVideoFrameWithOwner(from: clipURL, at: 0.75, with: gapGrade)
+        #expect(gapFrame.isGap)
+
+        // Explicit reference frameTime in a timeline gap must throw instead of falling back to t = 0.
+        await #expect(throws: LuttyError.self) {
+            _ = try await matcher.match(
+                target: ShotMatchInput(url: clipURL, grade: gapGrade, frameTime: 0.25),
+                reference: ShotMatchInput(url: clipURL, grade: gapGrade, frameTime: 0.75),
+                referenceMode: .graded,
+                options: ShotMatchOptions(skinAware: false)
+            )
+        }
+
+        // Explicit target frameTime in a timeline gap must also throw instead of falling back to t = 0.
+        await #expect(throws: LuttyError.self) {
+            _ = try await matcher.match(
+                target: ShotMatchInput(url: clipURL, grade: gapGrade, frameTime: 0.75),
+                reference: ShotMatchInput(url: clipURL, grade: gapGrade, frameTime: 1.25),
+                referenceMode: .graded,
+                options: ShotMatchOptions(skinAware: false)
+            )
+        }
+
+        // Visible frames on either side of the gap still match cleanly.
+        let visibleMatch = try await matcher.match(
+            target: ShotMatchInput(url: clipURL, grade: gapGrade, frameTime: 0.25),
+            reference: ShotMatchInput(url: clipURL, grade: gapGrade, frameTime: 1.25),
+            referenceMode: .graded,
+            options: ShotMatchOptions(skinAware: false)
+        )
+        #expect(visibleMatch.parameters.exposureEV > 0.4)
+    }
+
     // MARK: - Synthetic Image & Metric Helpers
 
     /// Generates a rich multi-patch + gradient synthetic test image with neutrals, midtones, shadows, highlights, and vivid colours.

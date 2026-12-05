@@ -3357,6 +3357,63 @@ def shot_match(cli, root):
     cli.call("automation", "apply", wf_path, "--file", target)
     assert cli.call("grade", "match", "show", "--file", target)["match"] == restored_show["match"]
 
+    # 9b. Automation v11 resolveWhenAvailable + graded: automation run and export batch --workflow-file
+    #     must resolve the reference's workspace grade identically to automation preview / apply.
+    cli.call("media", "select", hero)
+    cli.call("edit", "recipe", json.dumps({"picture": {"exposure": -1.2}}))
+    source_baseline = cli.call(
+        "grade", "match", "apply",
+        "--reference", hero, "--reference-mode", "source",
+        "--file", second, "--no-skin-aware", "--dry-run",
+    )["results"][0]["computed"]["exposureEV"]
+    stale_layer = json.loads(json.dumps(restored_show["match"]))
+    stale_layer["reference"]["path"] = str(hero)
+    stale_layer["reference"]["referenceMode"] = "graded"
+    stale_layer["parameters"]["exposureEV"] = -1.5
+    resolve_wf_path = root / "shot-match-v11-resolve.json"
+    resolve_wf_payload = {
+        "id": str(uuid4()),
+        "version": 11,
+        "name": "Resolve Graded Match",
+        "steps": [
+            {
+                "id": str(uuid4()),
+                "title": "Resolve Shot Match",
+                "shotMatch": {
+                    "layer": stale_layer,
+                    "replayMode": "resolveWhenAvailable",
+                },
+                "dependencyNames": {},
+            }
+        ],
+    }
+    resolve_wf_path.write_text(json.dumps(resolve_wf_payload), encoding="utf-8")
+    resolve_preview = cli.call("automation", "preview", resolve_wf_path, "--file", second)
+    preview_match = resolve_preview["items"][0]["decision"]["shotMatch"]
+    # Must re-solve (not fall back to stale -1.5) and reflect hero's -1.2 EV workspace grade (lower than ungraded source).
+    assert preview_match["parameters"]["exposureEV"] > 0.0, preview_match
+    assert preview_match["parameters"]["exposureEV"] < source_baseline - 0.5, (preview_match, source_baseline)
+
+    resolve_run = cli.call(
+        "automation", "run", resolve_wf_path, root / "resolve-run-out",
+        "--file", second, "--preset", "prototype", "--dry-run",
+    )
+    run_match = resolve_run["jobs"][0]["recipe"]["decision"]["shotMatch"]
+    assert run_match == preview_match, (run_match, preview_match)
+
+    cli.call("media", "select", second)
+    resolve_batch = cli.call(
+        "export", "batch", root / "resolve-batch-out",
+        "--scope", "current", "--preset", "prototype",
+        "--workflow-file", resolve_wf_path, "--dry-run",
+    )
+    batch_match = resolve_batch["jobs"][0]["recipe"]["decision"]["shotMatch"]
+    assert batch_match == preview_match, (batch_match, preview_match)
+
+    cli.call("automation", "apply", resolve_wf_path, "--file", second)
+    apply_match = cli.call("grade", "match", "show", "--file", second)["match"]
+    assert apply_match == preview_match, (apply_match, preview_match)
+
     # 10. UI parity actions: open-match-picker reveals Styles + inspector, toggle-match-reference toggles comparison,
     # Escape ends comparison, and Option+V is declined when the current item has no Match Layer.
     cli.call("media", "select", target)
