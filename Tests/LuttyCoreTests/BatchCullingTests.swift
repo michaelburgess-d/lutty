@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreText
 import Foundation
 import ImageIO
 import Testing
@@ -103,6 +104,235 @@ struct BatchCullingTests {
         }
     }
 
+    private static func writePNG(_ image: CGImage, to url: URL) throws {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            throw LuttyError.message("Failed to create PNG destination.")
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw LuttyError.message("Failed to finalize PNG.")
+        }
+    }
+
+    /// Deterministic Gaussian noise injector (Box-Muller over SplitMix64) adding i.i.d. `N(0, sigma^2)` in 0...255 sRGB.
+    private static func makeNoisyCGImage(from source: CGImage, sigma: Double, seed: UInt64 = 0x51A7_C0DE) -> CGImage {
+        let width = source.width
+        let height = source.height
+        let bytesPerRow = width * 4
+        var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        bytes.withUnsafeMutableBytes { raw in
+            let ctx = CGContext(
+                data: raw.baseAddress!,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: sRGB,
+                bitmapInfo: bitmapInfo
+            )!
+            ctx.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+
+        var state = seed
+        func nextUniform() -> Double {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            z = z ^ (z >> 31)
+            return Double(z >> 11) / Double(1 << 53)
+        }
+        func nextGaussian() -> Double {
+            let u1 = max(1e-12, nextUniform())
+            let u2 = nextUniform()
+            return sqrt(-2.0 * log(u1)) * cos(2.0 * .pi * u2)
+        }
+
+        let pixelCount = width * height
+        for p in 0..<pixelCount {
+            let base = p * 4
+            let n = nextGaussian() * sigma
+            for c in 1...3 {
+                let v = Double(bytes[base + c]) + n
+                bytes[base + c] = UInt8(max(0, min(255, Int(v.rounded()))))
+            }
+        }
+
+        let provider = CGDataProvider(data: Data(bytes) as CFData)!
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: sRGB,
+            bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )!
+    }
+
+    /// Draws a shallow-DOF synthetic scene: smooth bokeh surround with a sharp center target covering ~12% of area.
+    private static func makeShallowDOFCGImage(width: Int = 256, height: Int = 256) -> CGImage {
+        let base = makeTexturedCGImage(width: width, height: height)
+        let bokeh = makeBlurredCGImage(from: base, radius: 14.0)
+
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: sRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.draw(bokeh, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        // 12% of frame area -> side = sqrt(0.12) ≈ 0.3464 of width/height.
+        let targetW = Int((Double(width) * sqrt(0.12)).rounded())
+        let targetH = Int((Double(height) * sqrt(0.12)).rounded())
+        let x0 = (width - targetW) / 2
+        let y0 = (height - targetH) / 2
+        let targetRect = CGRect(x: x0, y: y0, width: targetW, height: targetH)
+        ctx.saveGState()
+        ctx.clip(to: targetRect)
+        ctx.draw(base, in: CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.restoreGState()
+        return ctx.makeImage()!
+    }
+
+    /// Draws a 4K slanted-edge + fine center target for 1:1 native-ROI vs 1024 px downscale testing.
+    private static func make4KSlantedEdgeTarget(width: Int = 3840, height: Int = 2160) -> CGImage {
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: sRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(red: 0.22, green: 0.24, blue: 0.26, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        // High-contrast slanted boundary through the center (~7 degrees off vertical).
+        ctx.setFillColor(red: 0.84, green: 0.82, blue: 0.78, alpha: 1)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: CGFloat(width) * 0.46, y: 0))
+        ctx.addLine(to: CGPoint(x: CGFloat(width), y: 0))
+        ctx.addLine(to: CGPoint(x: CGFloat(width), y: CGFloat(height)))
+        ctx.addLine(to: CGPoint(x: CGFloat(width) * 0.54, y: CGFloat(height)))
+        ctx.closePath()
+        ctx.fillPath()
+
+        // Fine 8-px crisp stripes around the center (becomes ~2 px at 1024 px downscale).
+        let cx = width / 2
+        let cy = height / 2
+        for i in stride(from: -180, to: 180, by: 16) {
+            ctx.setFillColor(red: 0.14, green: 0.15, blue: 0.16, alpha: 1)
+            ctx.fill(CGRect(x: cx + i, y: cy - 180, width: 8, height: 360))
+        }
+        return ctx.makeImage()!
+    }
+
+    /// Draws a midtone scene with an exact fraction of pixels filled with a saturated RGB patch `(r, g, b)` (0...255).
+    private static func makePatchOverMidtoneCGImage(
+        width: Int = 256,
+        height: Int = 256,
+        patchFraction: Double,
+        r: UInt8,
+        g: UInt8,
+        b: UInt8
+    ) -> CGImage {
+        let bytesPerRow = width * 4
+        var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        let totalPixels = width * height
+        let patchPixels = Int((Double(totalPixels) * patchFraction).rounded())
+
+        for p in 0..<totalPixels {
+            let base = p * 4
+            if p < patchPixels {
+                bytes[base + 1] = r
+                bytes[base + 2] = g
+                bytes[base + 3] = b
+            } else {
+                // Midtone subtle texture (no clipping, no crushing).
+                let v = UInt8(118 + ((p / width + p % width) % 2 == 0 ? 10 : -10))
+                bytes[base + 1] = v
+                bytes[base + 2] = v
+                bytes[base + 3] = v
+            }
+        }
+        let provider = CGDataProvider(data: Data(bytes) as CFData)!
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: sRGB,
+            bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )!
+    }
+
+    /// Draws a synthetic white-background text receipt / UI document fixture for macOS 14 utility testing.
+    private static func makeWhiteTextReceiptCGImage(width: Int = 320, height: Int = 440) -> CGImage {
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: sRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        // Border and horizontal receipt dividers.
+        ctx.setStrokeColor(red: 0.12, green: 0.12, blue: 0.12, alpha: 1)
+        ctx.setLineWidth(1.5)
+        ctx.stroke(CGRect(x: 16, y: 16, width: width - 32, height: height - 32))
+        for y in stride(from: 64, to: height - 32, by: 48) {
+            ctx.move(to: CGPoint(x: 24, y: y))
+            ctx.addLine(to: CGPoint(x: width - 24, y: y))
+            ctx.strokePath()
+        }
+
+        let font = CTFontCreateWithName("Menlo-Regular" as CFString, 13, nil)
+        let lines = [
+            "COFFEE ROASTERS INC.",
+            "ORDER #04821  2026-12-05",
+            "ESPRESSO          $4.50",
+            "OAT LATTE         $5.75",
+            "CROISSANT         $4.25",
+            "SUBTOTAL         $14.50",
+            "TAX               $1.31",
+            "TOTAL            $15.81",
+        ]
+        for (idx, text) in lines.enumerated() {
+            let attr = NSAttributedString(
+                string: text,
+                attributes: [
+                    kCTFontAttributeName as NSAttributedString.Key: font,
+                    kCTForegroundColorAttributeName as NSAttributedString.Key: CGColor(gray: 0.08, alpha: 1),
+                ]
+            )
+            let line = CTLineCreateWithAttributedString(attr)
+            ctx.textPosition = CGPoint(x: 28, y: CGFloat(height - 52 - idx * 48))
+            CTLineDraw(line, ctx)
+        }
+        return ctx.makeImage()!
+    }
+
     /// Generates a synthetic 6-point eye polygon with the exact target Eye Aspect Ratio (`vertical / horizontal`).
     private static func makeEyePoints(targetEAR: CGFloat, width: CGFloat = 40) -> [CGPoint] {
         let h = targetEAR * width
@@ -138,6 +368,68 @@ struct BatchCullingTests {
         #expect(sharpAnalysis.sharpnessScore > blurredAnalysis.sharpnessScore + 0.4)
     }
 
+    @Test func noiseCompensatedSharpnessRejectsHighISONoiseOnBlurredImages() throws {
+        let sharp = Self.makeTexturedCGImage()
+        let sharpAnalysis = try CullAnalyzer.analyzeImage(sharp)
+        #expect(sharpAnalysis.sharpnessScore >= 0.65)
+        #expect(!sharpAnalysis.isBlurry)
+
+        for radius in [4.0, 6.0] {
+            let blurred = Self.makeBlurredCGImage(from: sharp, radius: radius)
+            for sigma in [0.0, 4.0, 8.0, 12.0] {
+                let candidate = sigma > 0
+                    ? Self.makeNoisyCGImage(from: blurred, sigma: sigma, seed: UInt64(radius * 100 + sigma * 10))
+                    : blurred
+                let analysis = try CullAnalyzer.analyzeImage(candidate)
+                #expect(analysis.isBlurry, "r=\(radius) sigma=\(sigma) got score=\(analysis.sharpnessScore)")
+                #expect(analysis.sharpnessScore <= CullScoring.blurThreshold,
+                        "r=\(radius) sigma=\(sigma) got score=\(analysis.sharpnessScore)")
+                #expect(sharpAnalysis.sharpnessScore > analysis.sharpnessScore + 0.40)
+            }
+        }
+    }
+
+    @Test func topDecileROIScoresShallowDOFSubjectAboveUniformlySoftBusyTexture() throws {
+        let shallowDOF = Self.makeShallowDOFCGImage()
+        let softBusy = Self.makeBlurredCGImage(from: Self.makeTexturedCGImage(), radius: 4.0)
+
+        let dofAnalysis = try CullAnalyzer.analyzeImage(shallowDOF)
+        let softAnalysis = try CullAnalyzer.analyzeImage(softBusy)
+
+        #expect(dofAnalysis.sharpnessScore >= 0.65)
+        #expect(!dofAnalysis.isBlurry)
+        #expect(softAnalysis.isBlurry)
+        #expect(dofAnalysis.sharpnessScore > softAnalysis.sharpnessScore + 0.35)
+    }
+
+    @Test func nativeROISharpnessSeparates4KZeroPxVsFourPxBlur() throws {
+        let workspace = try TempWorkspace()
+        defer { workspace.cleanup() }
+
+        let sharp4K = Self.make4KSlantedEdgeTarget()
+        let blurred4K = Self.makeBlurredCGImage(from: sharp4K, radius: 4.0)
+        let sharpURL = workspace.directory.appendingPathComponent("target-4k-sharp.png")
+        let blurURL = workspace.directory.appendingPathComponent("target-4k-blur4.png")
+        try Self.writePNG(sharp4K, to: sharpURL)
+        try Self.writePNG(blurred4K, to: blurURL)
+
+        let nativeSharp = try #require(CullAnalyzer.nativeROISharpness(for: sharpURL))
+        let nativeBlur = try #require(CullAnalyzer.nativeROISharpness(for: blurURL))
+
+        #expect(nativeSharp >= 0.65)
+        #expect(nativeBlur <= CullScoring.blurThreshold)
+        #expect(nativeSharp - nativeBlur >= 0.45)
+
+        // Compare against 1024 px downscale where 4 px blur shrinks to ~1 px.
+        let downSharp = PreviewMedia.scaled(CIImage(cgImage: sharp4K), longEdge: CullAnalyzer.analysisLongEdge)
+        let downBlur = PreviewMedia.scaled(CIImage(cgImage: blurred4K), longEdge: CullAnalyzer.analysisLongEdge)
+        let downSharpCG = Self.ciContext.createCGImage(downSharp, from: downSharp.extent, format: .RGBA8, colorSpace: Self.sRGB)!
+        let downBlurCG = Self.ciContext.createCGImage(downBlur, from: downBlur.extent, format: .RGBA8, colorSpace: Self.sRGB)!
+        let proxySharp = try CullAnalyzer.analyzeImage(downSharpCG).sharpnessScore
+        let proxyBlur = try CullAnalyzer.analyzeImage(downBlurCG).sharpnessScore
+        #expect((nativeSharp - nativeBlur) > (proxySharp - proxyBlur))
+    }
+
     // MARK: - Exposure
 
     @Test func exposureDetectsOverexposedUnderexposedAndNormal() throws {
@@ -162,6 +454,79 @@ struct BatchCullingTests {
         #expect(darkResult.issues.contains(.underexposed))
     }
 
+    @Test func perChannelClippingDetectsSaturatedRedYellowAndBlueHighlights() throws {
+        let patches: [(name: String, r: UInt8, g: UInt8, b: UInt8)] = [
+            ("red", 255, 40, 20),
+            ("yellow", 255, 255, 0),
+            ("blue", 0, 20, 255),
+        ]
+        for patch in patches {
+            let img = Self.makePatchOverMidtoneCGImage(patchFraction: 0.20, r: patch.r, g: patch.g, b: patch.b)
+            let analysis = try CullAnalyzer.analyzeImage(img)
+            let anyClip = try #require(analysis.anyChannelClippedHighlights)
+            let achromClip = try #require(analysis.achromaticClippedHighlights)
+            #expect(abs(anyClip - 0.20) < 0.015, "\(patch.name) anyChannelClipped=\(anyClip)")
+            #expect(achromClip < 0.005, "\(patch.name) achromaticClipped=\(achromClip)")
+            #expect(analysis.clippedHighlights >= 0.19)
+            #expect(analysis.isOverexposed, "\(patch.name) should flag overexposed via per-channel clip")
+            #expect(analysis.issues.contains(.overexposed))
+        }
+    }
+
+    @Test func subjectAwarePortraitExposureRelaxesBacklitAndLowKeyButFlagsClippedOrCrushedFace() {
+        // Backlit portrait: 35% clipped bright sky, mean 0.78, but prominent face is well exposed (0.56, 0.2% clipped).
+        let backlit = CullScoring.evaluateExposure(
+            clippedHighlights: 0.35,
+            crushedShadows: 0.02,
+            meanLuminance: 0.78,
+            anyChannelClippedHighlights: 0.35,
+            achromaticClippedHighlights: 0.35,
+            primaryFaceHeight: 0.22,
+            faceMedianLuminance: 0.56,
+            faceClippedHighlights: 0.002
+        )
+        // Clipped-face control: same bright sky, but face itself is blown (0.86, 12% clipped).
+        let clippedFace = CullScoring.evaluateExposure(
+            clippedHighlights: 0.35,
+            crushedShadows: 0.01,
+            meanLuminance: 0.80,
+            anyChannelClippedHighlights: 0.35,
+            achromaticClippedHighlights: 0.35,
+            primaryFaceHeight: 0.22,
+            faceMedianLuminance: 0.86,
+            faceClippedHighlights: 0.12
+        )
+        #expect(!backlit.isOverexposed && !backlit.isUnderexposed)
+        #expect(clippedFace.isOverexposed)
+        #expect(backlit.exposureNorm > clippedFace.exposureNorm + 0.5)
+
+        // Low-key concert/studio portrait: 65% dark backdrop, mean 0.15, prominent face well exposed (0.48, 0% clipped).
+        let lowKey = CullScoring.evaluateExposure(
+            clippedHighlights: 0.0,
+            crushedShadows: 0.65,
+            meanLuminance: 0.15,
+            anyChannelClippedHighlights: 0.0,
+            achromaticClippedHighlights: 0.0,
+            primaryFaceHeight: 0.20,
+            faceMedianLuminance: 0.48,
+            faceClippedHighlights: 0.0
+        )
+        // Crushed-face control: same dark backdrop, face buried in shadow (0.14).
+        let crushedFace = CullScoring.evaluateExposure(
+            clippedHighlights: 0.0,
+            crushedShadows: 0.70,
+            meanLuminance: 0.12,
+            anyChannelClippedHighlights: 0.0,
+            achromaticClippedHighlights: 0.0,
+            primaryFaceHeight: 0.20,
+            faceMedianLuminance: 0.14,
+            faceClippedHighlights: 0.0
+        )
+        #expect(!lowKey.isOverexposed && !lowKey.isUnderexposed)
+        #expect(crushedFace.isUnderexposed)
+        #expect(lowKey.exposureNorm > crushedFace.exposureNorm + 0.5)
+    }
+
     // MARK: - Eye Aspect Ratio (EAR) & Blink Gates
 
     @Test func eyeAspectRatioAndBlinkDetectionRespectThresholdsAndGates() {
@@ -170,10 +535,11 @@ struct BatchCullingTests {
         let closedEye = Self.makeEyePoints(targetEAR: 0.10)
         let squintedEye = Self.makeEyePoints(targetEAR: 0.175)
 
-        // Open eyes (EAR ≈ 0.30) -> not closed
+        // Open eyes (EAR ≈ 0.30) with frontal yaw & pitch -> not closed
         let open = CullScoring.evaluateEyesClosed(
             boundingBox: normalBox,
             yawDegrees: 5,
+            pitchDegrees: 4,
             leftEyePoints: openEye,
             rightEyePoints: openEye,
             leftEyePrecisions: [0.8, 0.8, 0.8, 0.8, 0.8, 0.8],
@@ -183,10 +549,11 @@ struct BatchCullingTests {
         #expect(abs((open.rightEAR ?? 0) - 0.30) < 0.005)
         #expect(!open.eyesClosed)
 
-        // Closed eyes (EAR ≈ 0.10) -> closed
+        // Closed eyes (EAR ≈ 0.10) with frontal yaw & pitch -> closed
         let closed = CullScoring.evaluateEyesClosed(
             boundingBox: normalBox,
             yawDegrees: 0,
+            pitchDegrees: 0,
             leftEyePoints: closedEye,
             rightEyePoints: closedEye,
             leftEyePrecisions: [0.9, 0.9, 0.9, 0.9, 0.9, 0.9],
@@ -199,6 +566,7 @@ struct BatchCullingTests {
         let bothSquinted = CullScoring.evaluateEyesClosed(
             boundingBox: normalBox,
             yawDegrees: 0,
+            pitchDegrees: 0,
             leftEyePoints: squintedEye,
             rightEyePoints: squintedEye
         )
@@ -207,43 +575,157 @@ struct BatchCullingTests {
         let oneSquinted = CullScoring.evaluateEyesClosed(
             boundingBox: normalBox,
             yawDegrees: 0,
+            pitchDegrees: 0,
             leftEyePoints: squintedEye,
             rightEyePoints: openEye
         )
         #expect(!oneSquinted.eyesClosed)
 
-        // Extreme yaw (|yaw| = 50° > 35°) -> ignored even when EAR is 0.10
+        // Missing yaw == nil or pitch == nil -> must NOT pass as frontal
+        let nilYaw = CullScoring.evaluateEyesClosed(
+            boundingBox: normalBox,
+            yawDegrees: nil,
+            pitchDegrees: 0,
+            leftEyePoints: closedEye,
+            rightEyePoints: closedEye
+        )
+        #expect(!nilYaw.eyesClosed && nilYaw.leftEAR == nil && nilYaw.rightEAR == nil)
+
+        let nilPitch = CullScoring.evaluateEyesClosed(
+            boundingBox: normalBox,
+            yawDegrees: 0,
+            pitchDegrees: nil,
+            leftEyePoints: closedEye,
+            rightEyePoints: closedEye
+        )
+        #expect(!nilPitch.eyesClosed && nilPitch.leftEAR == nil && nilPitch.rightEAR == nil)
+
+        // Extreme yaw (|yaw| = 45° > 30°) or pitch (|pitch| = 35° > 20°) -> ignored even when EAR is 0.10
         let profileFace = CullScoring.evaluateEyesClosed(
             boundingBox: normalBox,
-            yawDegrees: 50,
+            yawDegrees: 45,
+            pitchDegrees: 0,
             leftEyePoints: closedEye,
             rightEyePoints: closedEye
         )
-        #expect(!profileFace.eyesClosed)
-        #expect(profileFace.leftEAR == nil && profileFace.rightEAR == nil)
+        #expect(!profileFace.eyesClosed && profileFace.leftEAR == nil && profileFace.rightEAR == nil)
 
-        // Tiny background face (height = 0.02 < 0.04) -> ignored even when EAR is 0.10
-        let tinyBox = CGRect(x: 0.1, y: 0.1, width: 0.02, height: 0.02)
-        let tinyFace = CullScoring.evaluateEyesClosed(
-            boundingBox: tinyBox,
+        let pitchedFace = CullScoring.evaluateEyesClosed(
+            boundingBox: normalBox,
             yawDegrees: 0,
+            pitchDegrees: -35,
             leftEyePoints: closedEye,
             rightEyePoints: closedEye
         )
-        #expect(!tinyFace.eyesClosed)
-        #expect(tinyFace.leftEAR == nil && tinyFace.rightEAR == nil)
+        #expect(!pitchedFace.eyesClosed && pitchedFace.leftEAR == nil && pitchedFace.rightEAR == nil)
+
+        // Small background face (height = 0.045 < 0.08) -> ignored even when EAR is 0.10
+        let smallBox = CGRect(x: 0.1, y: 0.1, width: 0.04, height: 0.045)
+        let smallFace = CullScoring.evaluateEyesClosed(
+            boundingBox: smallBox,
+            yawDegrees: 0,
+            pitchDegrees: 0,
+            leftEyePoints: closedEye,
+            rightEyePoints: closedEye
+        )
+        #expect(!smallFace.eyesClosed && smallFace.leftEAR == nil && smallFace.rightEAR == nil)
 
         // Low landmark precision (mean 0.2 < 0.4) -> ignored even when EAR is 0.10
         let lowPrecision = CullScoring.evaluateEyesClosed(
             boundingBox: normalBox,
             yawDegrees: 0,
+            pitchDegrees: 0,
             leftEyePoints: closedEye,
             rightEyePoints: closedEye,
             leftEyePrecisions: [0.2, 0.2, 0.2, 0.2, 0.2, 0.2],
             rightEyePrecisions: [0.2, 0.2, 0.2, 0.2, 0.2, 0.2]
         )
-        #expect(!lowPrecision.eyesClosed)
-        #expect(lowPrecision.leftEAR == nil && lowPrecision.rightEAR == nil)
+        #expect(!lowPrecision.eyesClosed && lowPrecision.leftEAR == nil && lowPrecision.rightEAR == nil)
+    }
+
+    @Test func primaryFaceBlinkScopingIgnoresNonFrontalAndBackgroundBystanders() {
+        let primaryOpen = CullFace(
+            boundingBox: CGRect(x: 0.3, y: 0.25, width: 0.24, height: 0.30),
+            captureQuality: 0.85,
+            eyesClosed: false,
+            yawDegrees: 4,
+            pitchDegrees: 2
+        )
+        let primaryClosed = CullFace(
+            boundingBox: CGRect(x: 0.3, y: 0.25, width: 0.24, height: 0.30),
+            captureQuality: 0.85,
+            eyesClosed: true,
+            yawDegrees: 4,
+            pitchDegrees: 2
+        )
+        // Bystander with height = 0.10 (>= 0.08) but < 0.5 * 0.30 (0.15)
+        let smallBystanderClosed = CullFace(
+            boundingBox: CGRect(x: 0.05, y: 0.4, width: 0.08, height: 0.10),
+            captureQuality: 0.50,
+            eyesClosed: true,
+            yawDegrees: 0,
+            pitchDegrees: 0
+        )
+        // Tiny bystander below minFaceHeightForBlink (0.045 < 0.08)
+        let tinyBystanderClosed = CullFace(
+            boundingBox: CGRect(x: 0.8, y: 0.4, width: 0.04, height: 0.045),
+            captureQuality: 0.40,
+            eyesClosed: true,
+            yawDegrees: 0,
+            pitchDegrees: 0
+        )
+        // Non-frontal / missing-angle faces with eyesClosed flag set directly
+        let nilYawFace = CullFace(boundingBox: primaryOpen.boundingBox, captureQuality: 0.85, eyesClosed: true, yawDegrees: nil, pitchDegrees: 0)
+        let nilPitchFace = CullFace(boundingBox: primaryOpen.boundingBox, captureQuality: 0.85, eyesClosed: true, yawDegrees: 0, pitchDegrees: nil)
+        let wideYawFace = CullFace(boundingBox: primaryOpen.boundingBox, captureQuality: 0.85, eyesClosed: true, yawDegrees: 45, pitchDegrees: 0)
+        let steepPitchFace = CullFace(boundingBox: primaryOpen.boundingBox, captureQuality: 0.85, eyesClosed: true, yawDegrees: 0, pitchDegrees: 35)
+
+        #expect(!nilYawFace.isProminentFrontal)
+        #expect(!nilPitchFace.isProminentFrontal)
+        #expect(!wideYawFace.isProminentFrontal)
+        #expect(!steepPitchFace.isProminentFrontal)
+        #expect(!tinyBystanderClosed.isProminentFrontal)
+        #expect(primaryClosed.isProminentFrontal)
+
+        func makeAnalysis(faces: [CullFace]) -> CullAnalysis {
+            CullAnalysis(
+                sharpnessScore: 0.85,
+                isBlurry: false,
+                clippedHighlights: 0,
+                crushedShadows: 0,
+                meanLuminance: 0.5,
+                isOverexposed: false,
+                isUnderexposed: false,
+                faces: faces,
+                compositeScore: CullScoring.compositeScore(
+                    aestheticsScore: 0.4,
+                    isUtility: false,
+                    sharpnessNorm: 0.85,
+                    exposureNorm: 0.9,
+                    faces: faces
+                )
+            )
+        }
+
+        // Background bystander with closed eyes does NOT trigger eyesClosed or the -0.45 blink penalty.
+        let withBystander = makeAnalysis(faces: [primaryOpen, smallBystanderClosed, tinyBystanderClosed])
+        #expect(!withBystander.eyesClosed)
+        #expect(!withBystander.issues.contains(.eyesClosed))
+        let expectedNoPenalty = (0.85 + 0.50) / 2.0
+        #expect(abs((CullScoring.faceNorm(for: [primaryOpen, smallBystanderClosed, tinyBystanderClosed]) ?? 0) - Float(expectedNoPenalty)) < 1e-5)
+
+        // Missing yaw/pitch or out-of-range yaw/pitch never trigger eyesClosed or blink penalty.
+        for nonFrontal in [nilYawFace, nilPitchFace, wideYawFace, steepPitchFace] {
+            let analysis = makeAnalysis(faces: [nonFrontal])
+            #expect(!analysis.eyesClosed)
+            #expect(abs((CullScoring.faceNorm(for: [nonFrontal]) ?? 0) - 0.85) < 1e-5)
+        }
+
+        // Primary frontal face with closed eyes DOES trigger eyesClosed and -0.45 penalty.
+        let withPrimaryBlink = makeAnalysis(faces: [primaryClosed])
+        #expect(withPrimaryBlink.eyesClosed)
+        #expect(withPrimaryBlink.issues.contains(.eyesClosed))
+        #expect(abs((CullScoring.faceNorm(for: [primaryClosed]) ?? 0) - 0.40) < 1e-5)
     }
 
     // MARK: - Composite Score Formulas
@@ -253,13 +735,15 @@ struct BatchCullingTests {
             boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2),
             captureQuality: 0.80,
             eyesClosed: false,
-            yawDegrees: 0
+            yawDegrees: 0,
+            pitchDegrees: 0
         )
         let blinkedFace = CullFace(
             boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2),
             captureQuality: 0.80,
             eyesClosed: true,
-            yawDegrees: 0
+            yawDegrees: 0,
+            pitchDegrees: 0
         )
 
         // macOS 15+ with faces: 0.35 * aestheticsNorm + 0.25 * sharpness + 0.30 * face + 0.10 * exposure
@@ -306,6 +790,35 @@ struct BatchCullingTests {
         )
         #expect(abs(v15Utility - expectedV15NoFaces * 0.35) < 1e-5)
 
+        // Reliability gates: blurry (* 0.45) and exposure failure (* 0.70)
+        let v15Blurry = CullScoring.compositeScore(
+            aestheticsScore: 0.8,
+            isUtility: false,
+            sharpnessNorm: 0.18,
+            exposureNorm: 0.9,
+            faces: [],
+            isBlurry: true
+        )
+        let v15SharpModerate = CullScoring.compositeScore(
+            aestheticsScore: 0.1,
+            isUtility: false,
+            sharpnessNorm: 0.82,
+            exposureNorm: 0.9,
+            faces: [],
+            isBlurry: false
+        )
+        #expect(v15SharpModerate > v15Blurry + 0.30)
+
+        let v15Overexposed = CullScoring.compositeScore(
+            aestheticsScore: 0.6,
+            isUtility: false,
+            sharpnessNorm: 0.8,
+            exposureNorm: 1.0,
+            faces: [],
+            isOverexposed: true
+        )
+        #expect(abs(v15Overexposed - expectedV15NoFaces * CullScoring.exposureFailureScoreMultiplier) < 1e-5)
+
         // macOS 14 fallback with faces: 0.35 * sharpness + 0.45 * face + 0.20 * exposure
         let v14Faces = CullScoring.compositeScore(
             aestheticsScore: nil,
@@ -327,6 +840,24 @@ struct BatchCullingTests {
         )
         let expectedV14NoFaces: Float = 0.65 * 0.8 + 0.35 * 0.6 // 0.73
         #expect(abs(v14NoFaces - expectedV14NoFaces) < 1e-5)
+
+        // Schema version bump to v2
+        #expect(CullAnalysis.currentVersion == 2)
+    }
+
+    @Test func macOS14FallbackDampensSyntheticWhiteTextReceipt() throws {
+        let receipt = Self.makeWhiteTextReceiptCGImage()
+        let textured = Self.makeTexturedCGImage()
+
+        let receiptAnalysis = try CullAnalyzer.analyzeImage(receipt, useAesthetics: false)
+        let texturedAnalysis = try CullAnalyzer.analyzeImage(textured, useAesthetics: false)
+
+        #expect(receiptAnalysis.aestheticsScore == nil)
+        #expect(receiptAnalysis.isUtility == true)
+        #expect(receiptAnalysis.issues.contains(.utility))
+        #expect(texturedAnalysis.isUtility == false)
+        #expect(receiptAnalysis.compositeScore < 0.35)
+        #expect(texturedAnalysis.compositeScore > receiptAnalysis.compositeScore + 0.40)
     }
 
     // MARK: - Burst Grouper (Synthetic Distances)
@@ -338,7 +869,7 @@ struct BatchCullingTests {
         issues: (blurry: Bool, utility: Bool, eyesClosed: Bool) = (false, false, false)
     ) -> CullAnalysis {
         let faces: [CullFace] = issues.eyesClosed
-            ? [CullFace(boundingBox: CGRect(x: 0.3, y: 0.3, width: 0.2, height: 0.2), captureQuality: 0.7, eyesClosed: true, yawDegrees: 0)]
+            ? [CullFace(boundingBox: CGRect(x: 0.3, y: 0.3, width: 0.2, height: 0.2), captureQuality: 0.7, eyesClosed: true, yawDegrees: 0, pitchDegrees: 0)]
             : []
         return CullAnalysis(
             aestheticsScore: nil,

@@ -39,6 +39,7 @@ public struct CullFace: Codable, Equatable, Sendable {
     public let rightEyeEAR: Float?
     public let eyesClosed: Bool
     public let yawDegrees: Float?
+    public let pitchDegrees: Float?
 
     public init(
         boundingBox: CGRect,
@@ -46,7 +47,8 @@ public struct CullFace: Codable, Equatable, Sendable {
         leftEyeEAR: Float? = nil,
         rightEyeEAR: Float? = nil,
         eyesClosed: Bool = false,
-        yawDegrees: Float? = nil
+        yawDegrees: Float? = nil,
+        pitchDegrees: Float? = nil
     ) {
         self.boundingBox = boundingBox
         self.captureQuality = captureQuality
@@ -54,6 +56,22 @@ public struct CullFace: Codable, Equatable, Sendable {
         self.rightEyeEAR = rightEyeEAR
         self.eyesClosed = eyesClosed
         self.yawDegrees = yawDegrees
+        self.pitchDegrees = pitchDegrees
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case boundingBox, captureQuality, leftEyeEAR, rightEyeEAR, eyesClosed, yawDegrees, pitchDegrees
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        boundingBox = try container.decode(CGRect.self, forKey: .boundingBox)
+        captureQuality = try container.decodeIfPresent(Float.self, forKey: .captureQuality)
+        leftEyeEAR = try container.decodeIfPresent(Float.self, forKey: .leftEyeEAR)
+        rightEyeEAR = try container.decodeIfPresent(Float.self, forKey: .rightEyeEAR)
+        eyesClosed = try container.decode(Bool.self, forKey: .eyesClosed)
+        yawDegrees = try container.decodeIfPresent(Float.self, forKey: .yawDegrees)
+        pitchDegrees = try container.decodeIfPresent(Float.self, forKey: .pitchDegrees)
     }
 
     /// Normalized face area in `[0, 1]`.
@@ -61,30 +79,34 @@ public struct CullFace: Codable, Equatable, Sendable {
         max(0, boundingBox.width) * max(0, boundingBox.height)
     }
 
-    /// True when the face is large enough and frontal enough for blink evaluation.
+    /// True when the face is large enough and has finite frontal yaw and pitch angles for blink evaluation.
     public var isProminentFrontal: Bool {
-        boundingBox.height >= CullScoring.minFaceHeightForBlink
-            && (yawDegrees.map { abs($0) <= CullScoring.maxYawDegreesForBlink } ?? true)
+        guard boundingBox.height >= CullScoring.minFaceHeightForBlink,
+              let yaw = yawDegrees, yaw.isFinite, abs(yaw) <= CullScoring.maxYawDegreesForBlink,
+              let pitch = pitchDegrees, pitch.isFinite, abs(pitch) <= CullScoring.maxPitchDegreesForBlink else {
+            return false
+        }
+        return true
     }
 }
 
 /// Cached, per-asset quality and feature-print analysis produced by `CullAnalyzer`.
 public struct CullAnalysis: Codable, Equatable, Sendable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
 
     public let version: Int
     /// Neural aesthetics score in `[-1, 1]` on macOS 15+, or `nil` on macOS 14 / fallback.
     public let aestheticsScore: Float?
-    /// True when Vision classifies the image as a utility shot (screenshot, receipt, document) on macOS 15+.
+    /// True when Vision (macOS 15+) or the technical fallback heuristic classifies the image as a utility shot.
     public let isUtility: Bool?
     /// Normalized sharpness score in `[0, 1]` (70% face / 30% frame when faces are present).
     public let sharpnessScore: Float
-    /// Normalized sharpness score in `[0, 1]` for the primary face bounding box when faces are present.
+    /// Normalized sharpness score in `[0, 1]` for the primary face eye ROIs (or upper-face fallback) when faces are present.
     public let faceSharpnessScore: Float?
     public let isBlurry: Bool
-    /// Fraction of pixels at or above 252/255 luminance.
+    /// Fraction of pixels with clipped highlights (`max(anyChannelClipped, achromaticClipped)`).
     public let clippedHighlights: Float
-    /// Fraction of pixels at or below 3/255 luminance.
+    /// Fraction of pixels with all RGB channels crushed (`max(R, G, B) <= 3`).
     public let crushedShadows: Float
     /// Mean display-referred luminance in `[0, 1]`.
     public let meanLuminance: Float
@@ -101,6 +123,14 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
     public let analysisFailed: Bool
     /// Optional diagnostic explanation when `analysisFailed` is true.
     public let failureReason: String?
+    /// Fraction of pixels where any RGB channel is clipped (`max(R, G, B) >= 253`).
+    public let anyChannelClippedHighlights: Float?
+    /// Fraction of pixels where all RGB channels are clipped (`min(R, G, B) >= 252`).
+    public let achromaticClippedHighlights: Float?
+    /// Median display-referred luminance in `[0, 1]` inside the primary face ROI when a prominent face is detected.
+    public let faceMedianLuminance: Float?
+    /// Fraction of pixels with `max(R, G, B) >= 253` inside the primary face ROI when a prominent face is detected.
+    public let faceClippedHighlights: Float?
 
     public init(
         version: Int = CullAnalysis.currentVersion,
@@ -119,7 +149,11 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         featurePrintData: Data? = nil,
         captureDate: Date? = nil,
         analysisFailed: Bool = false,
-        failureReason: String? = nil
+        failureReason: String? = nil,
+        anyChannelClippedHighlights: Float? = nil,
+        achromaticClippedHighlights: Float? = nil,
+        faceMedianLuminance: Float? = nil,
+        faceClippedHighlights: Float? = nil
     ) {
         self.version = version
         self.aestheticsScore = aestheticsScore
@@ -138,6 +172,10 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         self.captureDate = captureDate
         self.analysisFailed = analysisFailed
         self.failureReason = failureReason
+        self.anyChannelClippedHighlights = anyChannelClippedHighlights
+        self.achromaticClippedHighlights = achromaticClippedHighlights
+        self.faceMedianLuminance = faceMedianLuminance
+        self.faceClippedHighlights = faceClippedHighlights
     }
 
     public static func failed(captureDate: Date? = nil, reason: String? = nil) -> CullAnalysis {
@@ -162,9 +200,9 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         )
     }
 
-    /// True if any prominent frontal face has eyes closed.
+    /// True if any primary prominent frontal face has eyes closed.
     public var eyesClosed: Bool {
-        faces.contains { $0.eyesClosed }
+        CullScoring.primaryFaces(in: faces).contains { $0.isProminentFrontal && $0.eyesClosed }
     }
 
     /// Active issues in canonical display order.
@@ -183,6 +221,7 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         case version, aestheticsScore, isUtility, sharpnessScore, faceSharpnessScore, isBlurry
         case clippedHighlights, crushedShadows, meanLuminance, isOverexposed, isUnderexposed
         case faces, compositeScore, featurePrintData, captureDate, analysisFailed, failureReason
+        case anyChannelClippedHighlights, achromaticClippedHighlights, faceMedianLuminance, faceClippedHighlights
     }
 
     public init(from decoder: Decoder) throws {
@@ -204,6 +243,10 @@ public struct CullAnalysis: Codable, Equatable, Sendable {
         captureDate = try container.decodeIfPresent(Date.self, forKey: .captureDate)
         analysisFailed = try container.decodeIfPresent(Bool.self, forKey: .analysisFailed) ?? false
         failureReason = try container.decodeIfPresent(String.self, forKey: .failureReason)
+        anyChannelClippedHighlights = try container.decodeIfPresent(Float.self, forKey: .anyChannelClippedHighlights)
+        achromaticClippedHighlights = try container.decodeIfPresent(Float.self, forKey: .achromaticClippedHighlights)
+        faceMedianLuminance = try container.decodeIfPresent(Float.self, forKey: .faceMedianLuminance)
+        faceClippedHighlights = try container.decodeIfPresent(Float.self, forKey: .faceClippedHighlights)
     }
 }
 
@@ -218,13 +261,25 @@ public enum CullScoring {
     public static let underexposedCrushedThreshold: Float = 0.35
     public static let underexposedMeanThreshold: Float = 0.12
 
-    public static let minFaceHeightForBlink: CGFloat = 0.04
-    public static let maxYawDegreesForBlink: Float = 35.0
+    public static let minFaceHeightForBlink: CGFloat = 0.08
+    public static let maxYawDegreesForBlink: Float = 30.0
+    public static let maxPitchDegreesForBlink: Float = 20.0
     public static let minLandmarkPrecision: Float = 0.40
     public static let singleEyeClosedEARThreshold: Float = 0.16
     public static let bothEyesClosedEARThreshold: Float = 0.19
     public static let eyesClosedFacePenalty: Float = 0.45
     public static let utilityScoreMultiplier: Float = 0.35
+    public static let blurScoreMultiplier: Float = 0.45
+    public static let exposureFailureScoreMultiplier: Float = 0.70
+
+    /// Exact white-noise variance gain of the 3×3 Laplacian applied after 3×3 binomial smoothing (`104 / 256`).
+    public static let smoothedLaplacianNoiseGain: Float = 104.0 / 256.0
+    /// Exact white-noise variance gain of central-difference gradient squared applied after 3×3 binomial smoothing (`15 / 128`).
+    public static let smoothedGradientNoiseGain: Float = 15.0 / 128.0
+    /// Safety multiplier on subtracted noise variance in the smoothed Laplacian to absorb finite-sample variance.
+    public static let smoothedLaplacianNoiseSafety: Float = 1.45
+    /// Safety multiplier on subtracted noise variance in the smoothed gradient.
+    public static let smoothedGradientNoiseSafety: Float = 1.35
 
     /// True on macOS 15+ where `VNCalculateImageAestheticsScoresRequest` is available.
     public static var isAestheticsAvailable: Bool {
@@ -237,8 +292,8 @@ public enum CullScoring {
         return min(1, max(0, value))
     }
 
-    /// Maps raw Laplacian standard deviation and Sobel gradient mean (0...255 luminance scale) into `[0, 1]`.
-    /// Uses a smooth logistic curve in log-energy space so sharp frames score high and blurred frames drop below 0.28.
+    /// Legacy mapping from raw Laplacian standard deviation and Sobel gradient mean (0...255 luminance scale) into `[0, 1]`.
+    /// Prefer `noiseCompensatedSharpness(...)` for noise- and contrast-normalized scoring.
     public static func sharpnessScore(laplacianStd: Float, sobelMean: Float) -> Float {
         let lap = max(0, laplacianStd.isFinite ? laplacianStd : 0)
         let sob = max(0, sobelMean.isFinite ? sobelMean : 0)
@@ -250,6 +305,43 @@ public enum CullScoring {
         let e2 = energy * energy
         let m2 = midpoint * midpoint
         return clamp01(e2 / (e2 + m2))
+    }
+
+    /// Computes a noise- and contrast-normalized sharpness score in `[0, 1]` from binomial-smoothed Laplacian mean-square
+    /// energy (`mean(L(B1)^2)`), binomial-smoothed central-difference gradient mean-square energy (`mean(|∇B1|^2)`),
+    /// and Immerkaer noise standard deviation `noiseSigma` (all in 0...255 luminance units).
+    ///
+    /// For any Gaussian edge of blur `σ_eff` and arbitrary contrast `Δ`, `||∇²I||_2 / ||∇I||_2 = 1 / (√2 · σ_eff)`,
+    /// making the ratio contrast-invariant while subtracting white-noise variance prevents high-ISO noise on blurred
+    /// frames from inflating sharpness.
+    public static func noiseCompensatedSharpness(
+        smoothedLaplacianMeanSq: Float,
+        smoothedGradientMeanSq: Float,
+        noiseSigma: Float
+    ) -> Float {
+        let lapSq = max(0, smoothedLaplacianMeanSq.isFinite ? smoothedLaplacianMeanSq : 0)
+        let gradSq = max(0, smoothedGradientMeanSq.isFinite ? smoothedGradientMeanSq : 0)
+        let sigma = max(0, noiseSigma.isFinite ? noiseSigma : 0)
+        let sigmaSq = sigma * sigma
+
+        let cleanLapVar = max(0, lapSq - smoothedLaplacianNoiseSafety * smoothedLaplacianNoiseGain * sigmaSq)
+        let cleanGradVar = max(0, gradSq - smoothedGradientNoiseSafety * smoothedGradientNoiseGain * sigmaSq)
+        let cleanLapRMS = sqrt(cleanLapVar)
+        let cleanGradRMS = sqrt(cleanGradVar)
+        guard cleanLapRMS > 1e-4, cleanGradRMS > 1e-4 else { return 0 }
+
+        // Contrast-normalized high-to-mid ratio with small denominator floor to avoid 1-LSB quantization spikes.
+        let ratio = cleanLapRMS / (cleanGradRMS + 1.0)
+        let midpoint: Float = 0.45
+        let exponent: Float = 3.2
+        let rPow = powf(ratio, exponent)
+        let mPow = powf(midpoint, exponent)
+        let ratioScore = rPow / (rPow + mPow)
+
+        // Smooth contrast activity gate so near-flat bokeh/sky tiles fade to 0 while subtle real edges stay high.
+        let g2 = cleanGradRMS * cleanGradRMS
+        let contrastGate = g2 / (g2 + 2.5 * 2.5)
+        return clamp01(ratioScore * contrastGate)
     }
 
     /// Evaluates blur status from frame/weighted sharpness and primary face sharpness.
@@ -268,26 +360,96 @@ public enum CullScoring {
         return false
     }
 
-    /// Evaluates exposure quality and over/under-exposure flags from luminance histogram statistics.
+    /// Evaluates exposure quality and over/under-exposure flags from per-channel clipping, luminance histogram,
+    /// and optional primary-face ROI exposure statistics.
     public static func evaluateExposure(
         clippedHighlights: Float,
         crushedShadows: Float,
-        meanLuminance: Float
+        meanLuminance: Float,
+        anyChannelClippedHighlights: Float? = nil,
+        achromaticClippedHighlights: Float? = nil,
+        primaryFaceHeight: CGFloat? = nil,
+        faceMedianLuminance: Float? = nil,
+        faceClippedHighlights: Float? = nil
     ) -> (exposureNorm: Float, isOverexposed: Bool, isUnderexposed: Bool) {
-        let clipped = clamp01(clippedHighlights)
+        let effectiveClipped = clamp01(max(
+            clippedHighlights,
+            max(anyChannelClippedHighlights ?? 0, achromaticClippedHighlights ?? 0)
+        ))
         let crushed = clamp01(crushedShadows)
         let mean = clamp01(meanLuminance)
 
-        let isOverexposed = clipped > overexposedClippedThreshold || mean > overexposedMeanThreshold
+        // Subject-aware portrait exposure when a prominent face is detected and measured.
+        if let faceHeight = primaryFaceHeight,
+           faceHeight >= primaryFaceMinHeightForBlur,
+           let rawFaceLuma = faceMedianLuminance,
+           rawFaceLuma.isFinite {
+            let faceLuma = clamp01(rawFaceLuma)
+            let faceClip = clamp01(faceClippedHighlights ?? 0)
+            let faceWellExposed = faceLuma >= 0.35 && faceLuma <= 0.76 && faceClip < 0.02
+
+            if faceWellExposed {
+                // Relax global high-key, low-key, and backlit-sky exposure flags when the primary face is well exposed.
+                let faceMeanDev = max(0, abs(faceLuma - 0.55) - 0.16)
+                let faceMeanPenalty = clamp01(faceMeanDev / 0.25)
+                let faceClipPenalty = clamp01((faceClip - 0.005) / 0.04)
+                let bgClipPenalty = 0.25 * clamp01((effectiveClipped - overexposedClippedThreshold) / 0.50)
+                let bgCrushPenalty = 0.20 * clamp01((crushed - underexposedCrushedThreshold) / 0.60)
+                let penalty = max(max(faceClipPenalty, faceMeanPenalty), max(bgClipPenalty, bgCrushPenalty))
+                return (clamp01(1.0 - penalty), false, false)
+            }
+
+            let faceOverexposed = faceClip >= 0.02 || faceLuma > 0.84
+            let faceUnderexposed = faceLuma < 0.20
+            let isOverexposed = faceOverexposed
+                || (faceLuma > 0.76 && (effectiveClipped > overexposedClippedThreshold || mean > overexposedMeanThreshold))
+            let isUnderexposed = faceUnderexposed
+                || (faceLuma < 0.35 && (crushed > underexposedCrushedThreshold || mean < underexposedMeanThreshold))
+
+            let faceClipPenalty = clamp01((faceClip - 0.005) / 0.05)
+            let faceMeanDev = max(0, abs(faceLuma - 0.55) - 0.16)
+            let faceMeanPenalty = clamp01(faceMeanDev / 0.24)
+            let globalClipPenalty = clamp01((effectiveClipped - 0.01) / 0.22)
+            let globalCrushPenalty = clamp01((crushed - 0.05) / 0.60)
+            let penalty = max(max(faceClipPenalty, faceMeanPenalty), max(0.6 * globalClipPenalty, 0.6 * globalCrushPenalty))
+            return (clamp01(1.0 - penalty), isOverexposed, isUnderexposed)
+        }
+
+        let isOverexposed = effectiveClipped > overexposedClippedThreshold || mean > overexposedMeanThreshold
         let isUnderexposed = crushed > underexposedCrushedThreshold || mean < underexposedMeanThreshold
 
-        let clippedPenalty = clamp01((clipped - 0.01) / 0.22)
+        let clippedPenalty = clamp01((effectiveClipped - 0.01) / 0.22)
         let crushedPenalty = clamp01((crushed - 0.05) / 0.60)
         let meanDeviation = max(0, abs(mean - 0.5) - 0.22)
         let meanPenalty = clamp01(meanDeviation / 0.28)
 
         let exposureNorm = clamp01(1.0 - max(clippedPenalty, max(crushedPenalty, meanPenalty)))
         return (exposureNorm, isOverexposed, isUnderexposed)
+    }
+
+    /// Lightweight macOS 14 fallback heuristic for synthetic text/document/UI screenshots when Vision aesthetics
+    /// (`VNCalculateImageAestheticsScoresRequest`) is unavailable.
+    public static func evaluateUtilityHeuristic(
+        dominantBinFraction: Float,
+        dominantBinLuminance: Float,
+        strongEdgeFraction: Float,
+        axisAlignedEdgeRatio: Float,
+        hasFaces: Bool
+    ) -> Bool {
+        guard !hasFaces else { return false }
+        guard dominantBinFraction.isFinite, dominantBinLuminance.isFinite,
+              strongEdgeFraction.isFinite, axisAlignedEdgeRatio.isFinite else { return false }
+        let isLightCanvas = dominantBinLuminance >= 0.88
+        let isDarkCanvas = dominantBinLuminance <= 0.12
+        guard isLightCanvas || isDarkCanvas else { return false }
+        guard strongEdgeFraction >= 0.008 else { return false }
+        if dominantBinFraction >= 0.65 && axisAlignedEdgeRatio >= 0.40 {
+            return true
+        }
+        if dominantBinFraction >= 0.55 && axisAlignedEdgeRatio >= 0.55 {
+            return true
+        }
+        return false
     }
 
     /// Computes Eye Aspect Ratio (EAR) for a closed eye contour polygon.
@@ -315,10 +477,12 @@ public enum CullScoring {
         return ear.isFinite ? max(0, ear) : nil
     }
 
-    /// Evaluates eye-closure on a single face with size, yaw, and landmark-precision gates.
+    /// Evaluates eye-closure on a single face with size, finite yaw/pitch, and landmark-precision gates.
+    /// Missing (`nil`) yaw or pitch angles are treated as non-frontal and skip blink classification.
     public static func evaluateEyesClosed(
         boundingBox: CGRect,
         yawDegrees: Float?,
+        pitchDegrees: Float? = nil,
         leftEyePoints: [CGPoint]?,
         rightEyePoints: [CGPoint]?,
         leftEyePrecisions: [Float]? = nil,
@@ -327,7 +491,10 @@ public enum CullScoring {
         guard boundingBox.height >= minFaceHeightForBlink else {
             return (nil, nil, false)
         }
-        if let yaw = yawDegrees, !yaw.isFinite || abs(yaw) > maxYawDegreesForBlink {
+        guard let yaw = yawDegrees, yaw.isFinite, abs(yaw) <= maxYawDegreesForBlink else {
+            return (nil, nil, false)
+        }
+        guard let pitch = pitchDegrees, pitch.isFinite, abs(pitch) <= maxPitchDegreesForBlink else {
             return (nil, nil, false)
         }
 
@@ -341,7 +508,7 @@ public enum CullScoring {
         return (leftEAR, rightEAR, closed)
     }
 
-    /// Pure EAR threshold decision after size/yaw/precision gates have already passed.
+    /// Pure EAR threshold decision after size/yaw/pitch/precision gates have already passed.
     public static func isEyesClosed(leftEAR: Float?, rightEAR: Float?) -> Bool {
         if let left = leftEAR, left < singleEyeClosedEARThreshold { return true }
         if let right = rightEAR, right < singleEyeClosedEARThreshold { return true }
@@ -350,6 +517,20 @@ public enum CullScoring {
             return true
         }
         return false
+    }
+
+    /// Returns the primary faces eligible for blink scoring and badge reporting:
+    /// the top-2 faces sorted by area whose height is at least 50% of the largest face's height.
+    public static func primaryFaces(in faces: [CullFace]) -> [CullFace] {
+        guard !faces.isEmpty else { return [] }
+        let sortedByArea = faces.sorted { lhs, rhs in
+            if lhs.area != rhs.area { return lhs.area > rhs.area }
+            return lhs.boundingBox.minX < rhs.boundingBox.minX
+        }
+        let topTwo = sortedByArea.prefix(2)
+        guard let largest = topTwo.first else { return [] }
+        let minHeight = largest.boundingBox.height * 0.5
+        return topTwo.filter { $0.boundingBox.height >= minHeight }
     }
 
     /// Computes the face sub-score in `[0, 1]` from detected faces, or `nil` when no faces are present.
@@ -362,47 +543,58 @@ public enum CullScoring {
         let topTwo = sortedByArea.prefix(2)
         let qualities = topTwo.compactMap(\.captureQuality).filter(\.isFinite).map(clamp01)
         var score: Float = qualities.isEmpty ? 0.5 : (qualities.reduce(0, +) / Float(qualities.count))
-        let hasProminentBlink = faces.contains { $0.isProminentFrontal && $0.eyesClosed }
-        if hasProminentBlink {
+        let hasPrimaryProminentBlink = primaryFaces(in: faces).contains { $0.isProminentFrontal && $0.eyesClosed }
+        if hasPrimaryProminentBlink {
             score -= eyesClosedFacePenalty
         }
         return clamp01(score)
     }
 
-    /// Computes the exact Plan 51 composite cull score in `[0, 1]`.
+    /// Computes the Plan 51 composite cull score in `[0, 1]` with reliability gates for utility, blur, and exposure failure.
     ///
     /// - macOS 15+ (with faces): `0.35 * aestheticsNorm + 0.25 * sharpnessNorm + 0.30 * faceNorm + 0.10 * exposureNorm`
     /// - macOS 15+ (no faces): `0.50 * aestheticsNorm + 0.35 * sharpnessNorm + 0.15 * exposureNorm`
-    ///   (both multiplied by `0.35` when `isUtility == true`)
     /// - macOS 14 fallback (with faces): `0.35 * sharpnessNorm + 0.45 * faceNorm + 0.20 * exposureNorm`
     /// - macOS 14 fallback (no faces): `0.65 * sharpnessNorm + 0.35 * exposureNorm`
+    /// - Multipliers: `× 0.35` when `isUtility == true`, `× 0.45` when `isBlurry == true`,
+    ///   `× 0.70` when `isOverexposed || isUnderexposed`.
     public static func compositeScore(
         aestheticsScore: Float?,
         isUtility: Bool?,
         sharpnessNorm: Float,
         exposureNorm: Float,
-        faces: [CullFace]
+        faces: [CullFace],
+        isBlurry: Bool = false,
+        isOverexposed: Bool = false,
+        isUnderexposed: Bool = false
     ) -> Float {
         let sharpness = clamp01(sharpnessNorm)
         let exposure = clamp01(exposureNorm)
         let face = faceNorm(for: faces)
 
-        let raw: Float
+        var raw: Float
         if let aesthetics = aestheticsScore, aesthetics.isFinite {
             let aestheticsNorm = clamp01((aesthetics + 1.0) / 2.0)
-            let base: Float
             if let face {
-                base = 0.35 * aestheticsNorm + 0.25 * sharpness + 0.30 * face + 0.10 * exposure
+                raw = 0.35 * aestheticsNorm + 0.25 * sharpness + 0.30 * face + 0.10 * exposure
             } else {
-                base = 0.50 * aestheticsNorm + 0.35 * sharpness + 0.15 * exposure
+                raw = 0.50 * aestheticsNorm + 0.35 * sharpness + 0.15 * exposure
             }
-            raw = (isUtility == true) ? (base * utilityScoreMultiplier) : base
         } else {
             if let face {
                 raw = 0.35 * sharpness + 0.45 * face + 0.20 * exposure
             } else {
                 raw = 0.65 * sharpness + 0.35 * exposure
             }
+        }
+        if isUtility == true {
+            raw *= utilityScoreMultiplier
+        }
+        if isBlurry {
+            raw *= blurScoreMultiplier
+        }
+        if isOverexposed || isUnderexposed {
+            raw *= exposureFailureScoreMultiplier
         }
         return clamp01(raw)
     }
