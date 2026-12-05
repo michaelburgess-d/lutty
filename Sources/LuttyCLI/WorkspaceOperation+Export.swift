@@ -482,8 +482,9 @@ extension WorkspaceOperation {
             groupName = nil
         }
 
-        let files = try manifestFiles ??
-            state.scope(command["scope"] ?? (batch ? "selection" : "current"))
+        let rawScope = command["scope"] ?? (batch ? "selection" : "current")
+        let effectiveScope = (automationRun && rawScope == "selected") ? "selection" : rawScope
+        let files = try manifestFiles ?? state.scope(effectiveScope)
         if let manifestFiles {
             // `run` refreshed the workspace's own tags. A manifest can name clips outside the workspace: read their
             // camera log tags before any decision is built, so a never-opened Apple Log clip gets the same default
@@ -539,6 +540,19 @@ extension WorkspaceOperation {
             var decision: Decision
         }
         let libraryPaths = library.map(\.path)
+        let isGraphAutomation = automationRun && (automation?.workflow.hasGraph == true)
+        let hasExplicitExportNodes = isGraphAutomation && (automation?.workflow.graph?.nodes.contains(where: {
+            if case .exportPreset = $0.kind, $0.enabled { return true }
+            return false
+        }) == true)
+        let useGraphExportTargets = hasExplicitExportNodes && requestedSet == nil && requestedPresets.isEmpty
+        let graphMediaContexts: [String: WorkflowMediaContext] = if isGraphAutomation {
+            await AutomationCommands.mediaContexts(for: files, in: state)
+        } else {
+            [:]
+        }
+        var workflowFiltered: [String] = []
+        var graphTraces: [[String: Any]] = []
         var preparedItems: [PreparedExportItem] = []
         var jobs: [WorkspaceState.Job] = []
         var skipped: [String] = []
@@ -558,58 +572,179 @@ extension WorkspaceOperation {
             let destination = chosenDirectory ?? input.deletingLastPathComponent()
                 .appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
             var compatibleOutputs: [PreparedOutput] = []
-            for entry in resolvedMembers {
-                let itemSettings = isSetExport
-                    ? entry.member.resolvedSettings(for: input)
-                    : (quickConfiguration?.settings(for: input) ?? entry.settings)
-                if isSetExport {
-                    do {
-                        let formats = entry.preset.id == "prototype"
-                            ? (GradeEngine.isVideo(input) ? entry.preset.video : entry.preset.still)
-                            : try ProductionExport.outputExtensions(source: input, preset: entry.preset.id, settings: itemSettings)
-                        if !formats.isEmpty {
-                            compatibleOutputs.append(PreparedOutput(entry: entry, formats: formats, settings: itemSettings, planningError: nil))
-                        }
-                    } catch {
-                        compatibleOutputs.append(PreparedOutput(entry: entry, formats: [], settings: itemSettings, planningError: error.localizedDescription))
-                    }
-                } else {
-                    let formats = entry.preset.id == "prototype"
-                        ? (GradeEngine.isVideo(input) ? entry.preset.video : entry.preset.still)
-                        : try ProductionExport.outputExtensions(source: input, preset: entry.preset.id, settings: itemSettings)
-                    if !formats.isEmpty {
-                        compatibleOutputs.append(PreparedOutput(entry: entry, formats: formats, settings: itemSettings, planningError: nil))
-                    }
-                }
-            }
-            guard !compatibleOutputs.isEmpty else {
-                skipped.append(file)
-                if automation != nil {
-                    workflowSkipped.append(["file": file, "error": "The export preset does not support this asset."])
-                }
-                continue
-            }
             let original = state.decision(file)
             let decision: Decision
-            if let automation {
+            if isGraphAutomation, let automation {
+                let context = graphMediaContexts[file] ?? WorkflowMediaContext(
+                    url: input,
+                    moments: state.moments(for: file),
+                    mark: state.mark(for: file)
+                )
+                let applied: AutomationCommands.Replay.Result
                 do {
-                    let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
-                                                             enhanceDeclined: state.enhanceRecord(for: file).declined)
-                    decision = applied.decision
-                    skippedMoments += applied.skippedMomentOperations
+                    applied = try await automation.applyGraph(
+                        to: original,
+                        file: file,
+                        context: context,
+                        enhanceDeclined: state.enhanceRecord(for: file).declined
+                    )
                 } catch is CancellationError { throw CancellationError() }
                 catch {
                     skipped.append(file)
                     workflowSkipped.append(["file": file, "error": error.localizedDescription])
                     continue
                 }
+                if let trace = applied.trace {
+                    graphTraces.append((try json(trace) as? [String: Any]) ?? ["file": file])
+                }
+                if applied.filteredOut {
+                    skipped.append(file)
+                    workflowFiltered.append(file)
+                    continue
+                }
+                decision = applied.decision
+                skippedMoments += applied.skippedMomentOperations
+                if useGraphExportTargets {
+                    let targets = applied.trace?.exportTargets ?? []
+                    let inputIsVideo = GradeEngine.isVideo(input)
+                    var targetError: String?
+                    for target in targets {
+                        guard target.applies(toIsVideo: inputIsVideo) else { continue }
+                        let targetPreset: Preset
+                        do {
+                            targetPreset = try Preset.named(target.presetID)
+                        } catch {
+                            targetError = error.localizedDescription
+                            compatibleOutputs = []
+                            break
+                        }
+                        let targetAspect = target.aspect ?? aspect
+                        guard targetAspect == "keep" || targetAspect == "set" else {
+                            targetError = "Workflow export aspect '\(targetAspect)' must be 'keep' or 'set'."
+                            compatibleOutputs = []
+                            break
+                        }
+                        let targetLocation = target.includeLocation.map { $0 ? "include" : "omit" }
+                            ?? command["location"]
+                            ?? targetPreset.location
+                        let targetSettings = stringSettings.merging(target.settings ?? [:]) { _, override in override }
+                        let formats = targetPreset.id == "prototype"
+                            ? (inputIsVideo ? targetPreset.video : targetPreset.still)
+                            : try ProductionExport.outputExtensions(source: input, preset: targetPreset.id, settings: targetSettings)
+                        if !formats.isEmpty {
+                            let member = ExportSetMember(
+                                preset: targetPreset.id,
+                                aspect: targetAspect,
+                                location: targetLocation == "include",
+                                settings: targetSettings
+                            )
+                            let entry = ResolvedMember(
+                                preset: targetPreset,
+                                aspect: targetAspect,
+                                location: targetLocation,
+                                settings: targetSettings,
+                                member: member
+                            )
+                            compatibleOutputs.append(PreparedOutput(
+                                entry: entry,
+                                formats: formats,
+                                settings: targetSettings,
+                                planningError: nil
+                            ))
+                        }
+                    }
+                    guard targetError == nil, !compatibleOutputs.isEmpty else {
+                        skipped.append(file)
+                        let message = targetError
+                            ?? (targets.isEmpty
+                                ? "No export preset node was reached for this asset."
+                                : "The workflow export target does not support this asset.")
+                        workflowSkipped.append(["file": file, "error": message])
+                        continue
+                    }
+                } else {
+                    for entry in resolvedMembers {
+                        let itemSettings = isSetExport
+                            ? entry.member.resolvedSettings(for: input)
+                            : (quickConfiguration?.settings(for: input) ?? entry.settings)
+                        if isSetExport {
+                            do {
+                                let formats = entry.preset.id == "prototype"
+                                    ? (GradeEngine.isVideo(input) ? entry.preset.video : entry.preset.still)
+                                    : try ProductionExport.outputExtensions(source: input, preset: entry.preset.id, settings: itemSettings)
+                                if !formats.isEmpty {
+                                    compatibleOutputs.append(PreparedOutput(entry: entry, formats: formats, settings: itemSettings, planningError: nil))
+                                }
+                            } catch {
+                                compatibleOutputs.append(PreparedOutput(entry: entry, formats: [], settings: itemSettings, planningError: error.localizedDescription))
+                            }
+                        } else {
+                            let formats = entry.preset.id == "prototype"
+                                ? (GradeEngine.isVideo(input) ? entry.preset.video : entry.preset.still)
+                                : try ProductionExport.outputExtensions(source: input, preset: entry.preset.id, settings: itemSettings)
+                            if !formats.isEmpty {
+                                compatibleOutputs.append(PreparedOutput(entry: entry, formats: formats, settings: itemSettings, planningError: nil))
+                            }
+                        }
+                    }
+                    guard !compatibleOutputs.isEmpty else {
+                        skipped.append(file)
+                        workflowSkipped.append(["file": file, "error": "The export preset does not support this asset."])
+                        continue
+                    }
+                }
             } else {
-                decision = try await recipe?.apply(
-                    to: original,
-                    state: state,
-                    file: file,
-                    isVideo: GradeEngine.isVideo(input)
-                ) ?? original
+                for entry in resolvedMembers {
+                    let itemSettings = isSetExport
+                        ? entry.member.resolvedSettings(for: input)
+                        : (quickConfiguration?.settings(for: input) ?? entry.settings)
+                    if isSetExport {
+                        do {
+                            let formats = entry.preset.id == "prototype"
+                                ? (GradeEngine.isVideo(input) ? entry.preset.video : entry.preset.still)
+                                : try ProductionExport.outputExtensions(source: input, preset: entry.preset.id, settings: itemSettings)
+                            if !formats.isEmpty {
+                                compatibleOutputs.append(PreparedOutput(entry: entry, formats: formats, settings: itemSettings, planningError: nil))
+                            }
+                        } catch {
+                            compatibleOutputs.append(PreparedOutput(entry: entry, formats: [], settings: itemSettings, planningError: error.localizedDescription))
+                        }
+                    } else {
+                        let formats = entry.preset.id == "prototype"
+                            ? (GradeEngine.isVideo(input) ? entry.preset.video : entry.preset.still)
+                            : try ProductionExport.outputExtensions(source: input, preset: entry.preset.id, settings: itemSettings)
+                        if !formats.isEmpty {
+                            compatibleOutputs.append(PreparedOutput(entry: entry, formats: formats, settings: itemSettings, planningError: nil))
+                        }
+                    }
+                }
+                guard !compatibleOutputs.isEmpty else {
+                    skipped.append(file)
+                    if automation != nil {
+                        workflowSkipped.append(["file": file, "error": "The export preset does not support this asset."])
+                    }
+                    continue
+                }
+                if let automation {
+                    do {
+                        let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
+                                                                 enhanceDeclined: state.enhanceRecord(for: file).declined)
+                        decision = applied.decision
+                        skippedMoments += applied.skippedMomentOperations
+                    } catch is CancellationError { throw CancellationError() }
+                    catch {
+                        skipped.append(file)
+                        workflowSkipped.append(["file": file, "error": error.localizedDescription])
+                        continue
+                    }
+                } else {
+                    decision = try await recipe?.apply(
+                        to: original,
+                        state: state,
+                        file: file,
+                        isVideo: GradeEngine.isVideo(input)
+                    ) ?? original
+                }
             }
             var preparedDecision = decision
             if let batchConformTarget,
@@ -828,6 +963,15 @@ extension WorkspaceOperation {
             if let automation {
                 result["workflow"] = AutomationCommands.describe(automation.workflow)
                 result["workflowSkipped"] = workflowSkipped
+                if isGraphAutomation {
+                    result["graphSummary"] = [
+                        "visitedItems": graphTraces.count,
+                        "routedItems": graphTraces.count - workflowFiltered.count,
+                        "filteredOutItems": workflowFiltered.count,
+                        "workflowFiltered": workflowFiltered,
+                        "itemTraces": graphTraces,
+                    ] as [String: Any]
+                }
                 if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
                 if automation.workflow.hasMomentSteps {
                     result["unsavedMomentSteps"] = automation.workflow.momentStepCount
@@ -895,6 +1039,15 @@ extension WorkspaceOperation {
         if let automation {
             result["workflow"] = AutomationCommands.describe(automation.workflow)
             result["workflowSkipped"] = workflowSkipped
+            if isGraphAutomation {
+                result["graphSummary"] = [
+                    "visitedItems": graphTraces.count,
+                    "routedItems": graphTraces.count - workflowFiltered.count,
+                    "filteredOutItems": workflowFiltered.count,
+                    "workflowFiltered": workflowFiltered,
+                    "itemTraces": graphTraces,
+                ] as [String: Any]
+            }
             if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
             if automation.workflow.hasMomentSteps {
                 result["unsavedMomentSteps"] = automation.workflow.momentStepCount

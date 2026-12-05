@@ -3807,6 +3807,25 @@
       "reason": ""
     },
     {
+      "kind": "automationStep",
+      "id": "graph",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:133",
+      "cli": [
+        "automation graph inspect",
+        "automation graph set",
+        "automation graph templates",
+        "automation dry-run",
+        "automation preview",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "editField",
       "id": "Edit.bookmark",
       "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:245",
@@ -6457,6 +6476,26 @@
     },
     {
       "id": "automation run",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation graph inspect",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation graph templates",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation graph set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "automation dry-run",
       "inCapabilities": true,
       "inCLIdoc": true
     },

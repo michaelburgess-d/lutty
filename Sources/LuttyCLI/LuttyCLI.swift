@@ -235,6 +235,12 @@ struct LuttyCLI {
             let workflow = try AutomationCommands.resolve(command.arguments[0], saved: command["saved"] != nil,
                                                            libraryPath: command["library"])
             return AutomationCommands.describe(workflow)
+        case "automation graph inspect":
+            return try AutomationCommands.inspectGraph(command)
+        case "automation graph templates":
+            return try AutomationCommands.graphTemplates()
+        case "automation graph set":
+            return try AutomationCommands.setGraph(command)
         case "export presets": return try json(Preset.all)
         case "export preset": return try json(Preset.named(command.arguments[0]))
         case "tutorial list", "tutorial show", "tutorial verify": return try TutorialCommands.run(command)
@@ -284,7 +290,7 @@ struct LuttyCLI {
             throw CLIError.usage("Choose one of --files-from, --file, or --scope.")
         }
         let manifest = try source.map(BatchInput.paths(from:)) ?? file.map { [WorkspaceState.path($0)] }
-        if id == "export carousel", command["dry-run"] != nil {
+        if id == "automation dry-run" || (id == "export carousel" && command["dry-run"] != nil) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
         }

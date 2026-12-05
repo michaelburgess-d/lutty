@@ -24,7 +24,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 15 adds speed ramps, audio pitch modes, slow-motion methods, and high-FPS conform.
     /// Version 16 adds Depth Effects (Lens Blur & Atmospheric Haze) and Depth Masks.
     /// Version 17 adds retouch brush, patch, and timed video retouch operations.
-    public static let currentVersion = 17
+    /// Version 18 adds visual workflow DAG graphs (`WorkflowGraph`), conditional branching, and export routing.
+    public static let graphVersion = 18
+    public static let currentVersion = 18
 
     public enum MomentsAction: Codable, Equatable, Sendable {
         case findMoments(force: Bool = false)
@@ -76,6 +78,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if graph != nil { return Self.graphVersion }
         if steps.contains(where: \.changesRetouchOperations) { return 17 }
         if steps.contains(where: \.usesDepth) { return 16 }
         if steps.contains(where: \.usesSpeedRampOrConform) { return 15 }
@@ -116,6 +119,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledSpeedRampConformSteps: Bool
     private let mislabelledDepthSteps: Bool
     private let mislabelledRetouchOperations: Bool
+    private let mislabelledGraph: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -125,10 +129,12 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public var audioMatch: [AutomationAudioMatchStep]
     /// Composite project settings and scene steps replayed on a Composite project (see AutomationComposite.swift).
     public var composite: [AutomationCompositeStep]
+    /// Optional visual DAG with conditional branching, filters, merges, and export routing (version 18).
+    public var graph: WorkflowGraph?
 
     public init(id: UUID = UUID(), name: String, steps: [AutomationStep] = [],
                 unify: [AutomationUnifyStep] = [], audioMatch: [AutomationAudioMatchStep] = [],
-                composite: [AutomationCompositeStep] = []) {
+                composite: [AutomationCompositeStep] = [], graph: WorkflowGraph? = nil) {
         self.id = id
         self.declaredVersion = Self.currentVersion
         self.mislabelledLUTRecords = false
@@ -150,15 +156,17 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledSpeedRampConformSteps = false
         self.mislabelledDepthSteps = false
         self.mislabelledRetouchOperations = false
+        self.mislabelledGraph = false
         self.name = name
         self.steps = steps
         self.unify = unify
         self.audioMatch = audioMatch
         self.composite = composite
+        self.graph = graph
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, version, name, steps, unify, audioMatch, composite
+        case id, version, name, steps, unify, audioMatch, composite, graph
     }
 
     public init(from decoder: Decoder) throws {
@@ -172,6 +180,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             unify = []
             audioMatch = []
             composite = []
+            graph = nil
             mislabelledLUTRecords = false
             mislabelledMomentSteps = false
             mislabelledAutoBiasChanges = false
@@ -191,6 +200,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledSpeedRampConformSteps = false
             mislabelledDepthSteps = false
             mislabelledRetouchOperations = false
+            mislabelledGraph = false
             return
         }
         if declaredVersion >= 6 {
@@ -200,7 +210,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                                                         debugDescription: "Unknown workflow field \(unknown.stringValue)."))
             }
         }
-        if declaredVersion >= 4 {
+        if declaredVersion >= 4, container.contains(.steps) {
             var rawSteps = try container.nestedUnkeyedContainer(forKey: .steps)
             while !rawSteps.isAtEnd {
                 let raw = try rawSteps.nestedContainer(keyedBy: AutomationCodingKey.self)
@@ -210,10 +220,15 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 }
             }
         }
-        steps = try container.decode([AutomationStep].self, forKey: .steps)
+        if declaredVersion >= Self.graphVersion, !container.contains(.steps) {
+            steps = []
+        } else {
+            steps = try container.decode([AutomationStep].self, forKey: .steps)
+        }
         unify = try container.decodeIfPresent([AutomationUnifyStep].self, forKey: .unify) ?? []
         audioMatch = try container.decodeIfPresent([AutomationAudioMatchStep].self, forKey: .audioMatch) ?? []
         composite = try container.decodeIfPresent([AutomationCompositeStep].self, forKey: .composite) ?? []
+        graph = try container.decodeIfPresent(WorkflowGraph.self, forKey: .graph)
         mislabelledLUTRecords = declaredVersion < 3 && steps.contains(where: \.recordsLUTs)
         mislabelledMomentSteps = declaredVersion < 4 && steps.contains(where: { $0.moments != nil })
         mislabelledAutoBiasChanges = declaredVersion < 5 && steps.contains(where: \.changesAutoBias)
@@ -233,6 +248,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledSpeedRampConformSteps = declaredVersion < 15 && steps.contains(where: \.usesSpeedRampOrConform)
         mislabelledDepthSteps = declaredVersion < 16 && steps.contains(where: \.usesDepth)
         mislabelledRetouchOperations = declaredVersion < 17 && steps.contains(where: \.changesRetouchOperations)
+        mislabelledGraph = declaredVersion < Self.graphVersion && graph != nil
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -245,19 +261,32 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         if !unify.isEmpty { try container.encode(unify, forKey: .unify) }
         if !audioMatch.isEmpty { try container.encode(audioMatch, forKey: .audioMatch) }
         if !composite.isEmpty { try container.encode(composite, forKey: .composite) }
+        if let graph { try container.encode(graph, forKey: .graph) }
     }
 
-    public var requiresVideo: Bool { steps.contains(where: \.requiresVideo) || !audioMatch.isEmpty }
-    public var requiresSourceDuration: Bool { steps.contains(where: \.requiresSourceDuration) }
-    /// True when a moment add or range edit may need the full source duration as a CMTime.
-    public var requiresExactSourceDuration: Bool { steps.contains(where: \.requiresExactSourceDuration) }
-    public var hasMomentSteps: Bool { steps.contains(where: \.hasMomentOperations) }
-    package var hasRetouchSteps: Bool { steps.contains(where: { $0.changesRetouch || $0.changesRetouchOperations }) }
-    public var momentStepCount: Int { steps.count(where: \.hasMomentOperations) }
-    public var gradeStepCount: Int { steps.count(where: \.hasGradeOperations) }
+    public var hasGraph: Bool { graph != nil }
+    public var hasBranchingGraph: Bool { graph?.requiresGraphStorage ?? false }
+    public var effectiveGraph: WorkflowGraph {
+        graph ?? WorkflowGraph.fromLinear(steps: steps, unify: unify, audioMatch: audioMatch, composite: composite)
+    }
+    public var allSteps: [AutomationStep] { graph?.allSteps ?? steps }
 
-    public var hasClickSmartMasks: Bool { steps.contains(where: \.usesClickSmartMasks) }
-    public var hasPointFocusDepth: Bool { steps.contains(where: \.usesPointFocusDepth) }
+    public var requiresVideo: Bool {
+        if graph != nil {
+            return !hasBranchingGraph && (allSteps.contains(where: \.requiresVideo) || !audioMatch.isEmpty)
+        }
+        return steps.contains(where: \.requiresVideo) || !audioMatch.isEmpty
+    }
+    public var requiresSourceDuration: Bool { allSteps.contains(where: \.requiresSourceDuration) }
+    /// True when a moment add or range edit may need the full source duration as a CMTime.
+    public var requiresExactSourceDuration: Bool { allSteps.contains(where: \.requiresExactSourceDuration) }
+    public var hasMomentSteps: Bool { allSteps.contains(where: \.hasMomentOperations) }
+    package var hasRetouchSteps: Bool { allSteps.contains(where: { $0.changesRetouch || $0.changesRetouchOperations }) }
+    public var momentStepCount: Int { allSteps.count(where: \.hasMomentOperations) }
+    public var gradeStepCount: Int { allSteps.count(where: \.hasGradeOperations) }
+
+    public var hasClickSmartMasks: Bool { allSteps.contains(where: \.usesClickSmartMasks) }
+    public var hasPointFocusDepth: Bool { allSteps.contains(where: \.usesPointFocusDepth) }
 
     public func smartMaskWarnings() -> [String] {
         var warnings: [String] = []
@@ -273,7 +302,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Standardized file paths of any `.resolveWhenAvailable` Shot Match references in this workflow.
     public var shotMatchReferencePaths: Set<String> {
         var paths: Set<String> = []
-        for step in steps {
+        for step in allSteps {
             if let match = step.shotMatch, match.replayMode == .resolveWhenAvailable,
                let path = match.layer?.reference.path, !path.isEmpty {
                 paths.insert(URL(fileURLWithPath: path).standardizedFileURL.path)
@@ -354,17 +383,39 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         guard !mislabelledRetouchOperations else {
             throw LuttyError.message("Retouch brush and patch steps need a version 17 workflow.")
         }
+        guard !mislabelledGraph else {
+            throw LuttyError.message("Workflow graphs need a version \(Self.graphVersion) workflow.")
+        }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
         }
-        let count = steps.count + unify.count + audioMatch.count + composite.count
-        guard (1...Self.stepLimit).contains(count),
-              Set(steps.map(\.id) + unify.map(\.id) + audioMatch.map(\.id) + composite.map(\.id)).count == count else {
-            throw LuttyError.message("A workflow needs one to \(Self.stepLimit) steps with distinct identifiers.")
-        }
-        for step in steps {
-            try Task.checkCancellation()
-            try step.validate()
+        if let graph {
+            try graph.validate()
+            let hasActionable = graph.nodes.contains(where: { !$0.isInput }) ||
+                !steps.isEmpty || !unify.isEmpty || !audioMatch.isEmpty || !composite.isEmpty
+            guard hasActionable else {
+                throw LuttyError.message("A workflow graph needs at least one node after Input.")
+            }
+            let graphSteps = graph.allSteps
+            let count = graphSteps.count + unify.count + audioMatch.count + composite.count
+            guard count <= Self.stepLimit,
+                  Set(graphSteps.map(\.id) + unify.map(\.id) + audioMatch.map(\.id) + composite.map(\.id)).count == count else {
+                throw LuttyError.message("A workflow needs distinct step identifiers and at most \(Self.stepLimit) steps.")
+            }
+            for step in steps {
+                try Task.checkCancellation()
+                try step.validate()
+            }
+        } else {
+            let count = steps.count + unify.count + audioMatch.count + composite.count
+            guard (1...Self.stepLimit).contains(count),
+                  Set(steps.map(\.id) + unify.map(\.id) + audioMatch.map(\.id) + composite.map(\.id)).count == count else {
+                throw LuttyError.message("A workflow needs one to \(Self.stepLimit) steps with distinct identifiers.")
+            }
+            for step in steps {
+                try Task.checkCancellation()
+                try step.validate()
+            }
         }
         _ = try recordedLUTs()
         for step in unify {
@@ -404,7 +455,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public func prepared(stylePaths: [String], enhanceAnalyzers: Enhance.Analyzers? = nil,
                          loadStyle: (String) throws -> Cube?) throws -> Prepared {
         try validate()
-        let required = Set(steps.flatMap { $0.styleDependencies })
+        let activeSteps = allSteps
+        let required = Set(activeSteps.flatMap { $0.styleDependencies })
         let recorded = try recordedLUTs()
         var resolved: [String: ResolvedAutomationStyle] = [:]
         var differing: Set<String> = []
@@ -425,7 +477,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             }
             let missing = required.subtracting(resolved.keys)
             func titles(_ keys: Set<String>) -> String {
-                Set(steps.flatMap { step in keys.compactMap { step.dependencyNames[$0] } }).sorted()
+                Set(activeSteps.flatMap { step in keys.compactMap { step.dependencyNames[$0] } }).sorted()
                     .joined(separator: ", ")
             }
             let changed = missing.intersection(differing)
@@ -437,13 +489,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 throw LuttyError.message("Import the missing workflow styles: \(titles(missing)).")
             }
         }
-        return Prepared(steps: steps, styles: resolved, enhanceAnalyzers: enhanceAnalyzers)
+        return Prepared(steps: activeSteps, graph: graph, styles: resolved, enhanceAnalyzers: enhanceAnalyzers)
     }
 
     /// The LUT content each recorded preset baked in, by preset fingerprint, across all steps.
     private func recordedLUTs() throws -> [String: [String: String]] {
         var recorded: [String: [String: String]] = [:]
-        for step in steps {
+        for step in allSteps {
             for (key, luts) in step.lutDependencies ?? [:] {
                 if let earlier = recorded[key], earlier != luts {
                     throw LuttyError.message("The workflow records different LUTs for the same style.")
@@ -456,15 +508,83 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
 
     public struct Prepared: Sendable {
         fileprivate let steps: [AutomationStep]
+        fileprivate let graph: WorkflowGraph?
         fileprivate let styles: [String: ResolvedAutomationStyle]
         fileprivate let enhanceAnalyzers: Enhance.Analyzers?
 
-        public var requiresVideo: Bool { steps.contains(where: \.requiresVideo) }
+        package struct StepExecutionState {
+            package var grade: Grade
+            package var moments: ClipMoments
+            package var skippedMomentOperations: Int = 0
+            fileprivate var sharedEngine: GradeEngine?
+            fileprivate var latestSuggestedMoments: [Moment]?
+
+            package init(grade: Grade, moments: ClipMoments) {
+                self.grade = grade
+                self.moments = moments
+            }
+
+            fileprivate mutating func engine() -> GradeEngine {
+                if let sharedEngine { return sharedEngine }
+                let created = GradeEngine()
+                sharedEngine = created
+                return created
+            }
+        }
+
+        public var hasGraph: Bool { graph != nil }
+        public var hasBranchingGraph: Bool { graph?.requiresGraphStorage ?? false }
+        public var effectiveGraph: WorkflowGraph { graph ?? WorkflowGraph.fromLinear(steps: steps) }
+        public var requiresVideo: Bool {
+            if graph != nil {
+                return !hasBranchingGraph && steps.contains(where: \.requiresVideo)
+            }
+            return steps.contains(where: \.requiresVideo)
+        }
         public var requiresSourceDuration: Bool { steps.contains(where: \.requiresSourceDuration) }
         public var requiresExactSourceDuration: Bool { steps.contains(where: \.requiresExactSourceDuration) }
         public var hasMomentSteps: Bool { steps.contains(where: \.hasMomentOperations) }
 
         public typealias ReplayResult = (grade: Grade, moments: ClipMoments, skippedMomentOperations: Int)
+
+        /// Executes this workflow's graph (or linear chain materialized as a graph) against `context`,
+        /// sharing the exact same step execution path as linear `apply`.
+        public func applyGraph(
+            to context: WorkflowMediaContext,
+            sourceDuration: Double? = nil,
+            exactSourceDuration: CMTime? = nil,
+            enhanceDeclined: Set<EnhanceStep> = [],
+            referenceGrade: (@Sendable (URL) -> Grade?)? = nil
+        ) async throws -> WorkflowGraphEvaluator.ExecutionResult {
+            try await applyGraph(
+                to: context,
+                sourceDuration: sourceDuration,
+                exactSourceDuration: exactSourceDuration,
+                enhanceDeclined: enhanceDeclined,
+                referenceGrade: referenceGrade,
+                shotMatchCache: AnalysisCache.shared
+            )
+        }
+
+        package func applyGraph(
+            to context: WorkflowMediaContext,
+            sourceDuration: Double? = nil,
+            exactSourceDuration: CMTime? = nil,
+            enhanceDeclined: Set<EnhanceStep> = [],
+            referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
+            shotMatchCache: AnalysisCache?
+        ) async throws -> WorkflowGraphEvaluator.ExecutionResult {
+            try await WorkflowGraphEvaluator.execute(
+                graph: effectiveGraph,
+                prepared: self,
+                context: context,
+                sourceDuration: sourceDuration,
+                exactSourceDuration: exactSourceDuration,
+                enhanceDeclined: enhanceDeclined,
+                referenceGrade: referenceGrade,
+                shotMatchCache: shotMatchCache
+            )
+        }
 
         /// Replay on one source using that target's Enhance opt-outs.
         public func apply(to original: Grade, source: URL, sourceDuration: Double? = nil,
@@ -512,123 +632,158 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                             shotMatchCache: shotMatchCache)
         }
 
+        package func executeStep(
+            _ step: AutomationStep,
+            state: inout StepExecutionState,
+            source: URL,
+            isVideo: Bool,
+            sourceDuration: Double?,
+            exactSourceDuration: CMTime?,
+            enhanceDeclined: Set<EnhanceStep>,
+            referenceGrade: (@Sendable (URL) -> Grade?)?,
+            shotMatchCache: AnalysisCache?
+        ) async throws {
+            if let action = step.momentsAction {
+                guard isVideo else {
+                    // Stills skip automatic Moments steps gracefully.
+                    state.skippedMomentOperations += 1
+                    return
+                }
+                switch action {
+                case .findMoments(let force):
+                    let analysis = try await MomentAnalyzer.analyze(
+                        url: source,
+                        committed: state.moments,
+                        timeline: state.grade.timeline,
+                        inputProfile: state.grade.input,
+                        force: force,
+                        cache: shotMatchCache
+                    )
+                    state.latestSuggestedMoments = analysis.suggested
+                case .keepOnlyMoments(let scope):
+                    guard let exactSourceDuration,
+                          TimelineTimeMath.isTimelineTime(exactSourceDuration),
+                          exactSourceDuration > .zero else {
+                        throw LuttyError.message("The clip's exact source duration is needed for Keep Only Moments.")
+                    }
+                    let needsSuggestions = scope == .all || (scope == .auto && !state.moments.moments.contains { $0.state == .kept })
+                    let suggested: [Moment]
+                    if needsSuggestions {
+                        if let latestSuggestedMoments = state.latestSuggestedMoments {
+                            suggested = latestSuggestedMoments
+                        } else if let cached = MomentAnalyzer.cachedResult(
+                            for: source,
+                            committed: state.moments,
+                            timeline: state.grade.timeline,
+                            inputProfile: state.grade.input,
+                            cache: shotMatchCache
+                        ) {
+                            suggested = cached.suggested
+                            state.latestSuggestedMoments = suggested
+                        } else {
+                            let analysis = try await MomentAnalyzer.analyze(
+                                url: source,
+                                committed: state.moments,
+                                timeline: state.grade.timeline,
+                                inputProfile: state.grade.input,
+                                force: false,
+                                cache: shotMatchCache
+                            )
+                            suggested = analysis.suggested
+                            state.latestSuggestedMoments = suggested
+                        }
+                    } else {
+                        suggested = []
+                    }
+                    let resolved = ClipMoments.resolve(committed: state.moments, suggested: suggested)
+                    let previousTimeline = state.grade.timeline
+                    if state.grade.timeline.keepOnlyMoments(resolved, scope: scope, sourceDuration: exactSourceDuration) {
+                        TimelineEdits.syncShotGrades(&state.grade.shotGrades, from: previousTimeline, to: state.grade.timeline)
+                    } else {
+                        state.skippedMomentOperations += 1
+                    }
+                }
+                return
+            }
+            if let request = step.enhance {
+                let options = Enhance.Options(steps: request.steps, declined: enhanceDeclined,
+                                              automaticLoudnessTarget: request.automaticLoudnessTarget ?? .podcast)
+                let analyzed = try await Enhance.run(state.grade, source: source, options: options,
+                                                    analyzers: enhanceAnalyzers ?? .live(engine: state.engine()))
+                state.grade = analyzed.after
+                return
+            }
+            try step.apply(to: &state.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
+            if let matchStep = step.shotMatch, matchStep.replayMode == .resolveWhenAvailable {
+                let capturedEngine = state.engine()
+                state.grade.shotMatch = try await matchStep.resolvedLayer(
+                    for: source,
+                    targetGrade: state.grade,
+                    engine: { capturedEngine },
+                    referenceGrade: referenceGrade,
+                    cache: shotMatchCache
+                )
+            }
+            if let shotGrades = step.shotGradesForReplay, shotGrades.changesShotMatch {
+                let capturedEngine = state.engine()
+                try await shotGrades.applyResolvingShotMatch(
+                    to: &state.grade,
+                    source: source,
+                    engine: { capturedEngine },
+                    referenceGrade: referenceGrade,
+                    cache: shotMatchCache
+                )
+            }
+            if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
+                state.grade = try await state.engine().autoFramed(state.grade, source: source, mode: mode)
+            }
+            if let request = step.styleAutoRequest {
+                let estimate = try await state.engine().estimateStyleControls(source: source, grade: state.grade,
+                                                                     method: request.method)
+                state.grade.picture = estimate.applying(to: state.grade.picture, controls: request.controls)
+            }
+            let skipped = try step.moments?.apply(to: &state.moments, timeline: state.grade.timeline,
+                                                  sourceDuration: exactSourceDuration)
+            state.skippedMomentOperations += skipped ?? 0
+        }
+
+        package func validateRetouchDonorsIfChanged(
+            original: Grade,
+            state: inout StepExecutionState,
+            source: URL
+        ) throws {
+            if state.grade.retouch != original.retouch, !state.grade.retouch.isEmpty {
+                try Task.checkCancellation()
+                let input = state.grade.input.supported(for: source)
+                let image = try state.engine().openStill(source, lensCorrection: state.grade.geometry.rawLensCorrection,
+                                                         input: input)
+                for spot in state.grade.retouch where !original.retouch.contains(spot) {
+                    try Task.checkCancellation()
+                    try state.engine().validateRetouchDonor(spot, in: image)
+                }
+            }
+        }
+
         private func apply(to original: Grade, moments: ClipMoments, source: URL, sourceDuration: Double?,
                            exactSourceDuration: CMTime?, enhanceDeclined: Set<EnhanceStep>,
                            referenceGrade: (@Sendable (URL) -> Grade?)?,
                            shotMatchCache: AnalysisCache?) async throws -> ReplayResult {
-            var result: ReplayResult = (original, moments, 0)
+            var state = StepExecutionState(grade: original, moments: moments)
             let isVideo = GradeEngine.isVideo(source)
-            var sharedEngine: GradeEngine?
-            var latestSuggestedMoments: [Moment]?
-            func engine() -> GradeEngine {
-                if let sharedEngine { return sharedEngine }
-                let created = GradeEngine()
-                sharedEngine = created
-                return created
-            }
             for (index, step) in steps.enumerated() {
                 try Task.checkCancellation()
                 do {
-                    if let action = step.momentsAction {
-                        guard isVideo else {
-                            // Stills skip automatic Moments steps gracefully.
-                            result.skippedMomentOperations += 1
-                            continue
-                        }
-                        switch action {
-                        case .findMoments(let force):
-                            let analysis = try await MomentAnalyzer.analyze(
-                                url: source,
-                                committed: result.moments,
-                                timeline: result.grade.timeline,
-                                inputProfile: result.grade.input,
-                                force: force,
-                                cache: shotMatchCache
-                            )
-                            latestSuggestedMoments = analysis.suggested
-                        case .keepOnlyMoments(let scope):
-                            guard let exactSourceDuration,
-                                  TimelineTimeMath.isTimelineTime(exactSourceDuration),
-                                  exactSourceDuration > .zero else {
-                                throw LuttyError.message("The clip's exact source duration is needed for Keep Only Moments.")
-                            }
-                            let needsSuggestions = scope == .all || (scope == .auto && !result.moments.moments.contains { $0.state == .kept })
-                            let suggested: [Moment]
-                            if needsSuggestions {
-                                if let latestSuggestedMoments {
-                                    suggested = latestSuggestedMoments
-                                } else if let cached = MomentAnalyzer.cachedResult(
-                                    for: source,
-                                    committed: result.moments,
-                                    timeline: result.grade.timeline,
-                                    inputProfile: result.grade.input,
-                                    cache: shotMatchCache
-                                ) {
-                                    suggested = cached.suggested
-                                    latestSuggestedMoments = suggested
-                                } else {
-                                    let analysis = try await MomentAnalyzer.analyze(
-                                        url: source,
-                                        committed: result.moments,
-                                        timeline: result.grade.timeline,
-                                        inputProfile: result.grade.input,
-                                        force: false,
-                                        cache: shotMatchCache
-                                    )
-                                    suggested = analysis.suggested
-                                    latestSuggestedMoments = suggested
-                                }
-                            } else {
-                                suggested = []
-                            }
-                            let resolved = ClipMoments.resolve(committed: result.moments, suggested: suggested)
-                            let previousTimeline = result.grade.timeline
-                            if result.grade.timeline.keepOnlyMoments(resolved, scope: scope, sourceDuration: exactSourceDuration) {
-                                TimelineEdits.syncShotGrades(&result.grade.shotGrades, from: previousTimeline, to: result.grade.timeline)
-                            } else {
-                                result.skippedMomentOperations += 1
-                            }
-                        }
-                        continue
-                    }
-                    if let request = step.enhance {
-                        let options = Enhance.Options(steps: request.steps, declined: enhanceDeclined,
-                                                      automaticLoudnessTarget: request.automaticLoudnessTarget ?? .podcast)
-                        let analyzed = try await Enhance.run(result.grade, source: source, options: options,
-                                                            analyzers: enhanceAnalyzers ?? .live(engine: engine()))
-                        result.grade = analyzed.after
-                        continue
-                    }
-                    try step.apply(to: &result.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
-                    if let matchStep = step.shotMatch, matchStep.replayMode == .resolveWhenAvailable {
-                        result.grade.shotMatch = try await matchStep.resolvedLayer(
-                            for: source,
-                            targetGrade: result.grade,
-                            engine: engine,
-                            referenceGrade: referenceGrade,
-                            cache: shotMatchCache
-                        )
-                    }
-                    if let shotGrades = step.shotGradesForReplay, shotGrades.changesShotMatch {
-                        try await shotGrades.applyResolvingShotMatch(
-                            to: &result.grade,
-                            source: source,
-                            engine: engine,
-                            referenceGrade: referenceGrade,
-                            cache: shotMatchCache
-                        )
-                    }
-                    if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
-                        result.grade = try await engine().autoFramed(result.grade, source: source, mode: mode)
-                    }
-                    if let request = step.styleAutoRequest {
-                        let estimate = try await engine().estimateStyleControls(source: source, grade: result.grade,
-                                                                             method: request.method)
-                        result.grade.picture = estimate.applying(to: result.grade.picture, controls: request.controls)
-                    }
-                    let skipped = try step.moments?.apply(to: &result.moments, timeline: result.grade.timeline,
-                                                          sourceDuration: exactSourceDuration)
-                    result.skippedMomentOperations += skipped ?? 0
+                    try await executeStep(
+                        step,
+                        state: &state,
+                        source: source,
+                        isVideo: isVideo,
+                        sourceDuration: sourceDuration,
+                        exactSourceDuration: exactSourceDuration,
+                        enhanceDeclined: enhanceDeclined,
+                        referenceGrade: referenceGrade,
+                        shotMatchCache: shotMatchCache
+                    )
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -636,17 +791,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                     throw LuttyError.message("Step \(index + 1) (\(step.title)): \(error.localizedDescription)")
                 }
             }
-            if result.grade.retouch != original.retouch, !result.grade.retouch.isEmpty {
-                try Task.checkCancellation()
-                let input = result.grade.input.supported(for: source)
-                let image = try engine().openStill(source, lensCorrection: result.grade.geometry.rawLensCorrection,
-                                                   input: input)
-                for spot in result.grade.retouch where !original.retouch.contains(spot) {
-                    try Task.checkCancellation()
-                    try engine().validateRetouchDonor(spot, in: image)
-                }
-            }
-            return result
+            try validateRetouchDonorsIfChanged(original: original, state: &state, source: source)
+            return (state.grade, state.moments, state.skippedMomentOperations)
         }
 
         public func apply(to original: Grade, isVideo: Bool, sourceDuration: Double? = nil) throws -> Grade {
@@ -1273,6 +1419,106 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             .compactMap { $0 }.filter { StockLook(rawValue: $0) == nil }
     }
 
+    package var styleDependenciesList: [String] { styleDependencies }
+
+    package var requiresSourceMediaInDryRun: Bool {
+        enhance != nil || autoFrameRequest != nil || styleAutoRequest != nil || momentsAction != nil ||
+            shotMatch?.replayMode == .resolveWhenAvailable || shotGrades?.changesShotMatch == true
+    }
+
+    package func withID(_ newID: UUID) -> AutomationStep {
+        AutomationStep(
+            id: newID,
+            title: title,
+            picture: picture,
+            depth: depth,
+            retouch: retouch,
+            retouchOperations: retouchOperations,
+            crop: crop,
+            stabilisation: stabilisation,
+            auto: auto,
+            autoBias: autoBias,
+            input: input,
+            rendering: rendering,
+            technical: technical,
+            look: look,
+            strength: strength,
+            styles: styles,
+            text: text,
+            timeline: timeline,
+            shotGrades: shotGrades,
+            shotMatch: shotMatch,
+            audio: audio,
+            reelCover: reelCover,
+            moments: moments,
+            momentsAction: momentsAction,
+            styleAuto: styleAuto,
+            enhance: enhance,
+            dependencyNames: dependencyNames,
+            lutDependencies: lutDependencies
+        )
+    }
+
+    private init(
+        id: UUID,
+        title: String,
+        picture: [String: Double]?,
+        depth: DepthChange?,
+        retouch: RetouchChange?,
+        retouchOperations: RetouchOperationsChange?,
+        crop: CropChange?,
+        stabilisation: StabilisationSettings?,
+        auto: AutoMode?,
+        autoBias: AutoBiasChange?,
+        input: String?,
+        rendering: LogRendering?,
+        technical: StyleChange?,
+        look: StyleChange?,
+        strength: Double?,
+        styles: AutomationStackChange<StyleLayerDecision>?,
+        text: AutomationStackChange<TextOverlay>?,
+        timeline: TimelineEdits.AutomationChange?,
+        shotGrades: ShotGrades.AutomationChange?,
+        shotMatch: ShotMatchAutomation?,
+        audio: AudioEdits.Change?,
+        reelCover: ReelCoverChange?,
+        moments: MomentAutomation?,
+        momentsAction: AutomationWorkflow.MomentsAction?,
+        styleAuto: StyleAutoRequest?,
+        enhance: EnhanceRequest?,
+        dependencyNames: [String: String],
+        lutDependencies: [String: [String: String]]?
+    ) {
+        self.id = id
+        self.title = title
+        self.picture = picture
+        self.depth = depth
+        self.retouch = retouch
+        self.retouchOperations = retouchOperations
+        self.crop = crop
+        self.stabilisation = stabilisation
+        self.auto = auto
+        self.autoBias = autoBias
+        self.input = input
+        self.rendering = rendering
+        self.technical = technical
+        self.look = look
+        self.strength = strength
+        self.styles = styles
+        self.text = text
+        self.timeline = timeline
+        self.shotGrades = shotGrades
+        self.shotMatch = shotMatch
+        self.audio = audio
+        self.reelCover = reelCover
+        self.moments = moments
+        self.momentsAction = momentsAction
+        self.styleAuto = styleAuto
+        self.enhance = enhance
+        self.dependencyNames = dependencyNames
+        self.lutDependencies = lutDependencies
+    }
+
     fileprivate var hasGradeOperations: Bool {
         picture != nil || depth != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
@@ -1281,7 +1527,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     private var isEmpty: Bool { !hasGradeOperations && moments == nil && momentsAction == nil }
 
-    fileprivate func validate() throws {
+    package func validate() throws {
         guard !isEmpty, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.utf8.count <= 512,
               Set(dependencyNames.keys) == Set(styleDependencies),
               dependencyNames.values.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 512 }),
@@ -1363,7 +1609,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         try reelCover?.validate()
     }
 
-    fileprivate func apply(to grade: inout Grade, styles resolved: [String: ResolvedAutomationStyle],
+    package func apply(to grade: inout Grade, styles resolved: [String: ResolvedAutomationStyle],
                            isVideo: Bool, sourceDuration: Double?) throws {
         guard isVideo || !requiresVideo else { throw LuttyError.message("This edit requires a video.") }
         try retouch?.apply(to: &grade, isVideo: isVideo)
@@ -1605,9 +1851,22 @@ private extension StyleLayerDecision {
     }
 }
 
-fileprivate struct ResolvedAutomationStyle: Sendable {
-    let path: String
-    let cube: Cube
+package struct ResolvedAutomationStyle: Sendable {
+    package let path: String
+    package let cube: Cube
+}
+
+extension AutomationStep: Equatable {
+    public static func == (lhs: AutomationStep, rhs: AutomationStep) -> Bool {
+        guard lhs.id == rhs.id, lhs.title == rhs.title else { return false }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let lhsData = try? encoder.encode(lhs),
+              let rhsData = try? encoder.encode(rhs) else {
+            return false
+        }
+        return lhsData == rhsData
+    }
 }
 
 private struct AutomationField<Value> {

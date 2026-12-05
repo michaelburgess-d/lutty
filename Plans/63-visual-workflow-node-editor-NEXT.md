@@ -1,5 +1,7 @@
 # Visual Workflow Node Editor and Conditional Branching (`If / Else`)
 
+> **Status (5 Dec 2026):** **Milestone 1 complete** (`LuttyCore` + `LuttyCLI` — `WorkflowGraph`, `WorkflowCondition`, `WorkflowGraphEvaluator`, `AutomationWorkflow` **v18** persistence strictly above v17 retouch operations, `automation graph inspect|templates|set`, lock-free `automation dry-run`, branched `automation preview|apply|run`, `WorkflowGraphTests`, and `automation_workflow_graph` CLI parity). **Milestone 2** (`List | Graph` interactive `WorkflowNodeCanvas` and `WorkflowNodeInspector` in `LuttyApp`) starts after Milestone 1 merges.
+
 Add an interactive **visual node-based graph editor** to **Batch | Workflows** so users can visually see every step in a workflow/batch pipeline, reorder, insert, edit, enable/disable, or wire steps together — and add **`If / Else`** and **`Switch / Route`** conditional branching nodes based on video/image properties, capture metadata, analysis scores, and library filters.
 
 Owner request, 5 December 2026 (hands-on testing of `v0.8.0`). Builds on [plan 55](55-selection-batch-and-workflows.md), [plan 57](57-sections-reset-and-layout-fixes-NEXT.md), [AutomationWorkflow.swift](../Sources/LuttyCore/AutomationWorkflow.swift), [AutomationPanel.swift](../Sources/LuttyApp/AutomationPanel.swift), [AutomationWorkspace.swift](../Sources/LuttyApp/AutomationWorkspace.swift) and [BatchPanel.swift](../Sources/LuttyApp/BatchPanel.swift).
