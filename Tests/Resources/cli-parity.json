@@ -2748,6 +2748,22 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "Workspace.setFolderAnalyze",
+      "where": "Sources/LuttyApp/WorkspaceFolderAnalyze.swift:28",
+      "cli": [
+        "workspace defaults",
+        "media open",
+        "media add",
+        "media drop"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "Workspace.findRetouchSource",
       "where": "Sources/LuttyApp/WorkspaceRetouch.swift:174",
       "cli": [

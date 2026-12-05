@@ -113,6 +113,81 @@ public actor CullAnalyzer {
         return analysis
     }
 
+    /// Returns the subset of `urls` that do not currently have a valid cached cull analysis
+    /// (and matching feature print when applicable), using a single lock-free `AnalysisCache` read
+    /// with zero image/video decoding.
+    public func uncachedURLs(
+        _ urls: [URL],
+        inputProfileForURL: (@Sendable (URL) -> InputProfile?)? = nil
+    ) async throws -> [URL] {
+        try Task.checkCancellation()
+        guard !urls.isEmpty else { return [] }
+        guard let cache else { return urls }
+
+        var resolvedInputs: [URL: InputProfile] = [:]
+        resolvedInputs.reserveCapacity(urls.count)
+        for url in urls {
+            try Task.checkCancellation()
+            let inherited = inputProfileForURL?(url)
+            resolvedInputs[url] = await Self.resolvedInputProfile(for: url, inherited: inherited)
+        }
+
+        typealias CacheLookup = (
+            key: AnalysisCacheKey,
+            featurePrintKey: AnalysisCacheKey?
+        )
+        var lookups: [URL: CacheLookup] = [:]
+        lookups.reserveCapacity(urls.count)
+        for url in urls {
+            try Task.checkCancellation()
+            let standardized = url.standardizedFileURL
+            let profile = resolvedInputs[url] ?? .display
+            if let fp = SourceFingerprint(standardized),
+               let key = Self.cacheKey(for: fp, inputProfile: profile) {
+                let fpKey = Self.featurePrintCacheKey(for: fp, inputProfile: profile)
+                lookups[url] = (key, fpKey)
+            }
+        }
+        guard !lookups.isEmpty else { return urls }
+
+        var keysToFetch: [AnalysisCacheKey] = []
+        keysToFetch.reserveCapacity(lookups.count * 2)
+        for lookup in lookups.values {
+            keysToFetch.append(lookup.key)
+            if let fpKey = lookup.featurePrintKey {
+                keysToFetch.append(fpKey)
+            }
+        }
+        guard let snapshot = try? cache.get(keysToFetch, touchLRU: false) else {
+            return urls
+        }
+
+        let decoder = JSONDecoder()
+        var uncached: [URL] = []
+        uncached.reserveCapacity(urls.count)
+        for url in urls {
+            try Task.checkCancellation()
+            guard let lookup = lookups[url],
+                  let data = snapshot.hits[lookup.key],
+                  let cached = try? decoder.decode(CullAnalysis.self, from: data),
+                  cached.version == CullAnalysis.currentVersion,
+                  !cached.analysisFailed else {
+                uncached.append(url)
+                continue
+            }
+            let hasFeaturePrint: Bool
+            if let fpKey = lookup.featurePrintKey {
+                hasFeaturePrint = cached.featurePrintData != nil || snapshot.hits[fpKey] != nil
+            } else {
+                hasFeaturePrint = cached.featurePrintData != nil
+            }
+            if !hasFeaturePrint {
+                uncached.append(url)
+            }
+        }
+        return uncached
+    }
+
     /// Analyzes a batch of media URLs with bounded concurrency (default max 2 workers).
     ///
     /// Cache hits are resolved in one lock-free SQLite read transaction before launching workers,

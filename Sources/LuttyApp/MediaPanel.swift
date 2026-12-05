@@ -97,6 +97,9 @@ struct MediaPanel: View {
             Toggle("Include Subfolders", isOn: $workspace.includeSubfolders)
                 .onChange(of: workspace.includeSubfolders) { workspace.rescanFolder() }
             FolderEnhanceToggle(workspace: workspace)
+                .paletteTarget(.folderEnhance)
+            FolderAnalyzeToggle(workspace: workspace)
+                .paletteTarget(.folderAnalyze)
         }
         LuttyDisclosure("Search & Filter", id: "media.filter") {
             TextField("Search filenames or places", text: $workspace.mediaSearch)
@@ -110,6 +113,7 @@ struct MediaPanel: View {
             LuttySegments(title: "Media kind", selection: $workspace.mediaKind,
                           choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
             MediaFilterControls(workspace: workspace)
+                .paletteTarget(.mediaFilter)
             LuttyPicker("Sort", selection: $workspace.mediaSort,
                         choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
                 .paletteTarget(.mediaSort)

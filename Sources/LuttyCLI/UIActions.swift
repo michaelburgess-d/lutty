@@ -779,7 +779,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 importedStyles: imported,
                 mediaPaths: state.files,
                 recentFolders: state.recentFolders ?? [],
-                exportPresets: presets
+                exportPresets: presets,
+                hasFolder: state.folder != nil
             ),
             limit: limit
         )

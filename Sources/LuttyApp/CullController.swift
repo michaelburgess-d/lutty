@@ -407,7 +407,7 @@ final class CullController: ObservableObject {
 
     /// Starts or restarts the folder's analysis. `retryFailed` analyses files that failed before again.
     func startAnalysis(retryFailed: Bool = false, urls explicitURLs: [URL]? = nil) {
-        cancelAnalysis()
+        cancelAnalysis(restarting: true)
         guard let workspace else { return }
         let urls = explicitURLs ?? workspace.media
         let current = Set(urls)
@@ -591,7 +591,8 @@ final class CullController: ObservableObject {
     }
 
     /// Stops the current run. Results so far are kept.
-    func cancelAnalysis() {
+    func cancelAnalysis(restarting: Bool = false) {
+        let wasRunning = liveProgress.running
         analysisTask?.cancel()
         analysisTask = nil
         jobDelay?.cancel()
@@ -606,6 +607,9 @@ final class CullController: ObservableObject {
             workspace.jobs.finish(jobID, state: .cancelled, detail: "Stopped at \(progress.completed)/\(progress.total)")
         }
         jobID = nil
+        if !restarting, wasRunning, let workspace, workspace.folderAnalyzeSetting {
+            workspace.scheduleFolderAnalyze()
+        }
     }
 
     private func registerJob(run: UUID) {

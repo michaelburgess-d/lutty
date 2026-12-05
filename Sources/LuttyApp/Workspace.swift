@@ -1411,6 +1411,18 @@ final class Workspace: ObservableObject {
     var folderEnhanceWaiter: CheckedContinuation<Void, Never>?
     var folderEnhanceWatch: AnyCancellable?
     var folderEnhanceFailures: [String: UnifyFileFingerprint] = [:]
+    /// Analyse on Open (WorkspaceFolderAnalyze.swift): the open folder's setting, its background runner task,
+    /// request token, Jobs row, folder watcher, pending recheck URLs, and Combine pause waiter.
+    @Published var folderAnalyzeEnabled = false
+    var folderAnalyzeTask: Task<Void, Never>?
+    var folderAnalyzeRequest = 0
+    var folderAnalyzeJob: UUID?
+    var folderAnalyzePendingURLs: [URL] = []
+    var folderAnalyzeHasPendingFullScan = false
+    var folderAnalyzeWatcher: FolderWatcher?
+    var folderAnalyzeWatchedFolder: URL?
+    var folderAnalyzeWatchedRecursive = false
+    let folderAnalyzePauseWaiter = FolderAnalysisCombineWaiter()
 
     private func labelEdit(from original: Grade) -> (label: String, scope: EditScope) {
         if original.timeline != grade.timeline { return ("Edit Timeline", .timeline) }

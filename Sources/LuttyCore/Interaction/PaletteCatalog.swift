@@ -168,6 +168,7 @@ package struct PaletteCatalog: Sendable {
         package let mediaPaths: [String]
         package let recentFolders: [String]
         package let exportPresets: [PresetDescriptor]
+        package let hasFolder: Bool
 
         package init(
             context: ShortcutContext,
@@ -175,7 +176,8 @@ package struct PaletteCatalog: Sendable {
             importedStyles: [StyleDescriptor] = [],
             mediaPaths: [String] = [],
             recentFolders: [String] = [],
-            exportPresets: [PresetDescriptor] = []
+            exportPresets: [PresetDescriptor] = [],
+            hasFolder: Bool = false
         ) {
             self.context = context
             self.shortcuts = shortcuts
@@ -183,6 +185,7 @@ package struct PaletteCatalog: Sendable {
             self.mediaPaths = mediaPaths
             self.recentFolders = recentFolders
             self.exportPresets = exportPresets
+            self.hasFolder = hasFolder
         }
     }
 
@@ -215,10 +218,11 @@ package struct PaletteCatalog: Sendable {
     package static func controlEntries(
         hasSelection: Bool,
         isVideo: Bool,
+        hasFolder: Bool = false,
         disabledReason: ((PaletteDestination) -> String?)? = nil
     ) -> [PaletteEntry] {
         PaletteDestination.allCases.map { destination in
-            let base = destination.entry(hasSelection: hasSelection, isVideo: isVideo)
+            let base = destination.entry(hasSelection: hasSelection, isVideo: isVideo, hasFolder: hasFolder)
             guard let disabledReason else { return base }
             return PaletteEntry(
                 id: base.id,
@@ -398,7 +402,11 @@ package struct PaletteCatalog: Sendable {
                 )
             }
         )
-        let controls = controlEntries(hasSelection: context.hasSelection, isVideo: context.isVideo)
+        let controls = controlEntries(
+            hasSelection: context.hasSelection,
+            isVideo: context.isVideo,
+            hasFolder: inputs.hasFolder
+        )
         return actions + tabs + stock + imported + media + folders + presets + text + controls
     }
 

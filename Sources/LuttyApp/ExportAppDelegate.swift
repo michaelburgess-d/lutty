@@ -13,6 +13,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        workspace?.cancelFolderAnalyze(stopWatcher: true)
         // Delete the confirmed Unify draft and release this instance's draft folder.
         UnifyWorkspace.loaded?.releaseDrafts()
         LuttyProfiler.active?.finish()

@@ -1,0 +1,337 @@
+import Combine
+import Foundation
+import LuttyCore
+import SwiftUI
+
+// Analyse on Open (NEXT-FEATURES.md:107). An opt-in setting on the open folder queues capture metadata (plan 53),
+// cull scores (plan 51) and moments (plan 54, when available) as low-priority background jobs, visible in Jobs
+// and paused during playback, export or workflows. When enabled, a real macOS FSEventStream (`FolderWatcher`)
+// also watches the open folder so newly arriving media files are added and analysed automatically.
+//
+// Cache reuse: `FolderAnalysisRunner` pre-checks `AnalysisCache` before starting any work. If 100% of files
+// already hit cache, it returns immediately with zero decoding and without creating a `BackgroundJob`.
+//
+// Safety: never runs a step that requires the network or a model download without explicit opt-in, and never
+// writes edit decisions or history entries.
+
+@MainActor
+extension Workspace {
+    // MARK: Setting
+
+    /// Whether the open folder has Analyse on Open switched on. Off when the library cannot be saved.
+    var folderAnalyzeSetting: Bool {
+        guard saveEnabled, let currentFolder else { return false }
+        return snapshot.defaults[currentFolder.path]?.analyzeOnOpen == true
+    }
+
+    /// Switches Analyse on Open for the open folder. A folder preference saved with the library, never an edit.
+    func setFolderAnalyze(_ enabled: Bool) {
+        guard saveEnabled, let currentFolder else { return }
+        var settings = snapshot.defaults[currentFolder.path] ?? .init()
+        guard (settings.analyzeOnOpen == true) != enabled else { return }
+        settings.analyzeOnOpen = enabled ? true : nil
+        snapshot.defaults[currentFolder.path] = settings
+        scheduleLibraryWrite()
+        folderAnalyzeEnabled = enabled
+        if enabled {
+            status = "Analyse on Open is on for \(currentFolder.lastPathComponent)."
+            updateFolderWatcher()
+            scheduleFolderAnalyze()
+        } else {
+            cancelFolderAnalyze(detail: "Switched off.", stopWatcher: true)
+            status = "Analyse on Open is off for \(currentFolder.lastPathComponent)."
+        }
+    }
+
+    // MARK: Scheduling & Cancellation
+
+    /// Queues Analyse on Open for the open folder (or a newly arrived subset of `urls`).
+    /// Skips creating a `BackgroundJob` when all files already hit `AnalysisCache`.
+    func scheduleFolderAnalyze(urls: [URL]? = nil) {
+        let enabled = folderAnalyzeSetting
+        if folderAnalyzeEnabled != enabled { folderAnalyzeEnabled = enabled }
+        guard enabled, !isCaptureSession, let folder = currentFolder, folderScan == nil else { return }
+
+        let folderPrefix = folder.path.hasSuffix("/") ? folder.path : folder.path + "/"
+        let sourceURLs = urls ?? media
+        let targets = sourceURLs.filter { url in
+            url.path.hasPrefix(folderPrefix) && MediaFiles.isMedia(url)
+        }
+        guard !targets.isEmpty else { return }
+
+        if folderAnalyzeTask != nil {
+            if urls == nil {
+                folderAnalyzeHasPendingFullScan = true
+            } else {
+                var existing = Set(folderAnalyzePendingURLs)
+                for url in targets where existing.insert(url).inserted {
+                    folderAnalyzePendingURLs.append(url)
+                }
+            }
+            return
+        }
+
+        folderAnalyzeRequest += 1
+        let request = folderAnalyzeRequest
+        let scan = folderScanRequest
+        folderAnalyzeTask = Task(priority: .utility) { [weak self] in
+            await self?.runFolderAnalyze(targets, folder: folder, request: request, scan: scan)
+        }
+    }
+
+    /// Cancels any queued or running Analyse on Open work, and optionally stops the folder watcher.
+    func cancelFolderAnalyze(detail: String? = nil, stopWatcher: Bool = false) {
+        folderAnalyzeRequest += 1
+        folderAnalyzeTask?.cancel()
+        folderAnalyzeTask = nil
+        folderAnalyzePendingURLs.removeAll()
+        folderAnalyzeHasPendingFullScan = false
+        releaseFolderAnalyzeWaiter(throwing: CancellationError())
+        mediaCatalog.flushAdoptedMetadata()
+        if stopWatcher {
+            stopFolderWatcher()
+        }
+        if let job = folderAnalyzeJob {
+            jobs.finish(job, state: .cancelled, detail: detail)
+            folderAnalyzeJob = nil
+        }
+    }
+
+    // MARK: Folder Watcher
+
+    /// Starts, restarts, or stops the open folder's `FolderWatcher` to match `folderAnalyzeSetting`,
+    /// `currentFolder`, and `includeSubfolders`.
+    func updateFolderWatcher() {
+        let enabled = folderAnalyzeSetting
+        if folderAnalyzeEnabled != enabled { folderAnalyzeEnabled = enabled }
+        guard enabled, !isCaptureSession, let folder = currentFolder, folderScan == nil else {
+            stopFolderWatcher()
+            return
+        }
+        if let watcher = folderAnalyzeWatcher,
+           watcher.isRunning,
+           folderAnalyzeWatchedFolder == folder,
+           folderAnalyzeWatchedRecursive == includeSubfolders {
+            watcher.markKnown(media)
+            return
+        }
+        stopFolderWatcher()
+        let watcher = FolderWatcher(
+            folder: folder,
+            includeSubfolders: includeSubfolders,
+            initialKnownURLs: media
+        ) { [weak self] newFiles in
+            Task { @MainActor [weak self] in
+                self?.handleWatchedFolderNewFiles(newFiles, in: folder)
+            }
+        }
+        if watcher.start() {
+            folderAnalyzeWatcher = watcher
+            folderAnalyzeWatchedFolder = folder
+            folderAnalyzeWatchedRecursive = includeSubfolders
+        }
+    }
+
+    private func stopFolderWatcher() {
+        folderAnalyzeWatcher?.stop()
+        folderAnalyzeWatcher = nil
+        folderAnalyzeWatchedFolder = nil
+        folderAnalyzeWatchedRecursive = false
+    }
+
+    /// Appends newly arrived watched-folder media without disrupting the current selection or playhead,
+    /// then analyses only those newly arrived files.
+    private func handleWatchedFolderNewFiles(_ newFiles: [URL], in folder: URL) {
+        guard currentFolder == folder, folderAnalyzeSetting, folderScan == nil else { return }
+        let existing = Set(media)
+        let arrivals = newFiles
+            .map(\.standardizedFileURL)
+            .filter { MediaFiles.isMedia($0) && !existing.contains($0) }
+        guard !arrivals.isEmpty else { return }
+        // `finishAdd` preserves `selection` and `playhead` when `replaceMedia == false` and `selection != nil`,
+        // records `inheritedDefaults` without `analyzeOnOpen`/`enhance`, and schedules analysis on `imported`.
+        add(arrivals, replaceMedia: false, preservingOrder: true)
+    }
+
+    // MARK: Pausing
+
+    /// Why Analyse on Open should pause before the next chunk of `step`, or nil when ready to proceed.
+    func folderAnalyzePauseReason(for step: FolderAnalysisStep) -> String? {
+        if playing { return "Paused during playback" }
+        if exporting || exportPreparation != nil
+            || exportJobs.contains(where: { $0.status == .waiting || $0.status == .rendering }) {
+            return "Paused during export"
+        }
+        if automation.running { return "Paused during workflow" }
+        if step == .cull, cull.progress.running { return "Paused during Cull analysis" }
+        if step == .moments, moments.running { return "Paused during Find Moments" }
+        return nil
+    }
+
+    private func folderAnalyzePauseTriggers(for step: FolderAnalysisStep) -> [AnyPublisher<Void, Never>] {
+        var triggers: [AnyPublisher<Void, Never>] = [
+            $playing.map { _ in () }.eraseToAnyPublisher(),
+            $exporting.map { _ in () }.eraseToAnyPublisher(),
+            $exportJobs.map { _ in () }.eraseToAnyPublisher(),
+            $exportPreparation.map { _ in () }.eraseToAnyPublisher(),
+            automation.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        if step == .cull {
+            triggers.append(cull.$progress.map { _ in () }.eraseToAnyPublisher())
+        }
+        if step == .moments {
+            triggers.append(moments.$running.map { _ in () }.eraseToAnyPublisher())
+        }
+        return triggers
+    }
+
+    func releaseFolderAnalyzeWaiter(forRequest request: Int? = nil, throwing error: (any Error)? = nil) {
+        folderAnalyzePauseWaiter.release(forRequest: request, throwing: error)
+    }
+
+    // MARK: Running
+
+    private func folderAnalyzeCurrent(_ request: Int, scan: Int, folder: URL) -> Bool {
+        folderAnalyzeTask != nil && folderAnalyzeRequest == request && folderScanRequest == scan
+            && currentFolder == folder && folderAnalyzeSetting && !Task.isCancelled
+    }
+
+    private func runFolderAnalyze(_ targets: [URL], folder: URL, request: Int, scan: Int) async {
+        var explicitProfiles: [URL: InputProfile] = [:]
+        for url in targets {
+            if !inputFollowsCameraTag(url) {
+                let profile = resolvedGrade(for: url).input
+                explicitProfiles[url] = profile
+                explicitProfiles[url.standardizedFileURL] = profile
+            }
+        }
+        let immutableProfiles = explicitProfiles
+
+        let runner = FolderAnalysisRunner(
+            cache: AnalysisCache.shared,
+            steps: FolderAnalysisStep.allCases
+        )
+        let pauseGate = CombineFolderAnalysisPauseGate(
+            waiter: folderAnalyzePauseWaiter,
+            request: request,
+            isCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.folderAnalyzeTask != nil && self.folderAnalyzeRequest == request
+            },
+            pauseReason: { [weak self] step in
+                self?.folderAnalyzePauseReason(for: step)
+            },
+            triggers: { [weak self] step in
+                self?.folderAnalyzePauseTriggers(for: step) ?? []
+            }
+        )
+
+        let report = await runner.run(
+            urls: targets,
+            inputProfileForURL: { url in
+                immutableProfiles[url] ?? immutableProfiles[url.standardizedFileURL]
+            },
+            pauseGate: pauseGate,
+            onWorkDetected: { [weak self] totalUnits in
+                await MainActor.run { [weak self] in
+                    guard let self, self.folderAnalyzeCurrent(request, scan: scan, folder: folder),
+                          self.folderAnalyzeJob == nil else { return }
+                    self.folderAnalyzeJob = self.jobs.start(
+                        "Analyse on Open",
+                        kind: .analysis,
+                        detail: "\(folder.lastPathComponent) · 0 of \(totalUnits)",
+                        cancellation: { [weak self] in
+                            self?.cancelFolderAnalyze(detail: "Stopped.")
+                        }
+                    )
+                }
+            },
+            onMetadataBatch: { [weak self] results, fingerprints in
+                await MainActor.run { [weak self] in
+                    guard let self, self.folderAnalyzeCurrent(request, scan: scan, folder: folder) else { return }
+                    self.mediaCatalog.adoptCachedMetadata(results, fingerprints: fingerprints)
+                }
+            },
+            onMomentsBatch: { [weak self] analyzedVideos in
+                await MainActor.run { [weak self] in
+                    guard let self, self.folderAnalyzeCurrent(request, scan: scan, folder: folder) else { return }
+                    self.moments.loadWarmCache(for: analyzedVideos)
+                }
+            },
+            onProgress: { [weak self] progress in
+                await MainActor.run { [weak self] in
+                    guard let self, self.folderAnalyzeCurrent(request, scan: scan, folder: folder) else { return }
+                    if progress.step != .metadata {
+                        self.mediaCatalog.flushAdoptedMetadata()
+                    }
+                    guard let job = self.folderAnalyzeJob else { return }
+                    let detail: String
+                    if let pause = progress.pauseReason {
+                        detail = pause
+                    } else if let step = progress.step {
+                        detail = "\(folder.lastPathComponent) · \(step.title) (\(progress.completed)/\(progress.total))"
+                    } else {
+                        detail = "\(folder.lastPathComponent) · \(progress.completed)/\(progress.total)"
+                    }
+                    self.jobs.update(job, detail: detail, completed: progress.completed, total: progress.total)
+                }
+            }
+        )
+
+        guard folderAnalyzeRequest == request else { return }
+        finishFolderAnalyzeRun(report, folder: folder)
+    }
+
+    private func finishFolderAnalyzeRun(_ report: FolderAnalysisReport, folder: URL) {
+        folderAnalyzeRequest += 1
+        releaseFolderAnalyzeWaiter()
+        folderAnalyzeTask = nil
+        mediaCatalog.flushAdoptedMetadata()
+        if let job = folderAnalyzeJob {
+            if report.cancelled {
+                jobs.finish(job, state: .cancelled, detail: "Stopped.")
+            } else {
+                var parts: [String] = []
+                if report.newlyAnalyzedCount > 0 {
+                    parts.append("\(report.newlyAnalyzedCount) analysed")
+                }
+                if report.failedCount > 0 {
+                    parts.append("\(report.failedCount) failed")
+                }
+                let summary = parts.isEmpty ? "Up to date" : parts.joined(separator: " · ")
+                jobs.finish(job, state: .completed, detail: "\(folder.lastPathComponent) · \(summary)")
+            }
+            folderAnalyzeJob = nil
+        }
+
+        guard folderAnalyzeSetting, currentFolder == folder, folderScan == nil else {
+            folderAnalyzePendingURLs.removeAll()
+            folderAnalyzeHasPendingFullScan = false
+            return
+        }
+        if folderAnalyzeHasPendingFullScan {
+            folderAnalyzeHasPendingFullScan = false
+            folderAnalyzePendingURLs.removeAll()
+            scheduleFolderAnalyze()
+        } else if !folderAnalyzePendingURLs.isEmpty {
+            let next = folderAnalyzePendingURLs
+            folderAnalyzePendingURLs.removeAll()
+            scheduleFolderAnalyze(urls: next)
+        }
+    }
+}
+
+/// Media's switch for Analyse on Open, shown for an opened folder when the library can be saved.
+struct FolderAnalyzeToggle: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        if workspace.currentFolder != nil, workspace.saveEnabled {
+            Toggle("Analyse on Open", isOn: Binding(get: { workspace.folderAnalyzeEnabled },
+                                                    set: { workspace.setFolderAnalyze($0) }))
+                .help("Queue capture metadata, cull scores and moments in the background when this folder opens, "
+                    + "and watch for newly arriving files. Pauses during playback and export. Never runs network "
+                    + "lookups or model downloads without opt-in. Saved for this folder only.")
+        }
+    }
+}

@@ -41,10 +41,27 @@ extension PaletteDestination {
     /// choice made for the person, so it stays open afterwards like a title click (plan 57).
     var sectionID: String? {
         switch self {
+        case .styleLayers: "styles.layers"
+        case .tonalRGB, .shotMatch: "styles.controls"
         case .sourceAuto, .personalAuto: "styles.source"
         case .cropPresets, .autoFrame: "picture.crop"
+        case .cropScale, .straighten, .perspective, .lensCorrection: "picture.geometry"
+        case .viewerZoom, .safeZoneGuide: "picture.viewer"
+        case .audioEqualizer: "audio.equalizer"
         case .audioGain, .normalizeLoudness: "audio.level"
-        case .mediaSort, .mediaGroup: "media.filter"
+        case .audioDenoise, .voiceIsolation: "audio.cleanup"
+        case .audioMatch: "audio.match"
+        case .textPresets: "text.presets"
+        case .textLayers: "text.layers"
+        case .folderEnhance, .folderAnalyze: "media.library"
+        case .mediaFilter, .mediaSort, .mediaGroup: "media.filter"
+        case .mediaMoments: "media.moments"
+        case .exportPresets: "export.presets"
+        case .exportSets: "export.sets"
+        case .exportSettings: "export.settings"
+        case .exportQueue: "export.queue"
+        case .batchApply: "batch.apply"
+        case .batchExport: "batch.export"
         case .generationJobs: "generation.jobs"
         case .workflowSteps: "workflows.workflow"
         case .workflowLastRun: "workflows.lastRun"
@@ -59,7 +76,9 @@ extension PaletteDestination {
         switch self {
         case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint: "styles.controls.light"
         case .saturation, .vibrance, .warmth, .tint: "styles.controls.color"
+        case .tonalRGB: "styles.controls.rgb"
         case .definition, .noiseReduction, .sharpness, .vignette: "styles.controls.detail"
+        case .perspective, .lensCorrection: "picture.perspective"
         default: nil
         }
     }
@@ -68,6 +87,7 @@ extension PaletteDestination {
     /// Scrolling there first mounts the control so the exact scroll and the highlight can find it.
     var scrollContainer: (id: PaletteScrollID, anchor: UnitPoint)? {
         if settingsSection != nil { return (id: .container(.settingsSections), anchor: .top) }
+        if self == .tonalRGB { return (id: .container(.styleControls), anchor: UnitPoint(x: 0.5, y: 0.65)) }
         guard let index = Self.styleSliders.firstIndex(of: self) else { return nil }
         let fraction = Double(index) / Double(max(1, Self.styleSliders.count - 1))
         return (id: .container(.styleControls), anchor: UnitPoint(x: 0.5, y: fraction))

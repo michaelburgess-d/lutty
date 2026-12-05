@@ -115,6 +115,7 @@ struct PictureAdjustmentControls: View {
             if !isShotDelta {
                 LuttyDisclosure("RGB", id: "styles.controls.rgb", detail: rgbDetail, level: .group) {
                     TonalRGBControls(rgb: $adjustments.rgb, onEditingChanged: onEditingChanged, onResetRGB: onResetRGB)
+                        .paletteTarget(paletteAnchors ? .tonalRGB : nil)
                 }
             }
 

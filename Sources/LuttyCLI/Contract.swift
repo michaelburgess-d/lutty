@@ -45,8 +45,8 @@ struct Command {
     static let all: [Command] = [
         .init("workspace init"),
         .init("workspace status"),
-        .init("workspace defaults [--input PROFILE] [--auto MODE] [--enhance on|off]",
-              values: ["input", "auto", "enhance"]),
+        .init("workspace defaults [--input PROFILE] [--auto MODE] [--enhance on|off] [--analyze on|off]",
+              values: ["input", "auto", "enhance", "analyze"]),
         .init("workspace recent"),
         .init("workspace relink OLD NEW", 2...2),
         .init("media open FOLDER [--recursive]", 1...1, flags: ["recursive"]),

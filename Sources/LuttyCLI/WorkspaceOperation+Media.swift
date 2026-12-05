@@ -243,4 +243,39 @@ extension WorkspaceOperation {
         }
         return (try listing(), state)
     }
+
+    /// Selects the media paths to analyse unlocked after `media open`, `media add`, or `media drop` commits.
+    static func folderAnalysisCandidates(
+        command: Invocation,
+        before: WorkspaceState,
+        after: WorkspaceState
+    ) -> [String] {
+        let id = command.command.id
+        guard ["media open", "media add", "media drop"].contains(id),
+              let folder = after.folder,
+              after.folderDefaults?[folder]?.analyzeOnOpen == true else {
+            return []
+        }
+        let folderPrefix = folder.hasSuffix("/") ? folder : folder + "/"
+        let canonicalFolder = URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalPrefix = canonicalFolder.hasSuffix("/") ? canonicalFolder : canonicalFolder + "/"
+        func isInOpenFolder(_ path: String) -> Bool {
+            if path.hasPrefix(folderPrefix) { return true }
+            let canonicalPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+            return canonicalPath.hasPrefix(canonicalPrefix)
+        }
+
+        let droppedDirectory = id == "media drop" && command.arguments.contains { arg in
+            let url = URL(fileURLWithPath: WorkspaceState.path(arg))
+            return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+        if id == "media open" {
+            return after.files
+        }
+        if droppedDirectory {
+            return after.files.filter(isInOpenFolder)
+        }
+        let previousFiles = Set(before.files)
+        return after.files.filter { !previousFiles.contains($0) && isInOpenFolder($0) }
+    }
 }
