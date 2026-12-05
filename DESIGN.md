@@ -256,6 +256,8 @@ Stock looks are parametric and run after Auto, in the creative slot. Natural is 
 
 File LUT application is tetrahedral interpolation in float. Strength lerps the LUT output toward the input. Map input values into the cube’s declared domain and clamp at its bounds. Use [0, 1] for a cube with no declared domain.
 
+Shot Matching (`ShotMatchLayer`, clip-level and per-shot) runs after normalization/Auto and optical lens corrections and before display Picture controls, creative looks and style layers. For `rendersScene` inputs (S-Log3, Apple Log, Sony RAW), exposure EV and white-balance gains apply in scene light ahead of `sceneLookGain`, `sceneBloom`, and the rendering curve (aligned with pre-existing `Picture` / `autoBias` / `shotGrades.pictureDelta` controls), while the 7-knot Oklab PCHIP tone curve, contrast, trace-scaled 2×2 Monge–Kantorovich linear chroma transfer (`0.0...2.2` eigenvalue bounds with near-black and near-white chroma tapers), and exposure-invariant `chroma / L` post-WB skin protection run after `renderScene`; display-referred inputs run both in one pass. `ShotMatcher` uses 2D stratified sampling (`shots.match-stats`, `statsRevision = 3`, filtered against crushed blacks, clipped channels and HDR speculars), neutral-cue white balance (with Vision faces excluded from the neutral bucket), `ShotMatchReference.shotSectionID` / `targetFacesDetected`, widened fine-tune delta ranges (`-7.5...7.5` EV, `-3...3` warmth/tint, `-2...2` contrast), and Automation v11 `.resolveWhenAvailable` re-solving (falling back cleanly to the recorded layer when no saved reference grade is available or the reference file is unreadable).
+
 ### Preview architecture
 
 ```mermaid

@@ -91,23 +91,23 @@ struct AutomationShotMatchTests {
         #expect(r1 && r2 && r3 && r4)
 
         // Selective Styles undo restores adjusted match while preserving Square crop.
-        let undoRemove = try #require(history.perform(.undo, scope: .styles) { _ in removed })
+        let undoRemove = try #require(history.perform(.undo, scope: .styles, current: { _ in removed }) { _ in .unmarked })
         let afterUndoRemove = try #require(undoRemove.grades[clipA])
         #expect(afterUndoRemove.shotMatch == adjusted.shotMatch)
         #expect(afterUndoRemove.crop == .square)
 
-        let undoStrength = try #require(history.perform(.undo, scope: .styles) { _ in afterUndoRemove })
+        let undoStrength = try #require(history.perform(.undo, scope: .styles, current: { _ in afterUndoRemove }) { _ in .unmarked })
         let afterUndoStrength = try #require(undoStrength.grades[clipA])
         #expect(afterUndoStrength.shotMatch == matched.shotMatch)
         #expect(afterUndoStrength.crop == .square)
 
-        let undoApply = try #require(history.perform(.undo, scope: .styles) { _ in afterUndoStrength })
+        let undoApply = try #require(history.perform(.undo, scope: .styles, current: { _ in afterUndoStrength }) { _ in .unmarked })
         let afterUndoApply = try #require(undoApply.grades[clipA])
         #expect(afterUndoApply.shotMatch == nil)
         #expect(afterUndoApply.crop == .square)
 
         // Redo restores the exact match layer.
-        let redoApply = try #require(history.perform(.redo, scope: .styles) { _ in afterUndoApply })
+        let redoApply = try #require(history.perform(.redo, scope: .styles, current: { _ in afterUndoApply }) { _ in .unmarked })
         #expect(redoApply.grades[clipA]?.shotMatch == matched.shotMatch)
     }
 
@@ -141,12 +141,12 @@ struct AutomationShotMatchTests {
         // Timeline undo is blocked by the later per-shot override.
         #expect(history.availability(.undo, scope: .timeline).canApply == false)
 
-        let undone = try #require(history.perform(.undo, scope: .styles) { _ in shotMatched })
+        let undone = try #require(history.perform(.undo, scope: .styles, current: { _ in shotMatched }) { _ in .unmarked })
         let restored = try #require(undone.grades[clipA])
         #expect(restored.shotGrades.shotMatch(for: splitID) == nil)
         #expect(restored.shotMatch == clipLayer)
 
-        let redone = try #require(history.perform(.redo, scope: .styles) { _ in restored })
+        let redone = try #require(history.perform(.redo, scope: .styles, current: { _ in restored }) { _ in .unmarked })
         #expect(redone.grades[clipA]?.shotGrades.shotMatch(for: splitID) == shotLayer)
     }
 

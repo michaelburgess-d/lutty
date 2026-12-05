@@ -1435,6 +1435,33 @@
       "reason": "Proposal: purely visual Record subtab navigation; going on air stays an app action per Plan 95 Exemptions expected."
     },
     {
+      "kind": "shortcutAction",
+      "id": "matchToReference",
+      "where": "Sources/LuttyCore/Shortcuts.swift:141",
+      "cli": [
+        "grade match apply",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleMatchReference",
+      "where": "Sources/LuttyCore/Shortcuts.swift:141",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "uiAction",
       "id": "open-cleanup",
       "where": "Sources/LuttyCLI/UIActions.swift:760",
@@ -1802,6 +1829,32 @@
       "kind": "uiAction",
       "id": "sequence",
       "where": "Sources/LuttyCLI/UIActions.swift:884",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "open-match-picker",
+      "where": "Sources/LuttyCLI/UIActions.swift:866",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "toggle-match-reference",
+      "where": "Sources/LuttyCLI/UIActions.swift:867",
       "cli": [
         "ui action"
       ],
@@ -3039,6 +3092,23 @@
       "reason": ""
     },
     {
+      "kind": "automationStep",
+      "id": "shotMatch",
+      "where": "Sources/LuttyCore/AutomationShotMatch.swift:11",
+      "cli": [
+        "grade match apply",
+        "grade match set",
+        "grade match remove",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "editField",
       "id": "Edit.bookmark",
       "where": "Sources/LuttyApp/LibraryStore.swift:15",
@@ -3218,6 +3288,22 @@
       "missing": "auto bias update is not recorded in WorkspaceHistory and lacks --dry-run; no per-item auto bias clear command.",
       "decision": "extend",
       "reason": "Proposal: record auto bias update in WorkspaceHistory, add --dry-run, and add per-item auto bias clear."
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.shotMatch",
+      "where": "Sources/LuttyApp/LibraryStore.swift:27",
+      "cli": [
+        "grade match apply",
+        "grade match show",
+        "grade match set",
+        "grade match remove"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "editField",
@@ -4777,6 +4863,26 @@
     },
     {
       "id": "grade analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "grade match apply",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "grade match show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "grade match set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "grade match remove",
       "inCapabilities": true,
       "inCLIdoc": true
     },

@@ -26,7 +26,7 @@ extension Workspace {
         }
         guard !shotMatchState.isRunning else { return }
         if page != .looks { page = .looks }
-        if !layout.inspector { layout.inspector = true }
+        if !layout.inspector { showLayoutRegion(.inspector) }
         LuttySectionRegistry.open("styles.controls")
         if let pendingReference { shotMatchState.pendingReference = pendingReference }
         shotMatchState.singleErrorMessage = nil
