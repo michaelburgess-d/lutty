@@ -156,7 +156,7 @@ struct RecipeFidelityTests {
 
         // Version gating: version 1 cannot carry a slot, and a newer recipe is refused.
         let slot = #"{"name":"Plus","styleKey":"\#(fingerprint)","strength":0.5}"#
-        for (version, message) in [(1, "version 2"), (5, "newer version")] {
+        for (version, message) in [(1, "version 2"), (PortableEditRecipe.currentVersion + 1, "newer version")] {
             let mislabelled = try JSONDecoder().decode(PortableEditRecipe.self, from: Data("""
             {"id":"\(UUID().uuidString)","name":"Plus","version":\(version),"styleLayers":[],"look":\(slot)}
             """.utf8))

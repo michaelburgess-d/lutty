@@ -183,7 +183,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             version = 5
         }
         guard groups.contains(.styles) else {
-            guard !self.groups.isEmpty else {
+            if groups == [.match], shotMatch == nil {
                 throw LuttyError.message("This item has no Shot Match to include in the recipe.")
             }
             return

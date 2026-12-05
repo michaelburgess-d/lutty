@@ -147,6 +147,17 @@ For larger batches, pass a UTF-8 file manifest with `--files-from PATH`. It acce
 
 A dry run resolves jobs and estimates without creating files. Omit `--enqueue` to wait for all jobs in one command. Use `lutty-cli text presets` to list text preset IDs. In a recipe, `{"textOverlays":[{"preset":"copyright","content":"© Studio"}]}` starts with the built-in preset and overrides the text. To stack styles, give each entry its own strength. For example, `{"styleLayers":[{"styleKey":"warm","strength":0.25},{"styleKey":"mono","strength":0.65}]}` applies Warm first and Mono second. Set `"enabled":false` to keep a style in the stack while bypassing it.
 
+### Shot matching
+
+```sh
+"$cli" --workspace "$session" grade match apply --reference hero.arw --file clip.mp4 [--reference-time 2.5] [--reference-mode graded|source] [--shot 2] [--strength 1] [--tone-strength 1] [--color-strength 1] [--skin-aware|--no-skin-aware] [--skin-protection 0.65] [--dry-run] [--no-cache]
+"$cli" --workspace "$session" grade match show [--file PATH] [--shot ID|INDEX]
+"$cli" --workspace "$session" grade match set [--file PATH | --scope SCOPE] [--shot ID|INDEX] [--strength N] [--tone-strength N] [--color-strength N] [--exposure EV] [--warmth N] [--tint N] [--contrast N] [--skin-aware|--no-skin-aware] [--skin-protection N] [--enabled true|false] [--dry-run]
+"$cli" --workspace "$session" grade match remove [--file PATH | --scope SCOPE] [--shot ID|INDEX] [--dry-run]
+```
+
+`grade match apply` matches the exposure, white balance, tone and colour of each target (or one shot with `--shot`) to a reference still or video frame and stores an editable Shot Match layer. The layer runs after input normalization and Auto, before Picture controls, looks and style layers, in preview and export alike. The solve uses Oklab tone quantiles, a regularized Monge–Kantorovich linear chroma transfer and optional Vision face weighting, and caches frame statistics under `shots.match-stats` (`--no-cache` skips it). The JSON lists the computed exposure, warmth, tint, contrast, tone curve and 2×2 chroma matrix per target. Warmth, tint and contrast use the same normalized −1…1 scale as `picture set` (fine-tuned warmth and tint reach −2…2; exposure −4…4 EV). `grade match set` changes strengths or fine-tune offsets without re-solving, and `remove` clears the layer. `show` and `--dry-run` read without locking the workspace. Each change is one Styles history entry, `grade show` includes `shotMatch`, and recipes carry it in the `match` group (recipe version 5, used only when a match is present).
+
 ### Reuse recipes, pick media, and grab frames
 
 ```sh
@@ -304,6 +315,8 @@ Workflows that change a Personal Auto offset use version 5. In a step, an omitte
 Version 8 records timeline speed changes, freeze frames and cut timestamps that require precision beyond the legacy clock. The workflow applies cuts first, then updates speed and hold fields on matching source intervals. An interval ending at the original clip's end extends to the target clip's end. Cut-only workflows on the legacy clock retain their existing format.
 
 Version 10 adds set-level `audioMatch` steps (`AutomationAudioMatchStep`) that replay stored `AudioEdits` decisions directly without re-profiling audio or reading PCM. Targets map deterministically in three tiers (`sourcePath`, `relativePath`, then unique `fileName`), failing closed on ambiguous collisions and honoring per-step `missingTargetPolicy` (`fail` or `skipMissing`). Workflows containing `audioMatch` steps require video targets (`requiresVideo`); versions 1 through 9 omit `audioMatch`.
+
+Version 11 adds clip-level and per-shot `shotMatch` steps (`ShotMatchAutomation`). Replay applies the recorded Shot Match layer by default, so the reference file is not needed; `resolveWhenAvailable` re-solves against the reference when it is readable, keeps fine-tune offsets, and falls back to the recorded layer otherwise. Workflows without a match step keep their earlier version.
 
 ### Unify videos
 

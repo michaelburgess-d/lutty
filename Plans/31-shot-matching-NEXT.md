@@ -1,5 +1,7 @@
 # Shot Matching
 
+**Status (5 Dec 2026):** Stages 1–2 done on branch `ws/b-match-brushes-stabilise`: solver, Oklab/MKL kernel, clip and per-shot render integration, persistence, Styles undo, recipe v5 `match` group, Automation v11, CLI `grade match apply|show|set|remove` (instead of `match apply|inspect|update|remove`, since `audio match` exists) and the Workspace operations. Match values for warmth, tint and contrast use the normalized −1…1 Picture scale. Stages 3–4 (Styles card, viewer comparison, Filmstrip/Batch, shortcuts, `ui action` entries, tutorial) are next.
+
 Match the exposure, white balance, tone, and colour palette of any photo, video clip, or individual shot to a reference frame picked from another clip, a still image, or another frame in the same clip. The correction is computed on-device in scene-referred linear RGB and Oklab space using decoupled tone matching, chromatic adaptation, Monge-Kantorovich Linear (MKL) colour transfer, and optional Vision face-region skin weighting, and is stored as an editable, strength-controlled layer rather than an opaque baked LUT. Users see a side-by-side reference view in the viewer while adjusting the match, and can apply "Match All Selected to This" directly from the Filmstrip or Batch panel.
 
 ---
