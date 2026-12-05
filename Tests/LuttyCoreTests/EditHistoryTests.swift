@@ -20,14 +20,14 @@ struct EditHistoryTests {
         #expect(appliedStyle)
         #expect(appliedCrop)
 
-        let undo = try #require(history.perform(.undo, scope: .styles) { _ in cropped })
+        let undo = try #require(history.perform(.undo, scope: .styles, current: { _ in cropped }) { _ in .unmarked })
         let unstyled = try #require(undo.grades[asset])
         #expect(unstyled.styleLayers.isEmpty)
         #expect(unstyled.crop == .square)
         #expect(history.availability(.undo).entry?.label == "Square Crop")
         #expect(history.availability(.redo, scope: .styles).canApply)
 
-        let redo = try #require(history.perform(.redo, scope: .styles) { _ in unstyled })
+        let redo = try #require(history.perform(.redo, scope: .styles, current: { _ in unstyled }) { _ in .unmarked })
         #expect(redo.grades[asset]?.styleLayers == styled.styleLayers)
         #expect(redo.grades[asset]?.crop == .square)
     }
@@ -46,15 +46,15 @@ struct EditHistoryTests {
         history.record([.init(media: asset, before: initial, after: cut)], label: "Split", scope: .timeline)
         history.record([.init(media: asset, before: cut, after: titled)], label: "Title", scope: .text)
         #expect(history.availability(.undo, scope: .timeline).reason?.contains("Title") == true)
-        #expect(history.perform(.undo, scope: .timeline) { _ in titled } == nil)
+        #expect(history.perform(.undo, scope: .timeline, current: { _ in titled }, currentMark: { _ in .unmarked }) == nil)
 
-        let removeTitle = try #require(history.perform(.undo) { _ in titled })
-        let removeCut = try #require(history.perform(.undo) { removeTitle.grades[$0] })
+        let removeTitle = try #require(history.perform(.undo, current: { _ in titled }) { _ in .unmarked })
+        let removeCut = try #require(history.perform(.undo, current: { removeTitle.grades[$0] }) { _ in .unmarked })
         #expect(removeCut.grades[asset]?.timeline.hasEdits == false)
         #expect(history.availability(.redo, scope: .text).reason?.contains("Split") == true)
 
         let redoID = try #require(history.choices(.redo).last?.id)
-        let restored = try #require(history.perform(.redo, through: redoID) { removeCut.grades[$0] })
+        let restored = try #require(history.perform(.redo, through: redoID, current: { removeCut.grades[$0] }) { _ in .unmarked })
         #expect(restored.entries.map(\.label) == ["Split", "Title"])
         #expect(restored.grades[asset]?.textOverlays == [title])
         #expect(restored.grades[asset]?.timeline.segments(sourceDuration: 4).count == 2)
@@ -70,10 +70,10 @@ struct EditHistoryTests {
             .init(media: asset, before: initial, after: batch),
             .init(media: other, before: initial, after: batch)
         ], label: "Apply Recipe", scope: .batch)
-        #expect(history.perform(.undo) { $0 == asset ? batch : initial } == nil)
+        #expect(history.perform(.undo, current: { $0 == asset ? batch : initial }, currentMark: { _ in .unmarked }) == nil)
         #expect(history.entries.last?.isApplied == true)
 
-        let restored = try #require(history.perform(.undo) { _ in batch })
+        let restored = try #require(history.perform(.undo, current: { _ in batch }) { _ in .unmarked })
         #expect(restored.grades.count == 2)
         #expect(restored.grades[other]?.crop == .original)
         #expect(restored.grades[asset]?.styleLayers.isEmpty == true)
@@ -99,9 +99,9 @@ struct EditHistoryTests {
         history.record([.init(media: asset, before: first, after: last)], label: "Exposure", scope: .picture,
                        coalescingKey: "exposure", at: start.advanced(by: .milliseconds(180)))
         #expect(history.entries.count == 1)
-        let undo = try #require(history.perform(.undo) { _ in last })
+        let undo = try #require(history.perform(.undo, current: { _ in last }) { _ in .unmarked })
         #expect(undo.grades[asset]?.picture == initial.picture)
-        let redo = try #require(history.perform(.redo) { undo.grades[$0] })
+        let redo = try #require(history.perform(.redo, current: { undo.grades[$0] }) { _ in .unmarked })
         #expect(redo.grades[asset]?.picture == last.picture)
 
         var cropped = last
@@ -137,7 +137,7 @@ struct EditHistoryTests {
         var restored: [Double] = []
         var current = grade
         for _ in 0..<3 {
-            let undo = try #require(history.perform(.undo) { _ in current })
+            let undo = try #require(history.perform(.undo, current: { _ in current }) { _ in .unmarked })
             current = try #require(undo.grades[asset])
             restored.append(current.picture.exposure)
         }
@@ -174,7 +174,7 @@ struct EditHistoryTests {
 
         cut.layerStyles["imported"] = Cube(stock: .cool)
         cut.timeline.rippleDelete = true
-        let undo = try #require(history.perform(.undo) { _ in cut })
+        let undo = try #require(history.perform(.undo, current: { _ in cut }) { _ in .unmarked })
         #expect(undo.grades[asset]?.timeline.hasEdits == false)
         #expect(undo.grades[asset]?.timeline.rippleDelete == true)
         #expect(undo.grades[asset]?.layerStyles["imported"]?.title == "Cool")
@@ -213,7 +213,7 @@ struct EditHistoryTests {
         var current = removed
         for index in labels.indices.reversed() {
             let undoResult = history.perform(.undo, scope: .timeline, current: { _ in nil },
-                                                    currentMoments: { _ in current })
+                                             currentMoments: { _ in current }, currentMark: { _ in .unmarked })
             let undo = try #require(undoResult)
             #expect(undo.entries.map(\.label) == [labels[index]])
             #expect(undo.grades.isEmpty)
@@ -222,7 +222,8 @@ struct EditHistoryTests {
         }
         #expect(history.choices(.redo).map(\.label) == labels)
         for index in labels.indices {
-            let redoResult = history.perform(.redo, current: { _ in nil }, currentMoments: { _ in current })
+            let redoResult = history.perform(.redo, current: { _ in nil }, currentMoments: { _ in current },
+                                             currentMark: { _ in .unmarked })
             let redo = try #require(redoResult)
             #expect(redo.entries.map(\.label) == [labels[index]])
             #expect(redo.grades.isEmpty)
@@ -232,7 +233,7 @@ struct EditHistoryTests {
 
         let first = try #require(history.entries.first?.id)
         let undoAllResult = history.perform(.undo, through: first, current: { _ in nil },
-                                                   currentMoments: { _ in current })
+                                            currentMoments: { _ in current }, currentMark: { _ in .unmarked })
         let undoAll = try #require(undoAllResult)
         #expect(undoAll.entries.map(\.label) == Array(labels.reversed()))
         #expect(undoAll.moments == [asset: empty])
@@ -254,21 +255,22 @@ struct EditHistoryTests {
         styled.picture.exposure = 0.2
         history.record([.init(media: asset, before: cropped, after: styled)], label: "Exposure", scope: .styles)
 
-        #expect(history.perform(.undo, through: batch) { _ in styled } == nil)
+        #expect(history.perform(.undo, through: batch, current: { _ in styled }, currentMark: { _ in .unmarked }) == nil)
         #expect(history.perform(.undo, through: batch, current: { _ in styled },
-                                currentMoments: { _ in empty }) == nil)
+                                currentMoments: { _ in empty }, currentMark: { _ in .unmarked }) == nil)
         #expect(history.choices(.redo).isEmpty)
         #expect(history.choices(.undo).map(\.label) == ["Exposure", "Batch"])
 
         let undoResult = history.perform(.undo, through: batch, current: { $0 == asset ? styled : nil },
-                                                currentMoments: { $0 == other ? kept : nil })
+                                         currentMoments: { $0 == other ? kept : nil }, currentMark: { _ in .unmarked })
         let undo = try #require(undoResult)
         #expect(undo.entries.map(\.label) == ["Exposure", "Batch"])
         #expect(Set(undo.grades.keys) == [asset])
         #expect(undo.grades[asset]?.crop == base.crop)
         #expect(undo.grades[asset]?.picture == base.picture)
         #expect(undo.moments == [other: empty])
-        #expect(history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { _ in kept }) == nil)
+        #expect(history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { _ in kept },
+                                currentMark: { _ in .unmarked }) == nil)
         #expect(history.choices(.redo).map(\.label) == ["Batch", "Exposure"])
     }
 
@@ -284,15 +286,15 @@ struct EditHistoryTests {
 
         var history = EditHistory()
         history.record([change], label: "Cut and Add Moment", scope: .timeline)
-        #expect(history.perform(.undo, current: { _ in initial }, currentMoments: { _ in kept }) == nil)
-        #expect(history.perform(.undo, current: { _ in cut }, currentMoments: { _ in empty }) == nil)
+        #expect(history.perform(.undo, current: { _ in initial }, currentMoments: { _ in kept }, currentMark: { _ in .unmarked }) == nil)
+        #expect(history.perform(.undo, current: { _ in cut }, currentMoments: { _ in empty }, currentMark: { _ in .unmarked }) == nil)
         #expect(history.entries.last?.isApplied == true)
 
-        let undoResult = history.perform(.undo, current: { _ in cut }, currentMoments: { _ in kept })
+        let undoResult = history.perform(.undo, current: { _ in cut }, currentMoments: { _ in kept }, currentMark: { _ in .unmarked })
         let undo = try #require(undoResult)
         #expect(undo.grades[asset]?.timeline == initial.timeline)
         #expect(undo.moments == [asset: empty])
-        let redoResult = history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { undo.moments[$0] })
+        let redoResult = history.perform(.redo, current: { undo.grades[$0] }, currentMoments: { undo.moments[$0] }, currentMark: { _ in .unmarked })
         let redo = try #require(redoResult)
         #expect(redo.grades[asset]?.timeline == cut.timeline)
         #expect(redo.moments == [asset: kept])
@@ -321,16 +323,18 @@ struct EditHistoryTests {
                        label: "Other Moment", scope: .timeline)
 
         #expect(history.availability(.undo, scope: .timeline, target: add).reason?.contains("Edit Moment") == true)
-        let cutUndo = try #require(history.perform(.undo, scope: .timeline, through: split) { _ in cut })
+        let cutUndo = try #require(history.perform(.undo, scope: .timeline, through: split, current: { _ in cut }) { _ in .unmarked })
         #expect(cutUndo.moments.isEmpty)
         #expect(cutUndo.grades[asset]?.crop == .square)
         #expect(cutUndo.grades[asset]?.timeline.hasEdits == false)
         let editUndoResult = history.perform(.undo, scope: .timeline, through: edit,
-                                                    current: { cutUndo.grades[$0] }, currentMoments: { _ in edited })
+                                             current: { cutUndo.grades[$0] }, currentMoments: { _ in edited },
+                                             currentMark: { _ in .unmarked })
         let editUndo = try #require(editUndoResult)
         #expect(editUndo.moments == [asset: kept])
         let addUndoResult = history.perform(.undo, scope: .timeline, through: add,
-                                                   current: { cutUndo.grades[$0] }, currentMoments: { editUndo.moments[$0] })
+                                            current: { cutUndo.grades[$0] }, currentMoments: { editUndo.moments[$0] },
+                                            currentMark: { _ in .unmarked })
         let addUndo = try #require(addUndoResult)
         #expect(addUndo.grades.isEmpty)
         #expect(addUndo.moments == [asset: empty])
@@ -354,10 +358,12 @@ struct EditHistoryTests {
         #expect(history.entries.count == 1)
         history.relink(from: asset, to: other)
         #expect(history.entries.last?.media == [other])
-        let undoResult = history.perform(.undo, current: { _ in nil }, currentMoments: { $0 == other ? edited : nil })
+        let undoResult = history.perform(.undo, current: { _ in nil }, currentMoments: { $0 == other ? edited : nil },
+                                         currentMark: { _ in .unmarked })
         let undo = try #require(undoResult)
         #expect(undo.moments == [other: empty])
-        let redoResult = history.perform(.redo, current: { _ in nil }, currentMoments: { undo.moments[$0] })
+        let redoResult = history.perform(.redo, current: { _ in nil }, currentMoments: { undo.moments[$0] },
+                                         currentMark: { _ in .unmarked })
         let redo = try #require(redoResult)
         #expect(redo.moments == [other: edited])
     }

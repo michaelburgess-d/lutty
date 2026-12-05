@@ -700,7 +700,7 @@ private let colourGrid: [SIMD3<Float>] = {
     let recorded = history.record([.init(media: raw, before: Grade(), after: scene)], label: "Change RAW Rendering",
                                   scope: .styles)
     #expect(recorded)
-    let undone = try #require(history.perform(.undo, scope: .styles) { _ in scene })
+    let undone = try #require(history.perform(.undo, scope: .styles, current: { _ in scene }) { _ in .unmarked })
     #expect(undone.grades[raw]?.input == .display)
     let inputStep = try #require(try AutomationStep.capture(before: Grade(), after: scene, title: "Scene"))
     let prepared = try AutomationWorkflow(name: "Scene", steps: [inputStep]).prepared(availableStyles: [:])

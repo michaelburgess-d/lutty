@@ -2777,6 +2777,28 @@ def cull(cli, root):
     assert undone_reject["edits"][0]["command"] == "media cull reject-flagged", undone_reject
     assert cli.call("media", "info", blurred)["mark"] == "unmarked"
 
+    # Headless UI action keyboard marking: P -> X -> undo restores Pick, and P is gated off Picture
+    cli.call("media", "select", sharp_1)
+    key = lambda **value: {"action": "key", "value": value}
+    mark_seq = [
+        key(key="p"),
+        key(key="x"),
+        {"action": "history", "value": {"direction": "undo"}},
+    ]
+    ui_marked = cli.call("ui", "action", "sequence", "--value", json.dumps(mark_seq))["state"]
+    assert ui_marked["mark"] == "pick", ui_marked
+    assert [e["label"] for e in ui_marked["history"]] == ["Mark Pick", "Mark Reject"], ui_marked["history"]
+    assert [e["isApplied"] for e in ui_marked["history"]] == [True, False], ui_marked["history"]
+
+    picture_mark_seq = [
+        key(key="3", command=True),
+        key(key="p"),
+    ]
+    ui_picture = cli.call("ui", "action", "sequence", "--value", json.dumps(picture_mark_seq))["state"]
+    assert ui_picture["page"] == "picture", ui_picture
+    assert ui_picture["mark"] == "unmarked" and ui_picture["history"] == [], ui_picture
+    assert ui_picture.get("shortcutAction") is None, ui_picture
+
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,

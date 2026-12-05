@@ -37,12 +37,12 @@ struct PreviewAppTests {
                                                label: "Change Log Rendering", scope: .styles)
         #expect(recordedRendering)
 
-        let undone = try #require(history.perform(.undo) { _ in punchy })
+        let undone = try #require(history.perform(.undo, current: { _ in punchy }) { _ in .unmarked })
         let restoredStandard = try #require(undone.grades[videoURL])
         #expect(restoredStandard.rendering == .standard)
         #expect(restoredStandard.autoAdjustment == measured)
 
-        let redone = try #require(history.perform(.redo) { _ in restoredStandard })
+        let redone = try #require(history.perform(.redo, current: { _ in restoredStandard }) { _ in .unmarked })
         let restoredPunchy = try #require(redone.grades[videoURL])
         #expect(restoredPunchy.rendering == .punchy)
         #expect(restoredPunchy.autoAdjustment == measured)
@@ -52,7 +52,7 @@ struct PreviewAppTests {
         let recordedInput = history.record([.init(media: videoURL, before: restoredPunchy, after: display)],
                                            label: "Change Input Profile", scope: .styles)
         #expect(recordedInput)
-        let inputUndo = try #require(history.perform(.undo) { _ in display })
+        let inputUndo = try #require(history.perform(.undo, current: { _ in display }) { _ in .unmarked })
         let restoredInput = try #require(inputUndo.grades[videoURL])
         #expect(restoredInput.input == .slog3Cine)
         #expect(restoredInput.autoAdjustment == nil)
@@ -63,7 +63,7 @@ struct PreviewAppTests {
         let recordedLUT = techHistory.record([.init(media: videoURL, before: restoredPunchy, after: withTech)],
                                              label: "Change Technical Look", scope: .styles)
         #expect(recordedLUT)
-        let techUndo = try #require(techHistory.perform(.undo) { _ in withTech })
+        let techUndo = try #require(techHistory.perform(.undo, current: { _ in withTech }) { _ in .unmarked })
         let restoredTechnical = try #require(techUndo.grades[videoURL])
         #expect(restoredTechnical.technicalLook == nil)
         #expect(restoredTechnical.autoAdjustment == nil)
@@ -74,7 +74,7 @@ struct PreviewAppTests {
         let recordedAuto = autoHistory.record([.init(media: videoURL, before: restoredPunchy, after: toneOnly)],
                                                label: "Change Auto", scope: .styles)
         #expect(recordedAuto)
-        let autoUndo = try #require(autoHistory.perform(.undo) { _ in toneOnly })
+        let autoUndo = try #require(autoHistory.perform(.undo, current: { _ in toneOnly }) { _ in .unmarked })
         #expect(autoUndo.grades[videoURL]?.autoMode == .auto)
         #expect(autoUndo.grades[videoURL]?.autoAdjustment == nil)
     }

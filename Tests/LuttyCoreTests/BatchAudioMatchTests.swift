@@ -589,7 +589,7 @@ struct BatchAudioMatchTests {
         #expect(history.entries[0].label == "Match Audio")
         #expect(history.entries[0].scope == .batch)
 
-        let historyUndoResult = history.perform(.undo, current: { grades[$0] })
+        let historyUndoResult = history.perform(.undo, current: { grades[$0] }, currentMark: { _ in .unmarked })
         let historyUndo = try #require(historyUndoResult)
         for (url, grade) in historyUndo.grades { grades[url] = grade }
         #expect(grades[Self.clipA]?.audio == preA)
@@ -598,7 +598,7 @@ struct BatchAudioMatchTests {
         #expect(grades[Self.unrelatedClip]?.audio == unrelatedAudio)
         #expect(grades[Self.clipA]?.strength == 0.42)
 
-        let historyRedoResult = history.perform(.redo, current: { grades[$0] })
+        let historyRedoResult = history.perform(.redo, current: { grades[$0] }, currentMark: { _ in .unmarked })
         let historyRedo = try #require(historyRedoResult)
         for (url, grade) in historyRedo.grades { grades[url] = grade }
         #expect(grades[Self.clipA]?.audio == applied[Self.clipA])

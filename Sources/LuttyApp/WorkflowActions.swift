@@ -22,12 +22,27 @@ extension Workspace {
         selectionAnchor = nil
     }
 
-    /// Marks the selection on Batch; elsewhere the selection when the current file is in it, or the current file.
+    /// Targets marked by keyboard shortcuts: the selection on Batch, or the selection containing the current file on Media.
+    var markTargets: Set<URL> { page == .batch ? batchSelection : selectedTargets }
+
+    /// Marks the selection on Batch; on Media, the selection when the current file is in it, or the current file.
     func markCurrent(_ mark: MediaMark) {
-        let targets = page == .batch ? batchSelection : selectedTargets
+        guard page == .media || page == .batch else { return }
+        let targets = markTargets
         guard !targets.isEmpty else { return }
-        markMedia(mark, urls: targets)
+        let changedCount = targets.count { workflow.mark(for: $0) != mark }
+        if markMedia(mark, urls: targets) {
+            reportWorkflowStatus(Self.markStatusMessage(mark, count: changedCount))
+        }
         afterMarkingCurrent(mark, targets: targets)
+    }
+
+    private static func markStatusMessage(_ mark: MediaMark, count: Int) -> String {
+        switch mark {
+        case .pick: count == 1 ? "Marked Pick" : "Marked \(count) Picks"
+        case .reject: count == 1 ? "Marked Reject" : "Marked \(count) Rejects"
+        case .unmarked: count == 1 ? "Cleared mark" : "Cleared \(count) marks"
+        }
     }
 
     func saveCurrentFrame() {

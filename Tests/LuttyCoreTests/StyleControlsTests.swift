@@ -360,7 +360,7 @@ private func frame(_ scene: [SIMD3<Float>], width: Int = 64, height: Int = 36) -
         #expect(EditHistoryChange(media: asset, before: Grade(), after: cropped).inferredScope == .picture)
         var history = EditHistory()
         history.record([change], label: change.inferredLabel, scope: .styles)
-        let undo = history.perform(.undo, scope: .styles) { _ in adjusted }
+        let undo = history.perform(.undo, scope: .styles, current: { _ in adjusted }, currentMark: { _ in .unmarked })
         #expect(undo?.grades[asset]?.picture == PictureAdjustments())
     }
 

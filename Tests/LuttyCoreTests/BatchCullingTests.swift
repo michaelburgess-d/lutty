@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+import Vision
 @testable import LuttyCore
 
 @Suite(.timeLimit(.minutes(1)), .fastTest)
@@ -459,6 +460,73 @@ struct BatchCullingTests {
         #expect(undatedGroups[0].bestURL == u2)
     }
 
+    @Test func grouperBoundsDenseIdenticalTimestampWindowFor2000Items() {
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        let burstCount = 400
+        let burstSize = 5
+        let total = burstCount * burstSize
+
+        var urls: [URL] = []
+        urls.reserveCapacity(total)
+        var analyses: [URL: CullAnalysis] = [:]
+        analyses.reserveCapacity(total)
+
+        for index in 0..<total {
+            let groupID = index / burstSize
+            let memberOffset = index % burstSize
+            let url = URL(fileURLWithPath: String(format: "/shoot/dense_%04d.jpg", index))
+            urls.append(url)
+            let score = Float(0.4 + Double(memberOffset) * 0.1)
+            let tag = Data([UInt8(groupID >> 8), UInt8(groupID & 0xFF)])
+            analyses[url] = CullAnalysis(
+                version: CullAnalysis.currentVersion,
+                aestheticsScore: nil,
+                isUtility: nil,
+                sharpnessScore: score,
+                faceSharpnessScore: nil,
+                isBlurry: false,
+                clippedHighlights: 0,
+                crushedShadows: 0,
+                meanLuminance: 0.5,
+                isOverexposed: false,
+                isUnderexposed: false,
+                faces: [],
+                compositeScore: score,
+                featurePrintData: tag,
+                captureDate: timestamp,
+                analysisFailed: false,
+                failureReason: nil
+            )
+        }
+
+        let cheapDistance: CullGrouper.FeatureDistance = { lhs, rhs in
+            lhs == rhs ? 0.10 : 0.90
+        }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let groups = CullGrouper.group(
+            urls: urls,
+            analyses: analyses,
+            sensitivity: .normal,
+            distance: cheapDistance
+        )
+        let elapsed = start.duration(to: clock.now)
+
+        #expect(elapsed < .seconds(2))
+        #expect(groups.count == burstCount)
+        #expect(groups.allSatisfy { $0.members.count == burstSize })
+
+        // Reversed input order must yield identical deterministic groups.
+        let reversedGroups = CullGrouper.group(
+            urls: Array(urls.reversed()),
+            analyses: analyses,
+            sensitivity: .normal,
+            distance: cheapDistance
+        )
+        #expect(reversedGroups == groups)
+    }
+
     // MARK: - Auto-Pick & Reject-Flagged Helpers
 
     @Test func bulkCullActionHelpersRespectOverwriteAndIssueSelection() {
@@ -561,18 +629,24 @@ struct BatchCullingTests {
 
     // MARK: - macOS 15+ Aesthetics
 
-    @Test func aestheticsReturnsFiniteScoreOnMacOS15() throws {
+    private static var isAestheticsRuntimeAvailable: Bool {
+        guard #available(macOS 15.0, *) else { return false }
+        let request = VNCalculateImageAestheticsScoresRequest()
+        let handler = VNImageRequestHandler(cgImage: makeTexturedCGImage(), options: [:])
+        guard (try? handler.perform([request])) != nil else { return false }
+        return request.results?.first is VNImageAestheticsScoresObservation
+    }
+
+    @Test(.enabled(if: Self.isAestheticsRuntimeAvailable,
+                   "VNCalculateImageAestheticsScoresRequest is unavailable on this host"))
+    func aestheticsReturnsFiniteScoreOnMacOS15() throws {
         let image = Self.makeTexturedCGImage()
         let analysis = try CullAnalyzer.analyzeImage(image)
-        if #available(macOS 15.0, *) {
-            let score = try #require(analysis.aestheticsScore)
-            #expect(score.isFinite)
-            #expect(score >= -1.0 && score <= 1.0)
-            #expect(analysis.isUtility != nil)
-        } else {
-            #expect(analysis.aestheticsScore == nil)
-            #expect(analysis.isUtility == nil)
-        }
+        #expect(!analysis.analysisFailed)
+        let score = try #require(analysis.aestheticsScore)
+        #expect(score.isFinite)
+        #expect(score >= -1.0 && score <= 1.0)
+        #expect(analysis.isUtility != nil)
     }
 
     // MARK: - Optional Env-Gated Real Footage Probe (LUTTY_CULL_PROBE=1)

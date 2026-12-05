@@ -26,11 +26,11 @@ struct RetouchEditingTests {
         history.record([change], label: change.inferredLabel, scope: .picture)
         var adjusted = after
         adjusted.picture.warmth = 0.25
-        let undo = try #require(history.perform(.undo) { _ in adjusted })
+        let undo = try #require(history.perform(.undo, current: { _ in adjusted }) { _ in .unmarked })
         let restored = try #require(undo.grades[asset])
         #expect(restored.retouch.isEmpty)
         #expect(restored.picture == adjusted.picture)
-        let redo = try #require(history.perform(.redo) { _ in restored })
+        let redo = try #require(history.perform(.redo, current: { _ in restored }) { _ in .unmarked })
         #expect(redo.grades[asset]?.retouch == after.retouch)
     }
 

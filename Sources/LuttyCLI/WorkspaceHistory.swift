@@ -4,6 +4,7 @@ import LuttyCore
 /// CLI history stays with the workspace so separate invocations share the same edit journal.
 struct WorkspaceHistory: Codable {
     private static let limit = 100
+    private static let markLimit = 500
 
     struct CropState: Codable, Equatable {
         let crop: String
@@ -214,7 +215,22 @@ struct WorkspaceHistory: Codable {
         guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
         history.sequence = nextSequence
         history.applied.append(Entry(sequence: history.sequence, command: command, field: field, patches: patches))
-        if history.applied.count > limit { history.applied.removeFirst(history.applied.count - limit) }
+        var markExcess = history.applied.count(where: { $0.field == .mark }) - markLimit
+        if markExcess > 0 {
+            history.applied.removeAll { entry in
+                guard markExcess > 0, entry.field == .mark else { return false }
+                markExcess -= 1
+                return true
+            }
+        }
+        var editExcess = history.applied.count(where: { $0.field != .mark }) - limit
+        if editExcess > 0 {
+            history.applied.removeAll { entry in
+                guard editExcess > 0, entry.field != .mark else { return false }
+                editExcess -= 1
+                return true
+            }
+        }
         history.undone.removeAll()
         after.history = history
     }

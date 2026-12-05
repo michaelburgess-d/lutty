@@ -474,7 +474,7 @@ public actor CullAnalyzer {
             throw LuttyError.message("Image has empty dimensions.")
         }
 
-        // 1. Batched Vision requests sharing one image pyramid.
+        // 1. Batched core Vision requests sharing one image pyramid.
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         let featurePrintRequest = VNGenerateImageFeaturePrintRequest()
         featurePrintRequest.revision = VNGenerateImageFeaturePrintRequestRevision2
@@ -482,15 +482,7 @@ public actor CullAnalyzer {
         let faceQualityRequest = VNDetectFaceCaptureQualityRequest()
         faceQualityRequest.revision = VNDetectFaceCaptureQualityRequestRevision3
 
-        var primaryRequests: [VNRequest] = [featurePrintRequest, faceQualityRequest]
-        var aestheticsRequestBox: AnyObject?
-        if #available(macOS 15.0, *) {
-            let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
-            primaryRequests.append(aestheticsRequest)
-            aestheticsRequestBox = aestheticsRequest
-        }
-
-        try handler.perform(primaryRequests)
+        try handler.perform([featurePrintRequest, faceQualityRequest])
 
         var featurePrintData: Data?
         if let observation = featurePrintRequest.results?.first as? VNFeaturePrintObservation {
@@ -500,15 +492,19 @@ public actor CullAnalyzer {
             )
         }
 
+        // Run macOS 15+ aesthetics in its own perform call so any failure falls back
+        // to the technical quality formula instead of failing the whole item.
         var aestheticsScore: Float?
         var isUtility: Bool?
-        if #available(macOS 15.0, *),
-           let aestheticsRequest = aestheticsRequestBox as? VNCalculateImageAestheticsScoresRequest,
-           let observation = aestheticsRequest.results?.first as? VNImageAestheticsScoresObservation {
-            if observation.overallScore.isFinite {
-                aestheticsScore = max(-1, min(1, observation.overallScore))
+        if #available(macOS 15.0, *) {
+            let aestheticsRequest = VNCalculateImageAestheticsScoresRequest()
+            if (try? handler.perform([aestheticsRequest])) != nil,
+               let observation = aestheticsRequest.results?.first as? VNImageAestheticsScoresObservation {
+                if observation.overallScore.isFinite {
+                    aestheticsScore = max(-1, min(1, observation.overallScore))
+                }
+                isUtility = observation.isUtility
             }
-            isUtility = observation.isUtility
         }
 
         // 2. Face landmarks (Revision 3, 76-point constellation) only when faces were found.

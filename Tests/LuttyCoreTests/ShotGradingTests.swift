@@ -453,22 +453,22 @@ struct ShotGradingTests {
 
         // Selective timeline undo is blocked by the later shot-grade edit.
         #expect(history.availability(.undo, scope: .timeline).reason?.contains("Adjust Shot Picture") == true)
-        let blockedTimelineUndo = history.perform(.undo, scope: .timeline) { _ in clipPicture }
+        let blockedTimelineUndo = history.perform(.undo, scope: .timeline, current: { _ in clipPicture }, currentMark: { _ in .unmarked })
         #expect(blockedTimelineUndo == nil)
 
         // Full undo steps back cleanly: Contrast -> Adjust Shot Picture -> Split (atomic timeline + shotGrades).
-        let undoContrastResult = history.perform(.undo) { _ in clipPicture }
+        let undoContrastResult = history.perform(.undo, current: { _ in clipPicture }, currentMark: { _ in .unmarked })
         let undoContrast = try #require(undoContrastResult)
         let afterContrastUndo = try #require(undoContrast.grades[asset])
         #expect(afterContrastUndo.picture.contrast == 0)
         #expect(afterContrastUndo.shotGrades.pictureDelta(for: secondID) == secondDelta)
 
-        let undoShotResult = history.perform(.undo) { _ in afterContrastUndo }
+        let undoShotResult = history.perform(.undo, current: { _ in afterContrastUndo }, currentMark: { _ in .unmarked })
         let undoShot = try #require(undoShotResult)
         let afterShotUndo = try #require(undoShot.grades[asset])
         #expect(afterShotUndo.shotGrades.pictureDelta(for: secondID) == baseDelta)
 
-        let undoSplitResult = history.perform(.undo) { _ in afterShotUndo }
+        let undoSplitResult = history.perform(.undo, current: { _ in afterShotUndo }, currentMark: { _ in .unmarked })
         let undoSplit = try #require(undoSplitResult)
         let afterSplitUndo = try #require(undoSplit.grades[asset])
         #expect(!afterSplitUndo.timeline.hasEdits)
@@ -479,11 +479,11 @@ struct ShotGradingTests {
         #expect(history.availability(.redo, scope: .styles).reason?.contains("Split") == true)
 
         // Full redo restores Split + Adjust Shot Picture cleanly.
-        let redoSplitResult = history.perform(.redo) { _ in afterSplitUndo }
+        let redoSplitResult = history.perform(.redo, current: { _ in afterSplitUndo }, currentMark: { _ in .unmarked })
         let redoSplit = try #require(redoSplitResult)
         let restoredSplit = try #require(redoSplit.grades[asset])
         #expect(restoredSplit.shotGrades.pictureDelta(for: secondID) == baseDelta)
-        let redoShotResult = history.perform(.redo) { _ in restoredSplit }
+        let redoShotResult = history.perform(.redo, current: { _ in restoredSplit }, currentMark: { _ in .unmarked })
         let redoShot = try #require(redoShotResult)
         let restoredShot = try #require(redoShot.grades[asset])
         #expect(restoredShot.shotGrades.pictureDelta(for: secondID) == secondDelta)

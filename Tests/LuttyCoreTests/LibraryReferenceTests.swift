@@ -22,13 +22,13 @@ struct LibraryReferenceTests {
                                       label: "Clear Styles", scope: .styles)
         #expect(recorded)
 
-        let undo = try #require(history.perform(.undo) { _ in cleared })
+        let undo = try #require(history.perform(.undo, current: { _ in cleared }) { _ in .unmarked })
         let reopened = try #require(undo.grades[file])
         #expect(reopened.unresolvedCreativeStyle == original.unresolvedCreativeStyle)
         #expect(reopened.unresolvedTechnicalStyle == original.unresolvedTechnicalStyle)
         #expect(reopened.picture.exposure == 0.5)
 
-        let redo = try #require(history.perform(.redo) { _ in reopened })
+        let redo = try #require(history.perform(.redo, current: { _ in reopened }) { _ in .unmarked })
         #expect(redo.grades[file]?.unresolvedCreativeStyle == nil)
         #expect(redo.grades[file]?.unresolvedTechnicalStyle == nil)
     }
@@ -58,11 +58,12 @@ struct LibraryReferenceTests {
         updated.picture.exposure = 0.75
         var history = EditHistory()
         history.record([.init(media: old, before: original, after: updated)], label: "Exposure", scope: .styles)
-        let undo = try #require(history.perform(.undo) { _ in updated })
+        let undo = try #require(history.perform(.undo, current: { _ in updated }) { _ in .unmarked })
         history.relink(from: old, to: replacement)
-        let redo = try #require(history.perform(.redo) { file in
+        let redoResult = history.perform(.redo, current: { file in
             file == replacement ? undo.grades[old] : nil
-        })
+        }, currentMark: { _ in .unmarked })
+        let redo = try #require(redoResult)
         #expect(redo.entries.first?.media == [replacement])
         #expect(redo.grades[replacement]?.picture.exposure == 0.75)
         #expect(redo.grades[old] == nil)

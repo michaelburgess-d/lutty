@@ -1045,6 +1045,7 @@ final class Workspace: ObservableObject {
     @Published var recentFolders: [URL] = []
     @Published var missingFiles: [URL] = []
     var snapshot = LibrarySnapshot()
+    var libraryMarksLoaded = false
     var pendingLegacyMarksMigrationCleanup = false
     var writeLibraryTask: Task<Void, Never>?
     var flushingLibrary = false

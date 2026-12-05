@@ -16,8 +16,8 @@ import Testing
     var history = EditHistory()
     let recorded = history.record([change], label: change.inferredLabel, scope: .audio)
     #expect(recorded)
-    #expect(history.perform(.undo, scope: .audio) { _ in edited }?.grades[source]?.audio.isNeutral == true)
-    #expect(history.perform(.redo, scope: .audio) { _ in original }?.grades[source]?.audio == edited.audio)
+    #expect(history.perform(.undo, scope: .audio, current: { _ in edited }, currentMark: { _ in .unmarked })?.grades[source]?.audio.isNeutral == true)
+    #expect(history.perform(.redo, scope: .audio, current: { _ in original }, currentMark: { _ in .unmarked })?.grades[source]?.audio == edited.audio)
 
     let recipe = try PortableEditRecipe(name: "Clarity", grade: edited, groups: [.audio])
     let data = try JSONEncoder().encode(recipe)

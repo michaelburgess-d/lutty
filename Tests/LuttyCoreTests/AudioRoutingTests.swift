@@ -297,10 +297,10 @@ private func describedLayout(_ labels: [AudioChannelLabel]) throws -> AVAudioCha
     var history = EditHistory()
     let recorded = history.record([change], label: change.inferredLabel, scope: .audio)
     #expect(recorded)
-    let undone = try #require(history.perform(.undo, scope: .audio) { _ in edited }?.grades[source]?.audio)
+    let undone = try #require(history.perform(.undo, scope: .audio, current: { _ in edited }, currentMark: { _ in .unmarked })?.grades[source]?.audio)
     let undoneGain = try gainDB(undone)
     #expect(abs(undoneGain) < 0.01)
-    let redone = try #require(history.perform(.redo, scope: .audio) { _ in original }?.grades[source]?.audio)
+    let redone = try #require(history.perform(.redo, scope: .audio, current: { _ in original }, currentMark: { _ in .unmarked })?.grades[source]?.audio)
     let redoneGain = try gainDB(redone)
     #expect(abs(redoneGain - 6) < 0.2)
 

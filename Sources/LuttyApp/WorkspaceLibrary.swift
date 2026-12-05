@@ -15,6 +15,7 @@ extension Workspace {
         do {
             loaded = try await LibraryStore.shared.load()
         } catch {
+            libraryMarksLoaded = true
             libraryRecoveryMessage = "Could not read the Lutty library. Library changes last only for this session. "
                 + error.localizedDescription
             return false

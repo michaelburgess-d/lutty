@@ -134,9 +134,9 @@ private let stillPixels: [SIMD3<Float>] = [SIMD3(0.2, 0.3, 0.4), SIMD3(0.5, 0.5,
         cached.look = again
         #expect(largestDifference(readStill(engine.render(source, with: cached), engine: engine), expected) < 1e-5)
 
-        let undo = try #require(history.perform(.undo) { _ in refreshed })
+        let undo = try #require(history.perform(.undo, current: { _ in refreshed }) { _ in .unmarked })
         #expect(undo.grades[asset]?.look == nil)
-        let redo = try #require(history.perform(.redo) { _ in undo.grades[asset] })
+        let redo = try #require(history.perform(.redo, current: { _ in undo.grades[asset] }) { _ in .unmarked })
         let redone = try #require(redo.grades[asset]).refreshingStyles([look.id: reloaded, layer.id: layer])
         #expect(largestDifference(readStill(engine.render(source, with: redone), engine: engine), expected) < 1e-5)
 

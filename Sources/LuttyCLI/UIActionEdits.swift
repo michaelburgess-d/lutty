@@ -13,6 +13,7 @@ struct UIActionEdits {
     private(set) var history = EditHistory()
     private var grades: [URL: Grade] = [:]
     private var momentsByFile: [URL: ClipMoments] = [:]
+    private var marksByFile: [URL: MediaMark] = [:]
     private var lengths: [URL: Double] = [:]
     private var shotDetection: (file: URL, fingerprint: SourceFingerprint, duration: CMTime, times: [CMTime])?
 
@@ -235,15 +236,45 @@ struct UIActionEdits {
         if history.record([change], label: label, scope: .timeline) { momentsByFile[file] = after }
     }
 
-    mutating func apply(_ direction: EditDirection, scope: EditScope?, through selection: UInt64?) throws {
+    func mark(for file: URL, in state: WorkspaceState) -> MediaMark {
+        let key = file.standardizedFileURL
+        return marksByFile[key] ?? state.mark(for: key.path)
+    }
+
+    @discardableResult
+    mutating func setMark(_ mark: MediaMark, files: [URL], in state: WorkspaceState) -> Bool {
+        let targets = Array(Set(files.map(\.standardizedFileURL))).sorted { $0.path < $1.path }
+        guard !targets.isEmpty else { return false }
+        let changes = targets.compactMap { url -> EditHistoryMarkChange? in
+            let before = self.mark(for: url, in: state)
+            guard before != mark else { return nil }
+            return EditHistoryMarkChange(media: url, before: before, after: mark)
+        }
+        guard !changes.isEmpty else { return false }
+        guard history.record(changes, label: MediaMarkTable.historyLabel(for: mark), scope: .media) else {
+            return false
+        }
+        for change in changes {
+            marksByFile[change.media] = change.after
+        }
+        return true
+    }
+
+    mutating func apply(_ direction: EditDirection, scope: EditScope?, through selection: UInt64?, in state: WorkspaceState) throws {
         let target = selection.flatMap { number in history.entries.first(where: { $0.sequence == number })?.id }
         guard selection == nil || target != nil else { throw CLIError.usage("Choose an existing edit history sequence.") }
         let current = grades
         let currentMoments = momentsByFile
-        if let result = history.perform(direction, scope: scope, through: target, current: { current[$0] },
-                                        currentMoments: { currentMoments[$0] }) {
+        let currentMarks = marksByFile
+        if let result = history.perform(
+            direction, scope: scope, through: target,
+            current: { current[$0] },
+            currentMoments: { currentMoments[$0] },
+            currentMark: { currentMarks[$0.standardizedFileURL] ?? state.mark(for: $0.standardizedFileURL.path) }
+        ) {
             grades.merge(result.grades) { _, new in new }
             momentsByFile.merge(result.moments) { _, new in new }
+            marksByFile.merge(result.marks) { _, new in new }
         }
     }
 

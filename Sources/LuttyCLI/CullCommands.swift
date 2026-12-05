@@ -2,6 +2,18 @@ import Foundation
 import LuttyCore
 
 enum CullCommands {
+    /// Warms `AnalysisCache` on an unlocked workspace snapshot before taking `WorkspaceLock`
+    /// for mutating cull commands (`auto-pick` and `reject-flagged`).
+    static func warmCache(_ command: Invocation, state: WorkspaceState) async throws {
+        if command.command.id == "media cull auto-pick" {
+            _ = try parseSensitivity(command["sensitivity"])
+        }
+        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        guard !urls.isEmpty else { return }
+        let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        _ = try await analyzer.analyzeBatch(urls, force: false)
+    }
+
     static func run(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
         switch command.command.id {
         case "media cull analyze":
@@ -196,6 +208,7 @@ enum CullCommands {
 
         let urls = state.files.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        // Reads from AnalysisCache warmed before locking; only analyzes items that became uncached or changed.
         let analyses = try await analyzer.analyzeBatch(urls, force: false)
         let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
 
@@ -255,6 +268,7 @@ enum CullCommands {
 
         let urls = state.files.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        // Reads from AnalysisCache warmed before locking; only analyzes items that became uncached or changed.
         let analyses = try await analyzer.analyzeBatch(urls, force: false)
 
         let changes = CullActions.rejectFlaggedChanges(

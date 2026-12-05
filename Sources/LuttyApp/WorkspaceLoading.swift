@@ -40,6 +40,8 @@ extension Workspace {
         if captureReceipt == nil {
             saveEnabled = await loadLibrary()
             if hasDirtyLibrary { scheduleLibraryWrite() }
+        } else {
+            libraryMarksLoaded = true
         }
         if let pageName = value("--capture-page"),
            let requestedPage = Page.allCases.first(where: { $0.automationName == pageName || $0.rawValue.lowercased() == pageName }) {

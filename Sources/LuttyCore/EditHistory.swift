@@ -148,12 +148,14 @@ public struct EditHistoryApplication: Sendable {
 /// One in-memory journal for global and selective undo. Patches contain only committed edit values.
 public struct EditHistory: Sendable {
     private let limit: Int
+    private let markLimit: Int
     private var transactions: [Transaction] = []
     private var nextSequence: UInt64 = 0
     private var latestUndo: UInt64 = 0
 
-    public init(limit: Int = 100) {
+    public init(limit: Int = 100, markLimit: Int = 500) {
         self.limit = max(1, limit)
+        self.markLimit = max(1, markLimit)
     }
 
     public var entries: [EditHistoryEntry] { transactions.map(\.entry) }
@@ -207,8 +209,27 @@ public struct EditHistory: Sendable {
         let entry = EditHistoryEntry(id: UUID(), sequence: nextSequence, scope: scope, label: label,
                                      media: patches.map(\.media), isApplied: true)
         transactions.append(Transaction(entry: entry, patches: patches, key: coalescingKey, gesture: gesture, time: time))
-        if transactions.count > limit { transactions.removeFirst(transactions.count - limit) }
+        evictOverflow()
         return true
+    }
+
+    private mutating func evictOverflow() {
+        var markExcess = transactions.count(where: \.isMarkOnly) - markLimit
+        if markExcess > 0 {
+            transactions.removeAll { transaction in
+                guard markExcess > 0, transaction.isMarkOnly else { return false }
+                markExcess -= 1
+                return true
+            }
+        }
+        var editExcess = transactions.count(where: { !$0.isMarkOnly }) - limit
+        if editExcess > 0 {
+            transactions.removeAll { transaction in
+                guard editExcess > 0, !transaction.isMarkOnly else { return false }
+                editExcess -= 1
+                return true
+            }
+        }
     }
 
     public func availability(_ direction: EditDirection, scope: EditScope? = nil,
@@ -227,28 +248,14 @@ public struct EditHistory: Sendable {
         indices(for: direction, scope: scope).map { transactions[$0].entry }
     }
 
-    /// Apply an operation using grade access only.
-    public mutating func perform(
-        _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil, current: (URL) -> Grade?
-    ) -> EditHistoryApplication? {
-        perform(direction, scope: scope, through: through, current: current, currentMoments: { _ in nil })
-    }
-
-    /// Apply an operation using grade and moment access.
-    public mutating func perform(
-        _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil,
-        current: (URL) -> Grade?, currentMoments: (URL) -> ClipMoments?
-    ) -> EditHistoryApplication? {
-        perform(direction, scope: scope, through: through, current: current,
-                currentMoments: currentMoments, currentMark: { _ in nil })
-    }
-
     /// Validate the whole operation before advancing the journal.
     /// Return an empty `ClipMoments` for a clip with no committed moments, `.unmarked` for an unmarked item,
-    /// or `nil` when the state is unavailable.
+    /// or `nil` when the state is unavailable. `currentMark` is required so callers cannot silently fail
+    /// validation on a mark entry.
     public mutating func perform(
         _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil,
-        current: (URL) -> Grade?, currentMoments: (URL) -> ClipMoments?,
+        current: (URL) -> Grade?,
+        currentMoments: (URL) -> ClipMoments? = { _ in nil },
         currentMark: (URL) -> MediaMark?
     ) -> EditHistoryApplication? {
         let candidates = indices(for: direction, scope: scope)
@@ -403,6 +410,10 @@ private struct Transaction: Sendable {
         self.time = time
     }
 
+    var isMarkOnly: Bool {
+        !patches.isEmpty && patches.allSatisfy(\.isMarkOnly)
+    }
+
     func conflicts(with other: Self) -> Bool {
         if patches.count > other.patches.count { return other.conflicts(with: self) }
         return patches.contains { patch in other.byMedia[patch.media].map(patch.conflicts(with:)) == true }
@@ -414,6 +425,10 @@ private struct MediaPatch: Sendable {
     let deltas: [FieldDelta]
     let moments: MomentsDelta?
     let mark: MarkDelta?
+
+    var isMarkOnly: Bool {
+        mark != nil && deltas.isEmpty && moments == nil
+    }
 
     init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?, mark: MarkDelta? = nil) {
         self.media = media

@@ -18,6 +18,7 @@ extension Workspace {
             pendingRelinks: pending
         )
         workflow.replaceMarks(result.table.persistedMarks)
+        libraryMarksLoaded = true
         if result.libraryChanged {
             snapshot.marks = result.table.persistedMarks
             snapshot.pendingMarkRelinks = nil
@@ -67,7 +68,7 @@ extension Workspace {
     /// and persists to `LibraryStore`. Marks are triage state and are never recorded in Automation.
     @discardableResult
     func applyMarkChanges(_ changes: [URL: MediaMark], label: String, coalescingKey: String? = nil) -> Bool {
-        guard !changes.isEmpty else { return false }
+        guard libraryMarksLoaded, !changes.isEmpty else { return false }
         var normalized: [URL: MediaMark] = [:]
         for url in changes.keys.sorted(by: { $0.path < $1.path }) {
             if let value = changes[url] {

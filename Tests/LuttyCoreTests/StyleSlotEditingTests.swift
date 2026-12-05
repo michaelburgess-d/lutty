@@ -100,11 +100,11 @@ struct StyleSlotEditingTests {
         #expect(largestDifference(kept, slotRender(engine.render(ramp, with: promoted), engine: engine)) > 0.002)
 
         // Undo restores the look at full strength in one step; Redo brings the drag back.
-        let undo = try #require(history.perform(.undo) { _ in grade })
+        let undo = try #require(history.perform(.undo, current: { _ in grade }) { _ in .unmarked })
         let restored = try #require(undo.grades[asset])
         #expect(restored.look?.id == style.id && restored.strength == 1 && restored.styleLayers == original.styleLayers)
-        #expect(history.perform(.undo) { _ in restored } == nil)
-        let redo = try #require(history.perform(.redo) { _ in restored })
+        #expect(history.perform(.undo, current: { _ in restored }, currentMark: { _ in .unmarked }) == nil)
+        let redo = try #require(history.perform(.redo, current: { _ in restored }) { _ in .unmarked })
         let redone = try #require(redo.grades[asset])
         #expect(redone.look?.id == style.id && redone.strength == 0.5)
     }

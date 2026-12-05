@@ -132,6 +132,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let page: String
     let mediaCount: Int
     let current: String?
+    let mark: MediaMark?
     let selected: [String]
     let previewLook: String?
     let committedLook: String?
@@ -216,7 +217,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let multi = multiPreview
         return WorkspaceInteractionSnapshot(
             folder: state.folder, page: state.view.page, mediaCount: state.files.count,
-            current: state.current, selected: state.selected,
+            current: state.current, mark: source.map { edits.mark(for: $0, in: state) }, selected: state.selected,
             previewLook: previewLook, committedLook: committedLook,
             lookCommitted: committedStyle, compare: compare,
             crop: cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: cropDraft != nil,
@@ -340,7 +341,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             state.transport.playing = false
         case .history(let request):
             let scope = request.scope.flatMap(EditScope.init(rawValue:))
-            try edits.apply(request.direction == "undo" ? .undo : .redo, scope: scope, through: request.through)
+            try edits.apply(request.direction == "undo" ? .undo : .redo, scope: scope, through: request.through, in: state)
             if let path = state.current, let duration = edits.duration(for: URL(fileURLWithPath: path), in: state) {
                 state.transport.time = min(state.transport.time, duration)
             }
@@ -377,6 +378,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             shortcuts.matching(chord, in: scopes) { action in
                 if action == .enhance, enhanceUnavailableReason != nil { return false }
                 if action == .detectShots, shotDetectionUnavailableReason != nil { return false }
+                if [.markPick, .markReject, .clearMark].contains(action), markUnavailableReason != nil { return false }
                 return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
             }
         }.first
@@ -452,10 +454,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             compareKey = event?.chords.last?.key
             comparePhysicalCode = event?.physicalCode
         case .markPick, .markReject, .clearMark:
-            if let current = state.current {
-                let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
-                state.setMark(mark, files: [current])
-            }
+            guard markUnavailableReason == nil else { return }
+            let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
+            let targets = markTargets.map { URL(fileURLWithPath: $0) }
+            edits.setMark(mark, files: targets, in: state)
         case .enhance:
             if state.current != nil {
                 try await edits.enhance(in: state, keepingCropDraft: draftFile == state.current)
@@ -503,9 +505,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
         // On Unify, as in the app, Undo and Redo apply to the reel; grades are undone on their own tabs.
         case .undo:
-            if state.view.page == "unify" { reel.undo() } else { try edits.apply(.undo, scope: nil, through: nil) }
+            if state.view.page == "unify" { reel.undo() } else { try edits.apply(.undo, scope: nil, through: nil, in: state) }
         case .redo:
-            if state.view.page == "unify" { reel.redo() } else { try edits.apply(.redo, scope: nil, through: nil) }
+            if state.view.page == "unify" { reel.redo() } else { try edits.apply(.redo, scope: nil, through: nil, in: state) }
         case .resetEdits:
             if state.current != nil { try edits.reset(in: state) }
         // The selector's size is a layout preference, as `set-selector` and the app's View menu set it.
@@ -573,6 +575,21 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         return nil
     }
 
+    private var markTargets: [String] {
+        if state.view.page == "batch" { return state.selected }
+        let current = state.current.map { URL(fileURLWithPath: $0) }
+        let selected = Set(state.selected.map { URL(fileURLWithPath: $0) })
+        return LibrarySelection.targets(current: current, selection: selected).map(\.path).sorted()
+    }
+
+    private var markUnavailableReason: String? {
+        guard state.view.page == "media" || state.view.page == "batch" else {
+            return "Only on the Media or Batch tab"
+        }
+        guard !markTargets.isEmpty else { return "Select media first" }
+        return nil
+    }
+
     private var enhanceUnavailableReason: String? {
         guard state.current != nil else { return "Select media first" }
         guard WorkspaceSurface.stagePages.contains(state.view.page) else {
@@ -594,8 +611,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             guard let file = try? state.video(), !MediaFormats.isMatroska(file) else { return "Needs a native video clip" }
             return nil
         case .detectShots: return shotDetectionUnavailableReason
+        case .markPick, .markReject, .clearMark:
+            return markUnavailableReason
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
-             .markPick, .markReject, .clearMark, .autoFrame, .resetEdits,
+             .autoFrame, .resetEdits,
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
             return state.current == nil ? "Select media first" : nil
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop, .undo, .redo, .addMoment, .dismissMoment,

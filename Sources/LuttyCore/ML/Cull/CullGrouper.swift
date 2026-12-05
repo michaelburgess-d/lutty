@@ -24,6 +24,7 @@ public enum CullGrouper {
     public typealias FeatureDistance = @Sendable (Data, Data) -> Float?
 
     public static let defaultTimeWindowSeconds: TimeInterval = 60.0
+    private static let maxDatedNeighborsPerSide = 32
     private static let exactPairwiseLimit = 1_500
 
     /// Computes Vision feature-print distance between two archived `VNFeaturePrintObservation` payloads.
@@ -79,47 +80,6 @@ public enum CullGrouper {
         let threshold = sensitivity.distanceThreshold
         let maxDiameter = sensitivity.maxClusterDiameter
 
-        // Pre-decode Vision observations once when using production Vision distance.
-        let decodedObservations: [URL: VNFeaturePrintObservation]
-        if distance == nil {
-            var map: [URL: VNFeaturePrintObservation] = [:]
-            map.reserveCapacity(uniqueURLs.count)
-            for url in uniqueURLs {
-                if let analysis = analyses[url], !analysis.analysisFailed,
-                   let data = analysis.featurePrintData,
-                   let obs = decodeFeaturePrint(data) {
-                    map[url] = obs
-                }
-            }
-            decodedObservations = map
-        } else {
-            decodedObservations = [:]
-        }
-
-        // Memoized pairwise distance closure over item URLs.
-        var distanceCache: [PairKey: Float?] = [:]
-        func pairDistance(_ a: URL, _ b: URL) -> Float? {
-            if a == b { return 0 }
-            let key = PairKey(a, b)
-            if let cached = distanceCache[key] { return cached }
-            let computed: Float?
-            if let custom = distance {
-                if let analysisA = analyses[a], !analysisA.analysisFailed, let dataA = analysisA.featurePrintData,
-                   let analysisB = analyses[b], !analysisB.analysisFailed, let dataB = analysisB.featurePrintData {
-                    let value = custom(dataA, dataB)
-                    computed = value.flatMap { $0.isFinite ? $0 : nil }
-                } else {
-                    computed = nil
-                }
-            } else if let obsA = decodedObservations[a], let obsB = decodedObservations[b] {
-                computed = visionDistance(obsA, obsB)
-            } else {
-                computed = nil
-            }
-            distanceCache[key] = computed
-            return computed
-        }
-
         // Partition into dated and undated items.
         var dated: [(url: URL, date: Date)] = []
         var undated: [URL] = []
@@ -141,32 +101,34 @@ public enum CullGrouper {
 
         if !dated.isEmpty {
             let datedURLs = dated.map(\.url)
+            var evaluator = IndexedDistanceEvaluator(urls: datedURLs, analyses: analyses, customDistance: distance)
             let datedEdges = candidateDatedEdges(
                 dated: dated,
                 timeWindow: timeWindowSeconds,
                 threshold: threshold,
-                pairDistance: pairDistance
+                evaluator: &evaluator
             )
             rawClusters.append(contentsOf: mergeClusters(
                 items: datedURLs,
                 edges: datedEdges,
                 maxDiameter: maxDiameter,
-                pairDistance: pairDistance
+                evaluator: &evaluator
             ))
         }
 
         if !undated.isEmpty {
+            var evaluator = IndexedDistanceEvaluator(urls: undated, analyses: analyses, customDistance: distance)
             let undatedEdges = candidateUndatedEdges(
                 undated: undated,
                 analyses: analyses,
                 threshold: threshold,
-                pairDistance: pairDistance
+                evaluator: &evaluator
             )
             rawClusters.append(contentsOf: mergeClusters(
                 items: undated,
                 edges: undatedEdges,
                 maxDiameter: maxDiameter,
-                pairDistance: pairDistance
+                evaluator: &evaluator
             ))
         }
 
@@ -222,20 +184,60 @@ public enum CullGrouper {
 
     // MARK: - Internal Clustering Helpers
 
-    private struct PairKey: Hashable {
-        let a: String
-        let b: String
+    /// Integer-indexed distance evaluator with a packed `(lo, hi)` `UInt64` memoization cache.
+    private struct IndexedDistanceEvaluator {
+        private let observations: [VNFeaturePrintObservation?]
+        private let payloads: [Data?]
+        private let customDistance: FeatureDistance?
+        private var cache: [UInt64: Float] = [:]
 
-        init(_ first: URL, _ second: URL) {
-            let p1 = first.path
-            let p2 = second.path
-            if p1 <= p2 {
-                self.a = p1
-                self.b = p2
+        init(urls: [URL], analyses: [URL: CullAnalysis], customDistance: FeatureDistance?) {
+            self.customDistance = customDistance
+            if customDistance == nil {
+                observations = urls.map { url in
+                    guard let analysis = analyses[url], !analysis.analysisFailed,
+                          let data = analysis.featurePrintData else { return nil }
+                    return CullGrouper.decodeFeaturePrint(data)
+                }
+                payloads = []
             } else {
-                self.a = p2
-                self.b = p1
+                observations = []
+                payloads = urls.map { url in
+                    guard let analysis = analyses[url], !analysis.analysisFailed else { return nil }
+                    return analysis.featurePrintData
+                }
             }
+        }
+
+        static func pairKey(_ a: Int, _ b: Int) -> UInt64 {
+            let lo = UInt64(UInt32(truncatingIfNeeded: min(a, b)))
+            let hi = UInt64(UInt32(truncatingIfNeeded: max(a, b)))
+            return (lo << 32) | hi
+        }
+
+        mutating func distance(_ a: Int, _ b: Int, storeInCache: Bool = true) -> Float? {
+            if a == b { return 0 }
+            let key = Self.pairKey(a, b)
+            if let cached = cache[key] {
+                return cached.isNaN ? nil : cached
+            }
+            let computed: Float?
+            if let customDistance {
+                if let dataA = payloads[a], let dataB = payloads[b],
+                   let value = customDistance(dataA, dataB), value.isFinite {
+                    computed = value
+                } else {
+                    computed = nil
+                }
+            } else if let obsA = observations[a], let obsB = observations[b] {
+                computed = CullGrouper.visionDistance(obsA, obsB)
+            } else {
+                computed = nil
+            }
+            if storeInCache {
+                cache[key] = computed ?? .nan
+            }
+            return computed
         }
     }
 
@@ -249,17 +251,20 @@ public enum CullGrouper {
         dated: [(url: URL, date: Date)],
         timeWindow: TimeInterval,
         threshold: Float,
-        pairDistance: (URL, URL) -> Float?
+        evaluator: inout IndexedDistanceEvaluator
     ) -> [Edge] {
         var edges: [Edge] = []
         let count = dated.count
         for i in 0..<count {
             let startDate = dated[i].date
-            for j in (i + 1)..<count {
+            // Bound comparisons to at most `maxDatedNeighborsPerSide` nearest neighbours forward in sorted
+            // `(date, path)` order; by symmetry each item is compared with at most that many on each side.
+            let upper = min(count, i + 1 + maxDatedNeighborsPerSide)
+            for j in (i + 1)..<upper {
                 if dated[j].date.timeIntervalSince(startDate) > timeWindow {
                     break
                 }
-                if let dist = pairDistance(dated[i].url, dated[j].url), dist <= threshold {
+                if let dist = evaluator.distance(i, j), dist <= threshold {
                     edges.append(Edge(i: i, j: j, distance: dist))
                 }
             }
@@ -271,7 +276,7 @@ public enum CullGrouper {
         undated: [URL],
         analyses: [URL: CullAnalysis],
         threshold: Float,
-        pairDistance: (URL, URL) -> Float?
+        evaluator: inout IndexedDistanceEvaluator
     ) -> [Edge] {
         let count = undated.count
         guard count >= 2 else { return [] }
@@ -280,7 +285,7 @@ public enum CullGrouper {
         if count <= exactPairwiseLimit {
             for i in 0..<count {
                 for j in (i + 1)..<count {
-                    if let dist = pairDistance(undated[i], undated[j]), dist <= threshold {
+                    if let dist = evaluator.distance(i, j), dist <= threshold {
                         edges.append(Edge(i: i, j: j, distance: dist))
                     }
                 }
@@ -303,7 +308,7 @@ public enum CullGrouper {
                 let j = sortedIndices[nextPos]
                 let lo = min(i, j)
                 let hi = max(i, j)
-                if let dist = pairDistance(undated[lo], undated[hi]), dist <= threshold {
+                if let dist = evaluator.distance(lo, hi), dist <= threshold {
                     edges.append(Edge(i: lo, j: hi, distance: dist))
                 }
             }
@@ -315,7 +320,7 @@ public enum CullGrouper {
         items: [URL],
         edges: [Edge],
         maxDiameter: Float,
-        pairDistance: (URL, URL) -> Float?
+        evaluator: inout IndexedDistanceEvaluator
     ) -> [[URL]] {
         let sortedEdges = edges.sorted { lhs, rhs in
             if lhs.distance != rhs.distance { return lhs.distance < rhs.distance }
@@ -326,11 +331,14 @@ public enum CullGrouper {
         // Each item starts in its own cluster.
         var clusterOf = Array(0..<items.count)
         var membersByCluster: [[Int]] = (0..<items.count).map { [$0] }
+        var failedMerges: Set<UInt64> = []
 
         for edge in sortedEdges {
             let cA = clusterOf[edge.i]
             let cB = clusterOf[edge.j]
             if cA == cB { continue }
+            let mergeKey = IndexedDistanceEvaluator.pairKey(cA, cB)
+            if failedMerges.contains(mergeKey) { continue }
 
             let membersA = membersByCluster[cA]
             let membersB = membersByCluster[cB]
@@ -339,13 +347,16 @@ public enum CullGrouper {
             var withinDiameter = true
             outer: for u in membersA {
                 for v in membersB {
-                    guard let d = pairDistance(items[u], items[v]), d <= maxDiameter else {
+                    guard let d = evaluator.distance(u, v, storeInCache: false), d <= maxDiameter else {
                         withinDiameter = false
                         break outer
                     }
                 }
             }
-            guard withinDiameter else { continue }
+            guard withinDiameter else {
+                failedMerges.insert(mergeKey)
+                continue
+            }
 
             let target = min(cA, cB)
             let merged = max(cA, cB)

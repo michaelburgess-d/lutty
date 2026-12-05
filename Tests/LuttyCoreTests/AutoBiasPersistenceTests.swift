@@ -31,12 +31,12 @@ struct AutoBiasPersistenceTests {
         let setID = try #require(history.entries.first?.id)
         #expect(history.availability(.undo, scope: .styles, target: setID).canApply)
 
-        let undoSet = try #require(history.perform(.undo, scope: .styles, through: setID) { _ in modeChanged })
+        let undoSet = try #require(history.perform(.undo, scope: .styles, through: setID, current: { _ in modeChanged }) { _ in .unmarked })
         let unbiased = try #require(undoSet.grades[asset])
         #expect(unbiased.autoBias == nil && unbiased.autoMode == modeChanged.autoMode)
         #expect(unbiased.autoAdjustment == modeChanged.autoAdjustment)
 
-        let redoSet = try #require(history.perform(.redo, scope: .styles, through: setID) { _ in unbiased })
+        let redoSet = try #require(history.perform(.redo, scope: .styles, through: setID, current: { _ in unbiased }) { _ in .unmarked })
         #expect(redoSet.grades[asset]?.autoBias == biased.autoBias)
         #expect(redoSet.grades[asset]?.autoAdjustment == modeChanged.autoAdjustment)
 
@@ -44,10 +44,10 @@ struct AutoBiasPersistenceTests {
         #expect(clear.inferredScope == .styles && clear.inferredLabel == set.inferredLabel)
         history.record([clear], label: clear.inferredLabel, scope: .styles)
         #expect(history.availability(.undo, scope: .styles, target: setID).reason != nil)
-        #expect(history.perform(.undo, scope: .styles, through: setID) { _ in unbiased } == nil)
-        let undoClear = try #require(history.perform(.undo) { _ in unbiased })
+        #expect(history.perform(.undo, scope: .styles, through: setID, current: { _ in unbiased }, currentMark: { _ in .unmarked }) == nil)
+        let undoClear = try #require(history.perform(.undo, current: { _ in unbiased }) { _ in .unmarked })
         #expect(undoClear.grades[asset]?.autoBias == biased.autoBias)
-        let redoClear = try #require(history.perform(.redo) { undoClear.grades[$0] })
+        let redoClear = try #require(history.perform(.redo, current: { undoClear.grades[$0] }) { _ in .unmarked })
         let cleared = try #require(redoClear.grades[asset])
         #expect(cleared.autoBias == nil && cleared.autoAdjustment == modeChanged.autoAdjustment)
     }
@@ -63,7 +63,7 @@ struct AutoBiasPersistenceTests {
         history.record([.init(media: asset, before: original, after: off)], label: "Change Auto", scope: .styles)
         history.record([.init(media: asset, before: off, after: biased)], label: "Change Personal Auto", scope: .styles)
         let modeID = try #require(history.entries.first?.id)
-        let operation = try #require(history.perform(.undo, scope: .styles, through: modeID) { _ in biased })
+        let operation = try #require(history.perform(.undo, scope: .styles, through: modeID, current: { _ in biased }) { _ in .unmarked })
         #expect(operation.grades[asset]?.autoMode == original.autoMode)
         #expect(operation.grades[asset]?.autoBias == biased.autoBias)
     }

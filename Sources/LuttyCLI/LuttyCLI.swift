@@ -260,6 +260,10 @@ struct LuttyCLI {
             let snapshot = try WorkspaceLock(path).load()
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
         }
+        if id == "media cull auto-pick" || id == "media cull reject-flagged" {
+            let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
+            try await CullCommands.warmCache(command, state: snapshot)
+        }
         let result: Any
         do {
             let lock = try WorkspaceLock(path)

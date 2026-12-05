@@ -158,6 +158,23 @@ A dry run resolves jobs and estimates without creating files. Omit `--enqueue` t
 "$cli" --workspace "$session" export frame "$scratch/frame.png" --time 2.5
 ```
 
+### Cull a shoot
+
+```sh
+"$cli" --workspace "$session" media cull analyze --scope all
+"$cli" --workspace "$session" media cull groups --sensitivity normal
+"$cli" --workspace "$session" media cull list --filter issues --sort quality
+"$cli" --workspace "$session" media cull auto-pick --dry-run
+"$cli" --workspace "$session" media cull reject-flagged --blurry --utility
+"$cli" --workspace "$session" export batch --scope picked --recipe-file editorial.json
+```
+
+`media cull analyze [--scope all|filtered|selection] [--force]` scores stills and videos on the device with Apple Vision and Accelerate: sharpness, exposure, face capture quality, closed eyes and, on macOS 15 or later, aesthetics and utility (screenshots, receipts, documents). Videos are scored from five frames between 10% and 90% of their length, rendered from log where the clip is log. Results go to the analysis cache under `media.cull` (see `analysis status|clear`) and leave the workspace untouched. `aestheticsAvailable` is `false` on macOS 14, where the score uses sharpness, faces and exposure only.
+
+`media cull list [--filter all|unreviewed|picks|rejects|best|issues] [--sort quality|group|name]` and `media cull groups [--sensitivity tight|normal|loose]` report scores, issues (`blurry`, `eyesClosed`, `overexposed`, `underexposed`, `utility`) and near-duplicate burst groups with each group's best item. Both analyse uncached items first. Groups join items taken within 60 seconds of each other that look alike.
+
+`media cull auto-pick [--sensitivity …] [--overwrite] [--dry-run]` marks each group's best item `pick` and the rest `reject`. `media cull reject-flagged [--blurry] [--utility] [--eyes-closed] [--exposure] [--overwrite] [--dry-run]` marks flagged items `reject`; with no issue flags it uses `--blurry --utility`, and closed eyes count only with `--eyes-closed`. Without `--overwrite`, items that already have a mark keep it. Each command records one `media` history entry; `history undo --scope media` reverses it. `--dry-run` lists the changes and writes nothing.
+
 The app’s Edit Recipes menu reads and writes the same versioned file. Portable recipes can include `styles`, `picture`, `crop`, `auto`, `audio` and `text` groups. When importing a recipe that references an external style, first import the LUT or style file. Recipes identify imported styles by a content fingerprint so renaming the style file keeps it usable. A recipe with a creative look in its own slot or a preset with an external LUT uses version 2. The recipe records the content fingerprint of each referenced preset LUT, and replay requires the same contents. Recipes with Text and Watermarks or the copy-specific crop and Auto behavior use version 3. A recipe with a stored Personal Auto offset in its Auto group uses version 4. Recipes without these versioned fields use version 1. Use `--groups` to apply selected edit groups. A crop recipe with no stored variants preserves the target’s per-aspect crops. The `picked` scope selects marked media in the current workspace.
 
 `edit copy-from PATH` copies saved edits from one item in the workspace to the current item. Use `--scope selection`, `filtered`, `picked` or `all` for multiple targets. A plain copy applies Styles, Picture and Auto, with brush masks omitted and Auto measured per target. Use `--groups crop,audio,text` to choose other groups. Crop carries the aspect and refits on each target. Audio copies between video items. Each item reports `applied` and `skipped` groups. Use `--dry-run` to see the same list before saving changes.

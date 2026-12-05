@@ -96,8 +96,10 @@ public struct MediaMarkTable: Equatable, Sendable {
         return true
     }
 
-    /// Loads marks from `libraryMarks`, performing a one-time migration from `legacyMarks` when the
-    /// library snapshot has not yet stored marks (`libraryMarks == nil`) and migration has not run.
+    /// Loads marks from `libraryMarks`, performing a one-time migration from `legacyMarks` when migration has not
+    /// yet completed. If `libraryMarks` already exists (for example, because the legacy store was unreadable on
+    /// first launch and later became readable), any legacy entries for paths absent from the library are merged
+    /// before clearing the legacy store; library entries win on conflicting paths.
     /// Any legacy `pendingRelinks` left by a pre-migration relink are also resolved.
     public static func loadAndMigrate(
         libraryMarks: [String: MediaMark]?,
@@ -107,21 +109,30 @@ public struct MediaMarkTable: Equatable, Sendable {
     ) -> MigrationResult {
         let legacyHasEntries = !(legacyMarks?.isEmpty ?? true)
         var table: MediaMarkTable
-        let libraryChanged: Bool
+        var libraryChanged = !pendingRelinks.isEmpty
         let shouldClearLegacyStore: Bool
 
         if let libraryMarks {
             table = MediaMarkTable(libraryMarks)
-            libraryChanged = !pendingRelinks.isEmpty
-            shouldClearLegacyStore = !legacyAlreadyMigrated || legacyHasEntries
+            if !legacyAlreadyMigrated, let legacyMarks {
+                let legacyTable = MediaMarkTable(legacyMarks)
+                var mergedAny = false
+                for (key, mark) in legacyTable.storage where table.storage[key] == nil {
+                    table.storage[key] = mark
+                    mergedAny = true
+                }
+                if mergedAny { libraryChanged = true }
+                shouldClearLegacyStore = true
+            } else {
+                shouldClearLegacyStore = legacyHasEntries
+            }
         } else if legacyAlreadyMigrated {
             table = MediaMarkTable()
-            libraryChanged = !pendingRelinks.isEmpty
             shouldClearLegacyStore = legacyHasEntries
         } else {
             table = MediaMarkTable(legacyMarks)
             let migratedAny = !table.isEmpty
-            libraryChanged = migratedAny || !pendingRelinks.isEmpty
+            if migratedAny { libraryChanged = true }
             shouldClearLegacyStore = migratedAny || legacyHasEntries
         }
 

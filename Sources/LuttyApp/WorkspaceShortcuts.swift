@@ -104,6 +104,8 @@ extension Workspace {
         case .focusSearch: page == .media || page == .looks || showsTraySelector
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             page == .media && selection != nil
+        case .markPick, .markReject, .clearMark:
+            libraryMarksLoaded && (page == .media || page == .batch) && !markTargets.isEmpty
         case .deleteSection: canDeleteTimelineSegment
         case .freezeFrame: canInsertFreezeFrame
         case .detectShots: canDetectShots
@@ -310,6 +312,8 @@ extension Workspace {
         case .focusSearch: "Needs media in the library"
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
+        case .markPick, .markReject, .clearMark:
+            page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab"
         case .deleteSection: "Needs a section that can be deleted"
         case .freezeFrame: freezeUnavailableReason
         case .detectShots: shotDetectionUnavailableReason

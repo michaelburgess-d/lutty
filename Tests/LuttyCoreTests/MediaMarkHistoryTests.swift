@@ -71,16 +71,40 @@ struct MediaMarkHistoryTests {
         #expect(migrated.table.mark(for: URL(fileURLWithPath: "/shoot/renamed.ARW")) == .reject)
         #expect(migrated.table.mark(for: third) == .unmarked)
 
-        // Subsequent launch where library already holds marks: library is authoritative even if legacy wasn't cleared yet.
-        let libraryAuthoritative = MediaMarkTable.loadAndMigrate(
+        // Subsequent launch where library already holds marks and legacy was NOT yet migrated
+        // (e.g. legacy store was unreadable on first launch and became readable later):
+        // library wins on conflicts, while unmigrated legacy paths absent from the library are merged before clearing.
+        let mergedLater = MediaMarkTable.loadAndMigrate(
             libraryMarks: [first.path: .reject],
             legacyMarks: [first.path: .pick, third.path: .pick],
             legacyAlreadyMigrated: false
         )
-        #expect(!libraryAuthoritative.libraryChanged)
-        #expect(libraryAuthoritative.shouldClearLegacyStore)
-        #expect(libraryAuthoritative.table.mark(for: first) == .reject)
-        #expect(libraryAuthoritative.table.mark(for: third) == .unmarked)
+        #expect(mergedLater.libraryChanged)
+        #expect(mergedLater.shouldClearLegacyStore)
+        #expect(mergedLater.table.mark(for: first) == .reject)
+        #expect(mergedLater.table.mark(for: third) == .pick)
+
+        // When legacy store is unreadable (`legacyMarks == nil`) on a library that already has marks,
+        // do not clear legacy so a future readable launch can still merge unmigrated entries.
+        let unreadableLegacy = MediaMarkTable.loadAndMigrate(
+            libraryMarks: [first.path: .reject],
+            legacyMarks: nil,
+            legacyAlreadyMigrated: false
+        )
+        #expect(!unreadableLegacy.libraryChanged)
+        #expect(!unreadableLegacy.shouldClearLegacyStore)
+        #expect(unreadableLegacy.table.mark(for: first) == .reject)
+
+        // Once legacy migration has completed, stale leftover legacy entries are cleared without merging.
+        let alreadyMigrated = MediaMarkTable.loadAndMigrate(
+            libraryMarks: [first.path: .reject],
+            legacyMarks: [first.path: .pick, third.path: .pick],
+            legacyAlreadyMigrated: true
+        )
+        #expect(!alreadyMigrated.libraryChanged)
+        #expect(alreadyMigrated.shouldClearLegacyStore)
+        #expect(alreadyMigrated.table.mark(for: first) == .reject)
+        #expect(alreadyMigrated.table.mark(for: third) == .unmarked)
 
         // After migration completed and the user clears every mark, a restart with `libraryMarks == nil` stays empty.
         let clearedAfterMigration = MediaMarkTable.loadAndMigrate(
@@ -311,6 +335,89 @@ struct MediaMarkHistoryTests {
         let redoMark = try #require(redoMarkResult)
         #expect(redoMark.entries.first?.media == [third])
         #expect(redoMark.marks == [third: .pick])
+    }
+
+    @Test func markEntriesHaveSeparateCapAndDoNotEvictGradeHistory() throws {
+        var history = EditHistory()
+        let base = Grade()
+        var graded = base
+        graded.picture.exposure = 0.4
+        let recordedGrade = history.record([.init(media: first, before: base, after: graded)], label: "Exposure", scope: .styles)
+        #expect(recordedGrade)
+
+        // Record 150 distinct mark entries (above the 100-entry grade cap).
+        for index in 0..<150 {
+            let item = URL(fileURLWithPath: "/shoot/cull_\(index).jpg")
+            let recorded = history.record(
+                [.init(media: item, before: .unmarked, after: .pick)],
+                label: "Mark Pick",
+                scope: .media
+            )
+            #expect(recorded)
+        }
+
+        // The earlier grade edit must survive all 150 mark entries.
+        #expect(history.entries.count == 151)
+        #expect(history.entries.first?.label == "Exposure")
+        let gradeUndoResult = history.perform(
+            .undo,
+            scope: .styles,
+            current: { _ in graded },
+            currentMark: { _ in .unmarked }
+        )
+        let gradeUndo = try #require(gradeUndoResult)
+        #expect(gradeUndo.grades[first]?.picture == base.picture)
+
+        // Mark-only entries evict oldest mark-only entries once over their own cap, leaving non-mark entries intact.
+        var bounded = EditHistory(limit: 2, markLimit: 3)
+        var g1 = base
+        g1.picture.exposure = 0.1
+        var g2 = g1
+        g2.picture.exposure = 0.2
+        let recordedG1 = bounded.record([.init(media: first, before: base, after: g1)], label: "Grade 1", scope: .styles)
+        #expect(recordedG1)
+        for index in 0..<5 {
+            let item = URL(fileURLWithPath: "/shoot/m_\(index).jpg")
+            let recordedMark = bounded.record([.init(media: item, before: .unmarked, after: .reject)],
+                                              label: "Mark \(index)", scope: .media)
+            #expect(recordedMark)
+        }
+        let recordedG2 = bounded.record([.init(media: first, before: g1, after: g2)], label: "Grade 2", scope: .styles)
+        #expect(recordedG2)
+
+        #expect(bounded.entries.map(\.label) == ["Grade 1", "Mark 2", "Mark 3", "Mark 4", "Grade 2"])
+    }
+
+    @Test func performWithMarkEntryOnTopRequiresValidCurrentMarkAndUndoesCleanly() throws {
+        var history = EditHistory()
+        var currentMarks: [URL: MediaMark] = [first: .unmarked]
+
+        // Simulate P then X (two distinct mark transactions, as in headless UI action sequences).
+        let recordedPick = history.record([.init(media: first, before: .unmarked, after: .pick)],
+                                          label: "Mark Pick", scope: .media)
+        #expect(recordedPick)
+        currentMarks[first] = .pick
+        let recordedReject = history.record([.init(media: first, before: .pick, after: .reject)],
+                                            label: "Mark Reject", scope: .media)
+        #expect(recordedReject)
+        currentMarks[first] = .reject
+
+        // Nil or mismatched currentMark refuses validation without mutating the journal.
+        #expect(history.perform(.undo, current: { _ in nil }, currentMark: { _ in nil }) == nil)
+        #expect(history.perform(.undo, current: { _ in nil }, currentMark: { _ in .unmarked }) == nil)
+        #expect(history.choices(.undo).count == 2)
+
+        // Valid required currentMark undoes X back to Pick, then Pick back to Unmarked.
+        let undoRejectResult = history.perform(.undo, current: { _ in nil },
+                                               currentMark: { currentMarks[$0] ?? .unmarked })
+        let undoReject = try #require(undoRejectResult)
+        #expect(undoReject.marks == [first: .pick])
+        currentMarks[first] = undoReject.marks[first]
+
+        let undoPickResult = history.perform(.undo, current: { _ in nil },
+                                             currentMark: { currentMarks[$0] ?? .unmarked })
+        let undoPick = try #require(undoPickResult)
+        #expect(undoPick.marks == [first: .unmarked])
     }
 
     // MARK: - Default Mark Shortcuts & Profile Migration
