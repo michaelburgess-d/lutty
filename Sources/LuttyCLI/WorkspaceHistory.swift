@@ -5,13 +5,37 @@ import LuttyCore
 struct WorkspaceHistory: Codable {
     private static let limit = 100
 
+    struct CropState: Codable, Equatable {
+        let crop: String
+        let rectangle: [Double]?
+        let customCropRatio: Double?
+        let cropVariants: [String: [Double]]?
+        let geometry: PictureGeometry?
+
+        init(_ decision: Decision) {
+            crop = decision.crop
+            rectangle = decision.rectangle
+            customCropRatio = decision.customCropRatio
+            cropVariants = decision.cropVariants
+            geometry = decision.geometry
+        }
+
+        func apply(to decision: inout Decision) {
+            decision.crop = crop
+            decision.rectangle = rectangle
+            decision.customCropRatio = customCropRatio
+            decision.cropVariants = cropVariants
+            decision.geometry = geometry
+        }
+    }
+
     enum Field: String, Codable {
-        case picture, retouch, text, styles, audio, timeline, shotGrades, moments
+        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, moments
 
         var scope: EditScope {
             switch self {
             case .picture, .styles, .shotGrades: .styles
-            case .retouch: .picture
+            case .retouch, .crop: .picture
             case .text: .text
             case .audio: .audio
             case .timeline, .moments: .timeline
@@ -26,6 +50,10 @@ struct WorkspaceHistory: Codable {
             switch command {
             case "picture set", "picture reset": self = .picture
             case "picture retouch add", "picture retouch set", "picture retouch remove", "picture retouch clear": self = .retouch
+            case "picture crop", "picture nudge", "picture rotate", "picture flip", "picture auto-frame",
+                 "picture straighten", "picture perspective", "picture stretch", "picture distortion",
+                 "picture lens", "picture swap-orientation", "picture variant", "picture geometry":
+                self = .crop
             case "text add", "text set", "text remove": self = .text
             case "style layers add", "style layers set", "style layers move", "style layers remove": self = .styles
             case "audio set", "audio preset": self = .audio
@@ -41,6 +69,7 @@ struct WorkspaceHistory: Codable {
             return switch self {
             case .picture: .picture(decision.picture)
             case .retouch: .retouch(decision.retouch)
+            case .crop: .crop(CropState(decision))
             case .text: .text(decision.textOverlays)
             case .styles: .styles(decision.styleLayers)
             case .audio: .audio(decision.audio)
@@ -54,6 +83,7 @@ struct WorkspaceHistory: Codable {
     enum Value: Codable, Equatable {
         case picture(PictureAdjustments?)
         case retouch([RetouchSpot]?)
+        case crop(CropState)
         case text([TextOverlay]?)
         case styles([StyleLayerDecision]?)
         case audio(AudioEdits?)
@@ -67,6 +97,7 @@ struct WorkspaceHistory: Codable {
             switch self {
             case .picture(let picture): decision.picture = picture
             case .retouch(let retouch): decision.retouch = retouch
+            case .crop(let crop): crop.apply(to: &decision)
             case .text(let overlays): decision.textOverlays = overlays
             case .styles(let layers): decision.styleLayers = layers
             case .audio(let audio): decision.audio = audio

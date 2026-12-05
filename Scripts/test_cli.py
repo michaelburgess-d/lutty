@@ -1355,11 +1355,150 @@ def automation_enhance(cli, root):
     assert digest(cli.workspace) == before
 
 
+def crop_geometry_history(cli, root):
+    import struct
+    import zlib
+
+    def tiny_png(path, rgb=(96, 128, 160), width=64, height=36):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    first = root / "first.png"
+    second = root / "second.png"
+    tiny_png(first, (96, 128, 160))
+    tiny_png(second, (140, 110, 90))
+    cli.call("workspace", "init")
+    cli.call("media", "add", first, second)
+    cli.call("media", "select", first)
+
+    baseline = digest(cli.workspace)
+    assert cli.call("picture", "crop")["crop"] == "original"
+    assert cli.call("picture", "geometry") == {}
+    assert cli.call("picture", "geometry", "show") == {}
+    assert cli.call("picture", "variant", "list") == {"variants": {}}
+    cli.call("picture", "auto-frame", "--dry-run")
+    assert cli.call("history", "list") == {"undo": [], "redo": []}
+    assert digest(cli.workspace) == baseline
+
+    cropped = cli.call("picture", "crop", "--aspect", "7:5", "--rect", "0.1,0.15,0.75,0.7")
+    assert cropped["crop"] == "Custom" and cropped["customCropRatio"] == 1.4
+    assert cropped["rectangle"] == [0.1, 0.15, 0.75, 0.7]
+    top = cli.call("history", "list")["undo"][0]
+    assert top["command"] == "picture crop" and top["scope"] == "picture" and top["files"] == [str(first)]
+
+    nudged = cli.call("picture", "nudge", "whole", "--dx", 4, "--dy", -2)
+    assert nudged["rectangle"] != cropped["rectangle"]
+    saved_variant = cli.call("picture", "variant", "save")
+    assert "7:5" in saved_variant["cropVariants"]
+    switched = cli.call("picture", "crop", "--aspect", "4:5")
+    assert switched["crop"] == "4:5" and "customCropRatio" not in switched and "rectangle" not in switched
+    reselected = cli.call("picture", "variant", "select", "7:5")
+    assert reselected["crop"] == "Custom" and reselected["customCropRatio"] == 1.4
+    assert reselected["rectangle"] == saved_variant["cropVariants"]["7:5"]
+    deleted = cli.call("picture", "variant", "delete", "7:5")
+    assert "cropVariants" not in deleted
+
+    cli.call("history", "undo", "--scope", "picture")
+    assert cli.call("grade", "show", "--file", first) == reselected
+    cli.call("history", "redo")
+    assert cli.call("grade", "show", "--file", first) == deleted
+    cli.call("history", "undo", "--scope", "picture")
+    assert cli.call("grade", "show", "--file", first) == reselected
+
+    cli.call("picture", "set", '{"warmth":0.25}')
+    before_multi = {file: cli.call("grade", "show", "--file", file) for file in (first, second)}
+    assert before_multi[first]["picture"]["warmth"] == 0.25
+
+    cli.call("picture", "rotate", "right", "--scope", "all")
+    rotated = {file: cli.call("grade", "show", "--file", file) for file in (first, second)}
+    assert rotated[first]["geometry"]["quarterTurns"] == 1 and rotated[second]["geometry"]["quarterTurns"] == 1
+    assert rotated[first]["picture"]["warmth"] == 0.25
+    assert rotated[first]["cropVariants"] != before_multi[first]["cropVariants"]
+    rotate_entry = cli.call("history", "list")["undo"][0]
+    assert rotate_entry["command"] == "picture rotate" and rotate_entry["scope"] == "picture"
+    assert rotate_entry["files"] == sorted([str(first), str(second)])
+    rotate_seq = rotate_entry["sequence"]
+
+    cli.call("picture", "straighten", "3", "--scope", "all")
+    straightened = {file: cli.call("grade", "show", "--file", file) for file in (first, second)}
+    cli.call("picture", "perspective", "--vertical", "6", "--focal", "35", "--scope", "all")
+    cli.call("picture", "lens", "--vignetting", "on", "--raw", "off", "--scope", "all")
+    cli.call("picture", "flip", "horizontal", "--scope", "all")
+    cli.call("picture", "stretch", "1.1", "--scope", "all")
+    cli.call("picture", "distortion", "0.2", "--scope", "all")
+    cli.call("picture", "swap-orientation", "--scope", "all")
+    swapped = {file: cli.call("grade", "show", "--file", file) for file in (first, second)}
+    cli.call("picture", "geometry", "reset", "--scope", "all")
+    reset_geom = {file: cli.call("grade", "show", "--file", file) for file in (first, second)}
+    assert all("geometry" not in reset_geom[file] and "rectangle" not in reset_geom[file] for file in (first, second))
+    assert reset_geom[first]["picture"]["warmth"] == 0.25
+
+    cli.call("history", "undo", "--scope", "picture")
+    assert {file: cli.call("grade", "show", "--file", file) for file in (first, second)} == swapped
+    before_ro = digest(cli.workspace)
+    before_hist = cli.call("history", "list")
+    assert len(before_hist["redo"]) == 1 and before_hist["redo"][0]["command"] == "picture geometry"
+    cli.call("picture", "crop")
+    cli.call("picture", "geometry", "show")
+    cli.call("picture", "variant", "list")
+    cli.call("picture", "auto-frame", "--dry-run")
+    assert cli.call("history", "list") == before_hist and digest(cli.workspace) == before_ro
+    cli.call("history", "redo")
+    assert {file: cli.call("grade", "show", "--file", file) for file in (first, second)} == reset_geom
+
+    cli.call("history", "undo", "--scope", "picture", "--to", rotate_seq)
+    assert {file: cli.call("grade", "show", "--file", file) for file in (first, second)} == before_multi
+    assert cli.call("media", "info", second)["edited"] is False
+    assert cli.call("picture", "show", "--file", first)["picture"]["warmth"] == 0.25
+
+    cli.call("history", "redo")
+    assert {file: cli.call("grade", "show", "--file", file) for file in (first, second)} == rotated
+    assert cli.call("media", "info", second)["edited"] is True
+
+    cli.call("history", "undo", "--scope", "styles")
+    assert cli.call("picture", "show", "--file", first)["picture"]["warmth"] == 0
+    after_styles_undo = cli.call("grade", "show", "--file", first)
+    for key in ("crop", "rectangle", "customCropRatio", "cropVariants", "geometry"):
+        assert after_styles_undo.get(key) == rotated[first].get(key)
+
+    renamed = root / "renamed.png"
+    second.rename(renamed)
+    cli.call("workspace", "relink", second, renamed)
+    relinked = cli.call("history", "list")
+    assert all(str(second) not in entry["files"] for stack in relinked.values() for entry in stack)
+    assert any(str(renamed) in entry["files"] for entry in relinked["undo"])
+    assert any(str(renamed) in entry["files"] for entry in relinked["redo"])
+    cli.call("history", "redo")
+    cli.call("history", "redo")
+    assert cli.call("grade", "show", "--file", first) == straightened[first]
+    assert cli.call("grade", "show", "--file", renamed) == straightened[second]
+    cli.call("history", "undo", "--scope", "picture")
+    assert cli.call("grade", "show", "--file", first) == rotated[first]
+    assert cli.call("grade", "show", "--file", renamed) == rotated[second]
+
+    cli.call("edit", "recipe", '{"geometry":{"straighten":7}}')
+    stale = digest(cli.workspace)
+    cli.call("history", "undo", "--scope", "picture", expected=("E_HISTORY", 1))
+    assert digest(cli.workspace) == stale
+
+    cli.call("media", "select", renamed)
+    cli.call("picture", "crop", "--aspect", "4:5")
+    cli.call("edit", "recipe", '{"picture":{"contrast":0.3}}')
+    cli.call("history", "undo", "--scope", "picture")
+    after_independent = cli.call("grade", "show", "--file", renamed)
+    assert after_independent["crop"] == rotated[second]["crop"]
+    assert after_independent["geometry"] == rotated[second]["geometry"]
+    assert after_independent["picture"]["contrast"] == 0.3
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
-             automation_enhance]
+             automation_enhance, crop_geometry_history]
 
 
 def main():
