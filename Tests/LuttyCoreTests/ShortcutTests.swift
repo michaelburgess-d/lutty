@@ -257,8 +257,9 @@ import Testing
         #expect(chord.isValid && !chord.isReserved)
         #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
         #expect(profile.matching(chord, in: [.browser, .asset, .video, .media]) == action)
-        // Media scope only: the same key does nothing on another tab.
-        #expect(profile.matching(chord, in: [.browser, .asset, .video, .picture]) == nil)
+        // Media scope only: the same key never fires the Cull action on another tab.
+        #expect(profile.matching(chord, in: [.browser, .asset, .video, .picture]) != action)
+        #expect(profile.matching(chord, in: [.browser, .asset, .video, .styles]) == nil)
     }
     // Group Burst / Version Stacks (G) is browser-scoped so it works on Media, Batch, and Grid without leaking Media scope.
     let stackChord = ShortcutChord("g")
@@ -396,4 +397,32 @@ import Testing
     #expect(migrated.validationProblems().isEmpty)
     #expect(migrated.bindings(for: .split) == [ShortcutChord("m", .shift)])
     #expect(migrated.bindings(for: .findMoments).isEmpty)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func depthShortcutsArePictureScopedFreeAndYieldToCustomBindings() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    #expect(ShortcutAction.pickFocusPoint.defaults == [ShortcutChord("f")])
+    #expect(ShortcutAction.toggleDepthOverlay.defaults == [ShortcutChord("d")])
+    #expect(ShortcutAction.pickFocusPoint.scope == .picture && ShortcutAction.pickFocusPoint.group == .picture)
+    #expect(ShortcutAction.toggleDepthOverlay.scope == .picture && ShortcutAction.toggleDepthOverlay.group == .picture)
+    #expect(!ShortcutAction.pickFocusPoint.worksWhileTyping && !ShortcutAction.toggleDepthOverlay.worksWhileTyping)
+    #expect(profile.conflicts(for: ShortcutChord("f"), assigning: .pickFocusPoint).isEmpty)
+    #expect(profile.conflicts(for: ShortcutChord("d"), assigning: .toggleDepthOverlay).isEmpty)
+    #expect(profile.matching(ShortcutChord("f"), in: [.browser, .asset, .video, .picture]) == .pickFocusPoint)
+    #expect(profile.matching(ShortcutChord("d"), in: [.browser, .asset, .video, .picture]) == .toggleDepthOverlay)
+    // Does not conflict with Cull's F (.toggleFaceLoupe) in .media scope or ⌘D (.sameAsPrevious).
+    #expect(profile.matching(ShortcutChord("f"), in: [.browser, .asset, .video, .media]) == .toggleFaceLoupe)
+    #expect(profile.matching(ShortcutChord("d", .command), in: [.browser, .asset, .video, .picture]) == .sameAsPrevious)
+
+    // Saved custom F/D binding in Picture or Asset scope wins on migration; depth defaults yield cleanly.
+    var previous = ShortcutProfile()
+    previous.set(ShortcutChord("f"), for: .resetPicture)
+    previous.set(ShortcutChord("d"), for: .zoomFit)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .resetPicture) == [ShortcutChord("f")])
+    #expect(migrated.bindings(for: .zoomFit) == [ShortcutChord("d")])
+    #expect(migrated.bindings(for: .pickFocusPoint).isEmpty)
+    #expect(migrated.bindings(for: .toggleDepthOverlay).isEmpty)
 }

@@ -11,6 +11,7 @@ struct StyleLayerMaskRow: View {
     let context: SmartMaskRowContext
     var onEditingChanged: (Bool) -> Void = { _ in }
     @ObservedObject private var session: SmartMaskSession
+    @ObservedObject private var depthSession: DepthSession
     @ObservedObject private var models: ModelStoreController
 
     init(layer: StyleLayerDecision, context: SmartMaskRowContext, onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
@@ -18,6 +19,7 @@ struct StyleLayerMaskRow: View {
         self.context = context
         self.onEditingChanged = onEditingChanged
         _session = ObservedObject(wrappedValue: context.session)
+        _depthSession = ObservedObject(wrappedValue: context.depthSession)
         _models = ObservedObject(wrappedValue: context.models)
     }
 
@@ -43,13 +45,26 @@ struct StyleLayerMaskRow: View {
         layer.mask == .smart && layer.smartMask?.kind == .click
     }
 
+    private var isDepthLayer: Bool {
+        layer.mask == .smart && layer.smartMask?.kind == .depth
+    }
+
     private var samReady: Bool {
         models.isReady(CoreMLSAM2Backend.manifestModelID)
+    }
+
+    private var depthReady: Bool {
+        depthSession.hasCameraAuxiliaryDepth || models.isReady(CoreMLDepthBackend.manifestModelID)
     }
 
     private var showsClickDownloadPrompt: Bool {
         guard !samReady else { return false }
         return session.clickDownloadPromptLayerID == layer.id || isClickLayer
+    }
+
+    private var showsDepthDownloadPrompt: Bool {
+        guard !depthReady else { return false }
+        return session.depthDownloadPromptLayerID == layer.id || isDepthLayer
     }
 
     private var detectedPersonCount: Int {
@@ -71,10 +86,20 @@ struct StyleLayerMaskRow: View {
                 clickDownloadCard
             }
 
-            if let tracking = session.trackingProgress[layer.id] {
+            if showsDepthDownloadPrompt {
+                depthDownloadCard
+            }
+
+            if isDepthLayer, let depthProgress = depthSession.analysisProgress {
+                depthAnalysisProgressRow(depthProgress)
+            } else if let tracking = session.trackingProgress[layer.id] {
                 trackingProgressRow(tracking)
             } else if let status, status != .idle {
                 statusRow(status)
+            }
+
+            if isDepthLayer {
+                depthRangeControls
             }
 
             if isClickLayer, samReady, (layer.smartMask?.prompts.isEmpty ?? true),
@@ -95,7 +120,11 @@ struct StyleLayerMaskRow: View {
             }
 
             if shouldShowVideoTrackingActions {
-                videoTrackingActionRow
+                if isDepthLayer {
+                    videoDepthAnalysisRow
+                } else {
+                    videoTrackingActionRow
+                }
             }
 
             if detectedPersonCount >= 2 {
@@ -212,6 +241,195 @@ struct StyleLayerMaskRow: View {
         }
     }
 
+    private var depthDownloadCard: some View {
+        let state = models.availability(CoreMLDepthBackend.manifestModelID)
+        let isDownloading: Bool = if case .active = state { true } else { false }
+        return VStack(alignment: .leading, spacing: 6) {
+            InlineModelDownloadPrompt(
+                modelID: CoreMLDepthBackend.manifestModelID,
+                controller: models,
+                dismiss: {
+                    context.dismissDepthDownload(layer.id)
+                },
+                onInstalled: { [layerID = layer.id, context] in
+                    context.activateDepth(layerID)
+                },
+                basicMode: { [layerID = layer.id, context] in
+                    context.dismissDepthDownload(layerID)
+                    context.choose(layerID, .subject)
+                }
+            )
+            if !isDownloading {
+                Button {
+                    context.dismissDepthDownload(layer.id)
+                    context.choose(layer.id, .subject)
+                } label: {
+                    Text("Use Quick Subject")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .optionTooltip("Use Quick Subject", detail: "Mask the main subject immediately using Apple Vision with no download.")
+            }
+        }
+    }
+
+    // MARK: - Depth Mask Range Controls
+
+    private var depthRangeControls: some View {
+        let near = context.depthRange(layer.id, \.near)
+        let far = context.depthRange(layer.id, \.far)
+        let falloff = context.depthRange(layer.id, \.falloff)
+        let current = layer.smartMask?.depthRange ?? DepthMaskRange()
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                depthPresetChip("Near", selected: abs(current.near - 0.0) < 0.02 && abs(current.far - 0.45) < 0.02) {
+                    context.setDepthRange(layer.id, DepthMaskRange(near: 0.0, far: 0.45, falloff: current.falloff))
+                }
+                depthPresetChip("Mid", selected: abs(current.near - 0.30) < 0.02 && abs(current.far - 0.70) < 0.02) {
+                    context.setDepthRange(layer.id, DepthMaskRange(near: 0.30, far: 0.70, falloff: current.falloff))
+                }
+                depthPresetChip("Far", selected: abs(current.near - 0.55) < 0.02 && abs(current.far - 1.0) < 0.02) {
+                    context.setDepthRange(layer.id, DepthMaskRange(near: 0.55, far: 1.0, falloff: current.falloff))
+                }
+                let picking = depthSession.depthMaskPickLayerID == layer.id
+                Button {
+                    context.togglePickDepth(layer.id)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "scope")
+                            .font(.system(size: 10, weight: .semibold))
+                            .accessibilityHidden(true)
+                        Text(picking ? "Picking…" : "Pick")
+                            .font(LuttyTheme.secondaryFont.weight(picking ? .semibold : .regular))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(picking ? LuttyTheme.accent : LuttyTheme.primary)
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .background { LuttyTheme.optionSurface(selected: picking, cornerRadius: 5) }
+                    .contentShape(RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .optionTooltip("Pick Depth", detail: "Click anywhere in the preview to center this depth mask range on that depth.")
+                .accessibilityLabel("Pick depth range in viewer")
+                .accessibilityAddTraits(picking ? .isSelected : [])
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Depth mask range presets")
+
+            LuttySlider(
+                title: "Near",
+                value: near,
+                range: 0...1,
+                readout: current.near.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.0,
+                accessibilityTitle: "Depth mask near bound",
+                onEditingChanged: onEditingChanged
+            )
+            .optionTooltip("Near", detail: "Closest depth included in this style layer mask.")
+
+            LuttySlider(
+                title: "Far",
+                value: far,
+                range: 0...1,
+                readout: current.far.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.45,
+                accessibilityTitle: "Depth mask far bound",
+                onEditingChanged: onEditingChanged
+            )
+            .optionTooltip("Far", detail: "Farthest depth included in this style layer mask.")
+
+            LuttySlider(
+                title: "Falloff",
+                value: falloff,
+                range: 0...1,
+                readout: current.falloff.formatted(.percent.precision(.fractionLength(0))),
+                resetTo: 0.18,
+                accessibilityTitle: "Depth mask falloff",
+                onEditingChanged: onEditingChanged
+            )
+            .optionTooltip("Falloff", detail: "Softness of the depth transition at the near and far boundaries.")
+        }
+    }
+
+    private func depthPresetChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 5) }
+                .contentShape(RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func depthAnalysisProgressRow(_ progress: DepthAnalysisProgressState) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(progress.detail.isEmpty ? progress.stage : "\(progress.stage) · \(progress.detail)")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                LuttyIconButton(
+                    title: "Cancel Depth Analysis",
+                    systemImage: "xmark",
+                    detail: "Stop stabilizing video depth."
+                ) {
+                    context.cancelDepthAnalysis()
+                }
+            }
+            if let fraction = progress.fraction, fraction.isFinite {
+                ProgressView(value: min(1, max(0, fraction)))
+                    .accessibilityLabel("Depth analysis progress")
+                    .accessibilityValue("\(Int((min(1, max(0, fraction)) * 100).rounded())) percent")
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel("Depth analysis progress")
+                    .accessibilityValue(progress.stage)
+            }
+        }
+    }
+
+    private var videoDepthAnalysisRow: some View {
+        let summary = context.depthTrackSummary()
+        let fullyStabilized = context.depthTrackFullyStabilized()
+        return HStack(spacing: 6) {
+            if summary == nil {
+                Button {
+                    context.analyzeDepth(.shot, false)
+                } label: {
+                    Text("Analyze Shot")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true))
+                .optionTooltip("Analyze Shot Depth", detail: "Stabilize shared depth across this shot.")
+
+                Button {
+                    context.analyzeDepth(.clip, false)
+                } label: {
+                    Text("Analyze Clip")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .optionTooltip("Analyze Whole Clip Depth", detail: "Stabilize shared depth across the entire clip.")
+            } else if !fullyStabilized {
+                Button {
+                    context.analyzeDepth(.clip, false)
+                } label: {
+                    Text("Analyze Clip")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .optionTooltip("Analyze Whole Clip Depth", detail: "Stabilize shared depth across the entire clip.")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
     // MARK: - Status & Progress Rows
 
     private func trackingProgressRow(_ progress: SmartMaskTrackingProgress) -> some View {
@@ -308,9 +526,9 @@ struct StyleLayerMaskRow: View {
             .accessibilityValue(status.message)
 
         case .ready(_, _, _, _, let frameRemoved):
-            let trackedSummary = context.trackedRangeSummary(layer.id)
+            let trackedSummary = isDepthLayer ? context.depthTrackSummary() : context.trackedRangeSummary(layer.id)
             let message: String = if let trackedSummary {
-                "On-device · Ready · \(trackedSummary)"
+                isDepthLayer ? trackedSummary : "On-device · Ready · \(trackedSummary)"
             } else {
                 status.message
             }
@@ -410,6 +628,9 @@ struct StyleLayerMaskRow: View {
               !config.kind.isCameraAuxiliary,
               session.trackingProgress[layer.id] == nil else {
             return false
+        }
+        if config.kind == .depth {
+            return depthSession.analysisProgress == nil
         }
         if config.kind == .click && config.prompts.isEmpty { return false }
         return true

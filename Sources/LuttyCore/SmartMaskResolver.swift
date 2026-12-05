@@ -140,6 +140,29 @@ public actor SmartMaskResolver {
         guard config.kind.isSupported else {
             throw LuttyError.message("Unsupported smart mask kind: \(config.kind.rawValue).")
         }
+        if config.kind == .depth {
+            let depthResolver = DepthResolver.override ?? .live
+            let map: DepthMap
+            let cacheHit: Bool
+            if let existingMap = grade.depthMap,
+               await depthResolver.matchesCacheKey(existingMap, for: source, grade: grade, frameTime: config.sourceTime) {
+                map = existingMap
+                cacheHit = true
+            } else {
+                let resolved = try await depthResolver.depthMapStatus(
+                    for: source,
+                    grade: grade,
+                    frameTime: config.sourceTime
+                )
+                map = resolved.map
+                cacheHit = resolved.cacheHit
+            }
+            let range = config.depthRange ?? DepthMaskRange()
+            guard let matte = Self.evaluateDepthMatte(from: map, range: range, atSourceTime: config.sourceTime) else {
+                throw LuttyError.message("Could not evaluate depth range mask.")
+            }
+            return (matte, cacheHit)
+        }
         if config.kind == .click && config.prompts.isEmpty {
             throw LuttyError.message("Click mask requires at least one point or box prompt.")
         }
@@ -326,8 +349,64 @@ public actor SmartMaskResolver {
         }
     }
 
+    /// Evaluates a 8-bit `SmartMatte` from `map` and `range` (selecting the tracked frame at `sourceTime` when
+    /// available) and measures its real non-zero coverage.
+    package static func evaluateDepthMatte(
+        from map: DepthMap,
+        range: DepthMaskRange,
+        atSourceTime sourceTime: Double? = nil
+    ) -> SmartMatte? {
+        let frameImage: CGImage
+        let frameTag: String
+        let resolvedFrameTime: Double?
+        if let track = map.track,
+           let seconds = sourceTime ?? map.frameTime,
+           let tracked = track.frameWithTag(atSourceTime: CMTime(seconds: seconds, preferredTimescale: TimelineEdits.timeScale)) {
+            frameImage = tracked.image
+            frameTag = tracked.cacheTag
+            resolvedFrameTime = seconds
+        } else {
+            frameImage = map.image
+            frameTag = map.key
+            resolvedFrameTime = map.frameTime
+        }
+        guard let evaluated = DepthKernels.evaluateDepthRangeMask(
+            depthImage: frameImage,
+            cacheTag: frameTag,
+            range: range
+        ) else { return nil }
+        let stats = SmartMatteRefinement.extractGray8(from: evaluated.image)
+            .map { SmartMatteResult.measure(gray8: $0) }
+        return SmartMatte(
+            key: map.key,
+            image: evaluated.image,
+            instanceCount: (stats?.isEmpty ?? false) ? 0 : 1,
+            coverage: stats?.coverage ?? 0,
+            frameTime: resolvedFrameTime,
+            isEmpty: false,
+            modelID: map.modelID,
+            origin: map.origin.smartMaskOrigin,
+            track: nil,
+            depthMap: map,
+            sourceDuration: map.sourceDuration
+        )
+    }
+
     /// Read-only lookup: returns a cached matte from memory or `AnalysisCache` without running inference.
     public func cachedMatte(for config: SmartMaskConfig, source: URL, grade: Grade) async -> SmartMatte? {
+        if config.kind == .depth {
+            let depthResolver = DepthResolver.override ?? .live
+            let map: DepthMap?
+            if let existing = grade.depthMap,
+               await depthResolver.matchesCacheKey(existing, for: source, grade: grade, frameTime: config.sourceTime) {
+                map = existing
+            } else {
+                map = await depthResolver.cachedDepthMap(for: source, grade: grade, frameTime: config.sourceTime)
+            }
+            guard let map else { return nil }
+            let range = config.depthRange ?? DepthMaskRange()
+            return Self.evaluateDepthMatte(from: map, range: range, atSourceTime: config.sourceTime)
+        }
         guard config.kind.isSupported,
               !(config.kind == .click && config.prompts.isEmpty),
               let prepared = try? await buildCacheKey(for: config, source: source, grade: grade) else {
@@ -404,6 +483,22 @@ public actor SmartMaskResolver {
             if config.kind == .click && config.prompts.isEmpty { continue }
             let identity = config.identity
             guard active.contains(identity), resolvedIdentities.insert(identity).inserted else { continue }
+            if config.kind == .depth {
+                let depthResolver = DepthResolver.override ?? .live
+                if let existing = resolved.smartMattes.matte(for: config),
+                   let currentMap = resolved.depthMap,
+                   existing.key == currentMap.key,
+                   existing.depthMap == currentMap,
+                   await depthResolver.matchesCacheKey(currentMap, for: source, grade: resolved, frameTime: config.sourceTime) {
+                    continue
+                }
+                let matte = try await matte(for: config, source: source, grade: resolved)
+                resolved.smartMattes.insert(matte, for: identity)
+                if let map = matte.depthMap {
+                    resolved.depthMap = map
+                }
+                continue
+            }
             let prepared = try await buildCacheKey(for: config, source: source, grade: resolved)
             if let existing = resolved.smartMattes.matte(for: config), existing.key == prepared.key.digest {
                 if prepared.isVideo && existing.track == nil,

@@ -311,7 +311,8 @@ public struct ShortcutContext: Equatable, Sendable {
             return markUnavailableReason
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
              .autoFrame, .resetEdits,
-             .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
+             .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry,
+             .pickFocusPoint, .toggleDepthOverlay:
             return hasSelection ? nil : "Select media first"
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop,
              .undo, .redo, .showHistory, .addMoment, .dismissMoment, .toggleStabilisation,
@@ -357,7 +358,8 @@ public struct ShortcutContext: Equatable, Sendable {
         case .keepOnlyMoments:
             canKeepOnlyMoments
         case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
-             .resetGeometry, .autoFrame, .resetPicture, .resetEdits, .quickLookOriginal:
+             .resetGeometry, .autoFrame, .resetPicture, .resetEdits, .quickLookOriginal,
+             .pickFocusPoint, .toggleDepthOverlay:
             hasSelection
         case .toggleStabilisation:
             isVideo && hasSelection

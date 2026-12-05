@@ -230,6 +230,8 @@ public struct Grade: Sendable {
     public var layerStyles: [String: Cube] = [:]
     /// Runtime-only smart-mask mattes; never persisted, not in undo history, never recorded by Automation.
     public var smartMattes = SmartMatteSet()
+    /// Runtime-only 16-bit depth map (and optional stabilized video track); never persisted, not in undo history.
+    public var depthMap: DepthMap? = nil
     public var textOverlays: [TextOverlay] = []
     /// Transient per-item context for resolving text overlay tokens during rendering. Never persisted in
     /// saved edits, recipes, history or Automation, and never stored on `Workspace.grade`.
@@ -401,10 +403,12 @@ public struct GradeEngine: Sendable {
     public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
                        pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
-                       sourceTime: CMTime? = nil) -> CIImage {
+                       sourceTime: CMTime? = nil,
+                       depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false) -> CIImage {
         let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
                                      sourceScale: sourceScale, pictureOwner: pictureOwner,
-                                     maskOverlay: maskOverlay, sourceTime: sourceTime)
+                                     maskOverlay: maskOverlay, sourceTime: sourceTime,
+                                     depthOverlay: depthOverlay, interactiveDepth: interactiveDepth)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
@@ -420,8 +424,8 @@ public struct GradeEngine: Sendable {
 
     /// Renders the normalized and graded pre-style image (before style layers, geometry, and crop),
     /// matching the guide image fed into guided-filter smart mask refinement in `renderPicture`.
-    package func preStyleImage(_ sourceImage: CIImage, with sourceGrade: Grade, sourceScale: CGFloat = 1,
-                               pictureOwner: UUID? = nil) -> CIImage {
+    package func preStyleImage(_ sourceImage: CIImage, with sourceGrade: Grade, at time: Double? = nil,
+                               sourceScale: CGFloat = 1, pictureOwner: UUID? = nil) -> CIImage {
         let image = retouched(sourceImage, spots: sourceGrade.retouch)
         var grade = sourceGrade
         var result: CIImage
@@ -438,8 +442,42 @@ public struct GradeEngine: Sendable {
         }
         let activeShotMatch = grade.effectiveShotMatch(for: pictureOwner)
         var picture = grade.picture
+        let deliveredCrop = grade.cropBounds(in: image.extent)
+        let swapAnamorphicAxis = (grade.geometry.quarterTurns & 1) == 1
+        let activeDepthSettings: DepthAdjustments? = {
+            guard let d = grade.picture.depth, !d.isIdentity else { return nil }
+            return d
+        }()
+        let resolvedDepthCI: CIImage? = if activeDepthSettings != nil,
+                                           let depthMap = grade.depthMap,
+                                           let frame = depthMap.resolvedImage(atEditedTime: time, timeline: grade.timeline) {
+            DepthKernels.placeDepthImage(frame.image, in: image.extent)
+        } else {
+            nil
+        }
+        let resolvedFocusDepth: Double? = if let activeDepthSettings {
+            activeDepthSettings.blur.resolvedFocus(
+                atSourceTime: time.flatMap { grade.depthMap?.mappedSourceTime(atEditedTime: $0, timeline: grade.timeline)?.seconds } ?? time,
+                depthMap: grade.depthMap,
+                editedTime: time,
+                timeline: grade.timeline
+            )
+        } else {
+            nil
+        }
         if grade.rendersScene {
-            result = renderScene(image, with: grade, auto: auto, shotMatch: activeShotMatch, bloom: nil)
+            result = renderScene(
+                image,
+                with: grade,
+                auto: auto,
+                shotMatch: activeShotMatch,
+                bloom: nil,
+                depthImage: resolvedDepthCI,
+                focusDepth: resolvedFocusDepth,
+                referenceBounds: deliveredCrop,
+                interactiveDepth: false,
+                swapAnamorphicAxis: swapAnamorphicAxis
+            )
             picture.exposure = 0
             picture.warmth = 0
             picture.tint = 0
@@ -449,6 +487,20 @@ public struct GradeEngine: Sendable {
         } else {
             result = normalize(image, with: grade)
             if let auto { result = auto.apply(to: result) }
+            if let activeDepthSettings, let resolvedDepthCI {
+                let linear = DepthKernels.convertRec709(result, toLinear: true)
+                let optical = DepthKernels.applyOpticalDepthEffects(
+                    to: linear,
+                    depthImage: resolvedDepthCI,
+                    settings: activeDepthSettings,
+                    focusDepth: resolvedFocusDepth ?? activeDepthSettings.blur.focus,
+                    referenceBounds: deliveredCrop,
+                    airlightScale: 1.0,
+                    interactive: false,
+                    swapAnamorphicAxis: swapAnamorphicAxis
+                )
+                result = DepthKernels.convertRec709(optical, toLinear: false)
+            }
         }
         let framing = grade.framing(in: result.extent)
         if grade.geometry.removeVignetting || grade.geometry.removeFringing {
@@ -470,7 +522,8 @@ public struct GradeEngine: Sendable {
     func renderPicture(_ sourceImage: CIImage, with sourceGrade: Grade, at time: Double? = nil,
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
                        pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil,
-                       sourceTime: CMTime? = nil) -> RenderedPicture {
+                       sourceTime: CMTime? = nil,
+                       depthOverlay: DepthOverlay? = nil, interactiveDepth: Bool = false) -> RenderedPicture {
         let image = retouched(sourceImage, spots: sourceGrade.retouch)
         var grade = sourceGrade
         var result: CIImage
@@ -488,15 +541,75 @@ public struct GradeEngine: Sendable {
         let activeShotMatch = grade.effectiveShotMatch(for: pictureOwner)
         var picture = grade.picture
         let resolve: (String) -> Cube? = { key in grade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
-        let sourceFraming = grade.framing(in: image.extent)
-        let sourceCrop = showFullCanvas ? sourceFraming.canvas : grade.cropBounds(in: image.extent)
+        let deliveredCrop = grade.cropBounds(in: image.extent)
+        let swapAnamorphicAxis = (grade.geometry.quarterTurns & 1) == 1
+        let activeDepthSettings: DepthAdjustments? = {
+            guard let d = grade.picture.depth, !d.isIdentity else { return nil }
+            return d
+        }()
+        let needsDepthCI = activeDepthSettings != nil || (depthOverlay != nil && depthOverlay?.mode != .off)
+        let resolvedDepthCI: CIImage? = if needsDepthCI,
+                                           let depthMap = grade.depthMap,
+                                           let frame = depthMap.resolvedImage(atEditedTime: time, timeline: grade.timeline) {
+            DepthKernels.placeDepthImage(frame.image, in: image.extent)
+        } else {
+            nil
+        }
+        let resolvedFocusDepth: Double? = if let activeDepthSettings {
+            activeDepthSettings.blur.resolvedFocus(
+                atSourceTime: time.flatMap { grade.depthMap?.mappedSourceTime(atEditedTime: $0, timeline: grade.timeline)?.seconds } ?? time,
+                depthMap: grade.depthMap,
+                editedTime: time,
+                timeline: grade.timeline
+            )
+        } else {
+            nil
+        }
         if grade.rendersScene {
             // Auto, Shot Match EV/WB, and Picture exposure/warmth/tint scale scene light, and Contrast, Highlights
-            // and Shadows shape the scene curve, ahead of the rendering. Glow and halation bloom from scene light
-            // after Shot Match EV/WB and before the curve.
-            let bloom = sceneBloom(image, with: grade, auto: auto, shotMatch: activeShotMatch,
-                                   at: time, referenceBounds: sourceCrop, resolve: resolve)
-            result = renderScene(image, with: grade, auto: auto, shotMatch: activeShotMatch, bloom: bloom)
+            // and Shadows shape the scene curve, ahead of the rendering. Atmospheric Haze and Lens Blur run in
+            // scene-linear RGBAh light immediately before Scene Glow/halation bloom and the tone curve.
+            if activeDepthSettings != nil, resolvedDepthCI != nil {
+                result = renderScene(
+                    image,
+                    with: grade,
+                    auto: auto,
+                    shotMatch: activeShotMatch,
+                    bloom: nil,
+                    depthImage: resolvedDepthCI,
+                    focusDepth: resolvedFocusDepth,
+                    referenceBounds: deliveredCrop,
+                    interactiveDepth: interactiveDepth,
+                    swapAnamorphicAxis: swapAnamorphicAxis,
+                    postDepthBloom: { encodedOptical in
+                        sceneBloom(
+                            image,
+                            with: grade,
+                            auto: auto,
+                            shotMatch: activeShotMatch,
+                            at: time,
+                            referenceBounds: deliveredCrop,
+                            precomputedSceneLight: encodedOptical,
+                            resolve: resolve
+                        )
+                    }
+                )
+            } else {
+                let bloom = sceneBloom(image, with: grade, auto: auto, shotMatch: activeShotMatch,
+                                       at: time, referenceBounds: deliveredCrop, resolve: resolve)
+                result = renderScene(
+                    image,
+                    with: grade,
+                    auto: auto,
+                    shotMatch: activeShotMatch,
+                    bloom: bloom,
+                    depthImage: nil,
+                    focusDepth: nil,
+                    referenceBounds: deliveredCrop,
+                    interactiveDepth: interactiveDepth,
+                    swapAnamorphicAxis: swapAnamorphicAxis
+                )
+            }
             picture.exposure = 0
             picture.warmth = 0
             picture.tint = 0
@@ -506,6 +619,20 @@ public struct GradeEngine: Sendable {
         } else {
             result = normalize(image, with: grade)
             if let auto { result = auto.apply(to: result) }
+            if let activeDepthSettings, let resolvedDepthCI {
+                let linear = DepthKernels.convertRec709(result, toLinear: true)
+                let optical = DepthKernels.applyOpticalDepthEffects(
+                    to: linear,
+                    depthImage: resolvedDepthCI,
+                    settings: activeDepthSettings,
+                    focusDepth: resolvedFocusDepth ?? activeDepthSettings.blur.focus,
+                    referenceBounds: deliveredCrop,
+                    airlightScale: 1.0,
+                    interactive: interactiveDepth,
+                    swapAnamorphicAxis: swapAnamorphicAxis
+                )
+                result = DepthKernels.convertRec709(optical, toLinear: false)
+            }
         }
         let framing = grade.framing(in: result.extent)
         // Optical corrections describe the lens, so they act on the normalized picture, ahead of the colour
@@ -530,14 +657,14 @@ public struct GradeEngine: Sendable {
         let preStyle = result
         let layered = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop,
                                        bloomsFromSceneLight: grade.rendersScene, mattes: grade.smartMattes,
-                                       timeline: grade.timeline, resolve: resolve)
+                                       depthMap: grade.depthMap, timeline: grade.timeline, resolve: resolve)
         result = layered.image
         var grain = layered.grain
         if let maskOverlay {
             if maskOverlay.mode != .off,
                let targetLayer = grade.styleLayers.first(where: { $0.id == maskOverlay.layerID }) {
                 switch Self.coverage(of: targetLayer, extent: result.extent, mattes: grade.smartMattes,
-                                     at: time, timeline: grade.timeline, guideSource: preStyle) {
+                                     depthMap: grade.depthMap, at: time, timeline: grade.timeline, guideSource: preStyle) {
                 case .mask(let mask):
                     result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: mask, to: result)
                 case .whole:
@@ -551,6 +678,9 @@ public struct GradeEngine: Sendable {
                let placedPreview = StyleMaskCache.place(previewMatte, in: result.extent) {
                 result = SmartMaskOverlayRenderer.apply(.outline, mask: placedPreview, to: result)
             }
+        }
+        if let depthOverlay, depthOverlay.mode != .off, let resolvedDepthCI {
+            result = DepthKernels.applyDepthOverlay(depthOverlay, depthImage: resolvedDepthCI, to: result)
         }
         let resolvedSourceTime: CMTime?
         if let sourceTime {

@@ -570,7 +570,13 @@ final class Workspace: ObservableObject {
     }
     private var pendingStylePreviewID: UUID?
     private var styleHoverTask: Task<Void, Never>?
-    @Published var selectedStyleLayer: UUID?
+    @Published var selectedStyleLayer: UUID? {
+        didSet {
+            if let picking = depthSession.depthMaskPickLayerID, picking != selectedStyleLayer {
+                endPickingDepthMask()
+            }
+        }
+    }
     /// The Styles slider drag in progress, from its mouse-down to its mouse-up. While it is set, a continuous
     /// change is one Undo entry and one Automation step for the whole drag, however long it pauses, and the next
     /// drag starts new ones however soon it follows. Keys and scrolling keep the 650 ms rule.
@@ -1054,6 +1060,7 @@ final class Workspace: ObservableObject {
             OptionTooltips.dismissAll()
             compareMode = nil
             if oldValue == .picture, retouchEditing { endRetouch(resumeCrop: false) }
+            depthPageChanged(from: oldValue, to: page)
             // A Focus Search request belongs to the tab it was made on.
             if searchFocusRequest != nil { searchFocusRequest = nil }
             if oldValue == .picture, cropEditing { finishCrop() }
@@ -1139,14 +1146,24 @@ final class Workspace: ObservableObject {
     }
     @Published var sourceSize = CGSize.zero {
         didSet {
-            // A still loaded while Retouch is open stays in Retouch instead of opening the crop.
-            if page == .picture && oldValue == .zero && !retouchEditing { beginCrop() }
+            // A still loaded while Retouch or Depth Focus Picking is open stays in that mode instead of opening crop.
+            if page == .picture && oldValue == .zero && !retouchEditing && !depthSession.isPickingFocus { beginCrop() }
         }
     }
-    @Published var cropEditing = false
+    @Published var cropEditing = false {
+        didSet {
+            if cropEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
+            if cropEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+        }
+    }
     /// Picture › Retouch is open: the viewer shows the delivered picture with spot guides and takes clicks.
     /// Never true while `cropEditing` is; each mode leaves the other through its normal API.
-    @Published var retouchEditing = false
+    @Published var retouchEditing = false {
+        didSet {
+            if retouchEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
+            if retouchEditing, depthSession.depthMaskPickLayerID != nil { endPickingDepthMask() }
+        }
+    }
     @Published var selectedRetouchSpot: UUID?
     /// The settings for the next spot, and the selected spot's settings while one is selected.
     @Published var retouchBrush = RetouchBrush()
@@ -1157,6 +1174,8 @@ final class Workspace: ObservableObject {
     let smartMaskSession = SmartMaskSession()
     /// Transient analysis, caching and crop-preview state for video stabilisation, published separately from the workspace.
     let stabilisationSession = StabilisationSession()
+    /// Transient analysis status, focus picking, and overlay state for Depth Effects, published separately from the workspace.
+    let depthSession = DepthSession()
     @Published var cropPreset = FrameCrop.original
     @Published var cropGuide = LuttySettings.shared.cropGuide {
         didSet {
@@ -1505,6 +1524,12 @@ final class Workspace: ObservableObject {
             return ("Adjust Shot Style Controls", .styles)
         }
         if original.picture != grade.picture {
+            var depthProbe = original.picture
+            depthProbe.depth = grade.picture.depth
+            if depthProbe == grade.picture && original.picture.depth != grade.picture.depth {
+                let inferred = EditHistoryChange(media: selection ?? URL(fileURLWithPath: "/"), before: original, after: grade).inferredLabel
+                return (inferred == "Edit Media" ? "Depth Effects" : inferred, .picture)
+            }
             var probe = original.picture
             probe.rgb = grade.picture.rgb
             if probe == grade.picture && original.picture.rgb != grade.picture.rgb {
@@ -1523,7 +1548,7 @@ final class Workspace: ObservableObject {
             return (grade.input == .cameraRaw ? "Change RAW Rendering" : "Change Log Rendering", .styles)
         }
         if original.autoMode != grade.autoMode { return ("Change Auto", .styles) }
-        if isSmartMaskRefinementEdit(from: original) { return ("Refine Mask", .styles) }
+        if let maskLabel = smartMaskContinuousEditLabel(from: original) { return (maskLabel, .styles) }
         let inferred = EditHistoryChange(media: selection ?? URL(fileURLWithPath: "/"), before: original, after: grade).inferredLabel
         if inferred != "Edit Media" && inferred != "Adjust Style" {
             return (inferred, .styles)
@@ -1575,6 +1600,9 @@ final class Workspace: ObservableObject {
             if changed.count == 1, let band = changed.first { return "audio.eq.\(band.rawValue)" }
         }
         if grade.onlyClipPictureChanged(from: original) {
+            if let depthKey = depthContinuousEditKey(from: original.picture, to: grade.picture) {
+                return depthKey
+            }
             return pictureContinuousEditKey(from: original.picture, to: grade.picture, prefix: "picture")
         }
         if let key = StyleStackEditing.slotStrengthEditKey(from: original, to: grade) { return key }

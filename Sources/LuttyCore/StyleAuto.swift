@@ -214,6 +214,7 @@ public extension GradeEngine {
             try Task.checkCancellation()
             prepared.textTokenContext = TextTokenContext(source: source, metadata: metadata)
         }
+        prepared = try await (DepthResolver.override ?? .live).resolve(prepared, source: source)
         prepared = try await (SmartMaskResolver.override ?? .live).resolve(prepared, source: source)
         if Self.isVideo(source), prepared.stabilisation.enabled, prepared.stabilisationSolution == nil {
             let analyzer = StabilisationAnalyzer.override ?? .shared

@@ -641,10 +641,32 @@ public enum ProductionExport {
         guard configuration.outputsVideo else { return [] }
         let resolver = SmartMaskResolver.override ?? .live
         var warnings: [String] = []
+        if DepthResolver.gradeRequiresDepth(grade) {
+            let depthResolver = DepthResolver.override ?? .live
+            let track: DepthTrackHandle? = if let existing = grade.depthMap?.track {
+                existing
+            } else {
+                await depthResolver.cachedTrack(for: source, grade: grade)
+            }
+            let segments = grade.timeline.segments(sourceDuration: duration).filter { !$0.isGap }
+            let covered: Bool = if let track, !segments.isEmpty {
+                segments.allSatisfy { seg in
+                    seg.isFreeze
+                        ? track.covers(sourceSeconds: seg.sourceStart)
+                        : track.covers(rangeStart: seg.sourceStart, rangeEnd: seg.sourceEnd)
+                }
+            } else {
+                false
+            }
+            if !covered {
+                warnings.append("Depth map will be analyzed before encoding.")
+            }
+        }
         for (index, layer) in grade.styleLayers.enumerated() {
             guard layer.enabled, layer.mask == .smart, layer.hasActiveContent,
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
                   let config = layer.smartMask, config.kind.isSupported,
+                  config.kind != .depth,
                   !config.kind.isCameraAuxiliary,
                   !(config.kind == .click && config.prompts.isEmpty) else { continue }
             let untracked = await hasUntrackedSmartMaskSegments(
@@ -734,12 +756,38 @@ public enum ProductionExport {
         var smartMaskWarnings: [String] = []
         let resolver = SmartMaskResolver.override ?? .live
         let videoDurationForMasks: Double? = configuration.outputsVideo ? (try? await GradeEngine.videoInfo(source).duration) : nil
+        if configuration.outputsVideo, DepthResolver.gradeRequiresDepth(grade) {
+            let depthResolver = DepthResolver.override ?? .live
+            let effectiveDuration = videoDurationForMasks ?? grade.depthMap?.sourceDuration?.seconds ?? 0
+            let segments = effectiveDuration > 0
+                ? grade.timeline.segments(sourceDuration: effectiveDuration).filter { !$0.isGap }
+                : []
+            let covered: Bool = if let track = grade.depthMap?.track, !segments.isEmpty {
+                segments.allSatisfy { seg in
+                    seg.isFreeze
+                        ? track.covers(sourceSeconds: seg.sourceStart)
+                        : track.covers(rangeStart: seg.sourceStart, rangeEnd: seg.sourceEnd)
+                }
+            } else {
+                false
+            }
+            if !covered {
+                let report = try await depthResolver.analyze(source: source, grade: grade, scope: .clip)
+                grade.depthMap = report.map
+            }
+        }
         for (index, layer) in grade.styleLayers.enumerated() {
             guard layer.enabled, layer.mask == .smart, layer.hasActiveContent,
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
                   let config = layer.smartMask else { continue }
             if !config.kind.isSupported {
                 smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) mask is not supported by this version of Lutty; the layer is not applied.")
+                continue
+            }
+            if config.kind == .depth {
+                if grade.depthMap == nil && grade.smartMattes.matte(for: config)?.depthMap == nil {
+                    smartMaskWarnings.append("Layer \(index + 1) Depth mask has no depth map; the layer is not applied.")
+                }
                 continue
             }
             if configuration.outputsVideo,
@@ -873,6 +921,21 @@ public enum ProductionExport {
             }
         } else if configuration.isVideoSource {
             let frame = try await posterVideoFrameWithSourceTime(source: source, grade: grade, posterTime: configuration.posterTime)
+            if !frame.isGap, DepthResolver.gradeRequiresDepth(grade) {
+                let posterSourceSeconds = frame.sourceTime.flatMap { $0.isNumeric ? $0.seconds : nil } ?? frame.time
+                let coveredByTrack = grade.depthMap?.track?.covers(sourceSeconds: posterSourceSeconds) == true
+                let alreadyAtPoster: Bool = if let existingTime = grade.depthMap?.frameTime, existingTime.isFinite {
+                    abs(existingTime - posterSourceSeconds) <= 0.02
+                } else {
+                    false
+                }
+                if !coveredByTrack && !alreadyAtPoster {
+                    let depthResolver = DepthResolver.override ?? .live
+                    let posterMap = try await depthResolver.depthMap(for: source, grade: grade, frameTime: posterSourceSeconds)
+                    grade.depthMap = posterMap
+                    grade = try await resolver.resolve(grade, source: source)
+                }
+            }
             var imageScale = 1.0
             var qualityCap = 1.0
             for attempt in 0..<6 {

@@ -163,6 +163,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case toggleStabilisation
     /// Instagram Reel Cover & Profile Grid (plan 86) and Phone Handoff & Post Notes (plan 88).
     case setReelCover, toggleProfileGrid, copyCaption, shareLastExport
+    /// Depth Effects (plan 11): pick focus point (`F`) and toggle depth overlay (`D`) in Picture.
+    case pickFocusPoint, toggleDepthOverlay
 
     public var id: Self { self }
 
@@ -202,7 +204,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
              .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture,
-             .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .toggleStabilisation:
+             .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .toggleStabilisation,
+             .pickFocusPoint, .toggleDepthOverlay:
             .picture
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .matchToReference,
              .toggleMatchReference, .toggleMaskOverlay, .invertMask:
@@ -371,6 +374,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleProfileGrid: "Toggle Profile Grid"
         case .copyCaption: "Copy Caption"
         case .shareLastExport: "Share Last Export"
+        case .pickFocusPoint: "Pick Focus Point"
+        case .toggleDepthOverlay: "Toggle Depth Overlay"
         }
     }
 
@@ -392,7 +397,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .video
         case .deleteSection, .openSegmentSpeed, .resetSegmentSpeed: .timelineSelection
         case .keepMoment, .dismissMoment: .momentSelection
-        case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture, .retouch:
+        case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture, .retouch,
+             .pickFocusPoint, .toggleDepthOverlay:
             .picture
         case .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush: .retouch
         case .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft,
@@ -538,6 +544,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .quickLookOriginal: [.init("y", .command)]
         case .toggleMaskOverlay: [.init("m", [.option, .shift])]
         case .invertMask: [.init("i", .shift)]
+        case .pickFocusPoint: [.init("f")]
+        case .toggleDepthOverlay: [.init("d")]
         default: []
         }
     }
@@ -594,7 +602,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
                        .previousInGroup, .nextInGroup,
                        .matchToReference, .toggleMatchReference, .quickLookOriginal,
-                       .toggleMaskOverlay, .invertMask]
+                       .toggleMaskOverlay, .invertMask,
+                       .pickFocusPoint, .toggleDepthOverlay]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

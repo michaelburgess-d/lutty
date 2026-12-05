@@ -31,6 +31,8 @@ final class WorkflowStore {
     /// The recipe and groups Batch's Apply section commits to the selection.
     var selectedBatchRecipeID: UUID?
     var batchRecipeGroups: Set<RecipeGroup> = []
+    /// When true and the selected recipe uses point-focus Lens Blur, switch each target to Auto Foreground.
+    var batchAutoFocusDepth = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -89,6 +91,7 @@ final class WorkflowStore {
     func selectBatchRecipe(_ id: UUID?) {
         selectedBatchRecipeID = id
         batchRecipeGroups = batchRecipe?.groups ?? []
+        batchAutoFocusDepth = false
     }
 
     var persistedMarks: [String: MediaMark]? { marksTable.persistedMarks }

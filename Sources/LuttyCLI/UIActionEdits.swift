@@ -103,10 +103,11 @@ struct UIActionEdits {
         case .whole, .brush:
             SmartMaskEditing.setChoice(choice, on: &next.styleLayers[index])
             label = "Set Mask to \(choice.title)"
-        case .subject, .person, .click:
+        case .subject, .person, .click, .depth:
             let kind: SmartMaskKind = switch choice {
             case .subject: .subject
             case .person: .person
+            case .depth: .depth
             default: .click
             }
             let refinement: SmartMaskRefinement = if current.mask == .smart, let existing = current.smartMask {
@@ -115,7 +116,10 @@ struct UIActionEdits {
                 SmartMaskRefinement(invert: current.maskInverted)
             }
             let prompts = (choice == .click && current.smartMask?.kind == .click) ? (current.smartMask?.prompts ?? []) : []
-            let config = SmartMaskConfig(kind: kind, refinement: refinement, prompts: prompts)
+            let depthRange: DepthMaskRange? = choice == .depth
+                ? (current.smartMask?.depthRange ?? DepthMaskRange())
+                : nil
+            let config = SmartMaskConfig(kind: kind, refinement: refinement, prompts: prompts, depthRange: depthRange)
             SmartMaskEditing.apply(config, to: &next.styleLayers[index])
             label = "Mask \(kind.title)"
         }

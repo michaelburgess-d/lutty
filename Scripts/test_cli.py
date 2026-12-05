@@ -8272,12 +8272,195 @@ def instagram_grid_cover_notes(cli, root):
     assert run_settings("settings", "get", "export.copyCaptionAfterExport")["value"] is False
 
 
+def depth_effects(cli, root):
+    import zlib
+
+    def write_png(path, width=32, height=24):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes([40, 120, 200]) * width for _ in range(height))
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    still = root / "depth-still.png"
+    write_png(still)
+    cli.call("workspace", "init")
+    cli.call("media", "add", str(still))
+
+    # depth status on unanalyzed file
+    status = cli.call("depth", "status")
+    assert status["cached"] is False, status
+    assert status["cameraAuxiliaryAvailable"] is False, status
+
+    # depth blur configuration & round-trip
+    blur = cli.call(
+        "depth", "blur",
+        "--amount", "0.45", "--focus", "0.24", "--range", "0.20",
+        "--highlight-boost", "0.35", "--aperture", "7-blade", "--edge-protect", "0.8"
+    )
+    depth = blur["edits"][0]["depth"]
+    assert abs(depth["blur"]["amount"] - 0.45) < 1e-6, depth
+    assert abs(depth["blur"]["focus"] - 0.24) < 1e-6, depth
+    assert depth["blur"]["aperture"] == "sevenBlade", depth
+    assert depth["blur"]["focusMode"] == "manual", depth
+
+    # depth haze configuration
+    haze = cli.call("depth", "haze", "--amount", "0.30", "--start", "0.40", "--falloff", "0.50", "--tint", "0.12")
+    depth2 = haze["edits"][0]["depth"]
+    assert abs(depth2["haze"]["amount"] - 0.30) < 1e-6, depth2
+    assert abs(depth2["haze"]["tint"] - 0.12) < 1e-6, depth2
+
+    # picture show carries depth; edit recipe updates picture.depth
+    pic = cli.call("picture", "show")["picture"]
+    assert abs(pic["depth"]["blur"]["amount"] - 0.45) < 1e-6, pic
+    cli.call("edit", "recipe", json.dumps({
+        "picture": {
+            "depth": {
+                "blur": {"amount": 0.6, "aperture": "oval", "focusMode": "auto-foreground"},
+                "haze": {"amount": 0.2, "tint": -0.25},
+            }
+        }
+    }))
+    pic2 = cli.call("picture", "show")["picture"]
+    assert abs(pic2["depth"]["blur"]["amount"] - 0.6) < 1e-6, pic2
+    assert pic2["depth"]["blur"]["aperture"] == "oval", pic2
+    assert pic2["depth"]["blur"]["focusMode"] == "autoForeground", pic2
+    assert abs(pic2["depth"]["haze"]["tint"] - (-0.25)) < 1e-6, pic2
+
+    # Portable edit recipe save uses version 8 for depth edits
+    recipe_path = root / "depth.luttyrecipe"
+    saved = cli.call("recipe", "save", "Depth Recipe", str(recipe_path), "--groups", "picture")
+    assert saved["recipe"]["version"] == 8, saved
+
+    # depth blur/haze reset clears depth cleanly
+    cli.call("depth", "blur", "--reset")
+    cli.call("depth", "haze", "--reset")
+    pic3 = cli.call("picture", "show")["picture"]
+    assert "depth" not in pic3, pic3
+
+    # edit recipe accepts blur.keyframes without unknown-key error
+    cli.call("edit", "recipe", json.dumps({
+        "picture": {
+            "depth": {
+                "blur": {
+                    "amount": 0.4,
+                    "keyframes": [
+                        {"sourceTime": 0.5, "focusDepth": 0.2},
+                        {"sourceTime": 2.0, "focusDepth": 0.8},
+                    ],
+                }
+            }
+        }
+    }))
+    pic_kf = cli.call("picture", "show")["picture"]
+    assert len(pic_kf["depth"]["blur"]["keyframes"]) == 2, pic_kf
+    cli.call("depth", "blur", "--reset")
+
+    # Create a synthetic JPEG with embedded camera auxiliary disparity (Plan 94, zero ML weights needed).
+    aux_jpg = root / "depth-camera-aux.jpg"
+    aux_script = """
+import CoreGraphics
+import CoreVideo
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+let outPath = CommandLine.arguments[1]
+let w = 32, h = 24
+var rgba = [UInt8](repeating: 0, count: w * h * 4)
+for i in 0..<(w * h) { rgba[i*4] = 80; rgba[i*4+1] = 140; rgba[i*4+2] = 200; rgba[i*4+3] = 255 }
+let provider = CGDataProvider(data: Data(rgba) as CFData)!
+let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+let url = URL(fileURLWithPath: outPath)
+let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+CGImageDestinationAddImage(dest, img, nil)
+var disp = [Float](repeating: 0.2, count: w * h)
+for y in 0..<h { for x in 0..<(w / 2) { disp[y * w + x] = 3.0 } }
+let data = disp.withUnsafeBytes { Data($0) }
+let aux: [CFString: Any] = [
+    kCGImageAuxiliaryDataInfoData: data,
+    kCGImageAuxiliaryDataInfoDataDescription: [
+        kCGImagePropertyWidth: w, kCGImagePropertyHeight: h,
+        kCGImagePropertyBytesPerRow: w * MemoryLayout<Float>.stride,
+        kCGImagePropertyPixelFormat: kCVPixelFormatType_DisparityFloat32,
+    ] as [CFString: Any],
+]
+CGImageDestinationAddAuxiliaryDataInfo(dest, kCGImageAuxiliaryDataTypeDisparity, aux as CFDictionary)
+guard CGImageDestinationFinalize(dest) else { exit(1) }
+"""
+    proc = subprocess.run(["swift", "-", str(aux_jpg)], input=aux_script, text=True, capture_output=True)
+    assert proc.returncode == 0 and aux_jpg.is_file(), f"Failed to synthesize aux JPEG: {proc.stderr}"
+
+    cli.call("media", "add", str(aux_jpg))
+    cli.call("media", "select", str(aux_jpg))
+
+    aux_status = cli.call("depth", "status")
+    assert aux_status["cameraAuxiliaryAvailable"] is True, aux_status
+
+    analyzed = cli.call("depth", "analyze")
+    assert analyzed["origin"] == "camera", analyzed
+    assert analyzed["framesAnalyzed"] == 1 and analyzed["model"] == "apple.imageio.auxiliary.disparity", analyzed
+
+    depth_png = root / "exported-depth.png"
+    exported = cli.call("depth", "export", str(depth_png))
+    assert depth_png.is_file(), exported
+    assert exported["width"] == 32 and exported["height"] == 24, exported
+    png_bytes = depth_png.read_bytes()
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n" and png_bytes[24] == 16 and png_bytes[25] == 0, "Expected 16-bit grayscale PNG"
+
+    # depth blur --focus-point and --dry-run on camera-auxiliary photo
+    dry = cli.call("depth", "blur", "--focus-point", "0.2,0.5", "--amount", "0.5", "--dry-run")
+    assert dry["dryRun"] is True, dry
+    assert dry["edits"][0]["depth"]["blur"]["focusMode"] == "point", dry
+    assert dry["edits"][0]["depth"]["blur"]["focusPoint"] == [0.2, 0.5], dry
+    assert "depth" not in cli.call("picture", "show")["picture"]
+
+    picked = cli.call("depth", "blur", "--focus-point", "0.8,0.5", "--amount", "0.5")
+    assert picked["edits"][0]["depth"]["blur"]["focusMode"] == "point", picked
+    assert picked["edits"][0]["depth"]["blur"]["focusPoint"] == [0.8, 0.5], picked
+
+    # mask set --kind depth with range flags & invalid --near > --far rejection
+    cli.call("style", "layers", "add", "warm")
+    mask_res = cli.call("mask", "set", "--layer", "0", "--kind", "depth", "--near", "0.1", "--far", "0.6", "--falloff", "0.25")
+    assert mask_res["kind"] == "depth", mask_res
+    assert mask_res["origin"] == "camera", mask_res
+    cli.call("mask", "set", "--layer", "0", "--kind", "depth", "--near", "0.8", "--far", "0.2", expected=("E_USAGE", 2))
+
+    # ui action mask-select depth + F / D shortcuts + Escape / page switch / selection change clearing pickingFocusPoint
+    masked = cli.call("ui", "action", "mask-select", "--value", json.dumps({"kind": "depth", "layer": 0}))
+    assert masked["state"]["styleLayers"][0]["smartMask"]["kind"] == "depth", masked
+    cli.call("view", "page", "picture")
+    f_state = cli.call("ui", "action", "key", "--value", json.dumps({"key": "f"}))["state"]
+    assert f_state["shortcutAction"] == "pickFocusPoint", f_state
+    assert f_state["pickingFocusPoint"] is True, f_state
+    d_state = cli.call("ui", "action", "key", "--value", json.dumps({"key": "d"}))["state"]
+    assert d_state["shortcutAction"] == "toggleDepthOverlay", d_state
+    assert d_state["depthOverlay"] == "depthMap", d_state
+
+    # Escape clears pickingFocusPoint on Picture tab
+    esc_state = cli.call("ui", "action", "key", "--value", json.dumps({"key": "escape"}))["state"]
+    assert esc_state["pickingFocusPoint"] is False, esc_state
+
+    # Page switch clears pickingFocusPoint
+    cli.call("ui", "action", "key", "--value", json.dumps({"key": "f"}))
+    page_state = cli.call("ui", "action", "key", "--value", json.dumps({"key": "1"}))["state"]
+    assert page_state["pickingFocusPoint"] is False, page_state
+
+    # Selection change clears pickingFocusPoint
+    cli.call("view", "page", "picture")
+    cli.call("ui", "action", "key", "--value", json.dumps({"key": "f"}))
+    sel_state = cli.call("ui", "action", "key", "--value", json.dumps({"key": "d", "file": str(still)}))["state"]
+    assert sel_state["pickingFocusPoint"] is False, sel_state
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
-             cull, record_cli, composite_cli, record_layout_studio_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
+             cull, record_cli, composite_cli, record_layout_studio_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
              instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization]
 
 
@@ -8313,8 +8496,8 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "speed_ramps_conform"}
-    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "speed_ramps_conform", "depth_effects"}
+    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "depth_effects"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)

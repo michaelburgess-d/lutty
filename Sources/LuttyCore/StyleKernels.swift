@@ -260,6 +260,27 @@ struct SceneDevelopment {
         ]
     }
 
+    /// Arguments for `StyleKernels.scene` when the input image is already pre-curve scene-linear `RGBAh` light
+    /// (after gamut compression, Auto/Picture/Match gains, Atmospheric Haze, and Lens Blur).
+    func postLinearArguments(bloom: CIImage?) -> [Any] {
+        let exponent = rendersDisplay ? rendering.exponent : 0
+        return [
+            bloom ?? CIImage(color: .black),
+            StyleKernels.vector(SIMD3(1, 0, 0)),
+            StyleKernels.vector(SIMD3(0, 1, 0)),
+            StyleKernels.vector(SIMD3(0, 0, 1)),
+            StyleKernels.vector(.one),
+            StyleKernels.vector(.one),
+            CIVector(x: CGFloat(exponent), y: CGFloat(SceneRendering.toe), z: CGFloat(rendering.saturation),
+                     w: 0),
+            CIVector(x: CGFloat(rendering.baseAtWhite), y: CGFloat(rendering.whiteBoost),
+                     z: CGFloat(SceneRendering.huePreservation), w: 1),
+            CIVector(x: 1, y: 1, z: 1, w: 1),
+            CIVector(x: CGFloat(shape.highlights), y: CGFloat(shape.shadows), z: CGFloat(shape.white),
+                     w: CGFloat(vibrance)),
+        ]
+    }
+
     /// CPU reference for the scene kernel. `encoded` is the kernel's source pixel: S-Log3 codes, or for a
     /// developed RAW the numerical linear Rec.709 light that `sceneInput` delivers. `bloom` is linear highlight bloom.
     func reference(_ encoded: SIMD3<Float>, bloom: SIMD3<Float> = .zero) -> SIMD3<Float> {
@@ -333,12 +354,40 @@ extension GradeEngine {
     static let linearRec709 = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
 
     /// Develops a scene-referred source with Lutty's rendering. `bloom` is linear highlight light added
-    /// to the scene before the curve.
+    /// to the scene before the curve. When `depthImage` and active `grade.picture.depth` are provided,
+    /// Atmospheric Haze and Lens Blur execute in scene-linear `RGBAh` light before `postDepthBloom` (Scene Glow)
+    /// and the tone curve (`Atmospheric Haze -> Lens Blur -> Scene Glow -> SceneRendering`).
     func renderScene(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?,
-                     shotMatch: ShotMatchLayer? = nil, bloom: CIImage? = nil) -> CIImage {
+                     shotMatch: ShotMatchLayer? = nil, bloom: CIImage? = nil,
+                     depthImage: CIImage? = nil, focusDepth: Double? = nil,
+                     referenceBounds: CGRect? = nil, interactiveDepth: Bool = false,
+                     swapAnamorphicAxis: Bool = false,
+                     postDepthBloom: ((CIImage) -> CIImage?)? = nil) -> CIImage {
+        let inputImg = sceneInput(image, input: grade.input)
+        let development = SceneDevelopment(grade: grade, auto: auto, shotMatch: shotMatch)
+        if let depthSettings = grade.picture.depth, !depthSettings.isIdentity, let depthImage {
+            let linear = DepthKernels.prepareSceneLinear(inputImg, development: development)
+            let focus = focusDepth ?? depthSettings.blur.focus
+            let airlightScale = min(1.5, max(1.0, Double(grade.sceneWhite) * 0.25))
+            let optical = DepthKernels.applyOpticalDepthEffects(
+                to: linear,
+                depthImage: depthImage,
+                settings: depthSettings,
+                focusDepth: focus,
+                referenceBounds: referenceBounds,
+                airlightScale: airlightScale,
+                interactive: interactiveDepth,
+                swapAnamorphicAxis: swapAnamorphicAxis
+            )
+            let activeBloom: CIImage? = if let postDepthBloom {
+                postDepthBloom(DepthKernels.convertRec709(optical, toLinear: false))
+            } else {
+                bloom
+            }
+            return StyleKernels.apply(StyleKernels.scene, to: optical, arguments: development.postLinearArguments(bloom: activeBloom))
+        }
         // Apple Log reaches the kernel re-encoded as S-Log3 / S-Gamut3; other inputs pass through.
-        StyleKernels.apply(StyleKernels.scene, to: sceneInput(image, input: grade.input),
-                           arguments: SceneDevelopment(grade: grade, auto: auto, shotMatch: shotMatch).arguments(bloom: bloom))
+        return StyleKernels.apply(StyleKernels.scene, to: inputImg, arguments: development.arguments(bloom: bloom))
     }
 
     /// Scene light after Auto, optional Shot Match scene gains, and Picture exposure, warmth and tint,

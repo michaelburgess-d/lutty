@@ -6,7 +6,7 @@ import LuttyCore
 
 enum MaskCommands {
     private static let settableKinds = [
-        "whole", "subject", "person", "click", "brush",
+        "whole", "subject", "person", "click", "depth", "brush",
         SmartMaskKind.cameraHair.rawValue,
         SmartMaskKind.cameraSkin.rawValue,
         SmartMaskKind.cameraSky.rawValue,
@@ -33,13 +33,16 @@ enum MaskCommands {
                 let grade = try decision.grade(library: state.styleURLs)
                 let cached = await resolver.cachedMatte(for: config, source: source, grade: grade)
                 let track = cached?.track
+                let depthTrack = cached?.depthMap?.track
                 let coverageValue: Any
                 if let track {
                     coverageValue = track.coverageRanges.map { ["start": $0.start, "end": $0.end] }
+                } else if let depthTrack {
+                    coverageValue = depthTrack.coverageRanges.map { ["start": $0.start, "end": $0.end] }
                 } else {
                     coverageValue = cached.map { $0.coverage as Any } ?? NSNull()
                 }
-                let result: [String: Any] = [
+                var result: [String: Any] = [
                     "file": file,
                     "layerIndex": layerIndex,
                     "layerID": layer.id.uuidString,
@@ -49,10 +52,10 @@ enum MaskCommands {
                     "cached": cached != nil,
                     "origin": cached.map { $0.origin.cliName as Any } ?? NSNull(),
                     "prompts": try json(config.prompts),
-                    "tracked": track != nil,
-                    "trackedFrames": track?.frameCount ?? 0,
+                    "tracked": track != nil || depthTrack != nil,
+                    "trackedFrames": track?.frameCount ?? depthTrack?.frameCount ?? 0,
                     "cutsDetected": track?.cutsDetected ?? [],
-                    "cacheBytes": track?.byteSize ?? 0,
+                    "cacheBytes": track?.byteSize ?? depthTrack?.byteSize ?? 0,
                     "availableCameraMattes": availableCameraMattes,
                     "instanceCount": cached.map { $0.instanceCount as Any } ?? NSNull(),
                     "coverage": coverageValue,
@@ -61,6 +64,9 @@ enum MaskCommands {
                     "model": cached.map { $0.modelID as Any } ?? NSNull(),
                     "sourceTime": (cached?.frameTime ?? config.sourceTime).map { $0 as Any } ?? NSNull(),
                 ]
+                if let depthRange = config.depthRange {
+                    result["depthRange"] = try json(depthRange)
+                }
                 return (result, nil)
             }
             let result: [String: Any] = [
@@ -97,18 +103,22 @@ enum MaskCommands {
 
         case "mask set":
             guard let kindRaw = command["kind"] else {
-                throw CLIError.usage("Specify a mask kind with --kind whole|subject|person|click|brush|hair|skin|sky.")
+                throw CLIError.usage("Specify a mask kind with --kind whole|subject|person|click|depth|brush|hair|skin|sky.")
             }
             let kind = try command.choice(kindRaw, from: settableKinds, label: "kind")
 
             let invert = command["invert"] != nil
             let isSmart = kind != "whole" && kind != "brush"
             let hasPromptArgs = !command.values("point").isEmpty || command["points"] != nil || command["box"] != nil
+            let hasDepthArgs = command["near"] != nil || command["far"] != nil || command["falloff"] != nil
             if command["person"] != nil && kind != "person" {
                 throw CLIError.usage("--person applies only to person masks.")
             }
             if hasPromptArgs && kind != "click" {
                 throw CLIError.usage("--point, --points, and --box apply only to click masks.")
+            }
+            if hasDepthArgs && kind != "depth" {
+                throw CLIError.usage("--near, --far, and --falloff apply only to depth masks.")
             }
             if !isSmart && (command["feather"] != nil || command["expand"] != nil || command["fine-edges"] != nil) {
                 throw CLIError.usage("--feather, --expand, and --fine-edges apply only to smart masks.")
@@ -190,12 +200,27 @@ enum MaskCommands {
             }
 
             let smartKind = SmartMaskKind(rawValue: kind)
+            let depthRange: DepthMaskRange?
+            if smartKind == .depth {
+                let defaults = layers[layerIndex].smartMask?.depthRange ?? DepthMaskRange()
+                let near = try command["near"].map { try command.number($0, in: 0...1, label: "near") } ?? defaults.near
+                let far = try command["far"].map { try command.number($0, in: 0...1, label: "far") } ?? defaults.far
+                let falloff = try command["falloff"].map { try command.number($0, in: 0...1, label: "falloff") } ?? defaults.falloff
+                let range = DepthMaskRange(near: near, far: far, falloff: falloff)
+                guard range.isValid else {
+                    throw CLIError.usage("--near must be <= --far within 0...1 and --falloff within 0...1.")
+                }
+                depthRange = range
+            } else {
+                depthRange = nil
+            }
             let config = SmartMaskConfig(
                 kind: smartKind,
                 instances: instances,
                 sourceTime: sourceTime,
                 refinement: SmartMaskRefinement(invert: invert, feather: feather, expand: expand, fineEdges: fineEdges),
-                prompts: prompts
+                prompts: prompts,
+                depthRange: depthRange
             )
             SmartMaskEditing.apply(config, to: &layers[layerIndex])
             do { try SmartMaskEditing.validate(layers[layerIndex]) }
@@ -205,7 +230,7 @@ enum MaskCommands {
             let (matte, cacheHit) = try await resolveMatte(resolver: resolver, config: config, source: source, grade: grade)
             let elapsed = elapsedMilliseconds(since: start)
             let layer = layers[layerIndex]
-            let result: [String: Any] = [
+            var result: [String: Any] = [
                 "file": file,
                 "layerIndex": layerIndex,
                 "layerID": layer.id.uuidString,
@@ -220,6 +245,9 @@ enum MaskCommands {
                 "sourceTime": (matte.frameTime ?? config.sourceTime).map { $0 as Any } ?? NSNull(),
                 "elapsedMilliseconds": elapsed,
             ]
+            if let depthRange {
+                result["depthRange"] = try json(depthRange)
+            }
             guard original != layers else { return (result, nil) }
             decision.styleLayers = layers
             var next = state
@@ -312,6 +340,36 @@ enum MaskCommands {
                 decision: decision, state: state, fallback: config.sourceTime
             )
             let grade = try decision.grade(library: state.styleURLs)
+            if config.kind == .depth {
+                let depthResolver = DepthResolver.override ?? .live
+                let depthScope: DepthTrackScope = scope == .clip ? .clip : .shot
+                let report: DepthAnalysisReport
+                do {
+                    report = try await depthResolver.analyze(
+                        source: source,
+                        grade: grade,
+                        scope: depthScope,
+                        sourceTime: anchorSourceTime
+                    )
+                } catch let error as ModelStoreError {
+                    throw CLIError.failed(error.cliErrorCode, error.localizedDescription)
+                }
+                let coverage = (report.map.track?.coverageRanges ?? []).map { ["start": $0.start, "end": $0.end] }
+                let result: [String: Any] = [
+                    "file": file,
+                    "layerIndex": layerIndex,
+                    "layerID": layer.id.uuidString,
+                    "kind": config.kind.rawValue,
+                    "scope": scope.rawValue,
+                    "model": report.modelID,
+                    "framesTracked": report.framesAnalyzed,
+                    "cutsDetected": [],
+                    "coverage": coverage,
+                    "cacheBytes": report.cacheBytes,
+                    "elapsedMilliseconds": report.elapsedMilliseconds,
+                ]
+                return (result, nil)
+            }
             let trackResult: MaskTrackResult
             do {
                 trackResult = try await resolver.track(
@@ -414,6 +472,29 @@ enum MaskCommands {
                     cacheTag = "\(matte.key)#uncovered"
                     activeIsEmpty = true
                 }
+            } else if let editedTime = requestedEditedTime,
+                      config.kind == .depth,
+                      let depthMap = matte.depthMap,
+                      let depthTrack = depthMap.track {
+                let sourceSeconds = depthMap.mappedSourceTime(atEditedTime: editedTime, timeline: grade.timeline)?.seconds
+                    ?? mappedSourceTime
+                if let src = sourceSeconds,
+                   let trackedDepth = depthTrack.frameWithTag(atSourceTime: CMTime(seconds: src, preferredTimescale: TimelineEdits.timeScale)),
+                   let evaluated = DepthKernels.evaluateDepthRangeMask(
+                       depthImage: trackedDepth.image,
+                       cacheTag: trackedDepth.cacheTag,
+                       range: config.depthRange ?? DepthMaskRange()
+                   ) {
+                    baseImage = evaluated.image
+                    cacheTag = evaluated.cacheTag
+                    usedTrack = true
+                    activeIsEmpty = isEmptyMatte(evaluated.image)
+                } else {
+                    let empty = try SmartMatteResult.empty(width: matte.image.width, height: matte.image.height)
+                    baseImage = empty.image
+                    cacheTag = "\(matte.key)#uncovered"
+                    activeIsEmpty = true
+                }
             } else if let mapped = mappedSourceTime, requestedEditedTime != nil, GradeEngine.isVideo(source) {
                 var timedConfig = config
                 timedConfig.sourceTime = mapped
@@ -445,6 +526,7 @@ enum MaskCommands {
             } else {
                 let guide: CGImage? = if config.refinement.fineEdges {
                     try? await loadGuideImage(source: source, grade: grade, sourceTime: mappedSourceTime,
+                                              editedTime: requestedEditedTime,
                                               width: baseImage.width, height: baseImage.height)
                 } else {
                     nil
@@ -531,7 +613,7 @@ enum MaskCommands {
     }
 
     private static func loadGuideImage(
-        source: URL, grade: Grade, sourceTime: Double?, width: Int, height: Int
+        source: URL, grade: Grade, sourceTime: Double?, editedTime: Double?, width: Int, height: Int
     ) async throws -> CGImage? {
         let engine = GradeEngine()
         let preparedGrade = try await engine.preparedGrade(for: source, with: grade)
@@ -543,7 +625,7 @@ enum MaskCommands {
             rawCI = try engine.openStill(source, preview: true, lensCorrection: preparedGrade.geometry.rawLensCorrection,
                                          input: preparedGrade.input.supported(for: source))
         }
-        let preStyle = engine.preStyleImage(rawCI, with: preparedGrade)
+        let preStyle = engine.preStyleImage(rawCI, with: preparedGrade, at: editedTime)
         return MaskEdgeRefinement.makeGuideImage(from: preStyle, width: width, height: height)
     }
 

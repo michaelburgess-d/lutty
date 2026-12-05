@@ -359,3 +359,5 @@ Example `depth analyze` JSON result:
 ## Related additions (4 December 2026)
 
 - [Plan 94](94-macos-platform-apis-NEXT.md) uses the depth map carried inside iPhone photos, and the recorded depth and focus of Cinematic-mode video, in place of estimated depth when a file has them.
+
+> **Status (Milestone 3 on `ws2/a-ml-masks-depth`):** Implemented & verified (scene-linear Lens Blur & Atmospheric Haze via runtime-compiled `CIImageProcessorKernel` Metal compute in `DepthKernels.swift`, Depth Mask sharing `Grade.depthMap` in `StyleLayerMaskRow.swift`, `ImageIODepthProvider` camera auxiliary disparity/depth, streaming Vision Rev 2 + Huber WLS `DepthStabilizer` & chunked `.ldepth` v1 in `AnalysisArtifactStore`, `DepthFocusOverlay` via `FrameTransformStack`, video focus keyframes + timeline strip, `BatchPanel` auto-foreground override, `F`/`D` Picture shortcuts, `AutomationWorkflow` v16, `PortableEditRecipe` v8, `lutty-cli depth …` & `mask set --kind depth`). `TutorialGuide.swift` remains intentionally untouched per Milestone 3 scope; Cinematic-mode video depth remains future Plan 94 follow-up work.

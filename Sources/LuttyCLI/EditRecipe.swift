@@ -212,14 +212,57 @@ struct EditRecipe {
         if let rawRGB = updates.removeValue(forKey: "rgb") {
             rgb = try updatingTonalRGB(rgb, with: rawRGB)
         }
+        var depth = settings.depth
+        if let rawDepth = updates.removeValue(forKey: "depth") {
+            depth = try updatingDepth(depth ?? DepthAdjustments(), with: rawDepth)
+        }
         var base = settings
         base.rgb = TonalRGBAdjustments()
+        base.depth = nil
         var result = try updating(base, with: updates)
         result.rgb = rgb
+        result.depth = depth?.normalized()
         guard result.hasValidBounds else {
-            throw CLIError.usage("Picture adjustments are out of range (exposure -4...4; tone/color/RGB -1...1; detail/vignette 0...1).")
+            throw CLIError.usage("Picture adjustments are out of range (exposure -4...4; tone/color/RGB -1...1; detail/vignette/depth 0...1; haze tint -1...1).")
         }
         return result
+    }
+
+    private static func updatingDepth(_ current: DepthAdjustments, with object: Any) throws -> DepthAdjustments? {
+        if object is NSNull { return nil }
+        guard let map = object as? [String: Any] else {
+            throw CLIError.usage("Picture depth settings must be a JSON object or null.")
+        }
+        try checkKeys(map, allowed: ["blur", "haze"])
+        var updated = current
+        if let rawBlur = map["blur"] {
+            if rawBlur is NSNull {
+                updated.blur = LensBlurSettings()
+            } else if var blurMap = rawBlur as? [String: Any] {
+                if let ap = blurMap["aperture"] as? String, let parsed = ApertureShape(cliName: ap) {
+                    blurMap["aperture"] = parsed.rawValue
+                }
+                if let fm = blurMap["focusMode"] as? String, let parsed = DepthFocusMode(cliName: fm) {
+                    blurMap["focusMode"] = parsed.rawValue
+                }
+                updated.blur = try updating(updated.blur, with: blurMap, optional: ["focusPoint", "keyframes"])
+            } else {
+                throw CLIError.usage("Depth blur settings must be a JSON object or null.")
+            }
+        }
+        if let rawHaze = map["haze"] {
+            if rawHaze is NSNull {
+                updated.haze = AtmosphericHazeSettings()
+            } else if let hazeMap = rawHaze as? [String: Any] {
+                updated.haze = try updating(updated.haze, with: hazeMap)
+            } else {
+                throw CLIError.usage("Depth haze settings must be a JSON object or null.")
+            }
+        }
+        guard updated.hasValidBounds else {
+            throw CLIError.usage("Depth adjustments are out of range (blur/haze amounts 0...1; haze tint -1...1).")
+        }
+        return updated.normalized()
     }
 
     private static func updatingTonalRGB(_ current: TonalRGBAdjustments, with object: Any) throws -> TonalRGBAdjustments {
@@ -273,6 +316,9 @@ struct EditRecipe {
                 let merged = try updatingPicture(layer.adjustments ?? PictureAdjustments(), with: rawAdjustments)
                 guard merged.vignette == 0 else {
                     throw CLIError.usage("Vignette applies to the whole cropped frame and cannot be set on an adjustment layer.")
+                }
+                guard !merged.hasDepthEffects else {
+                    throw CLIError.usage("Depth effects apply to the whole frame and cannot be set on an adjustment layer.")
                 }
                 updatedAdjustments = merged
             }

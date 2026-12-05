@@ -80,6 +80,7 @@ final class SmartMaskSession: ObservableObject {
     @Published var overlay: MaskOverlayMode = .off
     @Published var availableCameraMattes: [SmartMaskKind] = []
     @Published var clickDownloadPromptLayerID: UUID?
+    @Published var depthDownloadPromptLayerID: UUID?
     @Published var hoverPreviewMatte: CGImage?
     @Published var hoverPreviewRevision: UInt64 = 0
     @Published var maskTrackRevision: UInt64 = 0
@@ -91,6 +92,7 @@ final class SmartMaskSession: ObservableObject {
     var task: Task<Void, Never>?
     var hoverTask: Task<Void, Never>?
     var clickModelCheckTask: Task<Void, Never>?
+    var depthModelCheckTask: Task<Void, Never>?
     var trackingRuns: [UUID: TrackingRun] = [:]
     var lastResolvedTaskKey: SmartMaskTaskKey.Signature?
     var lastAnnouncementTime: ContinuousClock.Instant?
@@ -121,12 +123,15 @@ final class SmartMaskSession: ObservableObject {
         _ = clearHover()
         clickModelCheckTask?.cancel()
         clickModelCheckTask = nil
+        depthModelCheckTask?.cancel()
+        depthModelCheckTask = nil
         cancelAllTracking(finishingJobs: jobs)
         lastResolvedTaskKey = nil
         if !status.isEmpty { status.removeAll() }
         if !availableCameraMattes.isEmpty { availableCameraMattes.removeAll() }
         if !dismissedCutBanners.isEmpty { dismissedCutBanners.removeAll() }
         if clickDownloadPromptLayerID != nil { clickDownloadPromptLayerID = nil }
+        if depthDownloadPromptLayerID != nil { depthDownloadPromptLayerID = nil }
         if overlay != .off { overlay = .off }
         overlayExplicitlySet = false
     }
@@ -156,6 +161,7 @@ final class SmartMaskSession: ObservableObject {
 @MainActor
 struct SmartMaskRowContext {
     let session: SmartMaskSession
+    let depthSession: DepthSession
     let models: ModelStoreController
     let isVideo: Bool
     let status: (UUID) -> SmartMaskStatus?
@@ -169,6 +175,15 @@ struct SmartMaskRowContext {
     let chooseKind: (UUID, SmartMaskKind) -> Void
     let activateClick: (UUID) -> Void
     let dismissClickDownload: (UUID) -> Void
+    let activateDepth: (UUID) -> Void
+    let dismissDepthDownload: (UUID) -> Void
+    let depthRange: (UUID, WritableKeyPath<DepthMaskRange, Double>) -> Binding<Double>
+    let setDepthRange: (UUID, DepthMaskRange) -> Void
+    let togglePickDepth: (UUID) -> Void
+    let analyzeDepth: (DepthTrackScope, Bool) -> Void
+    let cancelDepthAnalysis: () -> Void
+    let depthTrackSummary: () -> String?
+    let depthTrackFullyStabilized: () -> Bool
     let retry: (UUID) -> Void
     let setInverted: (UUID, Bool) -> Void
     let setInstances: (UUID, [Int]?) -> Void
@@ -279,6 +294,7 @@ extension Workspace {
               !cropEditing,
               !retouchEditing,
               !brushEditing,
+              depthSession.depthMaskPickLayerID == nil,
               activeClickMaskLayer != nil else {
             return false
         }
@@ -471,6 +487,7 @@ extension Workspace {
     var smartMaskRowContext: SmartMaskRowContext {
         SmartMaskRowContext(
             session: smartMaskSession,
+            depthSession: depthSession,
             models: models,
             isVideo: isVideo,
             status: { [weak self] id in self?.smartMaskStatus(for: id) },
@@ -487,6 +504,33 @@ extension Workspace {
                 if self?.smartMaskSession.clickDownloadPromptLayerID == id {
                     self?.smartMaskSession.clickDownloadPromptLayerID = nil
                 }
+            },
+            activateDepth: { [weak self] id in self?.activateDepthMask(for: id) },
+            dismissDepthDownload: { [weak self] id in
+                if self?.smartMaskSession.depthDownloadPromptLayerID == id {
+                    self?.smartMaskSession.depthDownloadPromptLayerID = nil
+                }
+            },
+            depthRange: { [weak self] id, path in
+                self?.depthMaskRangeBinding(for: id, path) ?? .constant(0)
+            },
+            setDepthRange: { [weak self] id, range in
+                self?.setDepthMaskRange(range, on: id)
+            },
+            togglePickDepth: { [weak self] id in
+                self?.togglePickingDepthMask(for: id)
+            },
+            analyzeDepth: { [weak self] scope, force in
+                self?.analyzeVideoDepth(scope: scope, force: force)
+            },
+            cancelDepthAnalysis: { [weak self] in
+                self?.cancelVideoDepthAnalysis()
+            },
+            depthTrackSummary: { [weak self] in
+                self?.depthTrackRangeSummary()
+            },
+            depthTrackFullyStabilized: { [weak self] in
+                self?.isVideoDepthFullyStabilized ?? false
             },
             retry: { [weak self] id in self?.retrySmartMask(id) },
             setInverted: { [weak self] id, inverted in self?.setStyleLayerMaskInverted(id, inverted) },
@@ -522,12 +566,13 @@ extension Workspace {
         return smartMaskSession.overlay
     }
 
-    /// Returns a copy of `grade` with runtime `smartMattes` and `stabilisationSolution` cleared so `decisions`
-    /// does not retain per-file runtime caches or stale solutions across clip switches.
+    /// Returns a copy of `grade` with runtime `smartMattes`, `stabilisationSolution`, and `depthMap` cleared so
+    /// `decisions` does not retain per-file runtime caches or stale solutions across clip switches.
     func gradeWithoutSmartMattes() -> Grade {
         var copy = grade
         copy.smartMattes.removeAll()
         copy.stabilisationSolution = nil
+        copy.depthMap = nil
         return copy
     }
 
@@ -557,13 +602,19 @@ extension Workspace {
         }
     }
 
-    /// True when the single diff between `original` and `grade` is a smart-mask Feather or Expand drag.
+    /// True when the single diff between `original` and `grade` is a smart-mask Feather, Expand, or Depth Range drag.
     func isSmartMaskRefinementEdit(from original: Grade) -> Bool {
+        smartMaskContinuousEditLabel(from: original) != nil
+    }
+
+    /// Distinguishes continuous Depth Mask range drags (`"Depth Mask"`) from Feather/Expand drags (`"Refine Mask"`).
+    func smartMaskContinuousEditLabel(from original: Grade) -> String? {
         guard original.styleLayers != grade.styleLayers,
-              original.styleLayers.map(\.id) == grade.styleLayers.map(\.id) else { return false }
+              original.styleLayers.map(\.id) == grade.styleLayers.map(\.id) else { return nil }
         let changes = zip(original.styleLayers, grade.styleLayers).filter(!=)
-        guard changes.count == 1, let (old, next) = changes.first else { return false }
-        return SmartMaskEditing.refinementEditKey(from: old, to: next) != nil
+        guard changes.count == 1, let (old, next) = changes.first,
+              let key = SmartMaskEditing.refinementEditKey(from: old, to: next) else { return nil }
+        return key.hasPrefix("mask-depth-range.") ? "Depth Mask" : "Refine Mask"
     }
 
     func setSmartMaskOverlay(_ mode: MaskOverlayMode) {
@@ -1036,6 +1087,10 @@ extension Workspace {
                     updated.insert(matte, for: config.identity)
                     changed = true
                 }
+                if grade.depthMap == nil, let map = matte.depthMap {
+                    grade.depthMap = map
+                    depthSession.depthRevision &+= 1
+                }
                 if smartMaskSession.pending[layer.id] == nil,
                    case .failed = smartMaskSession.status[layer.id] {
                     smartMaskSession.status[layer.id] = nil
@@ -1144,10 +1199,18 @@ extension Workspace {
                 smartMaskSession.clickDownloadPromptLayerID = nil
             }
         }
+        if choice != .depth {
+            if depthSession.depthMaskPickLayerID == id {
+                endPickingDepthMask()
+            }
+            if smartMaskSession.depthDownloadPromptLayerID == id {
+                smartMaskSession.depthDownloadPromptLayerID = nil
+            }
+        }
 
         let isSameChoice = current.maskChoice == choice && !(current.mask == .smart && current.smartMask?.kind.isCameraAuxiliary == true)
         if isSameChoice {
-            if (choice == .subject || choice == .person),
+            if (choice == .subject || choice == .person || choice == .depth),
                current.smartMask.flatMap({ grade.smartMattes.matte(for: $0) }) == nil {
                 retrySmartMask(id)
                 return
@@ -1237,13 +1300,96 @@ extension Workspace {
             default:
                 smartMaskSession.clickDownloadPromptLayerID = id
             }
+
+        case .depth:
+            cancelSmartMaskTracking(id)
+            if depthSession.hasCameraAuxiliaryDepth || grade.depthMap != nil || models.isReady(CoreMLDepthBackend.manifestModelID) {
+                activateDepthMask(for: id)
+            } else if models.availability(CoreMLDepthBackend.manifestModelID) == .unknown {
+                smartMaskSession.depthModelCheckTask?.cancel()
+                smartMaskSession.depthModelCheckTask = Task { [weak self] in
+                    guard let self else { return }
+                    await self.models.refresh()
+                    guard !Task.isCancelled else { return }
+                    if self.depthSession.hasCameraAuxiliaryDepth || self.grade.depthMap != nil || self.models.isReady(CoreMLDepthBackend.manifestModelID) {
+                        self.activateDepthMask(for: id)
+                    } else {
+                        self.smartMaskSession.depthDownloadPromptLayerID = id
+                    }
+                }
+            } else {
+                smartMaskSession.depthDownloadPromptLayerID = id
+            }
         }
+    }
+
+    /// Activates `.depth` smart mask on `id`, reusing any cached `grade.depthMap` with zero duplicate inference.
+    func activateDepthMask(for id: UUID) {
+        guard let asset = selection,
+              let current = displayedStyleLayer(withID: id) else { return }
+        smartMaskSession.depthDownloadPromptLayerID = nil
+        smartMaskSession.status[id] = nil
+        if smartMaskSession.pending[id] != nil {
+            smartMaskSession.cancelRequest()
+        }
+        let refinement: SmartMaskRefinement = if current.mask == .smart, let existing = current.smartMask {
+            existing.refinement
+        } else {
+            SmartMaskRefinement(invert: current.maskInverted)
+        }
+        let existingRange = current.smartMask?.depthRange ?? DepthMaskRange()
+        let config = SmartMaskConfig(
+            kind: .depth,
+            instances: nil,
+            sourceTime: smartMaskSourceTime(),
+            refinement: refinement,
+            depthRange: existingRange
+        )
+        // Fast path: reuse the already-resolved shared `grade.depthMap` immediately when its key/time matches,
+        // evaluating the real depth-range matte and measuring coverage (never storing raw 16-bit depth).
+        if let sharedMap = grade.depthMap {
+            let matchesTime: Bool = if sharedMap.track != nil || !isVideo {
+                true
+            } else if let requested = config.sourceTime, let existing = sharedMap.frameTime, existing.isFinite {
+                abs(existing - requested) <= 0.04
+            } else {
+                config.sourceTime == nil && sharedMap.frameTime == nil
+            }
+            if matchesTime,
+               let matte = SmartMaskResolver.evaluateDepthMatte(
+                   from: sharedMap,
+                   range: existingRange,
+                   atSourceTime: config.sourceTime
+               ) {
+                grade.smartMattes.insert(matte, for: config.identity)
+                if let target = updateStyleLayer(id, "Mask Depth on \(current.name)", { layer in
+                    SmartMaskEditing.apply(config, to: &layer)
+                }) {
+                    selectedStyleLayer = target
+                    styleBrush.enabled = false
+                    viewerRedraw.send()
+                    announceSmartMaskStatus("Depth mask ready.")
+                }
+                return
+            }
+        }
+        runSmartMaskResolution(
+            layerID: id,
+            expectedLayer: current,
+            choice: .depth,
+            config: config,
+            asset: asset,
+            label: "Mask Depth on \(current.name)"
+        )
     }
 
     /// Commits `Click` mask mode onto `id` (undoable) and activates interactive viewer prompting.
     func activateClickMask(for id: UUID) {
         guard selection != nil,
               let current = displayedStyleLayer(withID: id) else { return }
+        if depthSession.depthMaskPickLayerID != nil {
+            endPickingDepthMask()
+        }
         smartMaskSession.clickDownloadPromptLayerID = nil
         smartMaskSession.status[id] = nil
         if smartMaskSession.pending[id] != nil {
@@ -1318,6 +1464,7 @@ extension Workspace {
         case .subject: .subject
         case .person: .person
         case .click: .click
+        case .depth: .depth
         default: .subject
         }
     }
@@ -1444,6 +1591,10 @@ extension Workspace {
            !validIDs.contains(promptID), promptID != originalStyleID {
             smartMaskSession.clickDownloadPromptLayerID = nil
         }
+        if let depthPromptID = smartMaskSession.depthDownloadPromptLayerID,
+           !validIDs.contains(depthPromptID), depthPromptID != originalStyleID {
+            smartMaskSession.depthDownloadPromptLayerID = nil
+        }
     }
 
     private func pruneStaleSmartMaskFailures() {
@@ -1516,6 +1667,9 @@ extension Workspace {
                 }
                 if enabled {
                     clearClickHoverPreview()
+                    if depthSession.depthMaskPickLayerID != nil {
+                        endPickingDepthMask()
+                    }
                     selectedStyleLayer = id
                     styleBrush.erases = false
                     styleBrush.enabled = true
@@ -1605,6 +1759,10 @@ extension Workspace {
             case .success(let matte):
                 // Runtime matte attaches before commit so the layer renders immediately without an empty frame.
                 self.grade.smartMattes.insert(matte, for: config.identity)
+                if self.grade.depthMap == nil, let map = matte.depthMap {
+                    self.grade.depthMap = map
+                    self.depthSession.depthRevision &+= 1
+                }
                 let target: UUID
                 if expectedLayer.mask == .smart && expectedLayer.smartMask == config {
                     target = layerID

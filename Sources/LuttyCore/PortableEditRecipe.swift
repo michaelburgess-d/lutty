@@ -28,8 +28,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     /// behavior for Crop and Auto. Version 4 adds a saved Personal Auto offset. Version 5 adds smart masks on
     /// style layers and Shot Match. Version 6 adds adjustment brush layers and tonal-range RGB controls.
     /// Version 7 adds optional video stabilisation settings under Picture.
+    /// Version 8 adds Depth Effects (Lens Blur & Atmospheric Haze) and Depth Masks.
     /// New recipes use the oldest format that can represent their edits.
-    public static let currentVersion = 7
+    public static let currentVersion = 8
     package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto, .match]
 
     public let id: UUID
@@ -89,7 +90,21 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
         // A newer envelope without its newer features can still be written in an older format.
-        if version == 7 && stabilisation == nil {
+        if version == 8 && !usesDepth {
+            if stabilisation != nil {
+                version = 7
+            } else if usesAdjustmentLayers || usesTonalRGB {
+                version = 6
+            } else if usesSmartMasks || shotMatch != nil {
+                version = 5
+            } else if autoBias != nil {
+                version = 4
+            } else if text != nil || copiedEdits != nil {
+                version = 3
+            } else {
+                version = look == nil && lutDependencies == nil ? 1 : 2
+            }
+        } else if version == 7 && stabilisation == nil && !usesDepth {
             if usesAdjustmentLayers || usesTonalRGB {
                 version = 6
             } else if usesSmartMasks || shotMatch != nil {
@@ -139,6 +154,17 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var usesTonalRGB: Bool {
         picture?.rgb.isIdentity == false ||
             styleLayers?.contains(where: { $0.adjustments?.rgb.isIdentity == false }) == true
+    }
+
+    private var usesDepth: Bool {
+        picture?.hasDepthEffects == true ||
+            picture?.depth != nil ||
+            styleLayers?.contains(where: { $0.smartMask?.kind == .depth }) == true
+    }
+
+    public var hasPointFocusDepth: Bool {
+        guard let blur = picture?.depth?.blur, !blur.isIdentity else { return false }
+        return blur.focusMode == .point
     }
 
     public var hasClickSmartMasks: Bool {
@@ -208,7 +234,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             guard grade.picture.isValid else {
                 throw LuttyError.message("The recipe's picture adjustments are out of range.")
             }
-            picture = grade.picture
+            picture = grade.picture.normalized()
             if !grade.picture.rgb.isIdentity { version = max(version, 6) }
             if !grade.stabilisation.isDefault {
                 guard grade.stabilisation.isValid else {
@@ -217,6 +243,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 stabilisation = grade.stabilisation
                 version = max(version, 7)
             }
+            if grade.picture.hasDepthEffects { version = max(version, 8) }
         }
         if groups.contains(.crop) {
             crop = Crop(aspect: grade.crop.rawValue,
@@ -298,6 +325,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if version == 1 && (look != nil || lutDependencies != nil) { version = 2 }
         if layers.contains(where: { $0.mask == .smart }) { version = max(version, 5) }
         if usesAdjustmentLayers || usesTonalRGB { version = max(version, 6) }
+        if usesDepth { version = max(version, 8) }
     }
 
     public func prepared(groups requestedGroups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Prepared {
@@ -343,6 +371,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         guard version >= 7 || stabilisation == nil else {
             throw LuttyError.message("Video stabilisation settings need a version 7 recipe.")
+        }
+        guard version >= 8 || !usesDepth else {
+            throw LuttyError.message("Depth effects and depth masks need a version 8 recipe.")
         }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
@@ -424,7 +455,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                             aspectOnly: copiedEdits == true)
         }
         if groups.contains(.picture), let picture {
-            guard picture.isValid else {
+            guard picture.isValid && (picture.depth?.hasValidBounds ?? true) else {
                 throw LuttyError.message("The recipe's picture adjustments are out of range.")
             }
         }

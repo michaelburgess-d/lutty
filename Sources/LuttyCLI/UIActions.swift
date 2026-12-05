@@ -271,6 +271,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let paletteDestination: String?
     let styleLayers: [StyleLayerDecision]
     let maskOverlay: MaskOverlayMode?
+    let depthOverlay: DepthOverlayMode?
+    let pickingFocusPoint: Bool
     let overlayCount: Int
     let timelineDuration: Double?
     let moments: [Moment]?
@@ -322,6 +324,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
     private var maskOverlay: MaskOverlayMode?
+    private var depthOverlay: DepthOverlayMode?
+    private var lastDepthOverlay: DepthOverlayMode = .depthMap
+    private var pickingFocusPoint = false
     private var compareKey: String?
     private var comparePhysicalCode: UInt16?
     /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
@@ -401,7 +406,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             stabilisation: stabilisation,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             paletteDestination: paletteDestination?.entryID,
-            styleLayers: layers, maskOverlay: maskOverlay, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
+            styleLayers: layers, maskOverlay: maskOverlay, depthOverlay: depthOverlay,
+            pickingFocusPoint: pickingFocusPoint,
+            overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) },
             moments: moments.isEmpty ? nil : moments, selectedMomentID: selectedMomentID,
             shotSuggestions: source.flatMap { edits.shotSuggestions(for: $0, in: state) }, history: edits.entries,
@@ -552,6 +559,13 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     mutating func perform(_ interaction: WorkspaceInteraction) async throws {
         committedStyle = false
         paletteDestination = nil
+        let previousPage = state.view.page
+        let previousFile = state.current
+        defer {
+            if state.view.page != "picture" || state.view.page != previousPage || state.current != previousFile {
+                pickingFocusPoint = false
+            }
+        }
         switch interaction {
         case .drop(let paths):
             nav.previewLook = nil
@@ -587,6 +601,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .maskOverlay(let mode):
             maskOverlay = mode
         case .resetEdits:
+            pickingFocusPoint = false
             try await applyNavigation(.resetEditsCleanup(clearCropDraft: true))
             try edits.reset(in: state)
         case .showHistory(let choice):
@@ -806,6 +821,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             let effects = try await applyNavigation(.escape(editingText: event.editingText == true,
                                                             multiPreviewActive: multiPreview != nil))
             if effects.contains(.escapeHandled) { return }
+            if event.editingText != true, state.view.page == "picture", pickingFocusPoint {
+                pickingFocusPoint = false
+                return
+            }
         }
         if let file = event.file, event.editingText != true {
             let path = WorkspaceState.path(file)
@@ -990,6 +1009,15 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             maskOverlay = (maskOverlay ?? .off) == .off ? .ruby : .off
         case .invertMask:
             try edits.invertMask(layer: nil, in: state)
+        case .pickFocusPoint:
+            pickingFocusPoint.toggle()
+        case .toggleDepthOverlay:
+            if (depthOverlay ?? .off) == .off {
+                depthOverlay = lastDepthOverlay
+            } else {
+                lastDepthOverlay = depthOverlay ?? .depthMap
+                depthOverlay = .off
+            }
         // As `reset-ui`: the view layout's defaults. Section state is app-only.
         case .resetUI:
             try await applyNavigation(.resetUI)
@@ -1398,7 +1426,7 @@ extension AdditionalCommands {
             guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let kindRaw = object["kind"] as? String,
                   let choice = StyleMaskChoice(rawValue: kindRaw) else {
-                throw CLIError.usage("Mask select needs {\"kind\":\"whole|subject|person|click|brush\"} with optional \"layer\".")
+                throw CLIError.usage("Mask select needs {\"kind\":\"whole|subject|person|click|depth|brush\"} with optional \"layer\".")
             }
             let layerRef: WorkspaceInteraction.LayerRef?
             if let rawLayer = object["layer"], !(rawLayer is NSNull) {

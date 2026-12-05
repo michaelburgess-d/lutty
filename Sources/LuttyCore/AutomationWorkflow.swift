@@ -22,7 +22,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 13 adds automatic Moments actions (`findMoments` and `keepOnlyMoments`) and per-clip Reel Cover changes.
     /// Version 14 adds video stabilisation settings.
     /// Version 15 adds speed ramps, audio pitch modes, slow-motion methods, and high-FPS conform.
-    public static let currentVersion = 15
+    /// Version 16 adds Depth Effects (Lens Blur & Atmospheric Haze) and Depth Masks.
+    public static let currentVersion = 16
 
     public enum MomentsAction: Codable, Equatable, Sendable {
         case findMoments(force: Bool = false)
@@ -74,6 +75,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: \.usesDepth) { return 16 }
         if steps.contains(where: \.usesSpeedRampOrConform) { return 15 }
         if steps.contains(where: \.changesStabilisation) { return 14 }
         if steps.contains(where: { $0.momentsAction != nil || $0.changesReelCover }) { return 13 }
@@ -110,6 +112,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledReelCoverChanges: Bool
     private let mislabelledStabilisation: Bool
     private let mislabelledSpeedRampConformSteps: Bool
+    private let mislabelledDepthSteps: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -142,6 +145,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledReelCoverChanges = false
         self.mislabelledStabilisation = false
         self.mislabelledSpeedRampConformSteps = false
+        self.mislabelledDepthSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -181,6 +185,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledReelCoverChanges = false
             mislabelledStabilisation = false
             mislabelledSpeedRampConformSteps = false
+            mislabelledDepthSteps = false
             return
         }
         if declaredVersion >= 6 {
@@ -221,6 +226,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledReelCoverChanges = declaredVersion < 13 && steps.contains(where: \.changesReelCover)
         mislabelledStabilisation = declaredVersion < 14 && steps.contains(where: \.changesStabilisation)
         mislabelledSpeedRampConformSteps = declaredVersion < 15 && steps.contains(where: \.usesSpeedRampOrConform)
+        mislabelledDepthSteps = declaredVersion < 16 && steps.contains(where: \.usesDepth)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -245,10 +251,17 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public var gradeStepCount: Int { steps.count(where: \.hasGradeOperations) }
 
     public var hasClickSmartMasks: Bool { steps.contains(where: \.usesClickSmartMasks) }
+    public var hasPointFocusDepth: Bool { steps.contains(where: \.usesPointFocusDepth) }
 
     public func smartMaskWarnings() -> [String] {
-        guard hasClickSmartMasks else { return [] }
-        return ["Click mask is specific to source framing; review prompts on target media."]
+        var warnings: [String] = []
+        if hasClickSmartMasks {
+            warnings.append("Click mask is specific to source framing; review prompts on target media.")
+        }
+        if hasPointFocusDepth {
+            warnings.append("Depth focus point is specific to source framing; consider Auto Foreground for batch replay.")
+        }
+        return warnings
     }
 
     /// Standardized file paths of any `.resolveWhenAvailable` Shot Match references in this workflow.
@@ -328,6 +341,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledSpeedRampConformSteps else {
             throw LuttyError.message("Speed ramps, pitch modes, slow-motion methods, and high-FPS conform need a version 15 workflow.")
+        }
+        guard !mislabelledDepthSteps else {
+            throw LuttyError.message("Depth effects and depth masks need a version 16 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -706,6 +722,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public var title: String
 
     private let picture: [String: Double]?
+    private let depth: DepthChange?
     private let retouch: RetouchChange?
     private let crop: CropChange?
     private let stabilisation: StabilisationSettings?
@@ -737,7 +754,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate let lutDependencies: [String: [String: String]]?
 
     fileprivate enum CodingKeys: String, CodingKey {
-        case id, title, picture, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
+        case id, title, picture, depth, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
         case styles, text, timeline, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, dependencyNames, lutDependencies
     }
 
@@ -759,6 +776,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         id = try fields.decode(UUID.self, forKey: .id)
         title = try fields.decode(String.self, forKey: .title)
         picture = try fields.decodeIfPresent([String: Double].self, forKey: .picture)
+        depth = try DepthChange(from: fields, forKey: .depth)
         retouch = fields.contains(.retouch) ? try fields.decode(RetouchChange.self, forKey: .retouch) : nil
         crop = try fields.decodeIfPresent(CropChange.self, forKey: .crop)
         stabilisation = try fields.decodeIfPresent(StabilisationSettings.self, forKey: .stabilisation)
@@ -809,6 +827,15 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         styles?.upserts.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .click }) == true
     }
     fileprivate var changesStabilisation: Bool { stabilisation != nil }
+    fileprivate var usesDepth: Bool {
+        if depth != nil { return true }
+        if styles?.upserts.contains(where: { $0.smartMask?.kind == .depth }) == true { return true }
+        return false
+    }
+    public var usesPointFocusDepth: Bool {
+        guard let d = depth?.value, !d.blur.isIdentity else { return false }
+        return d.blur.focusMode == .point
+    }
     fileprivate var changesShotMatch: Bool { shotMatch != nil || shotGrades?.changesShotMatch == true }
     public var changesReelCover: Bool { reelCover != nil }
     fileprivate var shotGradesForReplay: ShotGrades.AutomationChange? { shotGrades }
@@ -1120,6 +1147,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             return before.picture[keyPath: field.keyPath] == value ? nil : (field.name, value)
         }
         picture = changedPicture.isEmpty ? nil : Dictionary(uniqueKeysWithValues: changedPicture)
+        let beforeDepth = before.picture.depth?.normalized()
+        let afterDepth = after.picture.depth?.normalized()
+        depth = beforeDepth == afterDepth ? nil : DepthChange(value: afterDepth)
         let reframed = before.geometry.normalized != after.geometry.normalized
         let variantsChanged = before.cropVariants != after.cropVariants
         if let autoFrameMode {
@@ -1212,7 +1242,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     fileprivate var hasGradeOperations: Bool {
-        picture != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
+        picture != nil || depth != nil || crop != nil || stabilisation != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
             timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || reelCover != nil || styleAuto != nil || enhance != nil || changesRetouch
     }
@@ -1256,6 +1286,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 Self.pictureFields.first(where: { $0.name == key })?.range.contains(value) == true
             }
             guard valid, !picture.isEmpty else { throw LuttyError.message("The workflow contains invalid Picture values.") }
+        }
+        if let depth, let value = depth.value {
+            guard value.hasValidBounds else {
+                throw LuttyError.message("The workflow contains invalid Depth Effects values.")
+            }
         }
         if let styles {
             try styles.validate(fields: Self.styleFields)
@@ -1360,6 +1395,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 if let value = picture[field.name] { grade.picture[keyPath: field.keyPath] = value }
             }
         }
+        if let depth {
+            grade.picture.depth = depth.value?.normalized()
+        }
         if let text {
             let overlays = text.applying(to: grade.textOverlays, fields: Self.textFields)
             let affected = Set(text.upserts.map(\.id))
@@ -1408,7 +1446,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     private static func validLayerAdjustments(_ adjustments: PictureAdjustments) -> Bool {
-        adjustments.hasValidBounds && adjustments.vignette == 0
+        adjustments.hasValidBounds && adjustments.vignette == 0 && !adjustments.hasDepthEffects
     }
 
     private static var pictureFields: [(name: String, keyPath: WritableKeyPath<PictureAdjustments, Double>, range: ClosedRange<Double>)] {
@@ -1468,6 +1506,30 @@ struct AutoBiasChange: Encodable, Sendable {
     init?<Key: CodingKey>(from fields: KeyedDecodingContainer<Key>, forKey key: Key) throws {
         guard fields.contains(key) else { return nil }
         value = try fields.decodeIfPresent(AutoBias.self, forKey: key)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if let value {
+            try container.encode(value)
+        } else {
+            try container.encodeNil()
+        }
+    }
+}
+
+/// Recorded Depth Effects change in an `AutomationStep` (version 16). Omitted keeps target depth,
+/// `null` clears depth effects, and a `DepthAdjustments` object replaces them.
+struct DepthChange: Encodable, Sendable {
+    let value: DepthAdjustments?
+
+    init(value: DepthAdjustments?) {
+        self.value = value?.normalized()
+    }
+
+    init?<Key: CodingKey>(from fields: KeyedDecodingContainer<Key>, forKey key: Key) throws {
+        guard fields.contains(key) else { return nil }
+        value = try fields.decodeIfPresent(DepthAdjustments.self, forKey: key)?.normalized()
     }
 
     func encode(to encoder: Encoder) throws {

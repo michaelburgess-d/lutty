@@ -17,13 +17,33 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     public var sharpness = 0.0
     public var vignette = 0.0
     public var rgb = TonalRGBAdjustments()
+    /// Depth-driven optical effects (Lens Blur & Atmospheric Haze), nil when defaults/inactive.
+    public var depth: DepthAdjustments? = nil
 
     public init() {}
+
+    public var effectiveDepth: DepthAdjustments {
+        depth ?? DepthAdjustments()
+    }
+
+    public var hasDepthEffects: Bool {
+        depth.map { !$0.isIdentity } ?? false
+    }
+
+    public var withoutDepth: PictureAdjustments {
+        var copy = self
+        copy.depth = nil
+        return copy
+    }
+
+    public var isIdentity: Bool {
+        self.withoutDepth == PictureAdjustments() && !hasDepthEffects
+    }
 
     private enum CodingKeys: String, CodingKey {
         case exposure, contrast, brilliance, blackPoint, saturation, vibrance
         case highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette
-        case rgb
+        case rgb, depth
     }
 
     public init(from decoder: Decoder) throws {
@@ -43,6 +63,7 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         sharpness = try values.decodeIfPresent(Double.self, forKey: .sharpness) ?? 0
         vignette = try values.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
         rgb = try values.decodeIfPresent(TonalRGBAdjustments.self, forKey: .rgb) ?? TonalRGBAdjustments()
+        depth = try values.decodeIfPresent(DepthAdjustments.self, forKey: .depth)?.normalized()
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -64,12 +85,15 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         if !rgb.isIdentity {
             try values.encode(rgb, forKey: .rgb)
         }
+        if let depth = depth?.normalized() {
+            try values.encode(depth, forKey: .depth)
+        }
     }
 
     public var isValid: Bool {
         [exposure, contrast, brilliance, blackPoint, saturation, vibrance,
          highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette]
-            .allSatisfy(\.isFinite) && rgb.isValid
+            .allSatisfy(\.isFinite) && rgb.isValid && (depth?.isValid ?? true)
     }
 
     public var hasValidBounds: Bool {
@@ -88,11 +112,19 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
             && sharpness.isFinite && (0...1).contains(sharpness)
             && vignette.isFinite && (0...1).contains(vignette)
             && rgb.isValid
+            && (depth?.hasValidBounds ?? true)
     }
 
     public var withoutVignette: PictureAdjustments {
         var copy = self
         copy.vignette = 0
+        copy.depth = nil
+        return copy
+    }
+
+    public func normalized() -> PictureAdjustments {
+        var copy = self
+        copy.depth = depth?.normalized()
         return copy
     }
 
@@ -126,7 +158,7 @@ extension GradeEngine {
     /// `applyVignette` after geometry and crop so the vignette centres on the delivered frame.
     public func adjustPicture(_ source: CIImage, with adjustments: PictureAdjustments,
                               includeVignette: Bool = true) -> CIImage {
-        guard adjustments != PictureAdjustments() else { return source }
+        guard adjustments.withoutDepth != PictureAdjustments() else { return source }
         let extent = source.extent
         var image = source
         let denoise = PictureAdjustments.clamp(adjustments.noiseReduction, to: 0...1)
