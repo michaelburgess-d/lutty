@@ -58,6 +58,12 @@ enum TutorialTarget: Hashable {
     case saveWorkflow
     /// Apply ▸ Selection committed on the tutorial's samples. As the last step, it finishes the tutorial.
     case runWorkflow
+    /// Cull mode entered (`cull:enter`).
+    case cullEnter
+    /// Media marked (`mark:pick`, etc.).
+    case mark(MediaMark)
+    /// Select Picks for Batch clicked (`cull:select-picks`). As the last step, it finishes the tutorial.
+    case cullSelectPicks
 
     var area: TutorialArea {
         switch self {
@@ -74,7 +80,7 @@ enum TutorialTarget: Hashable {
     var followsSource: Bool {
         switch self {
         case .select, .applyKind, .apply, .batchPreset, .batchExport, .reelAdd, .reelStyle, .reelDraft, .reelExport,
-             .pause, .saveWorkflow, .runWorkflow:
+             .pause, .saveWorkflow, .runWorkflow, .cullEnter, .mark, .cullSelectPicks:
             false
         default:
             true
@@ -85,7 +91,7 @@ enum TutorialTarget: Hashable {
     /// the tray, or that start background work, leave the rest of the window usable.
     var blocksOtherControls: Bool {
         switch self {
-        case .split, .export, .select, .reelAdd, .batchExport, .reelExport: false
+        case .split, .export, .select, .reelAdd, .batchExport, .reelExport, .mark: false
         default: true
         }
     }
@@ -126,6 +132,9 @@ extension TutorialTarget {
         case .pause: .init(.pause)
         case .saveWorkflow: .init(.saveWorkflow)
         case .runWorkflow: .init(.runWorkflow)
+        case .cullEnter: .init(.cull, "enter")
+        case .mark(let mark): .init(.mark, mark.rawValue)
+        case .cullSelectPicks: .init(.cull, "select-picks")
         }
     }
 
@@ -176,6 +185,15 @@ extension TutorialTarget {
         case .pause: self = .pause
         case .saveWorkflow: self = .saveWorkflow
         case .runWorkflow: self = .runWorkflow
+        case .cull:
+            switch value {
+            case "enter": self = .cullEnter
+            case "select-picks": self = .cullSelectPicks
+            default: return nil
+            }
+        case .mark:
+            guard let mark = MediaMark(rawValue: value) else { return nil }
+            self = .mark(mark)
         }
     }
 }

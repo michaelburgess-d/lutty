@@ -139,6 +139,10 @@ extension Workspace {
         case .nextRetouchSource: selectedRetouchSpotValue != nil
         case .smallerRetouchBrush, .largerRetouchBrush: canRetouch
         case .startRecording: record.canToggleRecording
+        // Cull mode's single keys and ⌥ chords act only in Cull mode on Media (WorkspaceCull.swift).
+        case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+             .previousInGroup, .nextInGroup:
+            canPerformCullShortcut(action)
         default: true
         }
     }
@@ -282,6 +286,9 @@ extension Workspace {
         case .toggleInspector: toggleLayoutRegion(.inspector)
         case .toggleTimelineLanes: toggleLayoutRegion(.lanes)
         case .resetUI: resetUI()
+        case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+             .previousInGroup, .nextInGroup:
+            performCullShortcut(action)
         }
     }
 
@@ -325,7 +332,8 @@ extension Workspace {
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
         case .markPick, .markReject, .clearMark:
-            page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab"
+            !libraryMarksLoaded ? "Loading library…"
+                : (page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab")
         case .deleteSection: "Needs a section that can be deleted"
         case .freezeFrame: freezeUnavailableReason
         case .detectShots: shotDetectionUnavailableReason
@@ -344,6 +352,9 @@ extension Workspace {
         case .nextRetouchSource: "Select a retouch spot"
         case .smallerRetouchBrush, .largerRetouchBrush: retouchUnavailableReason ?? "Open Picture › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
+        case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+             .previousInGroup, .nextInGroup:
+            cullShortcutUnavailableReason(action)
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
     }
@@ -357,6 +368,8 @@ extension Workspace {
     }
 
     private func navigateMedia(by direction: Int, extending: Bool) {
+        // Cull mode moves through what its grid shows: the filter's files, one tile per collapsed stack.
+        if navigateCull(by: direction, extending: extending) { return }
         let items = visibleMedia
         guard let selection, let index = items.firstIndex(of: selection) else { return }
         let next = items[min(items.count - 1, max(0, index + direction))]

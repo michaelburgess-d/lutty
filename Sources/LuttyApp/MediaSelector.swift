@@ -33,11 +33,14 @@ struct MediaSelector: View {
     @StateObject private var scroller = ScrollerStyle()
     /// The filter popover and the grid's resize drag. The app avoids `@State`, whose macro needs Xcode's plugins.
     @StateObject private var interaction = SelectorInteraction()
+    /// Cull mode's filter, stacks and quality badges (plan 51).
+    @ObservedObject private var cull: CullController
     @FocusState private var gridSearchFocused: Bool
 
     init(workspace: Workspace, height: CGFloat = 0, columnHeight: CGFloat = 0, maximumGridHeight: CGFloat = 0) {
         _workspace = ObservedObject(wrappedValue: workspace)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _cull = ObservedObject(wrappedValue: workspace.cull)
         self.height = height
         self.columnHeight = columnHeight
         self.maximumGridHeight = maximumGridHeight
@@ -50,11 +53,16 @@ struct MediaSelector: View {
 
     var body: some View {
         let role = workspace.traySelectorRole
-        let media = workspace.trayMedia
         let size = workspace.layout.selector
+        // In Cull mode on Media, Grid shows burst stacks while Strip/Rows stays unstacked (with Cull filtering and
+        // quality badges) so collapsed burst members don't vanish without stack UI and Next never jumps to index 0.
+        let tiles: [CullTile]? = role == .choose && workspace.cullActive
+            ? cull.tiles(for: workspace.trayMedia, stacksEnabled: size == .grid ? nil : false)
+            : nil
+        let media = tiles?.map(\.url) ?? workspace.trayMedia
         Group {
             if size == .grid {
-                grid(media, role: role)
+                grid(media, role: role, tiles: tiles)
             } else {
                 strip(media, role: role, size: size)
             }
@@ -165,7 +173,8 @@ struct MediaSelector: View {
 
     private func stripContent(_ media: [URL], role: TraySelectorRole, index: Int?, rows: [GridItem], height: CGFloat,
                               clearance: CGFloat, thumbnail: CGSize, compact: Bool) -> some View {
-        HStack(spacing: 5) {
+        let exampleSet = Set(workspace.examples)
+        return HStack(spacing: 5) {
             if media.isEmpty {
                 // The library has media but the filters match none. The strip keeps its place.
                 Text("No matching media")
@@ -183,7 +192,8 @@ struct MediaSelector: View {
                 ScrollView(.horizontal) {
                     LazyHGrid(rows: rows, spacing: compact ? 4 : 8) {
                         ForEach(media, id: \.self) { url in
-                            stripTile(url, role: role, size: thumbnail, compact: compact).id(url)
+                            stripTile(url, in: media, isExample: exampleSet.contains(url), role: role,
+                                      size: thumbnail, compact: compact).id(url)
                         }
                     }
                     // An overlay scroller draws over the content, so the content reserves its band. A legacy
@@ -255,7 +265,7 @@ struct MediaSelector: View {
     /// popover; in the grid it puts the cursor in the header's search field. A filter is never hidden: while it
     /// hides files the icon is filled and accented, and the popover, the grid's header and a right-click clear it.
     private func filterButton(_ role: TraySelectorRole) -> some View {
-        let active = workspace.libraryFiltersActive
+        let active = workspace.activeFiltersIncludeCull
         let hidden = role == .choose ? workspace.hiddenSelectionCount : 0
         let detail = active
             ? "The filter hides part of the library on every tab. Click to change it, or right-click to clear it; the "
@@ -272,12 +282,12 @@ struct MediaSelector: View {
             SelectorFilterPopover(workspace: workspace)
         }
         .contextMenu {
-            Button("Clear Filters", action: workspace.clearLibraryFilters).disabled(!active)
+            Button("Clear Filters", action: workspace.clearAllMediaFilters).disabled(!active)
         }
         .accessibilityLabel("Filter Media")
         .accessibilityValue(!active ? "Showing all media"
                             : hidden > 0 ? "Library filtered, \(hidden) selected hidden" : "Library filtered")
-        .accessibilityAction(named: "Clear Filters") { workspace.clearLibraryFilters() }
+        .accessibilityAction(named: "Clear Filters") { workspace.clearAllMediaFilters() }
         .accessibilityIdentifier("lutty.tray.filter")
     }
 
@@ -292,20 +302,24 @@ struct MediaSelector: View {
         .optionTooltip(title, detail: detail)
     }
 
-    private func stripTile(_ url: URL, role: TraySelectorRole, size: CGSize, compact: Bool) -> some View {
+    private func stripTile(_ url: URL, in shown: [URL], isExample: Bool, role: TraySelectorRole, size: CGSize,
+                           compact: Bool) -> some View {
         let title = workspace.mediaTitle(url)
-        let origin = EditorLabels.mediaOrigin(url, isExample: workspace.examples.contains(url))
+        let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
         let selected = isSelected(url, role: role)
         let video = GradeEngine.isVideo(url)
+        let mark = workspace.workflow.mark(for: url)
+        let dimReject = role == .choose && workspace.cullActive && mark == .reject
         // The highlight shows the selection, or Unify membership; an outline marks the file in the preview.
         let current = workspace.selection == url
         // A tutorial sample the current step asks for carries an accent ring, as Media's guided example does.
         let guided = isGuided(url, role: role)
-        return Button { activate(url, role: role) } label: {
+        return Button { activate(url, role: role, shown: shown) } label: {
             VStack(alignment: .leading, spacing: compact ? 3 : 2) {
                 ZStack {
                     Color.black
                     thumbnail(url, video: video)
+                        .opacity(dimReject ? 0.55 : 1)
                 }
                 .frame(width: size.width, height: size.height)
                 .clipped()
@@ -314,7 +328,14 @@ struct MediaSelector: View {
                         // The rows' duration sits at the end of the name band, so it never covers the badges at
                         // the top corners; the name truncates in the middle to make room.
                         HStack(spacing: 2) {
+                            if role == .choose && mark != .unmarked {
+                                Image(systemName: mark.icon)
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundStyle(mark == .pick ? Color.green : Color.red)
+                                    .accessibilityHidden(true)
+                            }
                             Text(title).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
+                                .opacity(dimReject ? 0.7 : 1)
                             Spacer(minLength: 0)
                             if video {
                                 MediaDurationBadge(catalog: workspace.mediaCatalog, url: url, fontSize: 9, inset: 0)
@@ -325,15 +346,30 @@ struct MediaSelector: View {
                         .background(.black.opacity(0.82))
                     }
                 }
+                .overlay(alignment: .bottomLeading) {
+                    if !compact && role == .choose && mark != .unmarked {
+                        cornerGlyph(mark.icon, color: mark == .pick ? .green : .red)
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if !compact && video { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
                 }
-                .overlay(alignment: .topTrailing) { badge(url, role: role, selected: selected, large: false) }
-                .overlay(alignment: .topLeading) { issueGlyph(url, role: role) }
+                .overlay(alignment: .topTrailing) {
+                    badge(url, role: role, selected: selected, large: false, shown: shown)
+                }
+                .overlay(alignment: .topLeading) {
+                    if role == .choose {
+                        CullQualityBadges(analysis: cull.analyses[url], isBest: cull.isBest(url), compact: true)
+                            .padding(3)
+                    } else {
+                        issueGlyph(url, role: role)
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 if !compact {
                     // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
                     Text(title).font(LuttyTheme.secondaryFont).lineLimit(1).truncationMode(.middle)
+                        .opacity(dimReject ? 0.7 : 1)
                         .frame(width: size.width, alignment: .leading)
                 }
             }
@@ -362,8 +398,15 @@ struct MediaSelector: View {
 
     // MARK: - Grid
 
-    private func grid(_ media: [URL], role: TraySelectorRole) -> some View {
-        GeometryReader { geometry in
+    private func grid(_ media: [URL], role: TraySelectorRole, tiles: [CullTile]?) -> some View {
+        let stacks = Dictionary((tiles ?? []).filter(\.isStackHead).map { ($0.url, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        return gridBody(media, role: role, stacks: stacks)
+    }
+
+    private func gridBody(_ media: [URL], role: TraySelectorRole, stacks: [URL: CullTile]) -> some View {
+        let exampleSet = Set(workspace.examples)
+        return GeometryReader { geometry in
             HStack(alignment: .top, spacing: 0) {
                 // The same column as the strip's, below the resize handle on the grid's top edge.
                 edgeColumn(role, topInset: 9)
@@ -378,7 +421,8 @@ struct MediaSelector: View {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
                                           alignment: .leading, spacing: 10) {
                                     ForEach(media, id: \.self) { url in
-                                        gridTile(url, role: role).id(url)
+                                        gridCell(url, isExample: exampleSet.contains(url), role: role,
+                                                 stack: stacks[url]).id(url)
                                     }
                                 }
                                 .padding(10)
@@ -422,10 +466,10 @@ struct MediaSelector: View {
                     .lineLimit(1)
                     .help(summary)
                 Spacer(minLength: 0)
-                if workspace.libraryFiltersActive {
+                if workspace.activeFiltersIncludeCull {
                     LuttyIconButton(title: "Clear Filters", systemImage: "line.3.horizontal.decrease.circle",
                                     detail: "Show every file in the library. The selection does not change.",
-                                    action: workspace.clearLibraryFilters)
+                                    action: workspace.clearAllMediaFilters)
                         .accessibilityIdentifier("lutty.tray.filtered")
                 }
                 if role == .choose {
@@ -466,7 +510,7 @@ struct MediaSelector: View {
                 .font(LuttyTheme.bodyFont.weight(.semibold))
             LuttyIconButton(title: "Clear Filters", systemImage: "line.3.horizontal.decrease.circle",
                             detail: "Show every file in the library. The selection does not change.",
-                            showsTitle: true, action: workspace.clearLibraryFilters)
+                            showsTitle: true, action: workspace.clearAllMediaFilters)
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -528,13 +572,30 @@ struct MediaSelector: View {
         workspace.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumGridHeight)
     }
 
-    private func gridTile(_ url: URL, role: TraySelectorRole) -> some View {
+    /// A grid tile, or in Cull mode a burst stack's head with its count and expand pill.
+    @ViewBuilder
+    private func gridCell(_ url: URL, isExample: Bool, role: TraySelectorRole, stack: CullTile?) -> some View {
+        if let stack, let key = stack.groupKey {
+            let best = cull.isBest(url)
+            MediaStackTile(count: stack.memberCount, badge: best ? .best : nil, expanded: stack.isExpanded,
+                           summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
+                                                              mark: workspace.workflow.mark(for: url)),
+                           toggle: { cull.toggleExpanded(key) }) {
+                gridTile(url, isExample: isExample, role: role, stackHead: true)
+            }
+        } else {
+            gridTile(url, isExample: isExample, role: role)
+        }
+    }
+
+    private func gridTile(_ url: URL, isExample: Bool, role: TraySelectorRole, stackHead: Bool = false) -> some View {
         let title = workspace.mediaTitle(url)
-        let origin = EditorLabels.mediaOrigin(url, isExample: workspace.examples.contains(url))
+        let origin = EditorLabels.mediaOrigin(url, isExample: isExample)
         let selected = isSelected(url, role: role)
         // Current marks the file in the preview, where a click shows it; on Unify a click edits the reel instead.
         let current = role == .choose && workspace.selection == url
         let mark = workspace.workflow.mark(for: url)
+        let dimReject = role == .choose && workspace.cullActive && mark == .reject
         let video = GradeEngine.isVideo(url)
         let guided = isGuided(url, role: role)
         return ZStack(alignment: .topTrailing) {
@@ -542,7 +603,7 @@ struct MediaSelector: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Color.black
                         .aspectRatio(3 / 2, contentMode: .fit)
-                        .overlay { thumbnail(url, video: video) }
+                        .overlay { thumbnail(url, video: video).opacity(dimReject ? 0.55 : 1) }
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                         .overlay {
                             if current {
@@ -550,7 +611,14 @@ struct MediaSelector: View {
                             }
                         }
                         .overlay(alignment: .topLeading) {
-                            if current { currentTag } else { issueGlyph(url, role: role) }
+                            HStack(spacing: 0) {
+                                if current { currentTag } else { issueGlyph(url, role: role) }
+                                // Cull's cached ★ Best and issue pills, on every tab that chooses files (Batch too).
+                                if role == .choose {
+                                    CullQualityBadges(analysis: cull.analyses[url], isBest: !stackHead && cull.isBest(url))
+                                        .padding(4)
+                                }
+                            }
                         }
                         .overlay(alignment: .bottomLeading) {
                             if mark != .unmarked { cornerGlyph(mark.icon, color: mark == .pick ? .green : .red) }
@@ -571,8 +639,11 @@ struct MediaSelector: View {
                     // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
                     Text(title)
                         .font(current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
+                        .opacity(dimReject ? 0.7 : 1)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        // Room for a stack's count pill.
+                        .padding(.trailing, stackHead ? 44 : 0)
                 }
                 .padding(6)
                 .background { LuttyTheme.optionSurface(selected: selected) }
@@ -689,12 +760,18 @@ struct MediaSelector: View {
         }
     }
 
-    private func activate(_ url: URL, role: TraySelectorRole) {
+    private func activate(_ url: URL, role: TraySelectorRole, shown: [URL]? = nil) {
         switch role {
         case .choose:
             // A plain click previews the file; command toggles it and shift adds a range, as in Media's catalogue.
             // The check badge toggles without changing the preview.
-            workspace.chooseMedia(url, modifiers: MediaTileClick.modifiers())
+            let modifiers = MediaTileClick.modifiers()
+            if let shown, modifiers.contains(.shift) {
+                workspace.toggleSelection(url, extends: true, shown: shown)
+                workspace.select(url)
+            } else {
+                workspace.chooseMedia(url, modifiers: modifiers)
+            }
         case .storyboardMembership:
             unify?.toggle(url)
         }
@@ -710,18 +787,20 @@ struct MediaSelector: View {
             Button("Make Reel from Selection") { workspace.makeReelFromSelection() }
                 .disabled(workspace.batchSelection.isEmpty)
             Divider()
-            MediaMarkMenu(current: workspace.workflow.mark(for: url)) { workspace.markMedia($0, urls: [url]) }
+            MediaMarkMenu(current: workspace.workflow.mark(for: url), enabled: workspace.libraryMarksLoaded) { workspace.markMedia($0, urls: [url]) }
+            CullGroupMenu(workspace: workspace, cull: cull, url: url)
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
         }
     }
 
     @ViewBuilder
-    private func badge(_ url: URL, role: TraySelectorRole, selected: Bool, large: Bool) -> some View {
+    private func badge(_ url: URL, role: TraySelectorRole, selected: Bool, large: Bool,
+                       shown: [URL]? = nil) -> some View {
         switch role {
         case .choose:
             Button {
-                workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift))
+                workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown)
             } label: {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: large ? 16 : 13, weight: .semibold))
@@ -759,6 +838,7 @@ struct MediaSelector: View {
             state = [workspace.batchSelection.contains(url) ? "Selected" : "Not selected"]
                 + (workspace.selection == url ? ["Current"] : [])
                 + (mark == .unmarked ? [] : [mark.title])
+                + (cull.analyses[url].map { [CullQualityBadges.description($0, isBest: cull.isBest(url))] } ?? [])
         case .storyboardMembership:
             let count = unify?.selection.count ?? 0
             state = [unify?.position(of: url).map { "Source \($0) of \(count) in the video" } ?? "Not in the video"]
@@ -814,7 +894,13 @@ private struct SelectorFilterFields: View {
 /// The strip's filter popover. Its search field takes focus when it opens, so Focus Search can type straight in.
 private struct SelectorFilterPopover: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var cull: CullController
     @FocusState private var searchFocused: Bool
+
+    init(workspace: Workspace) {
+        _workspace = ObservedObject(wrappedValue: workspace)
+        _cull = ObservedObject(wrappedValue: workspace.cull)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -822,14 +908,17 @@ private struct SelectorFilterPopover: View {
             VStack(alignment: .leading, spacing: 8) {
                 SelectorFilterFields(workspace: workspace, searchFocus: $searchFocused, expands: true)
             }
-            let shown = workspace.trayMedia.count
+            let shown = workspace.traySelectorRole == .choose && workspace.cullActive
+                ? cull.tiles(for: workspace.trayMedia,
+                             stacksEnabled: workspace.layout.selector == .grid ? nil : false).count
+                : workspace.trayMedia.count
             HStack(spacing: 8) {
                 Text("\(shown) shown").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 Spacer(minLength: 0)
-                if workspace.libraryFiltersActive {
+                if workspace.activeFiltersIncludeCull {
                     LuttyIconButton(title: "Clear Filters", systemImage: "line.3.horizontal.decrease.circle",
                                     detail: "Show every file in the library. The selection does not change.",
-                                    showsTitle: true, action: workspace.clearLibraryFilters)
+                                    showsTitle: true, action: workspace.clearAllMediaFilters)
                 }
             }
             Text("Applies on every tab. The selection does not change.")

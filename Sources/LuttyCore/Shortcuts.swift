@@ -106,6 +106,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case openFolder, importMedia, importStyles, mediaTab, stylesTab, pictureTab, audioTab, textTab, exportTab, unifyTab, batchTab, settingsTab
     case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, selectVisible, clearSelection
     case markPick, markReject, clearMark
+    /// Cull mode (plan 51). The single keys and ⌥ chords act only in Cull mode on Media, outside text entry.
+    case toggleCullMode, toggleGroupStacks, toggleFaceLoupe, toggleCullOverlay, compareGroupBest, previousInGroup, nextInGroup
     case playPause, stop, previousFrame, nextFrame, slower, faster, shuttleReverse, shuttleForward, fastReverse, fastForward
     case zoomFit, zoomActual, toggleZoom, compareCreative, compareNormalized
     case split, freezeFrame, detectShots, deleteSection, rippleDelete, resetCuts
@@ -161,7 +163,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .resetUI, .recordTab:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
-             .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector:
+             .clearSelection, .markPick, .markReject, .clearMark, .enhance, .cycleMediaSelector, .toggleMediaSelector,
+             .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+             .previousInGroup, .nextInGroup:
             .media
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .zoomFit, .zoomActual, .toggleZoom, .compareCreative, .compareNormalized:
@@ -218,6 +222,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .markPick: "Mark Pick"
         case .markReject: "Mark Reject"
         case .clearMark: "Clear Mark"
+        case .toggleCullMode: "Toggle Cull Mode"
+        case .toggleGroupStacks: "Group Burst Stacks"
+        case .toggleFaceLoupe: "Toggle Eye Loupe"
+        case .toggleCullOverlay: "Toggle Quality Overlay"
+        case .compareGroupBest: "Compare with Best in Group"
+        case .previousInGroup: "Previous in Burst Group"
+        case .nextInGroup: "Next in Burst Group"
         case .playPause: "Play or Pause"
         case .stop: "Stop Playback"
         case .previousFrame: "Previous Frame"
@@ -307,7 +318,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
 
     public var scope: ShortcutScope {
         switch self {
-        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
+             .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+             .previousInGroup, .nextInGroup:
             .media
         case .selectVisible, .clearSelection:
             .browser
@@ -345,6 +358,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var repeats: Bool {
         switch self {
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .previousFrame, .nextFrame,
+             .previousInGroup, .nextInGroup,
              .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown:
             true
         default: false
@@ -377,6 +391,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .markPick: [.init("p")]
         case .markReject: [.init("x")]
         case .clearMark: [.init("u")]
+        case .toggleCullMode: [.init("c", .option)]
+        case .toggleGroupStacks: [.init("g")]
+        case .toggleFaceLoupe: [.init("f")]
+        case .toggleCullOverlay: [.init("i")]
+        case .compareGroupBest: [.init("space", .option)]
+        case .previousInGroup: [.init("left", .option)]
+        case .nextInGroup: [.init("right", .option)]
         case .playPause: [.init("space")]
         case .stop: [.init("k")]
         case .previousFrame: [.init(",")]
@@ -485,7 +506,9 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .freezeFrame, .detectShots,
                        .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes,
                        .markPick, .markReject, .clearMark,
-                       .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab]
+                       .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
+                       .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+                       .previousInGroup, .nextInGroup]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

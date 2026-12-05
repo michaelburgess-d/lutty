@@ -38,8 +38,7 @@ extension Workspace {
         captureContent = value("--capture-content").map { URL(fileURLWithPath: $0) }
         captureTargetTime = value("--capture-time").flatMap(Double.init)
         if captureReceipt == nil {
-            saveEnabled = await loadLibrary()
-            if hasDirtyLibrary { scheduleLibraryWrite() }
+            await loadLibrary()
         } else {
             libraryMarksLoaded = true
         }

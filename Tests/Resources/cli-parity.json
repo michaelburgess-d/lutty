@@ -301,6 +301,97 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "toggleCullMode",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleGroupStacks",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleFaceLoupe",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleCullOverlay",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compareGroupBest",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "previousInGroup",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "nextInGroup",
+      "where": "Sources/LuttyCore/Shortcuts.swift:108",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "playPause",
       "where": "Sources/LuttyCore/Shortcuts.swift:107",
       "cli": [
@@ -4708,6 +4799,31 @@
     },
     {
       "id": "media moments remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull groups",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull auto-pick",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull reject-flagged",
       "inCapabilities": true,
       "inCLIdoc": true
     },

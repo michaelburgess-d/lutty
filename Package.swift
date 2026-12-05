@@ -24,9 +24,12 @@ let package = Package(
             name: "LuttyCore",
             dependencies: ["CRNNoise"],
             // Core Image Kernel Language (`CIColorKernel(source:)`) is deprecated but ships on every supported
-            // macOS and keeps the core free of compiled Metal resources. This Core Image macro drops the
-            // deprecation attributes for this target only, so real deprecations still warn.
-            swiftSettings: [.unsafeFlags(["-Xcc", "-DCI_SILENCE_GL_DEPRECATION"])]
+            // macOS and keeps the core free of compiled Metal resources. `ACCELERATE_NEW_LAPACK` opts into
+            // the current Accelerate BLAS/LAPACK interfaces without legacy CBLAS deprecation warnings.
+            swiftSettings: [.unsafeFlags([
+                "-Xcc", "-DCI_SILENCE_GL_DEPRECATION",
+                "-Xcc", "-DACCELERATE_NEW_LAPACK",
+            ])]
         ),
         .executableTarget(name: "LuttyApp", dependencies: ["LuttyCore"], exclude: ["Resources"]),
         .executableTarget(name: "LuttyCLI", dependencies: ["LuttyCore"]),

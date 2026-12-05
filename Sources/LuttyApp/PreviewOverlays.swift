@@ -30,6 +30,7 @@ struct PreviewOverlays: ViewModifier {
         }
         let first = anchors.first
         return content
+            .overlay { CullOverlayView(workspace: workspace) } // Cull mode's HUD, loupe and compare (plan 51).
             .overlay(alignment: first?.alignment ?? .center) {
                 if let first { stack(at: first, overlays: shown) }
             }

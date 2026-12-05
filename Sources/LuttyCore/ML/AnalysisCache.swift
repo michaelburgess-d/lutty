@@ -93,43 +93,91 @@ package struct AnalysisCache: Sendable {
         try openDatabase().generation()
     }
 
-    package func get(_ keys: [AnalysisCacheKey]) throws -> Snapshot {
+    package func get(_ keys: [AnalysisCacheKey], touchLRU: Bool = true) throws -> Snapshot {
         let database = try openDatabase()
-        return try database.transaction {
+        let uniqueKeys = Set(keys)
+        let readResult: (
+            generation: String,
+            hits: [AnalysisCacheKey: Data],
+            hitDigests: [String],
+            damagedDigests: [String]
+        ) = try database.readTransaction {
             let generation = try database.generation()
-            let order = try database.nextAccessOrder()
             var hits: [AnalysisCacheKey: Data] = [:]
+            var hitDigests: [String] = []
+            var damagedDigests: [String] = []
+            guard !uniqueKeys.isEmpty else {
+                return (generation, hits, hitDigests, damagedDigests)
+            }
+            hits.reserveCapacity(uniqueKeys.count)
             try database.withStatement("""
                 SELECT byte_size, CASE WHEN length(payload) <= ? THEN payload END,
                        CASE WHEN length(payload_hash) = 32 THEN payload_hash END
                 FROM entries WHERE digest = ?
                 """) { lookup in
                 try database.check(sqlite3_bind_int64(lookup, 1, Self.maximumPayloadBytes))
-                try database.withStatement("UPDATE entries SET access_order = ? WHERE digest = ?") { touch in
-                    try database.check(sqlite3_bind_int64(touch, 1, order))
-                    for key in Set(keys) {
-                        try Task.checkCancellation()
-                        let result = try database.lookup(key.digest, using: lookup)
-                        try database.reset(lookup)
-                        switch result {
-                        case .missing:
-                            continue
-                        case .damaged:
-                            try database.withStatement("DELETE FROM entries WHERE digest = ?") { row in
-                                try database.bind(key.digest, to: row, at: 1)
-                                try database.done(row)
-                            }
-                        case .hit(let data):
-                            try database.bind(key.digest, to: touch, at: 2)
-                            try database.done(touch)
-                            try database.reset(touch)
-                            hits[key] = data
-                        }
+                for key in uniqueKeys {
+                    try Task.checkCancellation()
+                    let result = try database.lookup(key.digest, using: lookup)
+                    try database.reset(lookup)
+                    switch result {
+                    case .missing:
+                        continue
+                    case .damaged:
+                        damagedDigests.append(key.digest)
+                    case .hit(let data):
+                        hits[key] = data
+                        hitDigests.append(key.digest)
                     }
                 }
             }
-            return Snapshot(hits: hits, generation: generation)
+            return (generation, hits, hitDigests, damagedDigests)
         }
+
+        let hasDamaged = !readResult.damagedDigests.isEmpty
+        let shouldTouch = touchLRU && !readResult.hitDigests.isEmpty
+        if hasDamaged || shouldTouch {
+            let shortTouchTimeout = !hasDamaged && shouldTouch
+            if shortTouchTimeout {
+                sqlite3_busy_timeout(database.connection, min(busyTimeoutMilliseconds, 10))
+            }
+            defer {
+                if shortTouchTimeout {
+                    sqlite3_busy_timeout(database.connection, busyTimeoutMilliseconds)
+                }
+            }
+            do {
+                try database.transaction {
+                    if hasDamaged {
+                        try database.withStatement("DELETE FROM entries WHERE digest = ?") { row in
+                            for digest in readResult.damagedDigests {
+                                try Task.checkCancellation()
+                                try database.bind(digest, to: row, at: 1)
+                                try database.done(row)
+                                try database.reset(row)
+                            }
+                        }
+                    }
+                    if shouldTouch {
+                        let order = try database.nextAccessOrder()
+                        try database.withStatement("UPDATE entries SET access_order = ? WHERE digest = ?") { touch in
+                            try database.check(sqlite3_bind_int64(touch, 1, order))
+                            for digest in readResult.hitDigests {
+                                try Task.checkCancellation()
+                                try database.bind(digest, to: touch, at: 2)
+                                try database.done(touch)
+                                try database.reset(touch)
+                            }
+                        }
+                    }
+                }
+            } catch CacheError.sqlite(let code) where (code & 0xFF) == SQLITE_BUSY || (code & 0xFF) == SQLITE_LOCKED {
+                // Verified hits from the read transaction stay valid; best-effort LRU bookkeeping and
+                // damaged-row cleanup must never fail concurrent readers on writer contention.
+            }
+        }
+
+        return Snapshot(hits: readResult.hits, generation: readResult.generation)
     }
 
     package func put(_ data: Data, for key: AnalysisCacheKey, generation: String? = nil) throws {
@@ -444,6 +492,20 @@ private final class CacheDatabase {
         let last = try scalar("SELECT COALESCE(MAX(access_order), 0) FROM entries")
         guard last < Int64.max else { throw CacheError.unavailable }
         return last + 1
+    }
+
+    func readTransaction<T>(_ operation: () throws -> T) throws -> T {
+        try Task.checkCancellation()
+        try execute("BEGIN DEFERRED")
+        do {
+            try Task.checkCancellation()
+            let result = try operation()
+            try execute("COMMIT")
+            return result
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
     }
 
     func transaction<T>(deadline: ContinuousClock.Instant? = nil, _ operation: () throws -> T) throws -> T {

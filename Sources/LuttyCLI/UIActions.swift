@@ -98,6 +98,7 @@ enum WorkspaceInteraction {
     case detectShots
     case acceptShotSplits
     case fullscreen(String)
+    case cullMode(String)
     case previewDoubleClick
     case previewSingleClick
     case toggleMediaGrid
@@ -128,11 +129,23 @@ protocol WorkspaceInteractionAdapter {
 }
 
 struct WorkspaceInteractionSnapshot: Encodable {
+    struct CullSnapshot: Encodable {
+        let enabled: Bool
+        let active: Bool
+        let stacks: Bool
+        let overlay: Bool
+        let faceLoupe: Bool
+        let compareBest: Bool
+        let autoAdvance: Bool
+        let groupCount: Int
+    }
+
     let folder: String?
     let page: String
     let mediaCount: Int
     let current: String?
     let mark: MediaMark?
+    let marks: [String: MediaMark]
     let selected: [String]
     let previewLook: String?
     let committedLook: String?
@@ -169,6 +182,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let cleanupSourceTime: Double?
     /// The Unify reel and its undo history, on the Unify tab or once it has been changed.
     let unify: UnifyReelSnapshot?
+    /// Cull mode state (plan 51): mode, stack grouping, viewer toggles, auto-advance, and cached burst group count.
+    let cull: CullSnapshot
 }
 
 struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
@@ -191,6 +206,24 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var cleanupSourceTime: Double?
     /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
     private var reel = HeadlessUnifyReel()
+    /// Cull mode session state (plan 51), matching `CullController` defaults.
+    private var cullMode = false
+    private var cullStacks = true
+    private var cullAutoAdvance = true
+    private var cullShowOverlay = true
+    private var cullShowFaceLoupe = true
+    private var cullCompareWithBest = false
+    private var cullExpandedGroups: Set<String> = []
+    private var cullLoupeDismissed: URL?
+    private var cullAnalyses: [URL: CullAnalysis] = [:]
+    private var cullGroups: [CullGroup] = []
+    private var cullMembership: [URL: CullGroup] = [:]
+    private var cullLoadedFiles: [String]?
+
+    private static let cullShortcutActions: Set<ShortcutAction> = [
+        .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay,
+        .compareGroupBest, .previousInGroup, .nextInGroup,
+    ]
 
     init(state: WorkspaceState, shortcuts: ShortcutProfile) {
         self.state = state
@@ -217,7 +250,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let multi = multiPreview
         return WorkspaceInteractionSnapshot(
             folder: state.folder, page: state.view.page, mediaCount: state.files.count,
-            current: state.current, mark: source.map { edits.mark(for: $0, in: state) }, selected: state.selected,
+            current: state.current, mark: source.map { edits.mark(for: $0, in: state) },
+            marks: edits.marks(in: state), selected: state.selected,
             previewLook: previewLook, committedLook: committedLook,
             lookCommitted: committedStyle, compare: compare,
             crop: cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: cropDraft != nil,
@@ -233,7 +267,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             previewArrangement: preferences.arrangement, multiPerPage: preferences.multiPerPage,
             multiPage: multi.map { $0.0.page + 1 }, multiPages: multi.map { $0.0.pageCount }, multiFiles: multi.map { $0.1 },
             cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
-            unify: state.view.page == "unify" || reel.isChanged ? reel.snapshot : nil
+            unify: state.view.page == "unify" || reel.isChanged ? reel.snapshot : nil,
+            cull: .init(enabled: cullMode, active: cullActive, stacks: cullStacks, overlay: cullShowOverlay,
+                        faceLoupe: cullShowFaceLoupe, compareBest: cullCompareWithBest,
+                        autoAdvance: cullAutoAdvance, groupCount: cullGroups.count)
         )
     }
 
@@ -250,6 +287,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .drop(let paths):
             previewLook = nil
             try state.add(paths, drop: true)
+            if cullMode { await ensureCullCacheLoaded() }
         case .key(let key):
             try await handleKey(key)
         case .palette(let request):
@@ -293,6 +331,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)
             if show, state.current == nil { throw CLIError.usage("Select media before opening full-screen preview.") }
             state.view.setFullscreen(show)
+        case .cullMode(let choice):
+            let on = choice == "on" || (choice == "toggle" && !cullMode)
+            await setCullMode(on)
         case .previewDoubleClick:
             if state.view.page == "media", state.current != nil {
                 state.view.setFullscreen(state.view.previewMode != .fullscreen)
@@ -300,6 +341,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .previewSingleClick:
             if state.view.page == "media", let current = state.current, GradeEngine.isVideo(URL(fileURLWithPath: current)) {
                 state.transport.playing.toggle()
+                if state.transport.playing && cullCompareWithBest { cullCompareWithBest = false }
             }
         case .toggleMediaGrid:
             // The media selector is part of the shared tray on every tab, so its toggle works on every tab.
@@ -372,6 +414,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             let path = WorkspaceState.path(file)
             if !state.files.contains(path) { try state.add([path], drop: false) }
             state.select([try state.item(path)], extend: event.shift == true)
+            if cullMode {
+                await ensureCullCacheLoaded()
+                cullSelectionChanged()
+            }
         }
         let scopes = shortcutScopes
         let matched = event.chords.compactMap { chord in
@@ -379,6 +425,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 if action == .enhance, enhanceUnavailableReason != nil { return false }
                 if action == .detectShots, shotDetectionUnavailableReason != nil { return false }
                 if [.markPick, .markReject, .clearMark].contains(action), markUnavailableReason != nil { return false }
+                if Self.cullShortcutActions.contains(action), !canPerformCullShortcut(action) { return false }
                 return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
             }
         }.first
@@ -399,23 +446,36 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.current != nil, state.view.page == "media" { state.view.navigate(to: "picture") }
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia:
             let files = state.filtered()
-            guard state.view.page == "media", let current = state.current,
-                  let index = files.firstIndex(of: current) else { return }
+            guard state.view.page == "media", let current = state.current else { return }
             let offset = matched == .previousMedia || matched == .extendPreviousMedia ? -1 : 1
-            let target = files[min(files.count - 1, max(0, index + offset))]
+            let target: String
+            if cullActive {
+                await ensureCullCacheLoaded()
+                guard let next = CullBrowsing.advanceTarget(
+                    from: URL(fileURLWithPath: current).standardizedFileURL,
+                    tiles: cullTiles, membership: cullMembership, step: offset
+                ) else { return }
+                target = next.path
+            } else {
+                guard let index = files.firstIndex(of: current) else { return }
+                target = files[min(files.count - 1, max(0, index + offset))]
+            }
             if matched == .extendPreviousMedia || matched == .extendNextMedia {
-                let selected = LibrarySelection.toggling(target, in: Set(state.selected), shown: files,
+                let shown = cullActive ? cullTiles.map(\.url.path) : files
+                let selected = LibrarySelection.toggling(target, in: Set(state.selected), shown: shown,
                                                          anchor: selectionAnchor ?? current, extends: true)
-                state.selected = LibrarySelection.ordered(selected, shown: files, library: state.files)
+                state.selected = LibrarySelection.ordered(selected, shown: shown, library: state.files)
                 selectionAnchor = target
             }
             state.activate(target)
+            cullSelectionChanged()
         case .selectVisible:
             if state.view.page == "unify" {
                 try reel.perform(.add(state.files))
             } else {
                 let selected = Set(state.selected)
-                state.selected.append(contentsOf: state.filtered().filter { !selected.contains($0) })
+                let shown = cullActive ? cullTiles.map(\.url.path) : state.filtered()
+                state.selected.append(contentsOf: shown.filter { !selected.contains($0) })
             }
         case .clearSelection:
             if state.view.page == "unify" { try reel.perform(.clear) }
@@ -423,7 +483,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 state.selected = []
                 selectionAnchor = nil
             }
-        case .playPause: state.transport.playing.toggle()
+        case .playPause:
+            state.transport.playing.toggle()
+            if state.transport.playing && cullCompareWithBest { cullCompareWithBest = false }
         case .stop: state.transport.playing = false
         case .split:
             if let cut = try await edits.cut(at: state.transport.time, in: state) { state.transport.time = cut }
@@ -456,8 +518,27 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .markPick, .markReject, .clearMark:
             guard markUnavailableReason == nil else { return }
             let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
-            let targets = markTargets.map { URL(fileURLWithPath: $0) }
+            let targets = markTargets.map { URL(fileURLWithPath: $0).standardizedFileURL }
             edits.setMark(mark, files: targets, in: state)
+            await cullAfterMarking(targets: targets)
+        case .toggleCullMode:
+            guard canPerformCullShortcut(.toggleCullMode) else { return }
+            await setCullMode(!cullMode)
+        case .toggleGroupStacks:
+            guard canPerformCullShortcut(.toggleGroupStacks) else { return }
+            cullStacks.toggle()
+        case .toggleFaceLoupe:
+            guard canPerformCullShortcut(.toggleFaceLoupe) else { return }
+            toggleFaceLoupe()
+        case .toggleCullOverlay:
+            guard canPerformCullShortcut(.toggleCullOverlay) else { return }
+            cullShowOverlay.toggle()
+        case .compareGroupBest:
+            guard canPerformCullShortcut(.compareGroupBest) else { return }
+            cullCompareWithBest = cullCompareWithBest ? false : canCompareWithBest
+        case .previousInGroup, .nextInGroup:
+            guard canPerformCullShortcut(matched) else { return }
+            await stepInCullGroup(matched == .previousInGroup ? -1 : 1)
         case .enhance:
             if state.current != nil {
                 try await edits.enhance(in: state, keepingCropDraft: draftFile == state.current)
@@ -598,9 +679,174 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         return nil
     }
 
+    private var cullActive: Bool { state.view.page == "media" && cullMode }
+
+    private var currentURL: URL? {
+        state.current.map { URL(fileURLWithPath: $0).standardizedFileURL }
+    }
+
+    private var canCompareWithBest: Bool {
+        guard multiPreview == nil, let current = currentURL, let group = cullMembership[current] else { return false }
+        return group.bestURL != current
+    }
+
+    private var cullTiles: [CullTile] {
+        let order = state.filtered().map { URL(fileURLWithPath: $0).standardizedFileURL }
+        return CullBrowsing.tiles(order: order, membership: cullMembership, stacksEnabled: cullStacks,
+                                  expanded: cullExpandedGroups, include: { _ in true })
+    }
+
+    private mutating func setCullMode(_ on: Bool) async {
+        let changed = cullMode != on
+        cullMode = on
+        if on {
+            state.view.navigate(to: "media")
+            await ensureCullCacheLoaded()
+            if changed, state.current == nil,
+               let first = cullTiles.first?.url.path ?? state.filtered().first {
+                state.activate(first)
+                cullSelectionChanged()
+            }
+        } else {
+            cullCompareWithBest = false
+        }
+    }
+
+    private mutating func ensureCullCacheLoaded() async {
+        guard cullLoadedFiles != state.files else { return }
+        cullLoadedFiles = state.files
+        let urls = state.files.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        cullAnalyses = await Self.loadCachedCullAnalyses(for: urls, state: state)
+        cullGroups = CullGrouper.group(urls: urls, analyses: cullAnalyses, sensitivity: .normal)
+        cullMembership = CullBrowsing.membership(cullGroups)
+        let keys = Set(cullGroups.map(CullBrowsing.groupKey))
+        cullExpandedGroups = cullExpandedGroups.intersection(keys)
+    }
+
+    /// Reads already-cached `media.cull` and `media.feature-print` entries from `AnalysisCache.shared` without running Vision.
+    private static func loadCachedCullAnalyses(
+        for urls: [URL],
+        state: WorkspaceState
+    ) async -> [URL: CullAnalysis] {
+        guard let cache = AnalysisCache.shared, !urls.isEmpty else { return [:] }
+        state.seedCameraLogTags()
+        var lookups: [(url: URL, key: AnalysisCacheKey, featurePrintKey: AnalysisCacheKey?)] = []
+        lookups.reserveCapacity(urls.count)
+        for url in urls {
+            let inherited = CullCommands.explicitInputProfile(for: url, in: state)
+            let resolvedInput = await CullAnalyzer.resolvedInputProfile(for: url, inherited: inherited)
+            if let fp = SourceFingerprint(url),
+               let key = CullAnalyzer.cacheKey(for: fp, inputProfile: resolvedInput) {
+                let fpKey = CullAnalyzer.featurePrintCacheKey(for: fp, inputProfile: resolvedInput)
+                lookups.append((url, key, fpKey))
+            }
+        }
+        var keysToFetch: [AnalysisCacheKey] = []
+        keysToFetch.reserveCapacity(lookups.count * 2)
+        for entry in lookups {
+            keysToFetch.append(entry.key)
+            if let fpKey = entry.featurePrintKey {
+                keysToFetch.append(fpKey)
+            }
+        }
+        guard !keysToFetch.isEmpty, let snapshot = try? cache.get(keysToFetch, touchLRU: false) else { return [:] }
+        let decoder = JSONDecoder()
+        var results: [URL: CullAnalysis] = [:]
+        for entry in lookups {
+            guard let data = snapshot.hits[entry.key],
+                  let decoded = try? decoder.decode(CullAnalysis.self, from: data),
+                  decoded.version == CullAnalysis.currentVersion,
+                  !decoded.analysisFailed else { continue }
+            if decoded.featurePrintData == nil,
+               let fpKey = entry.featurePrintKey,
+               let fpData = snapshot.hits[fpKey] {
+                results[entry.url] = decoded.withFeaturePrintData(fpData)
+            } else {
+                results[entry.url] = decoded
+            }
+        }
+        return results
+    }
+
+    private mutating func cullAfterMarking(targets: [URL]) async {
+        guard cullActive, cullAutoAdvance, let current = currentURL, targets.count == 1,
+              targets[0].standardizedFileURL == current else { return }
+        await ensureCullCacheLoaded()
+        guard let next = CullBrowsing.advanceTarget(from: current, tiles: cullTiles, membership: cullMembership) else {
+            return
+        }
+        state.activate(next.path)
+        cullSelectionChanged()
+    }
+
+    private mutating func cullSelectionChanged() {
+        guard cullMode else { return }
+        if cullCompareWithBest, let current = currentURL,
+           cullMembership[current].map({ $0.bestURL == current }) ?? true {
+            cullCompareWithBest = false
+        }
+    }
+
+    private mutating func stepInCullGroup(_ step: Int) async {
+        await ensureCullCacheLoaded()
+        let order = state.filtered().map { URL(fileURLWithPath: $0).standardizedFileURL }
+        guard let current = currentURL, let group = cullMembership[current],
+              let target = CullBrowsing.stepInGroup(from: current, group: group, order: order,
+                                                    headFirst: cullStacks, include: { _ in true }, step: step)
+        else { return }
+        let key = CullBrowsing.groupKey(group)
+        if cullStacks, !cullExpandedGroups.contains(key) { cullExpandedGroups.insert(key) }
+        state.activate(target.path)
+        cullSelectionChanged()
+    }
+
+    private mutating func toggleFaceLoupe() {
+        let visible = currentURL.map(cullLoupeVisible) ?? false
+        let next = CullBrowsing.toggledLoupe(current: currentURL, showLoupe: cullShowFaceLoupe,
+                                             dismissed: cullLoupeDismissed, visible: visible)
+        cullShowFaceLoupe = next.showLoupe
+        cullLoupeDismissed = next.dismissed
+    }
+
+    private func cullLoupeVisible(_ url: URL) -> Bool {
+        CullBrowsing.loupeVisible(url, analysis: cullAnalyses[url], isStill: GradeEngine.isStill(url),
+                                  showLoupe: cullShowFaceLoupe, dismissed: cullLoupeDismissed)
+    }
+
+    private func canPerformCullShortcut(_ action: ShortcutAction) -> Bool {
+        switch action {
+        case .toggleCullMode: state.view.page == "media"
+        case .toggleGroupStacks, .toggleCullOverlay: cullActive
+        case .toggleFaceLoupe: cullActive && state.current != nil
+        case .compareGroupBest: cullActive && (cullCompareWithBest || canCompareWithBest)
+        case .previousInGroup, .nextInGroup: cullActive && currentURL.flatMap({ cullMembership[$0] }) != nil
+        default: false
+        }
+    }
+
+    private func cullShortcutUnavailableReason(_ action: ShortcutAction) -> String {
+        guard state.view.page == "media" else { return "Only on the Media tab" }
+        guard cullMode else { return "Only in Cull mode" }
+        return switch action {
+        case .compareGroupBest:
+            if multiPreview != nil {
+                "Only in single preview"
+            } else {
+                currentURL.flatMap({ cullMembership[$0] }) == nil
+                    ? "Needs a shot in a burst group"
+                    : "Already the best in its group"
+            }
+        case .previousInGroup, .nextInGroup: "Needs a shot in a burst group"
+        default: "Needs selected media"
+        }
+    }
+
     private func shortcutUnavailableInPalette(_ action: ShortcutAction) -> String? {
         if shortcutPages[action] != nil { return nil }
         if action.holds { return "Hold the shortcut to compare" }
+        if Self.cullShortcutActions.contains(action) {
+            return canPerformCullShortcut(action) ? nil : cullShortcutUnavailableReason(action)
+        }
         guard shortcutScopes.contains(action.scope) else {
             return action.scope == .video ? "Select a video in an editing tab" : "Open the relevant tab or select its target"
         }
@@ -658,10 +904,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .style:
             previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)
-        case .media: state.activate(try state.item(target))
+        case .media:
+            state.activate(try state.item(target))
+            cullSelectionChanged()
         case .recentFolder:
             previewLook = nil
             try state.open(target, recursive: false)
+            if cullMode {
+                await ensureCullCacheLoaded()
+                cullSelectionChanged()
+            }
         default: throw CLIError.failed("E_UI", "That palette result cannot run in a headless session.")
         }
     }
@@ -881,6 +1133,11 @@ extension AdditionalCommands {
                 throw CLIError.usage("Fullscreen needs \"on\", \"off\", or \"toggle\".")
             }
             return .fullscreen(choice)
+        case "cull-mode":
+            guard let choice = jsonString(data), ["on", "off", "toggle"].contains(choice) else {
+                throw CLIError.usage("Cull mode needs \"on\", \"off\", or \"toggle\".")
+            }
+            return .cullMode(choice)
         case "preview-double-click": return .previewDoubleClick
         case "preview-single-click": return .previewSingleClick
         case "toggle-media-grid": return .toggleMediaGrid

@@ -486,7 +486,7 @@ def preview_and_tutorial(cli, root):
     def tutorial(*args, **kwargs):
         return cli.call("tutorial", *args, without_workspace=True, **kwargs)
 
-    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo", "batch", "workflows", "unify"]
+    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo", "batch", "workflows", "unify", "cull"]
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -3787,6 +3787,107 @@ def cull(cli, root):
     assert ui_picture["page"] == "picture", ui_picture
     assert ui_picture["mark"] == "unmarked" and ui_picture["history"] == [], ui_picture
     assert ui_picture.get("shortcutAction") is None, ui_picture
+
+    # Headless Cull mode: G/F/I/⌥Space are gated outside Cull mode; ⌥C and cull-mode enable Cull mode without writing workspace
+    before_ui = digest(cli.workspace)
+    browse_g = cli.call("ui", "action", "key", "--value", json.dumps({"key": "g"}))["state"]
+    assert browse_g["cull"]["active"] is False and browse_g["cull"]["stacks"] is True, browse_g
+    assert browse_g.get("shortcutAction") is None, browse_g
+    palette_stacks = cli.call("palette", "search", "Group Burst Stacks")
+    stacks_entry = next(e for e in palette_stacks if e["title"] == "Group Burst Stacks")
+    assert stacks_entry["enabled"] is False and stacks_entry["disabledReason"] == "Only in Cull mode", stacks_entry
+
+    cull_on = cli.call("ui", "action", "cull-mode", "--value", "on")["state"]
+    assert cull_on["cull"]["enabled"] is True and cull_on["cull"]["active"] is True, cull_on
+    assert cull_on["cull"]["groupCount"] == grouped["groupCount"], cull_on
+    assert digest(cli.workspace) == before_ui
+
+    # Cull mode sequence: ⌥C -> P (marks sharp_1 Pick & advances past collapsed burst stack) -> X -> undo
+    cull_p_seq = [
+        key(key="c", option=True),
+        key(key="p"),
+    ]
+    after_p = cli.call("ui", "action", "sequence", "--value", json.dumps(cull_p_seq))["state"]
+    assert after_p["cull"]["active"] is True and after_p["cull"]["autoAdvance"] is True, after_p
+    assert after_p["marks"].get(str(sharp_1)) == "pick", after_p
+    second_item = after_p["current"]
+    assert second_item is not None and second_item not in member_files, (second_item, member_files)
+
+    cull_pxu_seq = [
+        key(key="c", option=True),
+        key(key="p"),
+        key(key="x"),
+        {"action": "history", "value": {"direction": "undo"}},
+    ]
+    after_undo = cli.call("ui", "action", "sequence", "--value", json.dumps(cull_pxu_seq))["state"]
+    assert after_undo["marks"] == {str(sharp_1): "pick"}, after_undo
+    assert [e["label"] for e in after_undo["history"]] == ["Mark Pick", "Mark Reject"], after_undo["history"]
+    assert [e["isApplied"] for e in after_undo["history"]] == [True, False], after_undo["history"]
+    assert digest(cli.workspace) == before_ui
+
+    # G toggles stacks only in Cull mode (turning stacks off steps to sharp_2 next); F and I toggle loupe and overlay
+    cull_toggles_seq = [
+        key(key="c", option=True),
+        key(key="g"),
+        key(key="f"),
+        key(key="i"),
+        key(key="p"),
+    ]
+    toggled = cli.call("ui", "action", "sequence", "--value", json.dumps(cull_toggles_seq))["state"]
+    assert toggled["cull"]["stacks"] is False, toggled
+    assert toggled["cull"]["faceLoupe"] is False, toggled
+    assert toggled["cull"]["overlay"] is False, toggled
+    assert toggled["current"] == str(sharp_2), toggled
+    assert toggled["marks"] == {str(sharp_1): "pick"}, toggled
+
+    # ⌥Space is declined on the burst best, works after ⌥→/⌥← steps to another member in the group
+    best_file = pair_groups[0]["best"]
+    cli.call("media", "select", best_file)
+    before_compare = digest(cli.workspace)
+    compare_on_best = cli.call(
+        "ui", "action", "sequence",
+        "--value", json.dumps([key(key="c", option=True), key(key="space", option=True)]),
+    )["state"]
+    assert compare_on_best["cull"]["compareBest"] is False, compare_on_best
+    assert compare_on_best.get("shortcutAction") is None, compare_on_best
+
+    # With stacks on, the expanded stack puts best_file first, so ⌥→ steps to the next member and ⌥← returns to best.
+    compare_on_other = cli.call(
+        "ui", "action", "sequence",
+        "--value", json.dumps([
+            key(key="c", option=True),
+            key(key="right", option=True),
+            key(key="space", option=True),
+        ]),
+    )["state"]
+    assert compare_on_other["current"] != best_file and compare_on_other["current"] in member_files, compare_on_other
+    assert compare_on_other["cull"]["compareBest"] is True, compare_on_other
+    back_to_best = cli.call(
+        "ui", "action", "sequence",
+        "--value", json.dumps([
+            key(key="c", option=True),
+            key(key="right", option=True),
+            key(key="left", option=True),
+        ]),
+    )["state"]
+    assert back_to_best["current"] == best_file, back_to_best
+    assert digest(cli.workspace) == before_compare
+
+    # Guided tutorial: Cull a Shoot
+    cull_guide = cli.call("tutorial", "show", "cull", without_workspace=True)
+    assert cull_guide["title"] == "Cull a Shoot" and cull_guide["stepCount"] == 4, cull_guide
+    expected_actions = ["tab:media", "cull:enter", "mark:pick", "cull:select-picks"]
+    assert [step["action"] for step in cull_guide["steps"]] == expected_actions, cull_guide
+    cull_events = root / "cull-tutorial-events.json"
+    cull_events.write_text(json.dumps(expected_actions))
+    verified = cli.call("tutorial", "verify", "cull", cull_events, without_workspace=True)
+    assert verified == {
+        "guide": "cull", "complete": True, "completedSteps": 4, "totalSteps": 4, "ignoredEvents": 0
+    }, verified
+    cull_events.write_text(json.dumps(["cull:enter", "tab:media", "cull:select-picks", "cull:enter"]))
+    partial = cli.call("tutorial", "verify", "cull", cull_events, without_workspace=True)
+    assert not partial["complete"] and partial["completedSteps"] == 2 and partial["ignoredEvents"] == 2, partial
+    assert partial["nextStep"]["action"] == "mark:pick", partial
 
 
 def models_store(cli, root):

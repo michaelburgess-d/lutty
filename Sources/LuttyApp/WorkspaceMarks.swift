@@ -18,7 +18,6 @@ extension Workspace {
             pendingRelinks: pending
         )
         workflow.replaceMarks(result.table.persistedMarks)
-        libraryMarksLoaded = true
         if result.libraryChanged {
             snapshot.marks = result.table.persistedMarks
             snapshot.pendingMarkRelinks = nil
@@ -96,8 +95,8 @@ extension Workspace {
         _ = workflow.applyMarks(marks)
     }
 
-    /// Extension point invoked after `markCurrent(_:)` completes; Stage 3 hooks Cull mode auto-advance here.
+    /// Invoked after `markCurrent(_:)` completes: Cull mode's auto-advance (WorkspaceCull.swift).
     func afterMarkingCurrent(_ mark: MediaMark, targets: Set<URL>) {
-        _ = (mark, targets)
+        cullAfterMarking(mark, targets: targets)
     }
 }

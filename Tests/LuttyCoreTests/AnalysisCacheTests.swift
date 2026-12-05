@@ -297,6 +297,64 @@ struct AnalysisCacheTests {
         }
     }
 
+    @Test func getReadsWithoutWriteLocksWhileAnotherConnectionHoldsWriteLock() throws {
+        let fixture = try Fixture()
+        let source = try fixture.fingerprint()
+        let hitKey = try makeKey(source, parameters: ["sample": 1])
+        let missKey = try makeKey(source, parameters: ["sample": 2])
+        let payload = Data([10, 20, 30, 40])
+
+        let cache = AnalysisCache(directory: fixture.directory, busyTimeoutMilliseconds: 1000)
+        try cache.put(payload, for: hitKey)
+
+        // Hold an active BEGIN IMMEDIATE write lock on a separate SQLite connection.
+        var writer: OpaquePointer?
+        defer {
+            if let writer {
+                sqlite3_exec(writer, "ROLLBACK", nil, nil, nil)
+                sqlite3_close(writer)
+            }
+        }
+        let openStatus = sqlite3_open_v2(fixture.database.path, &writer, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
+        try #require(openStatus == SQLITE_OK)
+        try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+
+        let clock = ContinuousClock()
+
+        // 1. touchLRU: false must return cached hits immediately without taking a write lock.
+        let noTouchStart = clock.now
+        let noTouchSnapshot = try cache.get([hitKey], touchLRU: false)
+        let noTouchElapsed = noTouchStart.duration(to: clock.now)
+        #expect(noTouchSnapshot.hits == [hitKey: payload])
+        #expect(noTouchElapsed < .milliseconds(500))
+
+        // 2. Default touchLRU: true on cache misses must also take zero write locks.
+        let missStart = clock.now
+        let missSnapshot = try cache.get([missKey])
+        let missElapsed = missStart.duration(to: clock.now)
+        #expect(missSnapshot.hits.isEmpty)
+        #expect(missElapsed < .milliseconds(500))
+
+        // 3. Default touchLRU: true on cache hits caps best-effort LRU touch timeout (~10 ms) instead of
+        //    stalling for the full 1,000 ms busy timeout, and degrades cleanly on SQLITE_BUSY.
+        let touchStart = clock.now
+        let busyHitSnapshot = try cache.get([hitKey])
+        let touchElapsed = touchStart.duration(to: clock.now)
+        #expect(busyHitSnapshot.hits == [hitKey: payload])
+        #expect(touchElapsed < .milliseconds(500))
+
+        // 4. Verified hits still return if damaged-row cleanup hits SQLITE_BUSY under write contention.
+        sqlite3_exec(writer, "ROLLBACK", nil, nil, nil)
+        let damagedKey = try makeKey(source, parameters: ["sample": 3])
+        try cache.put(Data([7, 8]), for: damagedKey)
+        try runSQL("UPDATE entries SET payload = x'FFFF' WHERE digest = '\(damagedKey.digest)'", at: fixture.database)
+        try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+
+        let fastCache = AnalysisCache(directory: fixture.directory, busyTimeoutMilliseconds: 30)
+        let damagedAndHit = try fastCache.get([damagedKey, hitKey])
+        #expect(damagedAndHit.hits == [hitKey: payload])
+    }
+
     private func makeKey(_ source: SourceFingerprint, feature: String = "masks.foreground",
                          model: String = "test-model", version: String = "1",
                          parameters: [String: Int] = ["sample": 1], schema: Int = 1) throws -> AnalysisCacheKey {

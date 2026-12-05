@@ -107,6 +107,8 @@ enum AppExportScope: String, CaseIterable {
     case current = "Current Media"
     case selected = "Selected Media"
     case filtered = "Filtered Media"
+    /// Every library file marked Pick, as the CLI's `--scope picked` (plan 51).
+    case picked = "Picked Media"
 }
 
 enum ExportAspect: String, CaseIterable {

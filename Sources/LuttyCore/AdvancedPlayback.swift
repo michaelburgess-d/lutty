@@ -7,6 +7,7 @@ public actor VideoFrameTimeline {
     public let duration: Double
     public let fps: Double
     package let durationTime: CMTime
+    package let hasHDRTransfer: Bool
     private let outputFrameDuration: CMTime
     private let asset: AVURLAsset
     private let track: AVAssetTrack
@@ -34,7 +35,9 @@ public actor VideoFrameTimeline {
               range.start.isNumeric, range.end.isNumeric else {
             throw LuttyError.message("Video duration is unavailable.")
         }
-        let pixelSettings = try await GradeEngine.videoPixelSettings(for: track)
+        let descriptions = try await track.load(.formatDescriptions)
+        let pixelSettings = GradeEngine.videoPixelSettings(for: descriptions)
+        let hasHDRTransfer = VideoTransfer.of(descriptions).isHDR
         let naturalSize = try await track.load(.naturalSize)
         let geometry = VideoFrameGeometry(naturalSize: naturalSize, orientation: transform)
         self.asset = asset
@@ -45,6 +48,7 @@ public actor VideoFrameTimeline {
         self.edits = segments.filter { !$0.isEmpty }.map(\.timeMapping)
         self.geometry = geometry
         self.pixelSettings = pixelSettings
+        self.hasHDRTransfer = hasHDRTransfer
         self.duration = duration.seconds
         self.durationTime = duration
         let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30

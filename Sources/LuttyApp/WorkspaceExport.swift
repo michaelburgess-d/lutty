@@ -54,6 +54,9 @@ extension Workspace {
         guard selection != nil else { return "Select media to export." }
         // Selected Media is the one selection, which a plain click no longer fills.
         if scope == .selected, batchSelection.isEmpty { return "Select files to export, or choose Current Media." }
+        if scope == .picked, !media.contains(where: { workflow.mark(for: $0) == .pick }) {
+            return "Mark files Pick to export them, or choose another scope."
+        }
         guard deliveryBudget.enabled else { return nil }
         guard deliveryBudget.targetBytes != nil else { return "Set a delivery size target." }
         if preset == .custom && !isVideo && customExport.imageFormat == .png && scope == .current {
@@ -90,6 +93,7 @@ extension Workspace {
         case .current: sources = [selection]
         case .selected: sources = media.filter { batchSelection.contains($0) }
         case .filtered: sources = visibleMedia
+        case .picked: sources = media.filter { workflow.mark(for: $0) == .pick }
         }
         return enqueueExports(sources, preset: exportTarget, aspect: exportAspect, location: exportLocation,
                               batch: false, tutorialSource: tutorialSource)

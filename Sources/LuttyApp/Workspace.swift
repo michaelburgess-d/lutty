@@ -336,6 +336,8 @@ final class Workspace: ObservableObject {
     @Published var searchFocusRequest: SearchFocusRequest?
     @Published var styleCollection: StyleCollection?
     let workflow = WorkflowStore()
+    /// Cull mode (plan 51): analysis, filters, burst stacks and the viewer HUD. Logic is in WorkspaceCull.swift.
+    private(set) lazy var cull: CullController = CullController(workspace: self)
     @Published var editHistory = EditHistory()
     @Published var showEditHistory = false
     var applyingEditHistory = false
@@ -1120,7 +1122,7 @@ final class Workspace: ObservableObject {
     @Published var recentFolders: [URL] = []
     @Published var missingFiles: [URL] = []
     var snapshot = LibrarySnapshot()
-    var libraryMarksLoaded = false
+    @Published var libraryMarksLoaded = false
     var pendingLegacyMarksMigrationCleanup = false
     var writeLibraryTask: Task<Void, Never>?
     var flushingLibrary = false
