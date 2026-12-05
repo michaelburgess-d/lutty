@@ -2,7 +2,7 @@
 
 Teach Auto your taste. After Auto runs and you nudge the result, **Make This My Auto** saves that nudge as an offset for the camera, and Auto adds it from then on. The aim is that Auto lands where you would have put it, so the minor tweak gets smaller each time.
 
-The app now resolves camera-specific preferences from capture metadata and preserves the applied offset on each grade. Camera-specific CLI registration and tagged-media coverage, live Styles and Settings checks, and suggestions remain open. [Development handoff](development-resume.md)
+The app and CLI now resolve camera-specific preferences from capture metadata, register `--camera-make` and `--camera-model`, preserve the applied offset on each grade, and exercise camera-tagged fixtures. Live Styles and Settings checks and suggestions remain open. [Development handoff](development-resume.md)
 
 ## Why
 
@@ -89,8 +89,8 @@ The offsets are stored as app preferences, like shortcut overrides, not in a fol
 
 ```sh
 lutty-cli auto bias list
-lutty-cli auto bias set JSON [--camera "MAKE MODEL"] [--profile PROFILE] [--kind still|video]
-lutty-cli auto bias remove [--camera "MAKE MODEL"] [--profile PROFILE] [--kind still|video]
+lutty-cli auto bias set JSON [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video] [--strength N]
+lutty-cli auto bias remove [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video]
 lutty-cli --workspace "$session" auto bias save-from [PATH]
 lutty-cli --workspace "$session" auto bias update [--scope SCOPE]
 ```
